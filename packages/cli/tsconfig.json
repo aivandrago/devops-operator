@@ -2,5 +2,5 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist" },
   "include": ["src"],
-  "references": [{ "path": "../resources" }, { "path": "../state" }, { "path": "../policy" }]
+  "references": [{ "path": "../resources" }, { "path": "../state" }, { "path": "../policy" }, { "path": "../core" }]
 }

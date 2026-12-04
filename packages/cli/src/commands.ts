@@ -104,4 +104,5 @@ usage:
   devops-operator validate <dir> [--json]          check every resource in a folder
   devops-operator get <dir> [kind] [name] [-o json]
   devops-operator schema [kind]                    JSON Schema of the resource kinds
-  devops-operator audit verify|export <state.db>   check or export the audit chain`;
+  devops-operator audit verify|export <state.db>   check or export the audit chain
+  devops-operator task new|list|show|approve|reject|run|resume|tick   work tickets (task help)`;

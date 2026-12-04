@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -54,5 +54,61 @@ describe('cli', () => {
     const r = await cli('frobnicate');
     expect(r.code).toBe(2);
     expect(r.err).toContain('usage:');
+  });
+});
+
+describe('task commands', () => {
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), 'dop-cli-'));
+    const script = join(dir, 'script.json');
+    writeFileSync(script, JSON.stringify({
+      triage: { summary: 'resize', playbook: 'p6-terraform-change', environment: 'staging', inputs: [{ name: 'repo', value: 'acme/infra' }, { name: 'environment', value: 'staging' }, { name: 'change', value: 'm7i.xlarge' }], questions: [], tags: ['node pool resize'] },
+      report: { outcome: 'done', summary: 'node group resized (dry run)', links: [] },
+    }));
+    const common = ['--agents', EXAMPLES, '--data', join(dir, 'data'), '--ws', 'acme', '--model', `scripted:${script}`];
+    return { dir, common };
+  }
+
+  it('new → show → approve drives a ticket to Done in dry-run', async () => {
+    const { common } = setup();
+    const n = await cli('task', 'new', 'PLAT-7', 'Resize', 'staging', 'node', 'group', '--requester', 'dana', ...common);
+    expect(n.code).toBe(0);
+    expect(n.out).toContain('PLAT-7: waiting for approval of step apply (approvers: platform-lead)');
+    expect(n.out).toContain('task approve PLAT-7 apply --by <you>');
+    expect((await cli('task', 'new', 'PLAT-7', 'again', ...common)).code).toBe(1);
+
+    const l = await cli('task', 'list', ...common);
+    expect(l.out).toMatch(/PLAT-7\s+AwaitingApproval\s+p6-terraform-change\s+staging\s+W1/);
+
+    const s = await cli('task', 'show', 'PLAT-7', ...common);
+    expect(s.out).toContain('Resize staging node group');
+    expect(s.out).toMatch(/apply\s+W1\s+awaiting-approval/);
+    const j = JSON.parse((await cli('task', 'show', 'PLAT-7', '-o', 'json', ...common)).out);
+    expect(j.task.state).toBe('AwaitingApproval');
+
+    expect((await cli('task', 'approve', 'PLAT-7', ...common)).code).toBe(2); // --by is required
+    const bad = await cli('task', 'approve', 'PLAT-7', '--by', 'mallory', ...common);
+    expect(bad.code).toBe(1);
+    expect(bad.err).toContain('not an approver');
+    const a = await cli('task', 'approve', 'PLAT-7', '--by', 'platform-lead', ...common);
+    expect(a.code).toBe(0);
+    expect(a.out).toContain('PLAT-7/apply approved by platform-lead');
+    expect(a.out).toContain('PLAT-7: Done — node group resized (dry run)');
+    expect((await cli('task', 'list', '--state', 'Done', ...common)).out).toContain('PLAT-7');
+  });
+
+  it('reject needs a reason, resume and tick run on an empty store, bad input is refused', async () => {
+    const { common } = setup();
+    await cli('task', 'new', 'PLAT-8', 'Resize', ...common);
+    expect((await cli('task', 'reject', 'PLAT-8', '--by', 'platform-lead', ...common)).err).toContain('--comment');
+    const r = await cli('task', 'reject', 'PLAT-8', '--by', 'platform-lead', '--comment', 'freeze', ...common);
+    expect(r.out).toContain('PLAT-8: Blocked');
+    expect((await cli('task', 'resume', ...common)).out).toBe('nothing to resume');
+    expect((await cli('task', 'tick', ...common)).out).toBe('0 watches active, none ended');
+    expect((await cli('task', 'show', 'NOPE-1', ...common)).code).toBe(1);
+    expect((await cli('task', 'list', ...common.slice(0, 4), '--ws', 'nowhere')).code).toBe(2);
+    expect((await cli('task', 'new', ...common)).code).toBe(2);
+    expect((await cli('task', 'frob', ...common)).code).toBe(2);
+    expect((await cli('task')).out).toContain('task new <KEY> <title>');
   });
 });

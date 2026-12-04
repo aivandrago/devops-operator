@@ -1,0 +1,217 @@
+/**
+ * `devops-operator task …`: work tickets by hand against the local state store (IMPL M2).
+ * Core and node:sqlite are loaded lazily, so the other commands keep working on any Node.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import type { Io } from './commands.js';
+
+interface Flags { pos: string[]; f: Record<string, string> }
+
+const BOOL = new Set(['json']);
+function parse(args: string[]): Flags {
+  const pos: string[] = [];
+  const f: Record<string, string> = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '-o') { f.o = args[++i] ?? ''; continue; }
+    if (a.startsWith('--')) {
+      const [k, v] = a.slice(2).split('=', 2) as [string, string | undefined];
+      f[k] = v ?? (BOOL.has(k) ? 'true' : args[++i] ?? '');
+      continue;
+    }
+    pos.push(a);
+  }
+  return { pos, f };
+}
+
+function table(rows: string[][]): string {
+  const w = rows[0]!.map((_, i) => Math.max(...rows.map((r) => (r[i] ?? '').length)));
+  return rows.map((r) => r.map((c, i) => (i === r.length - 1 ? c : c.padEnd(w[i]!))).join('  ')).join('\n');
+}
+
+const ago = (ms: number) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+};
+
+export const TASK_HELP = `devops-operator task: work tickets by hand against the local store
+
+usage:
+  task new <KEY> <title> [--body text] [--requester who]   take a ticket and drive it as far as it goes
+  task list [--state S]                                    tasks of the workspace
+  task show <KEY> [-o json]                                plan, steps, approvals, watches, recent audit
+  task approve <KEY> [step] --by who [--comment text]      approve the step that waits, then continue
+  task reject <KEY> [step] --by who --comment text         reject it (the task is blocked)
+  task run <KEY>                                           drive one task from where it is
+  task resume                                              drive every unfinished task (after a restart)
+  task tick                                                probe due watches once (run it from cron or a timer)
+
+common flags:
+  --agents <dir>   resource folder (default ./agents)
+  --data <dir>     state folder (default ./data); the store is <data>/<workspace>/state.db
+  --ws <name>      workspace (default: the only one, or the first)
+  --model claude | scripted:<file.json>   (default claude, through the Claude Agent SDK)`;
+
+/** A canned model for demos and tests: triage and report from a JSON file; the plan fills every playbook step. */
+function scriptFrom(file: string) {
+  const j = JSON.parse(readFileSync(file, 'utf8')) as { triage: unknown; report?: unknown; agentText?: string; costUsd?: number };
+  return {
+    structured: {
+      triage: () => j.triage,
+      plan: (req: { schema: unknown }) => ({
+        steps: (req.schema as { properties: { steps: { items: { properties: { id: { enum: string[] } } } } } }).properties.steps.items.properties.id.enum.map((id) => ({ id, detail: '' })),
+        risks: [], rollback: 'revert the change',
+      }),
+      report: () => j.report ?? { outcome: 'done', summary: 'finished', links: [] },
+    },
+    agent: () => ({ calls: [], text: j.agentText ?? 'ok' }),
+    costUsd: j.costUsd ?? 0,
+  };
+}
+
+async function open(flags: Flags, io: Io) {
+  const agents = flags.f.agents ?? 'agents';
+  if (!existsSync(agents)) { io.err(`no resource folder ${agents} (use --agents)`); return undefined; }
+  const { loadCatalogue } = await import('@devops-operator/resources');
+  const cat = loadCatalogue(agents);
+  if (!cat.ok) { io.err(`the resources in ${agents} have errors; run: devops-operator validate ${agents}`); return undefined; }
+  const wss = cat.ofKind('Workspace').map((e) => e.name);
+  const ws = flags.f.ws ?? wss[0];
+  if (!ws || !wss.includes(ws)) { io.err(`unknown workspace "${ws ?? ''}" (one of ${wss.join(', ') || 'none'})`); return undefined; }
+  const core = await import('@devops-operator/core');
+  const { openWorkspaceState } = await import('@devops-operator/state');
+  const store = openWorkspaceState(flags.f.data ?? 'data', ws);
+  const m = flags.f.model ?? 'claude';
+  let model;
+  if (m === 'claude') model = new core.AgentSdkModel();
+  else if (m.startsWith('scripted:')) model = new core.ScriptedModel(scriptFrom(m.slice(9)) as never);
+  else { io.err(`unknown --model ${m} (claude or scripted:<file.json>)`); store.close(); return undefined; }
+  const events: string[] = [];
+  const watcher = new core.Watcher({
+    store,
+    deps: { fetch: (_svc, url, init) => fetch(url, init) },
+    notify: (e) => { events.push(`watch ${e.watch} ${e.outcome}: ${e.what}: ${e.summary} (${e.task})`); },
+    workspace: ws,
+  });
+  const op = new core.Operator({ store, catalogue: cat, model, workspace: ws, watcher });
+  return { store, op, watcher, events, ws };
+}
+
+function outcome(key: string, o: { state: string } & Record<string, unknown>): string {
+  switch (o.state) {
+    case 'AwaitingApproval': return `${key}: waiting for approval of step ${o.step} (approvers: ${(o.approvers as string[]).join(', ') || 'any'}${o.fourEyes ? ', four eyes' : ''})\n  devops-operator task approve ${key} ${o.step} --by <you>`;
+    case 'Clarifying': return `${key}: questions for the requester:\n${(o.questions as string[]).map((q, i) => `  ${i + 1}. ${q}`).join('\n')}`;
+    case 'Waiting': return `${key}: step ${o.step} waits on watch ${o.watch} (${o.what}); no tokens until it ends`;
+    case 'Done': case 'Failed': {
+      const r = o.report as { summary?: string } | undefined;
+      return `${key}: ${o.state}${r?.summary ? ` — ${r.summary}` : ''}`;
+    }
+    default: return `${key}: ${o.state}${o.reason ? ` — ${o.reason}` : ''}`;
+  }
+}
+
+export async function task(args: string[], io: Io): Promise<number> {
+  const [sub, ...rest] = args;
+  if (!sub || sub === 'help' || sub === '--help') { io.out(TASK_HELP); return 0; }
+  const fl = parse(rest);
+  const known = ['new', 'list', 'show', 'approve', 'reject', 'run', 'resume', 'tick'];
+  if (!known.includes(sub)) { io.err(`unknown task command "${sub}"\n\n${TASK_HELP}`); return 2; }
+  const need = (n: number, usage: string) => { if (fl.pos.length < n) { io.err(`usage: devops-operator task ${usage}`); return false; } return true; };
+  if (sub === 'new' && !need(2, 'new <KEY> <title> [--body text] [--requester who]')) return 2;
+  if (['show', 'run'].includes(sub) && !need(1, `${sub} <KEY>`)) return 2;
+  if (['approve', 'reject'].includes(sub)) {
+    if (!need(1, `${sub} <KEY> [step] --by who`)) return 2;
+    if (!fl.f.by) { io.err(`${sub} needs --by <who>: approvals are recorded with a name`); return 2; }
+    if (sub === 'reject' && !fl.f.comment) { io.err('reject needs --comment <why>'); return 2; }
+  }
+
+  const w = await open(fl, io);
+  if (!w) return 2;
+  const { store, op, watcher, events } = w;
+  try {
+    const key = fl.pos[0]!;
+    const known = () => { if (store.getTask(key)) return true; io.err(`task ${key} not found`); return false; };
+    switch (sub) {
+      case 'new': {
+        const t = op.intake({ key, title: fl.pos.slice(1).join(' '), ...(fl.f.body ? { body: fl.f.body } : {}), ...(fl.f.requester ? { requester: fl.f.requester } : {}) }, 'cli');
+        if (!t) { io.err(`${key} was taken before; use: devops-operator task run ${key}`); return 1; }
+        io.out(outcome(key, await op.run(key) as never));
+        return 0;
+      }
+      case 'run': {
+        if (!known()) return 1;
+        io.out(outcome(key, await op.run(key) as never));
+        return 0;
+      }
+      case 'resume': {
+        const all = await op.resumeAll();
+        if (!Object.keys(all).length) io.out('nothing to resume');
+        for (const [k, o] of Object.entries(all)) io.out(outcome(k, o as never));
+        return 0;
+      }
+      case 'tick': {
+        const ended = await watcher.tick();
+        for (const e of events) io.out(e);
+        const woken = [...new Set(ended.map((e) => e.task))];
+        for (const k of woken) io.out(outcome(k, await op.run(k) as never));
+        if (!ended.length) io.out(`${store.listWatches({ status: 'active' }).length} watches active, none ended`);
+        return 0;
+      }
+      case 'list': {
+        const tasks = store.listTasks({ workspace: w.ws, ...(fl.f.state ? { states: [fl.f.state as never] } : {}) });
+        if (!tasks.length) { io.out('no tasks'); return 0; }
+        const rows = [['KEY', 'STATE', 'PLAYBOOK', 'ENV', 'TIER', 'SPENT', 'UPDATED', 'TITLE']];
+        for (const t of tasks) rows.push([t.key, t.state, t.playbook ?? '-', t.env ?? '-', t.tier ?? '-', `$${store.spent(t.key).task.toFixed(2)}`, ago(t.updated), t.title]);
+        io.out(table(rows));
+        return 0;
+      }
+      case 'show': {
+        if (!known()) return 1;
+        const t = store.getTask(key)!;
+        const plan = store.getPlan(key);
+        const steps = store.getSteps(key, plan?.version);
+        const watches = store.listWatches({ task: key });
+        const audit = store.auditRows(1, 100_000).filter((r) => r.task === key);
+        if (fl.f.o === 'json') {
+          io.out(JSON.stringify({ task: t, plan, steps, approvals: plan ? plan.steps.map((s) => store.getApproval(key, s.id, plan.version)).filter(Boolean) : [], watches, spent: store.spent(key).task, audit: audit.slice(-20) }, null, 2));
+          return 0;
+        }
+        io.out(`${t.key}  ${t.title}\nstate ${t.state} · playbook ${t.playbook ?? '-'} · env ${t.env ?? '-'} · tier ${t.tier ?? '-'} · spent $${store.spent(key).task.toFixed(2)}${t.requester ? ` · requester ${t.requester}` : ''}`);
+        if (plan) {
+          io.out(`\nplan v${plan.version} (${plan.hash.slice(0, 12)})`);
+          const by = new Map(steps.map((s) => [s.step, s]));
+          const rows = [['STEP', 'TIER', 'STATE', 'APPROVAL', 'DOES']];
+          for (const s of plan.steps) {
+            const a = store.getApproval(key, s.id, plan.version);
+            rows.push([s.id, s.tier, by.get(s.id)?.state ?? 'pending', a ? `${a.decision} by ${a.by}` : '-', s.do]);
+          }
+          io.out(table(rows));
+        }
+        if (watches.length) {
+          io.out('\nwatches');
+          const rows = [['ID', 'KIND', 'STATUS', 'STEP', 'NEXT', 'LAST']];
+          for (const x of watches) rows.push([String(x.id), x.kind, x.status, x.step ?? '-', x.status === 'active' ? new Date(x.nextAt).toISOString().slice(11, 19) : '-', String((x.result as { summary?: string } | undefined)?.summary ?? '-')]);
+          io.out(table(rows));
+        }
+        io.out('\nrecent');
+        for (const r of audit.slice(-10)) io.out(`  ${new Date(r.at).toISOString().slice(0, 19)}  ${r.actor.padEnd(12)} ${r.kind}`);
+        return 0;
+      }
+      case 'approve': case 'reject': {
+        if (!known()) return 1;
+        const plan = store.getPlan(key);
+        const step = fl.pos[1] ?? store.getSteps(key, plan?.version).find((s) => s.state === 'awaiting-approval')?.step;
+        if (!step) { io.err(`${key} has no step waiting for approval`); return 1; }
+        try {
+          op.approve(key, step, fl.f.by!, sub === 'approve' ? 'approved' : 'rejected', fl.f.comment);
+        } catch (e) { io.err((e as Error).message); return 1; }
+        io.out(`${key}/${step} ${sub === 'approve' ? 'approved' : 'rejected'} by ${fl.f.by}`);
+        io.out(outcome(key, await op.run(key) as never));
+        return 0;
+      }
+    }
+    return 2;
+  } finally {
+    store.close();
+  }
+}

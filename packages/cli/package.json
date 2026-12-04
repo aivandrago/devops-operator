@@ -8,6 +8,7 @@
   "main": "dist/main.js",
   "files": ["dist"],
   "dependencies": {
+    "@devops-operator/core": "0.1.0-dev",
     "@devops-operator/policy": "0.1.0-dev",
     "@devops-operator/resources": "0.1.0-dev",
     "@devops-operator/state": "0.1.0-dev"
