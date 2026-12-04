@@ -99,6 +99,8 @@ export interface MintContext {
   /** The root secret, read through the keyring when the minter asks for it. */
   root(): Promise<string>;
   now(): number;
+  /** Mint another credential of the same task (a kubeconfig rides on an aws-sts or gcp session), with the same checks. */
+  dependency(name: string): Promise<Minted>;
 }
 
 export interface Minter {
@@ -166,6 +168,10 @@ export class Broker {
     const source = cred.spec.source?.keychain;
     const ctx: MintContext = {
       task: taskKey, workspace: ws, name, spec: cred.spec, now: this.now,
+      dependency: (dep: string) => {
+        if (dep === name) throw new BrokerError('refused', `${name} cannot depend on itself`);
+        return this.mint(taskKey, dep, step);
+      },
       root: async () => {
         if (!source) throw new BrokerError('refused', `${name} has no keychain source`);
         try {
