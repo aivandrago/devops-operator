@@ -611,6 +611,8 @@ New → Triaged → (Clarifying) → Planned → (Awaiting approval) → Executi
 1. **Intake**. The Jira poller (default every 60 s) runs the configured JQL, for example
    `assignee = devops-bot OR labels = devops-operator`. It also picks up tickets the bot is
    mentioned in. An epic creates a **group**. Children join the group, and new children are found on the next poll.
+   Slack is the second door (§7.1): an ask in a watched channel or a mention of a team group becomes an inbox item,
+   and a ticket only when a person says so.
 2. **Triage** (lead agent). It matches the ticket to a playbook (§8), or "unknown". It sets the risk tier and the
    environment, estimates the work and checks for duplicates and linked work.
 3. **Clarify**. If required inputs are missing, it posts **one** Jira comment with numbered
@@ -632,6 +634,38 @@ A Slack message concerns a task if:
 - (b) it contains the ticket key or the PR link, or
 - (c) the lead agent's classifier matches it to an open task above a confidence threshold.
   Case (c) is shown in the UI as "maybe related" and is not acted on until confirmed.
+
+### 7.1 Slack intake: channels and team mentions
+
+People ask the team where they already are: "@sre can someone look at 502s on checkout?" in `#payments`. The operator
+hears these asks through **its own bot** and puts them in front of a person; it never reads Slack as a person.
+
+- **What it listens to** (`Intake` of `type: slack`):
+  - `channels`: a list, or `auto` = every channel the bot is a member of. The bot sees only channels it was invited
+    to; the UI lists them, so the team knows exactly what it reads. `excludeChannels` removes some from `auto`.
+  - `mentions`: user groups such as `@devops`, `@sre`, `@devopsteam`. Slack sends a group mention as `<!subteam^S…>`;
+    core resolves the handles to ids on start and every hour (`usergroups.list`). A mention counts in any channel the
+    bot is in, and in threads.
+  - Direct messages to the bot and mentions of the bot always count.
+- **What happens to a message**, in this order, each message once (`seen` `slack:<channel>:<ts>`):
+  1. It concerns an open task (linked thread, ticket key or PR link): it goes to that task as live context (above).
+  2. The classifier matches it to an open task above the threshold: it is shown as "maybe related" with
+     **Confirm / Not related**; nothing is acted on until a person confirms.
+  3. It mentions a watched group, or it is a question in a watched channel that the classifier calls an ask for the
+     team: it becomes an inbox item **"Asked in Slack, no ticket yet"**. The item shows the message, a short thread
+     excerpt, the channel, who asked and which group, and a link to the thread. Actions:
+     - **Create ticket**: a Jira draft prefilled from the message with the thread link; the person edits and creates
+       it, and the new ticket enters the normal lifecycle (§7). The thread gets one reply with the ticket key.
+     - **Reply in thread**: the person writes, the bot posts it, marked as from the bot (§10: it never posts as the human).
+     - **Not ours**: the item closes; nothing is posted.
+     An ask is never turned into work without a person; asks repeated in the same thread stay one item.
+  4. Anything else is ignored and not stored beyond `seen`.
+- **Cost.** Steps 1 and 3 by group mention need no model. Only steps 2 and the "is this an ask?" check in watched
+  channels use the classifier (Haiku, §3.1), in batches, within the Slack rate limit in `quota`.
+- **Visible.** The fleet rail shows the Slack intake: channels, groups, last message, today's messages and how many
+  were for the team. The Day view has a "Slack asks" lane; task panes show their linked thread.
+- **Not in v0.1:** reading Slack with a user token, private channels the bot is not in, Slack Connect channels of
+  other companies.
 
 **Concurrency.** There is a WIP limit (default 3 executing tasks). Each task has a budget for tokens, cost and wall-clock time. A
 task that exceeds its budget goes to Blocked with a summary.
@@ -794,7 +828,7 @@ The `Credential` resources do not change, only their `source`.
 
 ## 13. Releases
 
-- **v0.1 (MVP)**: Claude Agent SDK core with both access modes (subscription first), MCP client wiring + `devops-operator-mcp`, Jira intake + epic groups, Slack Socket Mode watch/reply, GitHub + Bitbucket, AWS,
+- **v0.1 (MVP)**: Claude Agent SDK core with both access modes (subscription first), MCP client wiring + `devops-operator-mcp`, Jira intake + epic groups, Slack Socket Mode watch/reply with channels (or `auto`) and team-group mentions (§7.1), GitHub + Bitbucket, AWS,
   the UI board + task view + approvals, playbooks P0, P1, P3, P5 and P6, dry-run, audit, kill switch;
   **declarative resources in Docker mode** (§5.10.3: loader, JSON Schema, `validate`, catalogue view).
 - **v0.2**: GCP, Kubernetes/Argo, Confluence write, P4, P7, P8, stand-up, team memory UI, Bedrock/Vertex routes.
