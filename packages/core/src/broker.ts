@@ -53,6 +53,24 @@ export class SocketKeyring implements KeyringPort {
   }
 }
 
+/**
+ * The pieces of a root secret that could show up on their own in an error or an output: the whole value, its lines,
+ * the parts of `id:secret`, and the string values of a JSON object.
+ */
+export function secretParts(v: string): string[] {
+  const out = new Set<string>([v, v.trim()]);
+  for (const line of v.split(/\r?\n/)) {
+    out.add(line.trim());
+    for (const p of line.split(':')) out.add(p.trim());
+  }
+  try {
+    const j = JSON.parse(v) as unknown;
+    if (j && typeof j === 'object') for (const x of Object.values(j)) if (typeof x === 'string') out.add(x);
+  } catch { /* not JSON */ }
+  // short pieces (labels, "-----BEGIN") are not secrets and would redact ordinary words
+  return [...out].filter((x) => x.length >= 12);
+}
+
 export class BrokerError extends Error {
   constructor(readonly code: 'refused' | 'locked' | 'unsupported' | 'unavailable', message: string) {
     super(message);
@@ -86,7 +104,8 @@ export interface MintContext {
 export interface Minter {
   type: Credential['spec']['type'];
   mint(ctx: MintContext): Promise<Minted>;
-  revoke?(lease: Lease, secret: string | undefined): Promise<string | void>;
+  /** `root` reads the credential's root secret again (some revocations need it, like the STS per-session deny). */
+  revoke?(lease: Lease, secret: string | undefined, root: () => Promise<string>): Promise<string | void>;
 }
 
 export interface BrokerOptions {
@@ -151,7 +170,7 @@ export class Broker {
         if (!source) throw new BrokerError('refused', `${name} has no keychain source`);
         try {
           const v = await this.o.keyring.get(ws, source, taskKey);
-          this.o.redact.add(v);
+          this.o.redact.add(...secretParts(v));
           return v;
         } catch (e) {
           if (e instanceof KeyringError && e.code === 'locked') throw new BrokerError('locked', 'the keychain is locked: minting waits until it is unlocked');
@@ -183,7 +202,15 @@ export class Broker {
       this.o.store.endLease(l.id, 'expired', `${why}; ${l.type} cannot be revoked early, it expires at ${new Date(l.expires).toISOString()}`);
     } else {
       try {
-        const note = await minter.revoke(l, secret);
+        const cred = this.spec<Credential['spec']>('Credential', l.credential);
+        const item = cred?.spec.source?.keychain;
+        const root = async () => {
+          if (!item) throw new Error(`${l.credential} has no keychain source`);
+          const v = await this.o.keyring.get(this.o.workspace, item, l.task);
+          this.o.redact.add(...secretParts(v));
+          return v;
+        };
+        const note = await minter.revoke(l, secret, root);
         this.o.store.endLease(l.id, 'revoked', note ? `${why}; ${note}` : why);
       } catch (e) {
         this.o.store.endLease(l.id, 'revoke-failed', this.o.redact(`${why}; ${(e as Error).message}`));
