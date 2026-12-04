@@ -24,10 +24,43 @@ const ENV_ALLOW = [
   'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY',
 ];
 
-export function sdkEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export type ClaudeRoute = 'subscription' | 'api' | 'bedrock' | 'vertex';
+
+/** Auth variables that belong to each route. Claude Code prefers an API key over the subscription login, so a stray
+ *  ANTHROPIC_API_KEY on the host would silently bill per token: only the chosen route's variables are passed. */
+const ROUTE_VARS: Record<ClaudeRoute, string[]> = {
+  subscription: ['CLAUDE_CODE_OAUTH_TOKEN'],
+  api: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'],
+  bedrock: ['CLAUDE_CODE_USE_BEDROCK', 'AWS_REGION', 'AWS_PROFILE'],
+  vertex: ['CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION'],
+};
+const AUTH_VARS = new Set(Object.values(ROUTE_VARS).flat());
+
+export function sdkEnv(source: NodeJS.ProcessEnv = process.env, route?: ClaudeRoute): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const k of ENV_ALLOW) if (source[k]) out[k] = source[k]!;
+  for (const k of ENV_ALLOW) {
+    if (!source[k]) continue;
+    if (route && AUTH_VARS.has(k) && !ROUTE_VARS[route].includes(k)) continue;
+    out[k] = source[k]!;
+  }
   return out;
+}
+
+/** For `doctor` and Health: which routes the host environment has credentials for. More than one is a warning. */
+export function routesInEnv(source: NodeJS.ProcessEnv = process.env): ClaudeRoute[] {
+  const has = (k: string) => Boolean(source[k]);
+  const r: ClaudeRoute[] = [];
+  if (has('CLAUDE_CODE_OAUTH_TOKEN')) r.push('subscription');
+  if (has('ANTHROPIC_API_KEY') || has('ANTHROPIC_AUTH_TOKEN')) r.push('api');
+  if (has('CLAUDE_CODE_USE_BEDROCK')) r.push('bedrock');
+  if (has('CLAUDE_CODE_USE_VERTEX')) r.push('vertex');
+  return r;
+}
+
+export function routeWarning(route: ClaudeRoute, source: NodeJS.ProcessEnv = process.env): string | undefined {
+  const others = routesInEnv(source).filter((x) => x !== route);
+  if (!others.length) return undefined;
+  return `Claude route is ${route}, but the environment also has credentials for ${others.join(', ')}. They are not passed to Claude Code; remove them from the host to avoid surprises${others.includes('api') && route === 'subscription' ? ' (an API key bills per token)' : ''}.`;
 }
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
@@ -36,6 +69,8 @@ export interface AgentSdkOptions {
   /** Override for tests or a non-default install. */
   sdk?: Sdk;
   env?: Record<string, string>;
+  /** Pass only this route's credentials to Claude Code. */
+  route?: ClaudeRoute;
   cwd?: string;
   pathToClaudeCodeExecutable?: string;
 }
@@ -87,7 +122,7 @@ export class AgentSdkModel implements ModelPort {
     return {
       tools: [] as string[],
       settingSources: [] as never[],
-      env: this.opts.env ?? sdkEnv(),
+      env: this.opts.env ?? sdkEnv(process.env, this.opts.route),
       ...(this.opts.cwd ? { cwd: this.opts.cwd } : {}),
       ...(this.opts.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: this.opts.pathToClaudeCodeExecutable } : {}),
     };

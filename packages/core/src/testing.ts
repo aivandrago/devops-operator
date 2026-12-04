@@ -36,6 +36,7 @@ export class ScriptedModel implements ModelPort {
     const denied: AgentResult['denied'] = [];
     const outputs: string[] = [];
     for (const c of plan.calls) {
+      if (req.signal?.aborted) break; // like the SDK: an aborted run takes no more tool calls
       const tool = req.tools.find((t) => t.name === c.tool);
       if (!tool) { denied.push({ tool: c.tool, reason: 'not offered' }); continue; }
       const checked = checkToolInput(tool, c.input);
@@ -45,7 +46,7 @@ export class ScriptedModel implements ModelPort {
         const d = req.gate(call);
         if (d.verdict !== 'allow') { denied.push({ tool: c.tool, reason: d.reason }); continue; }
       }
-      outputs.push((await tool.run(checked.value, new AbortController().signal)).text);
+      outputs.push((await tool.run(checked.value, req.signal ?? new AbortController().signal)).text);
     }
     return { ok: true, text: [plan.text, ...outputs].join('\n'), usage: { costUsd: this.script.costUsd ?? 0.01, model: req.model }, denied, turns: plan.calls.length + 1 };
   }

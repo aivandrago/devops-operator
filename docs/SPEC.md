@@ -103,6 +103,12 @@ The operator is an AI agent system. Claude is the first and default model family
 - In subscription mode the per-role model choice follows what the plan allows. Haiku stays the choice for Slack relevance
   classification wherever it is available.
 - `doctor` checks the mode: it confirms the login or key is valid, the models are reachable and the route works.
+- **Only the chosen route's credentials reach Claude Code** (owner decision 2026-12-04). Claude Code prefers an API key
+  over the subscription login, so a stray `ANTHROPIC_API_KEY` on the host would silently bill per token. Core passes only
+  `CLAUDE_CODE_OAUTH_TOKEN` in subscription mode, only the key in API mode, only the Bedrock/Vertex settings for those
+  routes. `doctor`, Health and the CLI warn when the host has credentials for more than one route.
+- In subscription mode the dollar figures are **estimates** from the SDK, not a bill; the UI labels them so and shows the
+  remaining usage window instead.
 
 ### 5.3 MCP
 
@@ -134,6 +140,28 @@ These are estimates to check in the MVP.
 - Levers: prompt caching (stable prefix: playbook, policy and memory), Batch API (−50%) for non-urgent work (the stand-up and
   summaries), effort per role, budgets per task and per day, and a stop on loops (the same failing command 3× → Blocked).
 - The UI shows the cost per task, per epic and per day, so the estimate is replaced by measured numbers.
+
+#### 5.4.2 When a step fails: evidence, cause, stop (owner decision 2026-12-04)
+
+The agent fixes ordinary errors itself. Some it cannot fix, and retrying only burns tokens: an expired session or a
+missing permission. Core recognises them by rules (no model) and hands them to a person with the evidence.
+
+- **Evidence.** Every failed command is audited with its exit code and the redacted tail of its output (2 KB kept with
+  the step, 500 characters in the audit row). Nothing secret is stored: the same redactor as everywhere (§9).
+- **Cause.** `diagnose()` reads the tail:
+
+  | Cause | Recognised from (examples) | What the person is told |
+  |---|---|---|
+  | expired session | AWS SSO "session has expired", `ExpiredToken`; gcloud "Reauthentication required", `invalid_grant`; kubectl `Unauthorized`; GitHub "Bad credentials" | the login to renew on the host (`aws sso login`, `gcloud auth login` then `devops-operator secret set …`), or "retry: a fresh session is minted" |
+  | missing permission | AWS "User … is not authorized to perform: `<action>` on resource: `<arn>`", `AccessDenied`; GCP "Permission `<p>` denied on resource `<r>`"; Kubernetes "forbidden: User … cannot `<verb>` resource `<r>`"; GitHub "Resource not accessible by integration" | the exact action, resource and role to grant, or "change the plan"; the operator never widens its own access |
+  | throttled, not found, network | `Throttling`, `RESOURCE_EXHAUSTED`; `NotFound`; connection refused, DNS | feeds the loop guard only; the agent may still work around it |
+
+- **Loop guard.** The same cause twice in one step (expired session, missing permission) or three times (the rest) stops
+  the agent at once. The step fails, the task goes **Blocked** with the cause, the last commands and the fix.
+- **Told once.** The diagnosis goes through the outbox (§7): one Jira comment and one Slack thread reply, and an inbox
+  card "Needs you" with **Retry step** after the fix.
+- **Before it hurts.** A periodic test mint per credential shows an expired root login (SSO, gcloud) in Health before a
+  task runs into it.
 
 ### 5.5 Agent hierarchy: who decides, who talks
 
