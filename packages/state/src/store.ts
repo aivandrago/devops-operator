@@ -127,6 +127,28 @@ export interface Lease {
   note?: string;
 }
 
+/** A team ask heard in Slack with no ticket yet (SPEC §7.1); one per thread. */
+export type AskStatus = 'open' | 'ticket' | 'replied' | 'not-ours';
+export interface Ask {
+  id: number;
+  workspace: string;
+  channel: string;
+  /** Thread root ts: asks repeated in one thread stay one item. */
+  thread: string;
+  ts: string;
+  user: string;
+  /** Group handles mentioned, e.g. sre; empty for a DM, a bot mention or a classifier match. */
+  groups: string[];
+  text: string;
+  link?: string;
+  status: AskStatus;
+  /** Messages in the thread that asked. */
+  messages: number;
+  ticket?: string;
+  created: number;
+  updated: number;
+}
+
 export interface StateStore {
   // dedup (SPEC §5.7.1: seen, once_post)
   markSeen(source: string, id: string, ttlMs?: number): boolean;
@@ -186,6 +208,11 @@ export interface StateStore {
   addLease(l: { task: string; workspace: string; credential: string; type: string; expires: number; revoke?: unknown }): Lease;
   listLeases(filter?: { task?: string; workspace?: string; status?: LeaseStatus }): Lease[];
   endLease(id: number, status: Exclude<LeaseStatus, 'active'>, note?: string): Lease | undefined;
+
+  // Slack asks
+  addAsk(a: { workspace: string; channel: string; thread: string; ts: string; user: string; groups: string[]; text: string; link?: string }): { ask: Ask; created: boolean };
+  listAsks(filter?: { workspace?: string; status?: AskStatus }): Ask[];
+  closeAsk(id: number, status: Exclude<AskStatus, 'open'>, ticket?: string): Ask | undefined;
 
   // housekeeping
   sweep(): number;
