@@ -11,7 +11,7 @@ import { canonicalJson, sha256 } from './hash.js';
 import {
   StateError, TTL,
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
-  type Lease, type LeaseStatus, type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
+  type Ask, type AskStatus, type Lease, type LeaseStatus, type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
 } from './store.js';
 
 export const GENESIS = '0'.repeat(64);
@@ -84,6 +84,26 @@ const MIGRATIONS: string[] = [
     note TEXT
   );
   CREATE INDEX leases_task ON leases (task, status);
+  `,
+  `
+  CREATE TABLE asks (
+    id INTEGER PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    user TEXT NOT NULL,
+    groups TEXT NOT NULL,
+    text TEXT NOT NULL,
+    link TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    messages INTEGER NOT NULL DEFAULT 1,
+    ticket TEXT,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    UNIQUE (workspace, channel, thread)
+  );
+  CREATE INDEX asks_status ON asks (workspace, status);
   `,
 ];
 
@@ -522,6 +542,45 @@ export class SqliteStateStore implements StateStore {
     const r = this.run("UPDATE leases SET status = ?, ended = ?, note = ? WHERE id = ? AND status = 'active'", status, this.now(), note, id);
     if (Number(r.changes) !== 1) return undefined;
     return this.toLease(this.get('SELECT * FROM leases WHERE id = ?', id)!);
+  }
+
+  // ------------------------------------------------------------------ Slack asks (SPEC §7.1)
+  private toAsk(r: Row): Ask {
+    return {
+      id: Number(r.id), workspace: String(r.workspace), channel: String(r.channel), thread: String(r.thread), ts: String(r.ts),
+      user: String(r.user), groups: parse(r.groups) as string[], text: String(r.text), ...(r.link ? { link: String(r.link) } : {}),
+      status: String(r.status) as AskStatus, messages: Number(r.messages), ...(r.ticket ? { ticket: String(r.ticket) } : {}),
+      created: Number(r.created), updated: Number(r.updated),
+    };
+  }
+
+  addAsk(a: { workspace: string; channel: string; thread: string; ts: string; user: string; groups: string[]; text: string; link?: string }): { ask: Ask; created: boolean } {
+    return this.tx(() => {
+      const now = this.now();
+      const prev = this.get('SELECT * FROM asks WHERE workspace = ? AND channel = ? AND thread = ?', a.workspace, a.channel, a.thread);
+      if (prev) {
+        this.run('UPDATE asks SET messages = messages + 1, updated = ? WHERE id = ?', now, Number(prev.id));
+        return { ask: this.toAsk(this.get('SELECT * FROM asks WHERE id = ?', Number(prev.id))!), created: false };
+      }
+      const r = this.run('INSERT INTO asks (workspace, channel, thread, ts, user, groups, text, link, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        a.workspace, a.channel, a.thread, a.ts, a.user, JSON.stringify(a.groups), a.text, a.link, now, now);
+      return { ask: this.toAsk(this.get('SELECT * FROM asks WHERE id = ?', Number(r.lastInsertRowid))!), created: true };
+    });
+  }
+
+  listAsks(filter: { workspace?: string; status?: AskStatus } = {}): Ask[] {
+    const where: string[] = [];
+    const p: unknown[] = [];
+    if (filter.workspace) { where.push('workspace = ?'); p.push(filter.workspace); }
+    if (filter.status) { where.push('status = ?'); p.push(filter.status); }
+    return this.all(`SELECT * FROM asks ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id`, ...p).map((r) => this.toAsk(r));
+  }
+
+  /** Close an open ask once: a ticket was made, a reply was posted, or it is not ours. */
+  closeAsk(id: number, status: Exclude<AskStatus, 'open'>, ticket?: string): Ask | undefined {
+    const r = this.run("UPDATE asks SET status = ?, ticket = ?, updated = ? WHERE id = ? AND status = 'open'", status, ticket, this.now(), id);
+    if (Number(r.changes) !== 1) return undefined;
+    return this.toAsk(this.get('SELECT * FROM asks WHERE id = ?', id)!);
   }
 
   // ------------------------------------------------------------------ housekeeping

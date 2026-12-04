@@ -222,6 +222,19 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.listLeases({ workspace: 'acme', status: 'active' }).map((l) => l.credential)).toEqual(['gh-app']);
     });
 
+    it('Slack asks: one per thread, repeats counted, closed once', () => {
+      const { s, clock } = fresh();
+      const a = s.addAsk({ workspace: 'acme', channel: 'C1', thread: '1.1', ts: '1.1', user: 'U1', groups: ['sre'], text: '502s on checkout?', link: 'https://x.slack.com/archives/C1/p11' });
+      expect(a).toMatchObject({ created: true, ask: { status: 'open', messages: 1, groups: ['sre'] } });
+      clock.t += 5;
+      expect(s.addAsk({ workspace: 'acme', channel: 'C1', thread: '1.1', ts: '1.2', user: 'U2', groups: ['sre'], text: 'still?' })).toMatchObject({ created: false, ask: { id: a.ask.id, messages: 2, text: '502s on checkout?', updated: clock.t } });
+      s.addAsk({ workspace: 'globex', channel: 'C9', thread: '2.1', ts: '2.1', user: 'U9', groups: [], text: 'dm' });
+      expect(s.listAsks({ workspace: 'acme', status: 'open' }).map((x) => x.id)).toEqual([a.ask.id]);
+      expect(s.closeAsk(a.ask.id, 'ticket', 'PLAT-12')).toMatchObject({ status: 'ticket', ticket: 'PLAT-12' });
+      expect(s.closeAsk(a.ask.id, 'not-ours')).toBeUndefined();
+      expect(s.listAsks({ status: 'open' }).map((x) => x.workspace)).toEqual(['globex']);
+    });
+
     it('checkpoints and sweep of expired rows', () => {
       const { s, clock } = fresh();
       s.setCheckpoint('A', '/data/ck/A.json', 'h1', 1000);
