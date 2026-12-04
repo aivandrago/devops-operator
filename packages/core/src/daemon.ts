@@ -1,0 +1,145 @@
+/**
+ * The core loop (`devops-operator serve`): Jira intake, the operator on every active task, watches, and the outbox.
+ *
+ * The outbox is the audit log: questions, approval requests, reports and stops are written there first, then posted.
+ * So a crash anywhere loses nothing (the next start reads the audit again) and posts nothing twice (a posted row is
+ * `seen`; a post that happened just before a crash is found again by its once key on the Jira comment or Slack message).
+ */
+import type { AuditRow, StateStore, TaskState } from '@devops-operator/state';
+import type { JiraClient, JiraPoster } from './jira.js';
+import { pollJira } from './jira.js';
+import type { Operator, Outcome } from './operator.js';
+import type { SlackThreads } from './slack.js';
+import type { Watcher } from './watches.js';
+
+export interface DaemonOptions {
+  operator: Operator;
+  store: StateStore;
+  jira?: {
+    client: JiraClient;
+    poster: JiraPoster;
+    jql: string;
+    /** seen source, e.g. jira:platform-jira */
+    source: string;
+    /** Status to move a done ticket to, e.g. "Done"; the ticket is left as it is when unset. */
+    doneStatus?: string;
+  };
+  slack?: { threads: SlackThreads };
+  watcher?: Watcher;
+  log?: (line: string) => void;
+}
+
+const OUTBOX = new Set(['question', 'approval.requested', 'report', 'task.stopped']);
+const ACTIVE: TaskState[] = ['New', 'Triaged', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
+
+export interface TickResult { picked: string[]; ran: Record<string, Outcome['state']>; posted: string[]; errors: string[] }
+
+export class Daemon {
+  private cursor = 0;
+  private readonly origin = new Map<string, string>();
+  constructor(private readonly o: DaemonOptions) {}
+
+  private log(s: string): void { this.o.log?.(s); }
+
+  /** One pass. Safe to run again at any time; every part is idempotent. */
+  async tick(): Promise<TickResult> {
+    const res: TickResult = { picked: [], ran: {}, posted: [], errors: [] };
+    if (this.o.jira) {
+      try {
+        res.picked = (await pollJira(this.o.jira.client, this.o.jira.jql, this.o.operator, this.o.jira.source)).picked;
+      } catch (e) {
+        res.errors.push(`jira poll: ${(e as Error).message}`);
+      }
+    }
+    if (this.o.watcher) {
+      try { await this.o.watcher.tick(); } catch (e) { res.errors.push(`watches: ${(e as Error).message}`); }
+    }
+    for (const t of this.o.store.listTasks({ states: ACTIVE })) {
+      try {
+        res.ran[t.key] = (await this.o.operator.run(t.key)).state;
+      } catch (e) {
+        res.errors.push(`${t.key}: ${(e as Error).message}`);
+      }
+    }
+    await this.flush(res);
+    for (const e of res.errors) this.log(`error: ${e}`);
+    return res;
+  }
+
+  /** Post every outbox row not posted yet, in order. A failing row stops the flush; the next tick retries from it. */
+  async flush(res: TickResult = { picked: [], ran: {}, posted: [], errors: [] }): Promise<TickResult> {
+    for (;;) {
+      const rows = this.o.store.auditRows(this.cursor + 1, 500);
+      if (!rows.length) return res;
+      for (const r of rows) {
+        if (r.task && r.kind === 'ticket') this.origin.set(r.task, r.actor);
+        if (r.task && OUTBOX.has(r.kind)) {
+          try {
+            const posted = await this.post(r);
+            if (posted) res.posted.push(posted);
+          } catch (e) {
+            res.errors.push(`post ${r.task} ${r.kind}: ${(e as Error).message}`);
+            return res;
+          }
+        }
+        this.cursor = r.seq;
+      }
+    }
+  }
+
+  private async post(r: AuditRow): Promise<string | undefined> {
+    const task = r.task!;
+    const onceKey = `${task}:${r.kind}:${r.seq}`;
+    if (this.o.store.hasSeen('answer', onceKey)) return undefined;
+    const text = render(r);
+    const fromJira = this.origin.get(task)?.startsWith('jira');
+    let did = false;
+    if (fromJira && this.o.jira) {
+      did = (await this.o.jira.poster.comment(task, onceKey, text)) === 'posted' || did;
+      const d = r.data as { outcome?: string };
+      if (r.kind === 'report' && d.outcome === 'done' && this.o.jira.doneStatus) await this.o.jira.poster.transition(task, this.o.jira.doneStatus);
+    }
+    if (this.o.slack) {
+      const t = this.o.store.getTask(task);
+      const card = { key: task, title: t?.title ?? task, state: t?.state ?? '' };
+      const d = r.data as { step?: string; tier?: string; approvers?: string[]; fourEyes?: boolean };
+      const plan = this.o.store.getPlan(task);
+      did = (r.kind === 'approval.requested' && d.step && plan
+        ? await this.o.slack.threads.askApproval(card, { step: d.step, planVersion: plan.version, tier: d.tier ?? '', what: plan.steps.find((s) => s.id === d.step)?.do ?? d.step, approvers: d.approvers ?? [], fourEyes: d.fourEyes ?? false })
+        : await this.o.slack.threads.reply(card, onceKey, text)) === 'posted' || did;
+    }
+    this.o.store.markSeen('answer', onceKey);
+    if (did) this.log(`posted ${onceKey}`);
+    return did ? onceKey : undefined;
+  }
+
+  /** Start: resume what was running, then tick every `everyMs` until the signal aborts. */
+  async serve(everyMs: number, signal: AbortSignal): Promise<void> {
+    await this.o.operator.resumeAll();
+    while (!signal.aborted) {
+      await this.tick();
+      await new Promise<void>((r) => {
+        const t = setTimeout(r, everyMs);
+        signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
+      });
+    }
+  }
+}
+
+function render(r: AuditRow): string {
+  const d = r.data as Record<string, unknown>;
+  switch (r.kind) {
+    case 'question':
+      return `Before I start, I need a few answers:\n\n${(d.questions as string[]).map((q, i) => `${i + 1}. ${q}`).join('\n')}\n\nReply in this ticket.`;
+    case 'approval.requested':
+      return `Step ${d.step} (${d.tier}) needs approval${(d.approvers as string[] | undefined)?.length ? ` from ${(d.approvers as string[]).map((a) => `@${a}`).join(', ')}` : ''}${d.fourEyes ? ', not by the requester' : ''}. Approve in the Slack thread or the dashboard.`;
+    case 'report': {
+      const links = (d.links as string[] | undefined) ?? [];
+      return `${String(d.summary ?? '').trim()}${links.length ? `\n\n${links.join('\n')}` : ''}`;
+    }
+    case 'task.stopped':
+      return `Stopped by ${r.actor}${d.reason ? ` (${d.reason})` : ''}. Nothing more will run for this ticket; its credentials are revoked.`;
+    default:
+      return r.kind;
+  }
+}

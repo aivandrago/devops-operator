@@ -298,7 +298,8 @@ export class Operator {
           this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'awaiting-approval' });
           if (this.task(key).state !== 'AwaitingApproval') move(this.o.store, key, 'AwaitingApproval', 'core', `${step.id} (${step.tier}) needs a person`);
           const approvers = d.approvers ?? this.policy.approvers?.W1 ?? [];
-          this.o.store.audit({ task: key, actor: 'core', kind: 'approval.requested', data: { step: step.id, tier: step.tier, approvers, fourEyes: d.fourEyes ?? false } });
+          // asked once per step and plan version: a later pass over a waiting task does not ask again
+          if (rec?.state !== 'awaiting-approval') this.o.store.audit({ task: key, actor: 'core', kind: 'approval.requested', data: { step: step.id, tier: step.tier, approvers, fourEyes: d.fourEyes ?? false } });
           return { state: 'AwaitingApproval', step: step.id, approvers, fourEyes: d.fourEyes ?? false, reason: d.reason };
         }
         if (a.decision === 'rejected') {
