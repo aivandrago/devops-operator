@@ -386,7 +386,7 @@ spec:
 #### 5.10.2 Rules
 
 - **The config store is the source of truth** (§5.10.6). People edit resources in the UI or with `devops-operator apply -f`; every save is a new version.
-  A change to a `Policy`, a `Credential` or an `Agent`'s tools and credentials is W1: it needs a second person's approval, like a prod apply.
+  A change to a `Policy`, a `Credential`, an `Agent`'s tools and credentials, or a `ToolServer` that lowers a tier or drops a deny rule is W1: it needs a second person's approval, like a prod apply.
 - **Validated before use.** Every resource has a JSON Schema generated from the TypeScript types. `devops-operator validate` runs locally and in CI.
   An invalid file is reported in the UI and is not loaded, and the previous good version stays in force.
 - **Pinned per task.** A task runs on the resource versions it started with (the version numbers are recorded in the audit). A change applies to new tasks only.
@@ -447,7 +447,7 @@ The owner asked to set up every resource in the dashboard and to keep the settin
 - **Validated before it counts.** The same JSON Schema and cross-reference checks as `devops-operator validate`
   (unknown tool server, a credential of another workspace, a playbook step tier the policy forbids). An invalid version is refused; the
   running version stays in force.
-- **Risk tiers apply to config.** A new version of a `Policy`, a `Credential`, or an `Agent` that widens its tools or credentials is **W1**:
+- **Risk tiers apply to config.** A new version of a `Policy`, a `Credential`, an `Agent` that widens its tools or credentials, or a `ToolServer` that lowers a tool's tier or drops a deny rule is **W1**:
   it is stored as *proposed* and becomes the running version only when a second person approves it (four eyes, never the author).
   Playbooks, models, intake and settings take effect at once. Every save and approval is in the audit.
 - **The operator never edits its own config** (X: "change the bot's own permissions"). The write API accepts a logged-in person (local
