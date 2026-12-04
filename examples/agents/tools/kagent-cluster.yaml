@@ -1,0 +1,9 @@
+# An external agent over A2A, for example a kagent agent that knows one cluster (SPEC §5.10.5).
+apiVersion: devops-operator/v1alpha1
+kind: ToolServer
+metadata: { name: kagent-prod-k8s }
+spec:
+  type: a2a
+  agentCard: https://kagent.prod.example.internal/api/a2a/kagent/k8s-agent/.well-known/agent.json
+  tools:
+    - { name: ask, tier: R }   # questions only; anything it would change is done by us, under our tiers

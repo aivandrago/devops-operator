@@ -1,0 +1,17 @@
+apiVersion: devops-operator/v1alpha1
+kind: Agent
+metadata: { name: task-default }
+spec:
+  role: task
+  model: sonnet-exec
+  instructions: prompts/task.md
+  tools:
+    - server: github-mcp
+      allow: [get_*, list_*, create_branch, create_pull_request, add_comment]
+    - server: aws-cli
+      allow: [describe, logs]
+    - server: kagent-prod-k8s
+      allow: [ask]
+  credentials: [aws-nonprod, gh-app]
+  memory: { read: [global, team:platform, repo], propose: [repo] }
+  limits: { maxTurns: 40, budgetUsd: 2, wallClock: 1h }

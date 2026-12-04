@@ -1,0 +1,31 @@
+# Intake: where work comes from (SPEC §6, §7).
+apiVersion: devops-operator/v1alpha1
+kind: Intake
+metadata: { name: platform-jira }
+spec:
+  type: jira
+  site: https://example.atlassian.net
+  jql: 'project = PLAT AND assignee = "devops-operator" AND statusCategory != Done'
+  pollEvery: 60s
+  epicsAsGroups: true
+  coordinator: coordinator
+---
+apiVersion: devops-operator/v1alpha1
+kind: Intake
+metadata: { name: devops-slack }
+spec:
+  type: slack
+  mode: socket
+  channels: ["#platform", "#devops-requests", "#incidents"]
+  classifier: haiku-triage     # is this message about a task we hold?
+  coordinator: coordinator
+---
+apiVersion: devops-operator/v1alpha1
+kind: Intake
+metadata: { name: globex-jira, workspace: globex }
+spec:
+  type: jira
+  site: https://globex.atlassian.net
+  jql: 'project = OPS AND assignee = "devops-operator-globex" AND statusCategory != Done'
+  pollEvery: 120s
+  coordinator: coordinator

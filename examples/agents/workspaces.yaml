@@ -1,0 +1,27 @@
+# Workspace: one job (employer or client). Everything else belongs to exactly one workspace (SPEC §9.1).
+apiVersion: devops-operator/v1alpha1
+kind: Workspace
+metadata: { name: acme }
+spec:
+  title: ACME (main job)
+  colour: "#3b5bdb"
+  keychainPrefix: devops-operator/acme/      # every Credential of this workspace reads only items under it
+  intake: [platform-jira, devops-slack]
+  model: sonnet-exec                          # default ModelConfig route for its agents
+  policy: default
+  egress: ["*.amazonaws.com", "github.com", "api.github.com", "acme.atlassian.net", "slack.com", "*.acme.internal"]
+  state: { dir: data/acme }                   # state.db + memory.db (SQLite, SPEC §5.7)
+---
+apiVersion: devops-operator/v1alpha1
+kind: Workspace
+metadata: { name: globex }
+spec:
+  title: Globex (contract, 2 days a week)
+  colour: "#0c8599"
+  keychainPrefix: devops-operator/globex/
+  intake: [globex-jira]
+  model: globex-sonnet                        # Globex pays for its own Claude API usage
+  policy: globex-strict
+  hours: { tz: Europe/Berlin, days: [Tue, Thu] }
+  egress: ["*.googleapis.com", "bitbucket.org", "api.bitbucket.org", "globex.atlassian.net", "*.globex.cloud"]
+  state: { dir: data/globex }

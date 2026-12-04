@@ -1,0 +1,12 @@
+apiVersion: devops-operator/v1alpha1
+kind: ToolServer
+metadata: { name: aws-cli }
+spec:
+  type: cli                    # cli | mcp-stdio | mcp-http | a2a
+  image: devops-operator-toolbox
+  egress: ["*.amazonaws.com"]
+  tools:
+    - { name: describe, match: "aws * describe-* | aws * list-* | aws * get-*", tier: R }
+    - { name: logs,     match: "aws logs (filter|get)-*",                          tier: R }
+    - { name: write,    match: "aws *",                                            tier: W1 }
+  deny: ["aws organizations *", "aws iam delete-*", "aws cloudtrail stop-logging"]

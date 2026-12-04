@@ -1,0 +1,17 @@
+apiVersion: devops-operator/v1alpha1
+kind: Agent
+metadata: { name: terraform-specialist, labels: { team: platform } }
+spec:
+  role: task
+  model: sonnet-exec
+  instructions: prompts/terraform.md
+  tools:
+    - server: terraform-cli
+      allow: [fmt, validate, plan, show]     # apply is not offered: it goes through the playbook step with W1
+    - server: github-mcp
+      allow: [get_*, list_*, create_branch, create_pull_request, add_comment]
+    - server: aws-cli
+      allow: [describe, logs]
+  credentials: [aws-nonprod, gh-app]
+  memory: { read: [global, team:platform, repo], propose: [repo] }
+  limits: { maxTurns: 60, budgetUsd: 3, wallClock: 2h }

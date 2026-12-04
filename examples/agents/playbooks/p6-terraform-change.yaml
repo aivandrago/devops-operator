@@ -1,0 +1,20 @@
+apiVersion: devops-operator/v1alpha1
+kind: Playbook
+metadata: { name: p6-terraform-change }
+spec:
+  title: Terraform change (bump, variable, resize)
+  match:
+    jql: 'labels in (terraform, infra) OR component = "Infrastructure"'
+    hints: ["resize", "bump", "increase", "terraform", "instance type", "node pool"]
+  agent: terraform-specialist
+  inputs:
+    - { name: repo,        required: true }
+    - { name: environment, required: true, oneOf: [dev, staging, prod] }
+    - { name: change,      required: true }
+  steps:
+    - { id: branch,  do: "create a branch and change the code",        tier: W0 }
+    - { id: plan,    do: "terraform plan; attach the summary to the PR", tier: R }
+    - { id: pr,      do: "open the PR, link the ticket",               tier: W0 }
+    - { id: apply,   do: "terraform apply the reviewed plan",          tier: W1, runBy: core, credential: from-environment }
+  verify: ["terraform plan shows no changes after apply", "the resource reports the new value"]
+  rollback: "revert the PR and apply the previous state (W1)"

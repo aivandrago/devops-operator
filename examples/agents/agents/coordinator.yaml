@@ -1,0 +1,14 @@
+apiVersion: devops-operator/v1alpha1
+kind: Agent
+metadata: { name: coordinator }
+spec:
+  role: coordinator
+  model: opus-plan
+  instructions: prompts/coordinator.md
+  tools:
+    - server: atlassian-mcp
+      allow: [getJiraIssue, searchConfluence*, addCommentToJiraIssue, transitionJiraIssue]
+  spawns: [task-default, terraform-specialist]   # task agents it may start
+  memory: { read: [global, team:platform], review: true }
+  limits: { wip: 3 }
+  a2a: { expose: true, skills: [status, standup] }   # other systems may ask it, read-only

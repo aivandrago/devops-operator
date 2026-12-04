@@ -1,0 +1,14 @@
+apiVersion: devops-operator/v1alpha1
+kind: ToolServer
+metadata: { name: terraform-cli }
+spec:
+  type: cli
+  image: devops-operator-toolbox
+  egress: ["registry.terraform.io", "releases.hashicorp.com", "*.amazonaws.com", "*.googleapis.com"]
+  tools:
+    - { name: fmt,      match: "terraform fmt *",              tier: R }
+    - { name: validate, match: "terraform validate *",         tier: R }
+    - { name: plan,     match: "terraform plan *",             tier: R }
+    - { name: show,     match: "terraform show *",             tier: R }
+    - { name: apply,    match: "terraform apply *",            tier: W1, env: from-workspace }
+  deny: ["terraform destroy *", "terraform state rm *", "terraform force-unlock *"]

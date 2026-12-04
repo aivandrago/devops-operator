@@ -1,0 +1,31 @@
+# Policy: tiers per environment, approvers, the never list (SPEC §9). A change to this file is W1.
+apiVersion: devops-operator/v1alpha1
+kind: Policy
+metadata: { name: default }
+spec:
+  environments:
+    dev:     { W0: auto, W1: approve }
+    staging: { W0: auto, W1: approve }
+    prod:    { W0: approve, W1: approve, fourEyes: true }
+  approvers:
+    W1: ["platform-lead"]
+  never:                       # X: blocked in code, whatever the model asks
+    - "delete account | project | cluster | database"
+    - "disable audit logging or MFA"
+    - "change the bot's own permissions"
+    - "force-push to a default branch"
+  budgets: { usdPerTask: 5, usdPerDay: 30 }
+  hours: { tz: Europe/Berlin, W1: "09:00-19:00 Mon-Fri" }
+  wip: 3
+---
+apiVersion: devops-operator/v1alpha1
+kind: Policy
+metadata: { name: globex-strict, workspace: globex }
+spec:
+  environments:
+    staging: { W0: approve, W1: approve }
+    prod:    { W0: approve, W1: approve, fourEyes: true }
+  approvers: { W1: ["platform-lead", "globex-oncall"] }
+  never: ["anything outside the Globex GCP organisation", "force-push to a default branch"]
+  budgets: { usdPerTask: 3, usdPerDay: 10 }
+  wip: 1

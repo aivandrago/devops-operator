@@ -1,0 +1,39 @@
+# ModelConfig: which Claude does what, and through which route (SPEC §5.1, §5.2, §5.10).
+apiVersion: devops-operator/v1alpha1
+kind: ModelConfig
+metadata: { name: opus-plan }
+spec:
+  model: claude-opus-5-5
+  route: subscription          # subscription | api | bedrock | vertex
+  thinking: adaptive
+  use: [triage, plan, epic-brief, review]
+---
+apiVersion: devops-operator/v1alpha1
+kind: ModelConfig
+metadata: { name: sonnet-exec }
+spec:
+  model: claude-sonnet-5-5
+  route: subscription
+  thinking: adaptive
+  use: [execute]
+---
+apiVersion: devops-operator/v1alpha1
+kind: ModelConfig
+metadata: { name: haiku-triage }
+spec:
+  model: claude-haiku-5-5
+  route: api                   # cheap classification of every Slack message
+  apiKeyRef: { env: ANTHROPIC_API_KEY }
+  budget: { usdPerDay: 1 }
+  use: [slack-classify, summarise]
+---
+apiVersion: devops-operator/v1alpha1
+kind: ModelConfig
+metadata: { name: globex-sonnet, workspace: globex }
+spec:
+  model: claude-sonnet-5-5
+  route: api                   # the client's own API key, from the keychain
+  credential: anthropic-api
+  thinking: adaptive
+  budget: { usdPerDay: 10 }
+  use: [plan, execute]

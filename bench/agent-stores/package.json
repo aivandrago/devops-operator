@@ -1,0 +1,10 @@
+{
+  "name": "agent-store-bench",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@restatedev/restate-sdk": "^1",
+    "ioredis": "^5",
+    "nats": "^2"
+  }
+}

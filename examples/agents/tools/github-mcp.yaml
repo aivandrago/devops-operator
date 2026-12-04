@@ -1,0 +1,16 @@
+apiVersion: devops-operator/v1alpha1
+kind: ToolServer
+metadata: { name: github-mcp }
+spec:
+  type: mcp-stdio
+  command: ["github-mcp-server", "stdio", "--toolsets", "repos,pull_requests,actions"]
+  credential: gh-app
+  egress: ["api.github.com", "github.com"]
+  tools:
+    - { name: get_*,                tier: R }
+    - { name: list_*,               tier: R }
+    - { name: create_branch,        tier: W0 }
+    - { name: create_pull_request,  tier: W0 }
+    - { name: add_comment,          tier: W0 }
+    - { name: merge_pull_request,   tier: W1 }
+  deny: ["delete_repository", "update_branch_protection"]

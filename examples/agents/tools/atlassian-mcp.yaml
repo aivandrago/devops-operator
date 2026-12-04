@@ -1,0 +1,14 @@
+apiVersion: devops-operator/v1alpha1
+kind: ToolServer
+metadata: { name: atlassian-mcp }
+spec:
+  type: mcp-http
+  url: https://mcp.atlassian.com/v1/sse
+  credential: atlassian-bot
+  runsIn: core                 # posts as the bot through core; task agents ask core, they do not hold the token
+  tools:
+    - { name: getJiraIssue,          tier: R }
+    - { name: searchConfluence*,     tier: R }
+    - { name: addCommentToJiraIssue, tier: W0 }
+    - { name: transitionJiraIssue,   tier: W0 }
+    - { name: createConfluencePage,  tier: W0 }
