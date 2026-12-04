@@ -35,6 +35,8 @@ function runTool(cmd: string, args: string[], opts: { env?: Record<string, strin
     p.stderr.on('data', (d) => { stderr += d; });
     p.on('error', reject);
     p.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }));
+    // a tool that exits without reading stdin (ssh-add -D) closes the pipe first: that is not an error
+    p.stdin.on('error', () => {});
     p.stdin.end(opts.input ?? '');
   });
 }
