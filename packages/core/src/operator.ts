@@ -1,0 +1,370 @@
+/**
+ * The operator loop for one workspace (SPEC §7): New → Triaged → Planned → (AwaitingApproval) → Executing → Verifying → Done.
+ *
+ * - The coordinator triages and plans with structured answers; the task agent executes with gated tools.
+ * - Tiers come only from the playbook. The policy decides each step; in dry-run nothing is written, but a step that
+ *   would need a person still stops for one, so the approval path is exercised end to end.
+ * - Every step runs at most once (claim with lease + fencing); spend is recorded; a quota refusal parks the task.
+ */
+import type { Agent, Catalogue, ModelConfig, Playbook, Policy, ToolServer, Workspace } from '@devops-operator/resources';
+import { decide, decideTier, type Call, type Decision } from '@devops-operator/policy';
+import type { Plan, StateStore, Task, Tier } from '@devops-operator/state';
+import { move } from './lifecycle.js';
+import { QuotaError, type AgentTool, type Gate, type ModelPort, type Usage } from './model.js';
+import { makeRedactor, type Redactor } from './redact.js';
+import { runArgv, type RunResult } from './run.js';
+import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
+
+export interface Ticket {
+  key: string;
+  title: string;
+  body?: string;
+  requester?: string;
+}
+
+export type Runner = (argv: string[], opts: { redact: Redactor; signal?: AbortSignal }) => Promise<RunResult>;
+
+export interface OperatorOptions {
+  store: StateStore;
+  catalogue: Catalogue;
+  model: ModelPort;
+  workspace: string;
+  /** Who owns step claims (one per core process). */
+  owner?: string;
+  runner?: Runner;
+  /** Extra tools for task agents (watches, MCP); the guarded `run` tool is always offered. */
+  tools?: (task: Task) => AgentTool[];
+  coordinator?: string;
+  leaseMs?: number;
+}
+
+export type Outcome =
+  | { state: 'Clarifying'; questions: string[] }
+  | { state: 'AwaitingApproval'; step: string; approvers: string[]; fourEyes: boolean; reason: string }
+  | { state: 'Blocked'; reason: string }
+  | { state: 'Parked'; reason: string }
+  | { state: 'Done' | 'Failed'; report?: ReportAnswer };
+
+const TIER_ORDER: Tier[] = ['R', 'W0', 'W1', 'X'];
+
+export class Operator {
+  private readonly owner: string;
+  private readonly runner: Runner;
+  private readonly redact = makeRedactor();
+
+  constructor(private readonly o: OperatorOptions) {
+    this.owner = o.owner ?? `core-${process.pid}`;
+    this.runner = o.runner ?? ((argv, opts) => runArgv(argv, opts));
+  }
+
+  // ---------------------------------------------------------------- resources
+  private spec<T>(kind: 'Agent' | 'Playbook' | 'Policy' | 'ModelConfig' | 'Workspace', name: string): T {
+    const e = this.o.catalogue.find(kind, name, this.o.workspace);
+    if (!e?.resource) throw new Error(`${kind} "${name}" is not in the catalogue for workspace ${this.o.workspace}`);
+    return (e.resource as unknown as { spec: T }).spec;
+  }
+  private get ws(): Workspace['spec'] { return this.spec('Workspace', this.o.workspace); }
+  private get policy(): Policy['spec'] { return this.spec('Policy', this.ws.policy ?? 'default'); }
+  private agent(name: string): Agent['spec'] { return this.spec('Agent', name); }
+  private modelOf(agent: Agent['spec']): string { return this.spec<ModelConfig['spec']>('ModelConfig', agent.model).model; }
+  private playbooks(): string[] {
+    return this.o.catalogue.ofKind('Playbook').filter((e) => e.resource && (!e.workspace || e.workspace === this.o.workspace)).map((e) => e.name);
+  }
+  private servers(): Record<string, ToolServer['spec']> {
+    const out: Record<string, ToolServer['spec']> = {};
+    for (const e of this.o.catalogue.ofKind('ToolServer')) {
+      if (e.resource && (!e.workspace || e.workspace === this.o.workspace) && !(e.name in out && !e.workspace)) out[e.name] = (e.resource as ToolServer).spec;
+    }
+    return out;
+  }
+  private task(key: string): Task {
+    const t = this.o.store.getTask(key);
+    if (!t) throw new Error(`task ${key} not found`);
+    return t;
+  }
+  private ticketText(key: string): Ticket {
+    const row = [...this.o.store.auditRows(0, 100_000)].reverse().find((r) => r.task === key && r.kind === 'ticket');
+    return (row?.data as Ticket) ?? { key, title: this.task(key).title };
+  }
+  private spend(key: string, u: Usage, what: string): void {
+    if (u.costUsd > 0) this.o.store.addSpend(key, u.costUsd);
+    this.o.store.audit({ task: key, actor: 'core', kind: 'model.usage', data: { what, ...u } });
+  }
+  private overBudget(key: string): string | undefined {
+    const b = this.policy.budgets;
+    const s = this.o.store.spent(key);
+    if (b?.usdPerTask !== undefined && s.task >= b.usdPerTask) return `task budget of $${b.usdPerTask} is spent`;
+    if (b?.usdPerDay !== undefined && s.day >= b.usdPerDay) return `daily budget of $${b.usdPerDay} is spent`;
+    return undefined;
+  }
+
+  // ---------------------------------------------------------------- intake
+  /** Register a ticket once. Returns undefined when it was seen before. */
+  intake(t: Ticket, source = 'jira'): Task | undefined {
+    if (!this.o.store.markSeen(source, t.key)) return undefined;
+    const task = this.o.store.upsertTask({ key: t.key, workspace: this.o.workspace, title: t.title, state: 'New', ...(t.requester ? { requester: t.requester } : {}), pins: this.o.catalogue.pins() });
+    this.o.store.audit({ task: t.key, actor: source, kind: 'ticket', data: { ...t, body: this.redact(t.body ?? '') } });
+    return task;
+  }
+
+  // ---------------------------------------------------------------- triage
+  async triage(key: string): Promise<Outcome | undefined> {
+    const t = this.task(key);
+    const coord = this.agent(this.o.coordinator ?? 'coordinator');
+    const playbooks = this.playbooks();
+    const envs = Object.keys(this.policy.environments);
+    const ticket = this.ticketText(key);
+    const r = await this.o.model.structured<TriageAnswer>({
+      role: 'triage',
+      model: this.modelOf(coord),
+      system: 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits, the environment, the inputs the ticket states, and ask only for what is missing.',
+      prompt: [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', `Playbooks: ${playbooks.map((p) => `${p} (${this.spec<Playbook['spec']>('Playbook', p).title})`).join('; ')}`].join('\n\n'),
+      schema: triageSchema(playbooks, envs),
+    });
+    this.spend(key, r.usage, 'triage');
+    const a = r.value;
+    // check the answer again: the schema is a request, not a guarantee
+    if (a.playbook !== 'none' && !playbooks.includes(a.playbook)) throw new Error(`triage chose an unknown playbook "${a.playbook}"`);
+    const questions = [...a.questions];
+    if (a.playbook !== 'none') {
+      const pb = this.spec<Playbook['spec']>('Playbook', a.playbook);
+      const given = new Map(a.inputs.map((i) => [i.name, i.value]));
+      for (const inp of pb.inputs ?? []) {
+        const v = given.get(inp.name);
+        if (inp.required && !v) questions.push(`What is the ${inp.name}?`);
+        if (v && inp.oneOf && !inp.oneOf.includes(v)) questions.push(`${inp.name} must be one of ${inp.oneOf.join(', ')}; which one?`);
+      }
+    }
+    for (const tag of a.tags.slice(0, 3)) this.o.store.tagTask(key, tag.toLowerCase(), 'triage');
+    const env = a.environment !== 'unknown' ? a.environment : a.inputs.find((i) => i.name === 'environment')?.value;
+    this.o.store.upsertTask({ ...t, ...(a.playbook !== 'none' ? { playbook: a.playbook } : {}), ...(env ? { env } : {}) });
+    this.o.store.audit({ task: key, actor: 'coordinator', kind: 'triage', data: a });
+    if (questions.length) {
+      move(this.o.store, key, 'Clarifying', 'coordinator', 'questions for the requester');
+      this.o.store.audit({ task: key, actor: 'coordinator', kind: 'question', data: { questions } });
+      return { state: 'Clarifying', questions };
+    }
+    if (a.playbook === 'none') {
+      move(this.o.store, key, 'Blocked', 'coordinator', 'no playbook fits');
+      return { state: 'Blocked', reason: 'no playbook fits this ticket: a person decides' };
+    }
+    move(this.o.store, key, 'Triaged', 'coordinator', `playbook ${a.playbook}`);
+    return undefined;
+  }
+
+  // ---------------------------------------------------------------- plan
+  async plan(key: string): Promise<Plan> {
+    const t = this.task(key);
+    if (!t.playbook) throw new Error(`${key} has no playbook`);
+    const pb = this.spec<Playbook['spec']>('Playbook', t.playbook);
+    const coord = this.agent(this.o.coordinator ?? 'coordinator');
+    const ticket = this.ticketText(key);
+    const r = await this.o.model.structured<PlanAnswer>({
+      role: 'plan',
+      model: this.modelOf(coord),
+      system: 'You write the plan for a playbook. Fill in each step for this ticket; never add, drop or reorder steps.',
+      prompt: [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', `Environment: ${t.env ?? 'unknown'}`, `Playbook ${t.playbook}:`, ...pb.steps.map((s) => `- ${s.id}: ${s.do}`)].join('\n'),
+      schema: planSchema(pb.steps.map((s) => s.id)),
+    });
+    this.spend(key, r.usage, 'plan');
+    const detail = new Map(r.value.steps.map((s) => [s.id, s.detail]));
+    // tiers and order are the playbook's; the model only adds detail
+    const steps = pb.steps.map((s) => ({ id: s.id, do: detail.get(s.id) ? `${s.do}: ${detail.get(s.id)}` : s.do, tier: s.tier as Tier }));
+    const plan = this.o.store.addPlan(key, steps);
+    for (const s of steps) this.o.store.setStep({ task: key, step: s.id, planVersion: plan.version, tier: s.tier, state: 'pending' });
+    const top = steps.reduce<Tier>((m, s) => (TIER_ORDER.indexOf(s.tier) > TIER_ORDER.indexOf(m) ? s.tier : m), 'R');
+    this.o.store.upsertTask({ ...this.task(key), tier: top });
+    this.o.store.audit({ task: key, actor: 'coordinator', kind: 'plan', data: { version: plan.version, hash: plan.hash, risks: r.value.risks, rollback: r.value.rollback } });
+    move(this.o.store, key, 'Planned', 'coordinator', `plan v${plan.version}`);
+    return plan;
+  }
+
+  // ---------------------------------------------------------------- approvals
+  approve(key: string, step: string, by: string, decision: 'approved' | 'rejected', comment?: string): void {
+    const plan = this.o.store.getPlan(key);
+    if (!plan) throw new Error(`${key} has no plan`);
+    const s = plan.steps.find((x) => x.id === step);
+    if (!s) throw new Error(`step ${step} is not in plan v${plan.version} of ${key}`);
+    const d = decideTier(this.policy, s.tier, this.task(key).env);
+    const approvers = d.approvers ?? [];
+    if (approvers.length && !approvers.includes(by)) throw new Error(`${by} is not an approver for ${s.tier} (${approvers.join(', ')})`);
+    this.o.store.approve({ task: key, step, planVersion: plan.version, decision, by, fourEyes: d.fourEyes ?? false, ...(comment ? { comment } : {}) });
+    this.o.store.audit({ task: key, actor: by, kind: `approval.${decision}`, data: { step, planVersion: plan.version, comment } });
+  }
+
+  // ---------------------------------------------------------------- the task agent's gate and tools
+  gateFor(task: Task, agent: Agent['spec']): Gate {
+    const servers = this.servers();
+    return (call: Call): Decision =>
+      decide({
+        policy: this.policy, agent, servers, call,
+        ...(task.env ? { env: task.env } : {}),
+        denyKeys: [`task:${task.key}`, `workspace:${task.workspace}`],
+        isDenied: (k) => this.o.store.isDenied(k),
+        spentUsd: this.o.store.spent(task.key),
+      });
+  }
+
+  private runTool(task: Task, gate: Gate): AgentTool {
+    return {
+      name: 'run',
+      description: 'Run one command on a tool server granted to you, without a shell. Writes need the plan step that allows them.',
+      schema: {
+        type: 'object',
+        properties: { server: { type: 'string', description: 'tool server name' }, command: { type: 'string', description: 'the full command' } },
+        required: ['server', 'command'],
+        additionalProperties: false,
+      },
+      toCall: (i) => ({ server: i.server!, kind: 'cli', command: i.command! }),
+      run: async (i, signal) => {
+        const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
+        if (d.verdict !== 'allow' || !d.argv) return { text: `refused: ${d.reason}`, isError: true };
+        const res = await this.runner(d.argv, { redact: this.redact, signal });
+        this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'run', data: { argv: d.argv, tier: d.tier, code: res.code, ms: res.ms, truncated: res.truncated } });
+        return { text: `exit ${res.code}\n${res.stdout}${res.stderr ? `\n[stderr]\n${res.stderr}` : ''}`, isError: res.code !== 0 };
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------- advance
+  /** Run the plan as far as it can go: until a person is needed, the task ends, or Claude is out of quota. */
+  async advance(key: string): Promise<Outcome> {
+    let t = this.task(key);
+    const plan = this.o.store.getPlan(key);
+    if (!plan) throw new Error(`${key} has no plan`);
+    const pb = this.spec<Playbook['spec']>('Playbook', t.playbook!);
+    const dryRun = (this.policy.autonomy ?? 'dry-run') === 'dry-run';
+    const records = new Map(this.o.store.getSteps(key, plan.version).map((r) => [r.step, r]));
+
+    for (const step of plan.steps) {
+      const rec = records.get(step.id);
+      if (rec && ['done', 'skipped'].includes(rec.state)) continue;
+      const d = decideTier(this.policy, step.tier, t.env);
+      const needs = d.verdict === 'ask' || d.wouldBe === 'ask';
+      if (d.verdict === 'deny' && !d.wouldBe) {
+        this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'failed', result: d.reason });
+        move(this.o.store, key, 'Blocked', 'core', d.reason);
+        return { state: 'Blocked', reason: d.reason };
+      }
+      if (needs) {
+        const a = this.o.store.getApproval(key, step.id, plan.version);
+        if (!a) {
+          this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'awaiting-approval' });
+          if (this.task(key).state !== 'AwaitingApproval') move(this.o.store, key, 'AwaitingApproval', 'core', `${step.id} (${step.tier}) needs a person`);
+          const approvers = d.approvers ?? this.policy.approvers?.W1 ?? [];
+          this.o.store.audit({ task: key, actor: 'core', kind: 'approval.requested', data: { step: step.id, tier: step.tier, approvers, fourEyes: d.fourEyes ?? false } });
+          return { state: 'AwaitingApproval', step: step.id, approvers, fourEyes: d.fourEyes ?? false, reason: d.reason };
+        }
+        if (a.decision === 'rejected') {
+          this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'skipped', result: `rejected by ${a.by}` });
+          move(this.o.store, key, 'Blocked', 'core', `${step.id} rejected by ${a.by}`);
+          return { state: 'Blocked', reason: `${step.id} was rejected by ${a.by}${a.comment ? `: ${a.comment}` : ''}` };
+        }
+      }
+      if (!['Executing'].includes(this.task(key).state)) move(this.o.store, key, 'Executing', 'core', `step ${step.id}`);
+      t = this.task(key);
+
+      if (dryRun && step.tier !== 'R') {
+        this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'skipped', result: `dry-run: would run "${step.do}"` });
+        this.o.store.audit({ task: key, actor: 'core', kind: 'step.dry-run', data: { step: step.id, tier: step.tier } });
+        continue;
+      }
+      const over = this.overBudget(key);
+      if (over) {
+        move(this.o.store, key, 'Blocked', 'core', over);
+        return { state: 'Blocked', reason: over };
+      }
+      const claimKey = `${key}#${plan.version}#${step.id}`;
+      const claim = this.o.store.claimStep(claimKey, this.owner, this.o.leaseMs ?? 15 * 60_000);
+      if (!claim.won) {
+        if (claim.state === 'done') { this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'done' }); continue; }
+        return { state: 'Parked', reason: `step ${step.id} is held by ${claim.owner}` };
+      }
+      this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'running' });
+      const agentSpec = this.agent(pb.agent);
+      const gate = this.gateFor(t, agentSpec);
+      try {
+        const res = await this.o.model.agent({
+          role: 'execute',
+          model: this.modelOf(agentSpec),
+          system: `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`,
+          prompt: `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}`,
+          tools: [this.runTool(t, gate), ...(this.o.tools?.(t) ?? [])],
+          gate,
+          ...(agentSpec.limits?.maxTurns ? { maxTurns: agentSpec.limits.maxTurns } : {}),
+          ...(agentSpec.limits?.budgetUsd !== undefined ? { maxBudgetUsd: agentSpec.limits.budgetUsd } : {}),
+        });
+        this.spend(key, res.usage, `step ${step.id}`);
+        const text = this.redact(res.text).slice(0, 4000);
+        this.o.store.completeStep(claimKey, this.owner, claim.fence, res.ok, { text, denied: res.denied });
+        this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: res.ok ? 'done' : 'failed', result: { text, denied: res.denied, error: res.error } });
+        if (!res.ok) {
+          move(this.o.store, key, 'Blocked', 'core', `step ${step.id} stopped: ${res.error}`);
+          return { state: 'Blocked', reason: `step ${step.id} stopped (${res.error}): ${text.slice(0, 300)}` };
+        }
+      } catch (e) {
+        if (e instanceof QuotaError) {
+          // release by letting the lease run out; the step is retried after the quota window
+          this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'pending' });
+          this.o.store.audit({ task: key, actor: 'core', kind: 'quota.parked', data: { step: step.id, message: e.message } });
+          return { state: 'Parked', reason: e.message };
+        }
+        throw e;
+      }
+    }
+
+    // verify
+    move(this.o.store, key, 'Verifying', 'core', 'all steps finished');
+    if (!dryRun && pb.verify?.length) {
+      const agentSpec = this.agent(pb.agent);
+      const gate = this.gateFor(this.task(key), agentSpec);
+      const res = await this.o.model.agent({
+        role: 'verify',
+        model: this.modelOf(agentSpec),
+        system: 'You verify a finished change with read-only commands. Answer PASS or FAIL on the first line, then the evidence.',
+        prompt: `Ticket ${key}. Check:\n${pb.verify.map((v) => `- ${v}`).join('\n')}`,
+        tools: [this.runTool(this.task(key), gate)],
+        gate,
+      });
+      this.spend(key, res.usage, 'verify');
+      const pass = res.ok && /^\s*PASS/i.test(res.text);
+      this.o.store.audit({ task: key, actor: 'task-agent', kind: 'verify', data: { pass, text: this.redact(res.text).slice(0, 2000) } });
+      if (!pass) {
+        move(this.o.store, key, 'Blocked', 'core', 'verification failed');
+        return { state: 'Blocked', reason: 'verification failed: a person looks at it' };
+      }
+    }
+    const report = await this.report(key, dryRun);
+    move(this.o.store, key, 'Done', 'core', dryRun ? 'dry-run finished' : 'verified');
+    return { state: 'Done', report };
+  }
+
+  private async report(key: string, dryRun: boolean): Promise<ReportAnswer> {
+    const t = this.task(key);
+    const steps = this.o.store.getSteps(key);
+    const r = await this.o.model.structured<ReportAnswer>({
+      role: 'report',
+      model: this.modelOf(this.agent(this.o.coordinator ?? 'coordinator')),
+      system: 'You write the short closing report for the ticket.',
+      prompt: [`Ticket ${key}: ${t.title}`, dryRun ? 'This was a dry run: nothing was written.' : '', ...steps.map((s) => `- ${s.step} ${s.tier} ${s.state}: ${JSON.stringify(s.result ?? '').slice(0, 300)}`)].join('\n'),
+      schema: reportSchema,
+    });
+    this.spend(key, r.usage, 'report');
+    this.o.store.audit({ task: key, actor: 'coordinator', kind: 'report', data: r.value });
+    return r.value;
+  }
+
+  /** Drive a task as far as it goes from where it is. */
+  async run(key: string): Promise<Outcome> {
+    const t = this.task(key);
+    if (t.state === 'New' || t.state === 'Clarifying') {
+      const stop = await this.triage(key);
+      if (stop) return stop;
+    }
+    if (this.task(key).state === 'Triaged') await this.plan(key);
+    const s = this.task(key).state;
+    if (s === 'Planned' || s === 'AwaitingApproval' || s === 'Executing') return this.advance(key);
+    if (s === 'Done' || s === 'Failed') return { state: s };
+    return { state: 'Blocked', reason: `task is ${s}` };
+  }
+}

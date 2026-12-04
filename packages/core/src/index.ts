@@ -8,3 +8,5 @@ export {
 } from './model.js';
 export { AgentSdkModel, gateToolCall, sdkEnv, type AgentSdkOptions } from './agent-sdk.js';
 export { ScriptedModel, type Script, type ScriptedCall } from './testing.js';
+export { triageSchema, planSchema, reportSchema, type TriageAnswer, type PlanAnswer, type ReportAnswer } from './schemas.js';
+export { Operator, type OperatorOptions, type Ticket, type Outcome, type Runner } from './operator.js';
