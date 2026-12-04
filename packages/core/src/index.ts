@@ -14,3 +14,4 @@ export { Watcher, PROBES, BACKOFF_MS, untilTime, githubChecks, jiraStatus, httpS
 export { Broker, BrokerError, secretParts, KeyringError, SocketKeyring, type BrokerOptions, type KeyringPort, type MintContext, type Minted, type Minter } from './broker.js';
 export { awsSts, githubApp, appJwt, parseAwsRoot, type ExecFn, type FetchFn } from './minters.js';
 export { sshKey, sshConfig, destinationArgs, type SshOptions } from './ssh.js';
+export { kubeconfig, kubeconfigYaml, parseCluster, type ClusterInfo } from './kubeconfig.js';
