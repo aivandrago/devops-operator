@@ -1,0 +1,261 @@
+/**
+ * Slack connector (SPEC §7): Socket Mode (no public URL), one thread per task, buttons for approve / reject / stop.
+ *
+ * - Every envelope is acknowledged at once, before any work, so Slack never retries it.
+ * - Every post carries message metadata with its once key; before posting, the channel or thread is searched for it,
+ *   so a crash between the post and `markPosted` never posts twice. The task's thread is found the same way.
+ * - A button click is checked against the policy's approver list through the clicker's Slack user groups.
+ */
+import type { OncePort } from './jira.js';
+
+export type SlackFetch = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ status: number; headers: { get(name: string): string | null }; json(): Promise<unknown> }>;
+
+export class SlackError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+    this.name = 'SlackError';
+  }
+}
+
+export class SlackWeb {
+  private readonly f: SlackFetch;
+  private readonly sleep: (ms: number) => Promise<void>;
+  constructor(private readonly token: () => Promise<string>, opts: { fetch?: SlackFetch; sleep?: (ms: number) => Promise<void>; api?: string } = {}) {
+    this.f = opts.fetch ?? (globalThis.fetch as unknown as SlackFetch);
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.api = opts.api ?? 'https://slack.com/api';
+  }
+  private readonly api: string;
+
+  async call<T = Record<string, unknown>>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      const r = await this.f(`${this.api}/${method}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${await this.token()}`, 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify(args),
+      });
+      if (r.status === 429 && attempt < 4) {
+        const ra = Number(r.headers.get('retry-after'));
+        await this.sleep((Number.isFinite(ra) && ra > 0 ? Math.min(ra, 120) : 2 ** attempt) * 1000);
+        continue;
+      }
+      const j = (await r.json()) as { ok: boolean; error?: string } & T;
+      if (!j.ok) throw new SlackError(`Slack ${method}: ${j.error ?? r.status}`, j.error ?? String(r.status));
+      return j;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- Socket Mode
+
+export interface WsLike {
+  send(data: string): void;
+  close(): void;
+  addEventListener(type: 'open' | 'message' | 'close' | 'error', fn: (ev: { data?: unknown }) => void): void;
+}
+export type WsFactory = (url: string) => WsLike;
+
+export interface Envelope { envelope_id?: string; type: string; payload?: unknown; reason?: string }
+
+/**
+ * One Socket Mode connection with reconnect. `handler` runs after the ack; its errors are reported, never thrown into
+ * the socket. Slack asks for a reconnect with a `disconnect` envelope (about every few hours): a new URL is opened.
+ */
+export class SocketMode {
+  private ws?: WsLike;
+  private stopped = false;
+  private attempt = 0;
+  constructor(
+    private readonly appWeb: SlackWeb,
+    private readonly handler: (e: Envelope) => Promise<void>,
+    private readonly o: { ws?: WsFactory; onError?: (e: Error) => void; sleep?: (ms: number) => Promise<void> } = {},
+  ) {}
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    const { url } = await this.appWeb.call<{ url: string }>('apps.connections.open');
+    const make = this.o.ws ?? ((u: string) => {
+      const W = (globalThis as { WebSocket?: new (u: string) => WsLike }).WebSocket;
+      if (!W) throw new Error('this Node has no WebSocket; use Node 22 or later');
+      return new W(u);
+    });
+    const ws = make(url);
+    this.ws = ws;
+    ws.addEventListener('open', () => { this.attempt = 0; });
+    ws.addEventListener('message', (ev) => { void this.onMessage(ws, String(ev.data)); });
+    ws.addEventListener('close', () => { if (this.ws === ws) void this.reconnect(); });
+    ws.addEventListener('error', () => { /* a close follows */ });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    const ws = this.ws;
+    this.ws = undefined;
+    ws?.close();
+  }
+
+  private async reconnect(): Promise<void> {
+    if (this.stopped) return;
+    this.ws = undefined;
+    const wait = Math.min(30_000, 1000 * 2 ** this.attempt++);
+    await (this.o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(wait);
+    if (this.stopped) return;
+    try {
+      await this.start();
+    } catch (e) {
+      this.o.onError?.(e as Error);
+      void this.reconnect();
+    }
+  }
+
+  private async onMessage(ws: WsLike, raw: string): Promise<void> {
+    let e: Envelope;
+    try { e = JSON.parse(raw) as Envelope; } catch { return; }
+    if (e.envelope_id) ws.send(JSON.stringify({ envelope_id: e.envelope_id }));
+    if (e.type === 'hello') return;
+    if (e.type === 'disconnect') {
+      // open the new connection first, then drop this one
+      const old = ws;
+      this.ws = undefined;
+      try { await this.start(); } catch (err) { this.o.onError?.(err as Error); void this.reconnect(); }
+      old.close();
+      return;
+    }
+    try { await this.handler(e); } catch (err) { this.o.onError?.(err as Error); }
+  }
+}
+
+// ---------------------------------------------------------------- threads and posts
+
+const EVENT = 'devops_operator';
+interface Meta { event_type: string; event_payload: { task: string; once: string } }
+interface Msg { ts: string; thread_ts?: string; metadata?: Meta }
+
+export interface TaskCard { key: string; title: string; state: string; url?: string; summary?: string }
+
+export class SlackThreads {
+  private readonly threads = new Map<string, string>();
+  constructor(private readonly web: SlackWeb, private readonly channel: string, private readonly once: OncePort) {}
+
+  /** The thread of a task: the card posted once, found again by its metadata after a restart. */
+  async thread(card: TaskCard): Promise<string> {
+    const known = this.threads.get(card.key);
+    if (known) return known;
+    const onceKey = `${card.key}:card`;
+    const found = await this.find(onceKey);
+    const ts = found ?? (await this.post(onceKey, card.key, cardText(card), cardBlocks(card)));
+    this.once.markPosted(`slack:${onceKey}`);
+    this.threads.set(card.key, ts);
+    return ts;
+  }
+
+  /** A reply in the task's thread, once per key. */
+  async reply(card: TaskCard, onceKey: string, text: string, blocks?: unknown[]): Promise<'posted' | 'already'> {
+    const thread = await this.thread(card);
+    if (await this.find(onceKey, thread)) { this.once.markPosted(`slack:${onceKey}`); return 'already'; }
+    await this.post(onceKey, card.key, text, blocks, thread);
+    this.once.markPosted(`slack:${onceKey}`);
+    return 'posted';
+  }
+
+  /** The approval request: who may approve, and the buttons. */
+  async askApproval(card: TaskCard, a: { step: string; planVersion: number; tier: string; what: string; approvers: string[]; fourEyes: boolean }): Promise<'posted' | 'already'> {
+    const value = JSON.stringify({ task: card.key, step: a.step, v: a.planVersion });
+    const text = `Approval needed for ${card.key} step ${a.step} (${a.tier}): ${a.what}. Approvers: ${a.approvers.map((x) => `@${x}`).join(', ')}${a.fourEyes ? ' (four eyes: not the requester)' : ''}.`;
+    return this.reply(card, `${card.key}:approve:${a.planVersion}:${a.step}`, text, [
+      { type: 'section', text: { type: 'mrkdwn', text: esc(text) } },
+      { type: 'actions', elements: [
+        { type: 'button', action_id: 'dop.approve', style: 'primary', text: { type: 'plain_text', text: 'Approve' }, value },
+        { type: 'button', action_id: 'dop.reject', text: { type: 'plain_text', text: 'Reject' }, value },
+        { type: 'button', action_id: 'dop.stop', style: 'danger', text: { type: 'plain_text', text: 'Stop task' }, value,
+          confirm: { title: { type: 'plain_text', text: 'Stop the task?' }, text: { type: 'plain_text', text: 'The running step is aborted and its credentials are revoked.' }, confirm: { type: 'plain_text', text: 'Stop' }, deny: { type: 'plain_text', text: 'Cancel' } } },
+      ] },
+    ]);
+  }
+
+  /** The task a thread belongs to (for `stop` typed in a thread). */
+  taskOfThread(ts: string): string | undefined {
+    for (const [k, v] of this.threads) if (v === ts) return k;
+    return undefined;
+  }
+
+  private async post(onceKey: string, task: string, text: string, blocks?: unknown[], thread?: string): Promise<string> {
+    const r = await this.web.call<{ ts: string }>('chat.postMessage', {
+      channel: this.channel, text, ...(blocks ? { blocks } : {}), ...(thread ? { thread_ts: thread } : {}),
+      unfurl_links: false, metadata: { event_type: EVENT, event_payload: { task, once: onceKey } },
+    });
+    return r.ts;
+  }
+
+  private async find(onceKey: string, thread?: string): Promise<string | undefined> {
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const r = await this.web.call<{ messages: Msg[]; response_metadata?: { next_cursor?: string } }>(thread ? 'conversations.replies' : 'conversations.history', {
+        channel: this.channel, ...(thread ? { ts: thread } : {}), include_all_metadata: true, limit: 200, ...(cursor ? { cursor } : {}),
+      });
+      const m = r.messages.find((x) => x.metadata?.event_type === EVENT && x.metadata.event_payload?.once === onceKey);
+      if (m) return m.ts;
+      cursor = r.response_metadata?.next_cursor || undefined;
+      if (!cursor) return undefined;
+    }
+    return undefined;
+  }
+}
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function cardText(c: TaskCard): string { return `${c.key}: ${c.title} (${c.state})`; }
+function cardBlocks(c: TaskCard): unknown[] {
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text: `*${esc(c.key)}* ${esc(c.title)}${c.url ? `  <${c.url}|open>` : ''}\n${esc(c.summary ?? '')}` } },
+    { type: 'context', elements: [{ type: 'mrkdwn', text: `state: *${esc(c.state)}* · reply \`stop\` in this thread to stop the task` }] },
+  ];
+}
+
+// ---------------------------------------------------------------- interactions
+
+export interface ApprovalPort {
+  approve(key: string, step: string, by: string, decision: 'approved' | 'rejected', comment?: string, roles?: string[]): void;
+  stop(key: string, by: string, reason?: string): Promise<unknown>;
+}
+
+/** Slack user group handles per user, cached for five minutes. */
+export class SlackGroups {
+  private cache?: { at: number; byUser: Map<string, string[]> };
+  constructor(private readonly web: SlackWeb, private readonly now: () => number = Date.now) {}
+  async of(user: string): Promise<string[]> {
+    if (!this.cache || this.now() - this.cache.at > 300_000) {
+      const r = await this.web.call<{ usergroups: { handle: string; users?: string[] }[] }>('usergroups.list', { include_users: true });
+      const byUser = new Map<string, string[]>();
+      for (const g of r.usergroups) for (const u of g.users ?? []) byUser.set(u, [...(byUser.get(u) ?? []), g.handle]);
+      this.cache = { at: this.now(), byUser };
+    }
+    return this.cache.byUser.get(user) ?? [];
+  }
+}
+
+export interface ActionResult { ok: boolean; text: string }
+
+/** Handle a block action from Socket Mode. Returns what to tell the clicker (posted ephemeral by the caller). */
+export async function handleAction(p: { actions: { action_id: string; value?: string }[]; user: { id: string } }, ops: ApprovalPort, groups: SlackGroups): Promise<ActionResult | undefined> {
+  const a = p.actions[0];
+  if (!a || !['dop.approve', 'dop.reject', 'dop.stop'].includes(a.action_id)) return undefined;
+  let v: { task: string; step: string; v: number };
+  try { v = JSON.parse(a.value ?? '') as typeof v; } catch { return { ok: false, text: 'bad button value' }; }
+  const by = `slack:${p.user.id}`;
+  try {
+    if (a.action_id === 'dop.stop') {
+      await ops.stop(v.task, by, 'Slack button');
+      return { ok: true, text: `${v.task} stopped` };
+    }
+    const decision = a.action_id === 'dop.approve' ? 'approved' : 'rejected';
+    ops.approve(v.task, v.step, by, decision, `from Slack, plan v${v.v}`, await groups.of(p.user.id));
+    return { ok: true, text: `${v.task}/${v.step} ${decision}` };
+  } catch (e) {
+    return { ok: false, text: (e as Error).message };
+  }
+}
+
+/** `stop` typed as a reply in a task thread. */
+export function isStopReply(text: string): boolean {
+  return /^\s*(stop|стоп)\s*[.!]?\s*$/i.test(text);
+}

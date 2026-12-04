@@ -51,7 +51,7 @@ export type Outcome =
   | { state: 'Blocked'; reason: string }
   | { state: 'Parked'; reason: string }
   | { state: 'Waiting'; step: string; watch: number; what: string }
-  | { state: 'Done' | 'Failed'; report?: ReportAnswer };
+  | { state: 'Done' | 'Failed'; report?: ReportAnswer; reason?: string };
 
 const TIER_ORDER: Tier[] = ['R', 'W0', 'W1', 'X'];
 
@@ -190,16 +190,39 @@ export class Operator {
   }
 
   // ---------------------------------------------------------------- approvals
-  approve(key: string, step: string, by: string, decision: 'approved' | 'rejected', comment?: string): void {
+  /** `roles`: the approver groups `by` belongs to (Slack user groups); without it `by` itself must be on the list. */
+  approve(key: string, step: string, by: string, decision: 'approved' | 'rejected', comment?: string, roles?: string[]): void {
     const plan = this.o.store.getPlan(key);
     if (!plan) throw new Error(`${key} has no plan`);
     const s = plan.steps.find((x) => x.id === step);
     if (!s) throw new Error(`step ${step} is not in plan v${plan.version} of ${key}`);
     const d = decideTier(this.policy, s.tier, this.task(key).env);
     const approvers = d.approvers ?? [];
-    if (approvers.length && !approvers.includes(by)) throw new Error(`${by} is not an approver for ${s.tier} (${approvers.join(', ')})`);
+    const as = roles ?? [by];
+    if (approvers.length && !as.some((r) => approvers.includes(r))) throw new Error(`${by} is not an approver for ${s.tier} (${approvers.join(', ')})`);
     this.o.store.approve({ task: key, step, planVersion: plan.version, decision, by, fourEyes: d.fourEyes ?? false, ...(comment ? { comment } : {}) });
     this.o.store.audit({ task: key, actor: by, kind: `approval.${decision}`, data: { step, planVersion: plan.version, comment } });
+  }
+
+  // ---------------------------------------------------------------- stop
+  private readonly running = new Map<string, AbortController>();
+
+  /**
+   * A person stops the task (Slack button, `stop` in the thread, CLI): the running step is aborted, watches are
+   * cancelled, the task ends Failed and its credentials are revoked. Anyone in the thread may stop; stopping is never risky.
+   */
+  async stop(key: string, by: string, reason = 'stopped'): Promise<Outcome> {
+    const t = this.task(key);
+    if (t.state === 'Done' || t.state === 'Failed') return { state: t.state };
+    move(this.o.store, key, 'Failed', by, `stopped by ${by}: ${reason}`);
+    this.o.store.audit({ task: key, actor: by, kind: 'task.stopped', data: { from: t.state, reason } });
+    this.running.get(key)?.abort(new Error(`stopped by ${by}`));
+    for (const w of this.o.store.listWatches({ task: key, status: 'active' })) {
+      if (this.o.watcher) await this.o.watcher.cancel(w.id, by);
+      else this.o.store.updateWatch(w.id, { status: 'cancelled', result: { summary: `cancelled by ${by}` } });
+    }
+    await this.o.broker?.revokeTask(key, `task stopped by ${by}`);
+    return { state: 'Failed', reason: `stopped by ${by}` };
   }
 
   // ---------------------------------------------------------------- the task agent's gate and tools
@@ -306,8 +329,11 @@ export class Operator {
       this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'running' });
       const agentSpec = this.agent(pb.agent);
       const gate = this.gateFor(t, agentSpec);
+      const ac = new AbortController();
+      this.running.set(key, ac);
       try {
         const res = await this.o.model.agent({
+          signal: ac.signal,
           role: 'execute',
           model: this.modelOf(agentSpec),
           system: `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`,
@@ -318,6 +344,12 @@ export class Operator {
           ...(agentSpec.limits?.budgetUsd !== undefined ? { maxBudgetUsd: agentSpec.limits.budgetUsd } : {}),
         });
         this.spend(key, res.usage, `step ${step.id}`);
+        if (ac.signal.aborted) {
+          // stopped by a person while the step ran: the stop already ended the task; record the step and leave
+          this.o.store.completeStep(claimKey, this.owner, claim.fence, false, { stopped: true });
+          this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'failed', result: 'stopped' });
+          return { state: 'Failed', reason: 'stopped' };
+        }
         const text = this.redact(res.text).slice(0, 4000);
         const waiting = this.o.store.listWatches({ task: key, status: 'active' }).find((w) => w.step === step.id);
         if (res.ok && waiting) {
@@ -332,6 +364,11 @@ export class Operator {
           return { state: 'Blocked', reason: `step ${step.id} stopped (${res.error}): ${text.slice(0, 300)}` };
         }
       } catch (e) {
+        if (ac.signal.aborted) {
+          this.o.store.completeStep(claimKey, this.owner, claim.fence, false, { stopped: true });
+          this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'failed', result: 'stopped' });
+          return { state: 'Failed', reason: 'stopped' };
+        }
         if (e instanceof QuotaError) {
           const wait = e.retryAfterMs ?? 15 * 60_000;
           this.o.store.audit({ task: key, actor: 'core', kind: 'quota.parked', data: { step: step.id, message: e.message, retryAfterMs: wait } });
@@ -346,6 +383,8 @@ export class Operator {
           return { state: 'Parked', reason: e.message };
         }
         throw e;
+      } finally {
+        if (this.running.get(key) === ac) this.running.delete(key);
       }
     }
 
