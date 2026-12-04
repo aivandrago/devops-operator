@@ -1,0 +1,16 @@
+[Unit]
+Description=devops-operator keychain bridge (root secrets stay in the Secret Service)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/devops-operator-keyring
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%t
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=default.target
