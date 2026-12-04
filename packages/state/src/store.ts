@@ -111,6 +111,22 @@ export interface Watch {
   ended?: number;
 }
 
+/** A minted short-lived credential (SPEC §9.1.2). Holds what is needed to revoke it, never a secret value. */
+export type LeaseStatus = 'active' | 'revoked' | 'expired' | 'revoke-failed';
+export interface Lease {
+  id: number;
+  task: string;
+  workspace: string;
+  credential: string;
+  type: string;
+  status: LeaseStatus;
+  expires: number;
+  revoke?: unknown;
+  created: number;
+  ended?: number;
+  note?: string;
+}
+
 export interface StateStore {
   // dedup (SPEC §5.7.1: seen, once_post)
   markSeen(source: string, id: string, ttlMs?: number): boolean;
@@ -165,6 +181,11 @@ export interface StateStore {
   listWatches(filter?: { task?: string; status?: WatchStatus }): Watch[];
   dueWatches(limit?: number): Watch[];
   updateWatch(id: number, patch: { status?: WatchStatus; nextAt?: number; result?: unknown; attempt?: boolean; error?: boolean }): Watch | undefined;
+
+  // credential leases
+  addLease(l: { task: string; workspace: string; credential: string; type: string; expires: number; revoke?: unknown }): Lease;
+  listLeases(filter?: { task?: string; workspace?: string; status?: LeaseStatus }): Lease[];
+  endLease(id: number, status: Exclude<LeaseStatus, 'active'>, note?: string): Lease | undefined;
 
   // housekeeping
   sweep(): number;

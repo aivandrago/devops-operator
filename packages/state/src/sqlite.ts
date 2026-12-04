@@ -11,7 +11,7 @@ import { canonicalJson, sha256 } from './hash.js';
 import {
   StateError, TTL,
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
-  type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
+  type Lease, type LeaseStatus, type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
 } from './store.js';
 
 export const GENESIS = '0'.repeat(64);
@@ -68,6 +68,22 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX watches_due ON watches (status, next_at);
   CREATE INDEX watches_task ON watches (task);
+  `,
+  `
+  CREATE TABLE leases (
+    id INTEGER PRIMARY KEY,
+    task TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    credential TEXT NOT NULL,
+    type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    expires INTEGER NOT NULL,
+    revoke TEXT,
+    created INTEGER NOT NULL,
+    ended INTEGER,
+    note TEXT
+  );
+  CREATE INDEX leases_task ON leases (task, status);
   `,
 ];
 
@@ -475,6 +491,37 @@ export class SqliteStateStore implements StateStore {
         status, patch.nextAt ?? cur.nextAt, json(patch.result), patch.attempt ? 1 : 0, patch.error ? 1 : 0, status === 'active' ? null : this.now(), id);
       return this.getWatch(id);
     });
+  }
+
+  // ------------------------------------------------------------------ credential leases (SPEC §9.1.2): never values
+  private toLease(r: Row): Lease {
+    return {
+      id: Number(r.id), task: String(r.task), workspace: String(r.workspace), credential: String(r.credential), type: String(r.type),
+      status: String(r.status) as LeaseStatus, expires: Number(r.expires), ...(r.revoke ? { revoke: parse(r.revoke) } : {}),
+      created: Number(r.created), ...(r.ended ? { ended: Number(r.ended) } : {}), ...(r.note ? { note: String(r.note) } : {}),
+    };
+  }
+
+  addLease(l: { task: string; workspace: string; credential: string; type: string; expires: number; revoke?: unknown }): Lease {
+    const r = this.run('INSERT INTO leases (task, workspace, credential, type, expires, revoke, created) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      l.task, l.workspace, l.credential, l.type, l.expires, json(l.revoke), this.now());
+    return this.toLease(this.get('SELECT * FROM leases WHERE id = ?', Number(r.lastInsertRowid))!);
+  }
+
+  listLeases(filter: { task?: string; workspace?: string; status?: LeaseStatus } = {}): Lease[] {
+    const where: string[] = [];
+    const p: unknown[] = [];
+    if (filter.task) { where.push('task = ?'); p.push(filter.task); }
+    if (filter.workspace) { where.push('workspace = ?'); p.push(filter.workspace); }
+    if (filter.status) { where.push('status = ?'); p.push(filter.status); }
+    return this.all(`SELECT * FROM leases ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id`, ...p).map((r) => this.toLease(r));
+  }
+
+  /** End an active lease once; returns undefined if it had already ended. */
+  endLease(id: number, status: Exclude<LeaseStatus, 'active'>, note?: string): Lease | undefined {
+    const r = this.run("UPDATE leases SET status = ?, ended = ?, note = ? WHERE id = ? AND status = 'active'", status, this.now(), note, id);
+    if (Number(r.changes) !== 1) return undefined;
+    return this.toLease(this.get('SELECT * FROM leases WHERE id = ?', id)!);
   }
 
   // ------------------------------------------------------------------ housekeeping

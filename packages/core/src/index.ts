@@ -11,3 +11,4 @@ export { ScriptedModel, type Script, type ScriptedCall } from './testing.js';
 export { triageSchema, planSchema, reportSchema, type TriageAnswer, type PlanAnswer, type ReportAnswer } from './schemas.js';
 export { Operator, type OperatorOptions, type Ticket, type Outcome, type Runner } from './operator.js';
 export { Watcher, PROBES, BACKOFF_MS, untilTime, githubChecks, jiraStatus, httpStatus, dnsRecord, backoff, parseDuration, type Probe, type ProbeDeps, type ProbeResult, type WatchEvent, type WatcherOptions } from './watches.js';
+export { Broker, BrokerError, KeyringError, SocketKeyring, type BrokerOptions, type KeyringPort, type MintContext, type Minted, type Minter } from './broker.js';
