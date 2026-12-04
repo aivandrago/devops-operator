@@ -324,10 +324,12 @@ Before choosing where the operator keeps its state, we compared ready-made store
 ### 5.10 Declarative agents: a kagent-like resource model (owner decision 2026-12-04)
 
 The owner asked for "something like kagent". kagent (CNCF Sandbox, Solo.io) defines agents, tools and models as Kubernetes resources.
-We take the same idea and keep our own intake loop. **Agents, models, tools, credentials, playbooks and policies are YAML resources in git.**
-Core runs what the files say, and nothing about an agent is hard-coded.
+We take the same idea and keep our own intake loop. **Agents, models, tools, credentials, playbooks and policies are resources with the
+same YAML shape.** Core runs what the resources say, and nothing about an agent is hard-coded.
 
-- **Docker first.** Core reads `./agents/**/*.yaml` from a read-only mount.
+- **Stored in SQLite, edited in the UI** (owner decision 2026-12-04, §5.10.6). The config store `config.db` is the source of truth;
+  YAML is the import and export format (`devops-operator apply -f`, `export`), and git is optional.
+- **Docker first.** On an empty store, core imports `./agents/**/*.yaml` once.
 - **Kubernetes later.** The same files are applied as CRDs, and core runs as a controller (§5.10.4).
 - **Not in kagent, and kept:** Jira/Slack intake, the task lifecycle (§7), approvals per tier (§9), the shared memory (§5.6) and the board.
 
@@ -383,11 +385,11 @@ spec:
 
 #### 5.10.2 Rules
 
-- **Git is the source of truth.** The UI shows the catalogue read-only, with its status. "Edit" opens a PR to the agents repository.
-  A change to a `Policy` or a `Credential` is W1: it needs a human approval, like a prod apply.
+- **The config store is the source of truth** (§5.10.6). People edit resources in the UI or with `devops-operator apply -f`; every save is a new version.
+  A change to a `Policy`, a `Credential` or an `Agent`'s tools and credentials is W1: it needs a second person's approval, like a prod apply.
 - **Validated before use.** Every resource has a JSON Schema generated from the TypeScript types. `devops-operator validate` runs locally and in CI.
   An invalid file is reported in the UI and is not loaded, and the previous good version stays in force.
-- **Pinned per task.** A task runs on the resource versions it started with (the git SHA is recorded in the audit). A change applies to new tasks only.
+- **Pinned per task.** A task runs on the resource versions it started with (the version numbers are recorded in the audit). A change applies to new tasks only.
 - **Least privilege by construction.** An agent gets only the tools listed in its `Agent` and only the credentials named there. The policy engine
   (§9) still checks every call. A ticket cannot widen this: text in a ticket never edits a resource.
 - **Status.** Each resource shows `Ready`, `Invalid` (with the error) or `Degraded`, for example when an MCP server is not reachable, together with
@@ -406,7 +408,9 @@ spec:
 └── playbooks/*.yaml       Playbook
 ```
 
-- Core watches the folder and reloads a changed file after validation. A worker container is started from the `Agent` and its `ToolServer`s:
+- The folder is the seed and the export format, not the running config: on an empty store core imports it once; after that `apply -f`
+  imports a changed file as a new version (validated, W1 where it applies), and `export` writes the store back to this layout.
+  A worker container is started from the `Agent` and its `ToolServer`s:
   the image, the MCP servers inside, egress to the hosts the tools need.
 - Root secrets come **only from the OS keychain**, through the host keychain bridge (§9.1.2). `Credential` only names them.
 - Layout with several jobs: `./agents/_shared/` (agent and tool definitions, no credentials) and `./agents/<workspace>/` (its `Workspace`, `Intake`, `Credential`, `Policy`, `ModelConfig`, playbook overrides).
@@ -415,7 +419,7 @@ spec:
 
 | Docker | Kubernetes |
 |---|---|
-| files in `./agents` | the same YAML as CRDs (`kubectl apply`, Argo CD / Flux) |
+| `config.db`, edited in the UI or with `apply -f` | the same YAML as CRDs (`kubectl apply`, Argo CD / Flux); the UI then edits the CRDs |
 | core + docker-proxy start worker containers | core is a controller; a worker is a **Pod** (Job) per task, in its own namespace |
 | `Credential` → STS / impersonation from local keys | IRSA (AWS), Workload Identity (GCP), Vault; no static keys |
 | egress allow-list proxy | the same proxy plus a `NetworkPolicy` per worker |
@@ -432,6 +436,27 @@ The controller reconciles resources into status. The task lifecycle, the policy 
 - **MCP** both ways stays as in §5.3.
 - **Import.** `devops-operator import kagent <file>` maps a kagent `Agent` / `ModelConfig` / tool server to ours (best effort, reviewed in a PR).
 
+
+#### 5.10.6 The config store (owner decision 2026-12-04)
+
+The owner asked to set up every resource in the dashboard and to keep the settings in SQLite. So:
+
+- **`config.db`** (SQLite, next to `state.db`, same backup) holds one row per resource version:
+  kind, workspace, name, version, the document, its hash, who saved it, when, and the approval that let it in.
+  A save never overwrites: it adds a version. History and "revert to version N" come from that.
+- **Validated before it counts.** The same JSON Schema and cross-reference checks as `devops-operator validate`
+  (unknown tool server, a credential of another workspace, a playbook step tier the policy forbids). An invalid version is refused; the
+  running version stays in force.
+- **Risk tiers apply to config.** A new version of a `Policy`, a `Credential`, or an `Agent` that widens its tools or credentials is **W1**:
+  it is stored as *proposed* and becomes the running version only when a second person approves it (four eyes, never the author).
+  Playbooks, models, intake and settings take effect at once. Every save and approval is in the audit.
+- **The operator never edits its own config** (X: "change the bot's own permissions"). The write API accepts a logged-in person (local
+  user + TOTP), never a task agent, and no tool server offers it.
+- **Secrets stay in the OS keychain** (§9.1). `config.db` holds the names of keychain items only.
+- **Pinned per task**: a task records the version of every resource it uses at start; a change applies to new tasks.
+- **YAML in and out.** `devops-operator apply -f <file|dir>` imports (the same validation and tiers), `devops-operator export [--workspace]`
+  writes the §5.10.3 layout. Teams that want GitOps keep the YAML in git and run `apply -f` from CI; the store still records who and when.
+- **Not in v0.1:** concurrent editors merging changes (the second save gets "version changed, reload"), per-field permissions.
 ### 5.11 Recurring work: where the organisation hurts (owner request 2026-12-04)
 
 **Goal.** Find the work that keeps coming back, so it can be automated, or the process or root cause behind it fixed, instead of being done again.
@@ -455,7 +480,7 @@ The controller reconciles resources into status. The task lifecycle, the policy 
   
   Each proposal comes with an estimate of the people's hours saved a month, marked as an estimate.
 - **Nothing changes by itself.** "Propose as a ticket" drafts a Jira ticket that links the tasks and their figures. It is created only after the human approves (W0).
-  Automations that follow, such as a new self-service playbook, go through the usual PR review of `./agents`.
+  Automations that follow, such as a new self-service playbook, are saved as a new resource version, W1 where §5.10.2 says so.
 - **UI.**
   - A tag cloud: size = number of tasks, colour = kind of proposal (a validated palette, light and dark), with a legend.
   - Each tag carries its count as a number, so colour is never the only cue.
@@ -810,7 +835,10 @@ The `Credential` resources do not change, only their `source`.
 - **Agents tree**: the coordinator → epics → task agents, with each agent's state (§5.5); a click opens the task.
 - **Recurring work** (§5.11): tag cloud of repeated themes, ranked wins, proposals.
 - **Storage by data**: size of every table of `state.db` / `memory.db` and the files on the volume, per workspace, growth a day.
-- **Catalogue** (§5.10): agents, models, tool servers, credentials, playbooks and policies from `./agents`, with status, version and "used by"; read-only, "Edit" opens a PR.
+- **Catalogue and Settings** (§5.10): agents, models, tool servers, credentials, playbooks, policies and intake, with status, version and "used by",
+  **editable** (§5.10.6): a form generated from the JSON Schema plus a YAML tab, live validation, a diff and "what changes for agents" before saving,
+  history with revert, new resources from templates. Secrets are never shown or typed here: a `Credential` shows "secret set / missing" and the
+  `devops-operator secret set` command.
 - **Shared memory**: facts by scope with source and read count, proposals waiting for review, confirm or drop (§5.6).
 - **Board**: columns by lifecycle state; epics are collapsible groups; badges for tier, environment, cost and waiting-for.
 - **Task view**: ticket, plan, live agent log (commands and outputs, redacted), linked Slack messages,
