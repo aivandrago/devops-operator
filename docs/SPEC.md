@@ -491,27 +491,65 @@ It runs daily, and deeper weekly; "Scan now" runs it on demand.
 - **Same path as themes.** Bottleneck proposals sit next to theme proposals in the UI. "Create ticket" files a tracker ticket only after you confirm the draft.
   Any change that follows is an ordinary task with a plan and approvals.
 
-#### 5.11.2 Recommendation sources: SKT Operator first (owner request 2026-12-04)
+#### 5.11.2 Recommendation sources: our other operators (owner request 2026-12-04)
 
-Other operators that already measure a system can feed proposals in. The first one is the
-[SKT Operator](https://hypersurgery.dev/skt-operator/). It finds the kernel limit a Kubernetes node hits (listen queues, conntrack,
-softnet backlog, ephemeral ports, socket memory and others), tries the fix on a canary node against control nodes,
-and keeps it only if latency improves, with a confidence interval.
+Operators that already measure a system feed findings into Recurring work. The first three are ours:
 
-- **Read through a watch.** A recurring watch (§5.12) lists SKT's objects in each cluster the workspace knows, at tier R: `NodeTuningState`
-  and `TuningExperiment` (`skt.hypersurgery.dev/v1alpha1`). It uses the cluster's read-only credential and costs no tokens.
-- **How the results map:**
+- [SKT Operator](https://hypersurgery.dev/skt-operator/): kernel limits on Kubernetes nodes, fixed on a canary against control nodes;
+- [Subnet Operator](https://hypersurgery.dev/subnet-operator/): cloud network inventory;
+- [Alert Operator](https://hypersurgery.dev/alert-operator/): Prometheus alert rules graded from Prometheus' own history.
 
-  | From SKT | In devops-operator |
-  |---|---|
-  | A symptom that persists on a pool, such as listen-queue overflows at peaks | A **Kernel (SKT)** finding in Recurring work, with the nodes, the counter and the latency impact |
-  | An experiment that is `Proposed` and waits for a person | An item in **Needs you**. Approving it here records the approval through SKT's own API, so SKT stays the owner of the change |
-  | A verdict `Improved` with its interval | A proven win. "Create ticket" files a ticket that pins the parameter in IaC for the other pools |
-  | A verdict `RolledBack` or `Regressed` | An event in the day stream. No ticket |
+**Common rules.**
+- **Read-only.** A recurring watch (§5.12) lists each operator's objects in every cluster the workspace knows. It reads at tier R, with the cluster's read-only credential, and costs no tokens.
+- **Their objects are theirs.** devops-operator never writes another operator's status, specs or managed resources.
+  - Where an operator has its own human approval (SKT), a person's click here is passed on to that operator's API.
+  - Anything else becomes a ticket, and any change after that is an ordinary task with a plan and approvals.
 - **Correlation.**
-  - A kernel finding on the nodes behind a service is joined with that service's recurring tickets, such as "slow API" or "timeouts", into one bottleneck.
+  - A finding is joined with the recurring tickets about the same service, pool, subnet or alert into one bottleneck.
   - The proposal says which side to fix.
-- **Generic sources later.** The same adapter shape (list objects, map their status, never write) serves other recommenders: VPA recommendations, cost tools, Alert Operator rule findings.
+- **One adapter shape.** An adapter lists objects and maps their status to findings, Needs-you items, proven wins and events. It never writes on its own.
+  The same shape serves later sources such as VPA recommendations and cost tools.
+
+**SKT Operator** (`skt.hypersurgery.dev/v1alpha1`, cluster-scoped; fields confirmed by the SKT team 2026-12-04).
+
+| SKT reads | devops-operator shows |
+|---|---|
+| `TuningPolicy.status.symptoms[]` `{detector, nodes}` per pool (detectors: listen-queue, conntrack, softnet, ephemeral-ports, socket-memory, retransmits); `NodeTuningState` only for drill-down | A **Kernel (SKT)** finding with the pool, nodes and detector |
+| `TuningExperiment.status.phase` = `AwaitingApproval` (canary) or `AwaitingRollout` (rollout). `Proposed` is transient and never alerts | An item in **Needs you** |
+| Phase `Done` or `AwaitingRollout` with `verdict: improved`, and the `status.slo[]` `ci95` upper bound below 0 | A proven win: "Create ticket" pins the parameter in IaC for the other pools |
+| `RolledBack`, or `verdict: regressed` (with `status.rollback.reason` and `seconds`) | An event only |
+
+- **Approval through SKT.** After a person clicks, a merge patch sets exactly `spec.approved=true` (canary), `spec.rolloutApproved=true` (rollout) or `spec.abort=true` (roll back).
+  The same patch adds the annotation `skt.hypersurgery.dev/approved-by=<user>`. The tier is W1 and the patch is audited here.
+- **Never touched:**
+  - anything under `status`;
+  - any other spec field;
+  - `NodeTuningState`;
+  - creating experiments, which only SKT's controller does;
+  - `TuningPolicy` changes, which are the owner's call;
+  - sysctls on nodes SKT manages.
+
+  SKT counts a foreign write as a conflict and stops managing that key. The ClusterRole of devops-operator therefore gets `get/list/watch` on SKT's kinds, plus `patch` on `tuningexperiments` only where approvals are wanted.
+
+**Subnet Operator** (`NetworkScope`, `HSSubnet`, `HSNet`).
+
+| Subnet Operator reads | devops-operator shows |
+|---|---|
+| A subnet over 80% used (free IPs, used %) | A **Capacity** finding. Joined with recurring "need IPs / a new subnet" tickets into one bottleneck. Proposal: a `SubnetClaim` or an extension, as a ticket |
+| `HSNet.status.overlapsWith` | A **Network risk** finding, before peering or Transit Gateway routing breaks |
+| `HSSubnet.status.missingTags` (no owner), unmanaged networks in `NetworkScope` | A hygiene proposal: tag or import, as a ticket (import writes tags, so it is a task with approval) |
+| Owner of a subnet | Context for any task that touches that network: who to ask, who approves |
+
+**Alert Operator** (`AlertScope`, `AlertRule`).
+
+| Alert Operator reads | devops-operator shows |
+|---|---|
+| `AlertRule` findings `Noisy`, `Flapping` or `AlwaysSilenced`, with `status.quality.activations` | A **Noise** finding, joined with the tickets those alerts open. Proposal: fix the threshold, add `for:` or remove the rule. Saves on-call hours |
+| `LoadError`, `NeverFired` (dead query) or not loaded | A **Coverage gap** finding: the team believes it is covered and is not |
+| `NoOwner`, `NoRunbook`, `NoSeverity` | A hygiene proposal per owning team |
+| `AlertSilence` (Alert Operator 0.3) | Never written by devops-operator. A silence is a ticket for the owning team |
+
+Field names for Subnet Operator and Alert Operator are taken from their public pages and will be confirmed with their teams before M7.
 
 ### 5.12 Watches: waiting costs no tokens (owner decision 2026-12-04)
 
