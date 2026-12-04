@@ -115,6 +115,8 @@ export const CredentialSchema = kind(
       region: Type.Optional(Type.String()),
       serviceAccount: Type.Optional(Type.String({ pattern: '^[^@]+@[^@]+\\.iam\\.gserviceaccount\\.com$' })),
       appId: Type.Optional(Type.Integer({ minimum: 1 })),
+      installationId: Type.Optional(Type.Integer({ minimum: 1, description: 'github-app: the installation to mint for; optional when the App has one installation' })),
+      sessionPolicy: Type.Optional(Type.String({ description: 'aws-sts: an IAM policy document (JSON) that narrows the session below the role' })),
       repositories: Type.Optional(Strings),
       hosts: Type.Optional(Type.Array(Type.Object({ host: Type.String(), user: Type.String(), proxyJump: Type.Optional(Type.String()) }, closed), { minItems: 1 })),
       knownHosts: Type.Optional(Type.String()),
