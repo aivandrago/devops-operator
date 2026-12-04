@@ -55,7 +55,9 @@ export class JiraClient {
         headers: { Authorization: `Basic ${auth}`, Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
-      if ((r.status === 429 || r.status >= 500) && attempt < max) {
+      // 429: Jira did nothing, so any call may be sent again. 5xx: a write may have happened, so only reads are retried.
+      const read = method === 'GET' || path.startsWith('/rest/api/3/search/');
+      if ((r.status === 429 || (r.status >= 500 && read)) && attempt < max) {
         const ra = Number(r.headers.get('retry-after'));
         await this.sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra, 300) * 1000 : 1000 * 2 ** attempt);
         continue;

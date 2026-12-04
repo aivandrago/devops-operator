@@ -18,3 +18,4 @@ export { kubeconfig, kubeconfigYaml, parseCluster, type ClusterInfo } from './ku
 export { JiraClient, JiraError, JiraPoster, adfText, toAdf, pollJira, type OncePort, type JiraIssue, type JiraOptions, type FetchLike, type IntakeSink } from './jira.js';
 export { SlackWeb, SlackError, SocketMode, SlackThreads, SlackGroups, handleAction, isStopReply, type SlackFetch, type WsLike, type WsFactory, type Envelope, type TaskCard, type ApprovalPort, type ActionResult } from './slack.js';
 export { SlackIntake, type SlackMessage, type SlackClassifier, type Route, type SlackIntakeOptions, type WatchedChannel } from './slack-intake.js';
+export { Daemon, type DaemonOptions, type TickResult } from './daemon.js';
