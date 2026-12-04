@@ -1,0 +1,94 @@
+/**
+ * The model port (SPEC §5.1: "the model layer sits behind an adapter interface"). Core talks only to this interface.
+ * - `structured`: one answer that must match a JSON Schema (triage, plan, report).
+ * - `agent`: an agent loop with tools; every tool call goes through `gate` before it runs.
+ * Adapters: Agent SDK (agent-sdk.ts) for real runs, ScriptedModel (testing.ts) for tests and demos.
+ */
+import type { Decision } from '@devops-operator/policy';
+
+export type Role = 'triage' | 'plan' | 'execute' | 'verify' | 'report';
+
+export interface Usage {
+  costUsd: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  model?: string;
+}
+
+export interface StructuredRequest {
+  role: Role;
+  model: string;
+  system: string;
+  prompt: string;
+  /** JSON Schema of the answer (draft-07 style, objects closed). */
+  schema: object;
+  /** Stop when this much has been spent on the call (client-side estimate). */
+  maxBudgetUsd?: number;
+}
+
+export interface StructuredResult<T> {
+  value: T;
+  usage: Usage;
+}
+
+/** A tool the agent may call. Its input is validated against `schema` before `run`. */
+export interface AgentTool {
+  name: string;
+  description: string;
+  /** JSON Schema of the input; must be a closed object with string properties in v0.1. */
+  schema: { type: 'object'; properties: Record<string, { type: 'string'; description?: string }>; required: string[]; additionalProperties: false };
+  /** Map a call to a policy check. Returning undefined means the call needs no policy (pure in-process tools). */
+  toCall?: (input: Record<string, string>) => Parameters<Gate>[0] | undefined;
+  run: (input: Record<string, string>, signal: AbortSignal) => Promise<{ text: string; isError?: boolean }>;
+}
+
+export type Gate = (call: { server: string; kind: 'cli'; command: string } | { server: string; kind: 'mcp'; tool: string }) => Decision;
+
+export interface AgentRequest {
+  role: Role;
+  model: string;
+  system: string;
+  prompt: string;
+  tools: AgentTool[];
+  gate: Gate;
+  maxTurns?: number;
+  maxBudgetUsd?: number;
+  /** Continue an earlier session of the same task agent (paused for approval or quota). */
+  resume?: string;
+  signal?: AbortSignal;
+}
+
+export interface AgentResult {
+  ok: boolean;
+  text: string;
+  usage: Usage;
+  sessionId?: string;
+  turns?: number;
+  /** Calls the gate refused, with the reason given to the model. */
+  denied: { tool: string; reason: string }[];
+  /** Why it stopped when ok is false. */
+  error?: 'max-turns' | 'budget' | 'execution' | 'quota' | 'aborted';
+}
+
+export interface ModelPort {
+  structured<T>(req: StructuredRequest): Promise<StructuredResult<T>>;
+  agent(req: AgentRequest): Promise<AgentResult>;
+}
+
+/** Raised when Claude refuses for lack of quota (subscription window) or rate limits: the task parks, it does not fail. */
+export class QuotaError extends Error {
+  constructor(message: string, readonly retryAfterMs?: number) {
+    super(message);
+    this.name = 'QuotaError';
+  }
+}
+
+/** Validate a tool input against the closed string-only schema of AgentTool. */
+export function checkToolInput(tool: AgentTool, input: unknown): { ok: true; value: Record<string, string> } | { ok: false; error: string } {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'input must be an object' };
+  const obj = input as Record<string, unknown>;
+  for (const k of Object.keys(obj)) if (!(k in tool.schema.properties)) return { ok: false, error: `unknown field "${k}"` };
+  for (const k of tool.schema.required) if (typeof obj[k] !== 'string' || obj[k] === '') return { ok: false, error: `"${k}" is required` };
+  for (const [k, v] of Object.entries(obj)) if (typeof v !== 'string') return { ok: false, error: `"${k}" must be a string` };
+  return { ok: true, value: obj as Record<string, string> };
+}

@@ -4,6 +4,7 @@
     { "path": "packages/resources" },
     { "path": "packages/state" },
     { "path": "packages/policy" },
+    { "path": "packages/core" },
     { "path": "packages/cli" }
   ]
 }

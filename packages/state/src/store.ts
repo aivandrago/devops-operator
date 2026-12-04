@@ -135,6 +135,10 @@ export interface StateStore {
   setCheckpoint(task: string, path: string, hash: string, ttlMs?: number): void;
   getCheckpoint(task: string): { path: string; hash: string; at: number } | undefined;
 
+  // model spend in USD, per task and per UTC day
+  addSpend(task: string, usd: number): void;
+  spent(task?: string): { task: number; day: number };
+
   // housekeeping
   sweep(): number;
   backup(path: string): void;
