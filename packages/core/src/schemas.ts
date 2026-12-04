@@ -1,0 +1,97 @@
+/**
+ * JSON Schemas of the structured answers (SPEC §7): triage, plan and report.
+ * Every object is closed. The model never chooses a tier: tiers come from the playbook (§8), and core
+ * checks every answer again before it acts on it.
+ */
+
+const str = (description: string, extra: object = {}) => ({ type: 'string', description, ...extra });
+const strs = (description: string, maxItems = 10) => ({ type: 'array', items: { type: 'string' }, maxItems, description });
+
+export interface TriageAnswer {
+  summary: string;
+  /** A playbook name from the catalogue, or "none". */
+  playbook: string;
+  /** An environment from the workspace policy, or "unknown". */
+  environment: string;
+  inputs: { name: string; value: string }[];
+  /** Questions for the requester; non-empty means the task goes to Clarifying. */
+  questions: string[];
+  /** 1–3 theme tags for recurring work (SPEC §5.11). */
+  tags: string[];
+}
+
+export function triageSchema(playbooks: string[], environments: string[]): object {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['summary', 'playbook', 'environment', 'inputs', 'questions', 'tags'],
+    properties: {
+      summary: str('one or two plain sentences: what is asked and why'),
+      playbook: str('the playbook that fits, or "none"', { enum: [...playbooks, 'none'] }),
+      environment: str('the environment the change touches, or "unknown"', { enum: [...environments, 'unknown'] }),
+      inputs: {
+        type: 'array',
+        maxItems: 20,
+        description: "values for the playbook's inputs, only when the ticket states them",
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', 'value'],
+          properties: { name: str('input name'), value: str('value as written in the ticket') },
+        },
+      },
+      questions: strs('questions for the requester when something needed is missing or unclear; empty when nothing is', 5),
+      tags: strs('1 to 3 theme tags, lower case', 3),
+    },
+  };
+}
+
+export interface PlanAnswer {
+  steps: { id: string; detail: string }[];
+  risks: string[];
+  rollback: string;
+}
+
+export function planSchema(stepIds: string[]): object {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['steps', 'risks', 'rollback'],
+    properties: {
+      steps: {
+        type: 'array',
+        minItems: stepIds.length,
+        maxItems: stepIds.length,
+        description: "one entry per playbook step, in the playbook's order",
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id', 'detail'],
+          properties: {
+            id: str('the playbook step id', { enum: stepIds }),
+            detail: str('what exactly this step does for this ticket: names, values, commands'),
+          },
+        },
+      },
+      risks: strs('what could go wrong, plainly', 5),
+      rollback: str('how to undo the change'),
+    },
+  };
+}
+
+export interface ReportAnswer {
+  outcome: 'done' | 'blocked' | 'failed';
+  summary: string;
+  links: string[];
+}
+
+export const reportSchema: object = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['outcome', 'summary', 'links'],
+  properties: {
+    outcome: str('how the task ended', { enum: ['done', 'blocked', 'failed'] }),
+    summary: str('a short report for the ticket: what was done, the result, anything the requester must do'),
+    links: strs('pull requests, runs and other links the report refers to'),
+  },
+};
