@@ -63,6 +63,11 @@ export function matchesDeny(pattern: string, argv: string[]): boolean {
 
 /** Built-in X rules that no ToolServer can relax (SPEC §9: "force-push to a default branch"). */
 export function builtinX(argv: string[]): string | undefined {
+  // the operator never touches its own secrets or the keychain (SPEC §9: "change the bot's own permissions")
+  const bin = (argv[0] ?? '').split('/').pop() ?? '';
+  if (/^devops-operator(-keyring)?$/.test(bin) && argv.includes('secret')) return "the operator's own secrets are set by a person only";
+  if (bin === 'devops-operator-keyring') return 'the keychain bridge is not a tool';
+  if (bin === 'security' || bin === 'secret-tool' || bin === 'cmdkey') return 'the OS keychain is not a tool';
   const pushAt = argv[0] === 'git' ? argv.indexOf('push') : -1;
   if (pushAt < 0) return undefined;
   const args = argv.slice(pushAt + 1);

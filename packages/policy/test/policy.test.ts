@@ -66,6 +66,12 @@ describe('patterns', () => {
     [['git', 'push', '--force', 'origin', 'fix/plat-1'], false],
     [['git', 'push', 'origin', 'main'], false],
     [['git', 'push', '-u', 'origin', 'fix/plat-1'], false],
+    [['devops-operator', 'secret', 'set', 'acme', 'aws-source'], true],
+    [['/usr/local/bin/devops-operator', 'secret', 'ls'], true],
+    [['devops-operator-keyring', '-socket', '/tmp/x'], true],
+    [['security', 'find-generic-password', '-s', 'devops-operator/acme/aws-source', '-w'], true],
+    [['secret-tool', 'lookup', 'service', 'x'], true],
+    [['devops-operator', 'task', 'list'], false],
   ])('built-in X for %j = %s', (argv, isX) => expect(builtinX(argv) !== undefined).toBe(isX));
 });
 

@@ -1,9 +1,11 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { SqliteStateStore } from '@devops-operator/state';
 import { run } from '../src/main.js';
+import { secret } from '../src/secret.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
@@ -54,6 +56,45 @@ describe('cli', () => {
     const r = await cli('frobnicate');
     expect(r.code).toBe(2);
     expect(r.err).toContain('usage:');
+  });
+});
+
+describe('secret commands', () => {
+  function fakeWriter() {
+    const items = new Map<string, string>();
+    return { items, w: { name: 'fake keychain', set: async (s: string, v: string) => { items.set(s, v); }, remove: async (s: string) => { if (!items.delete(s)) throw new Error('not found'); } } };
+  }
+  const stdinOf = (text: string) => Readable.from([text]) as unknown as NodeJS.ReadStream;
+
+  it('set stores the value in the keychain and only the name in the allow file; ls never prints values; rm removes both', async () => {
+    const allowFile = join(mkdtempSync(join(tmpdir(), 'dop-sec-')), 'cfg', 'keyring-allow');
+    const { items, w } = fakeWriter();
+    const out: string[] = [];
+    const io = { out: (s: string) => out.push(s), err: (s: string) => out.push(s) };
+    expect(await secret(['set', 'acme', 'aws-source', '--stdin'], io, { writer: w, allowFile, stdin: stdinOf('AKIAX:topsecretvalue\n') })).toBe(0);
+    expect(await secret(['set', 'globex', 'gh-app-key', '--stdin'], io, { writer: w, allowFile, stdin: stdinOf('KEY2') })).toBe(0);
+    expect(items.get('devops-operator/acme/aws-source')).toBe('AKIAX:topsecretvalue');
+    expect(readFileSync(allowFile, 'utf8')).toBe('acme/aws-source\nglobex/gh-app-key\n');
+    expect((statSync(allowFile).mode & 0o777).toString(8)).toBe('600');
+    out.length = 0;
+    expect(await secret(['ls', 'acme'], io, { writer: w, allowFile })).toBe(0);
+    expect(out).toEqual(['acme/aws-source']);
+    expect(await secret(['rm', 'acme', 'aws-source'], io, { writer: w, allowFile })).toBe(0);
+    expect(readFileSync(allowFile, 'utf8')).toBe('globex/gh-app-key\n');
+    expect(out.join('\n')).not.toContain('topsecretvalue');
+  });
+
+  it('refuses bad names, empty values and a missing terminal', async () => {
+    const allowFile = join(mkdtempSync(join(tmpdir(), 'dop-sec-')), 'allow');
+    const { w } = fakeWriter();
+    const err: string[] = [];
+    const io = { out: () => {}, err: (s: string) => err.push(s) };
+    expect(await secret(['set', '../x', 'a'], io, { writer: w, allowFile })).toBe(2);
+    expect(await secret(['set', 'acme', '-rf'], io, { writer: w, allowFile })).toBe(2);
+    expect(await secret(['set', 'acme', 'k', '--stdin'], io, { writer: w, allowFile, stdin: stdinOf('') })).toBe(1);
+    expect(await secret(['set', 'acme', 'k'], io, { writer: w, allowFile, stdin: stdinOf('x') })).toBe(1);
+    expect(err.join('\n')).toContain('no terminal');
+    expect(existsSync(allowFile)).toBe(false);
   });
 });
 

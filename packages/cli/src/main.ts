@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { HELP, audit, get, schema, validate, type Io } from './commands.js';
 import { task } from './task.js';
+import { secret } from './secret.js';
 
 export async function run(argv: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = argv;
@@ -12,6 +13,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     case 'schema': return schema(rest, io);
     case 'audit': return audit(rest, io);
     case 'task': return task(rest, io);
+    case 'secret': return secret(rest, io);
     case undefined: case 'help': case '--help': case '-h': io.out(HELP); return 0;
     default: io.err(`unknown command "${cmd}"\n\n${HELP}`); return 2;
   }
