@@ -91,6 +91,72 @@ export class JiraClient {
   }
 }
 
+/** Plain text to ADF: blank lines split paragraphs, single newlines become hard breaks. */
+export function toAdf(text: string): unknown {
+  const paras = text.trim().split(/\n{2,}/).map((p) => ({
+    type: 'paragraph',
+    content: p.split('\n').flatMap((line, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(line ? [{ type: 'text', text: line }] : [])]),
+  }));
+  return { type: 'doc', version: 1, content: paras };
+}
+
+const PROP = 'devops-operator';
+
+export interface OncePort { markPosted(key: string, ttlMs?: number): boolean }
+
+/** Posting back to Jira (SPEC §6.2). Every write is keyed, so a retry or a restart never posts twice. */
+export class JiraPoster {
+  constructor(private readonly c: JiraClient, private readonly once: OncePort) {}
+
+  /**
+   * A comment carries an invisible entity property with its once key. If the process dies between the post and
+   * `markPosted`, the next attempt finds the property on the issue and does not post again.
+   */
+  async comment(issue: string, onceKey: string, text: string): Promise<'posted' | 'already'> {
+    if (await this.findComment(issue, onceKey)) {
+      this.once.markPosted(`jira:${onceKey}`);
+      return 'already';
+    }
+    await this.c.request('POST', `/rest/api/3/issue/${encodeURIComponent(issue)}/comment`, { body: toAdf(text), properties: [{ key: PROP, value: { once: onceKey } }] });
+    this.once.markPosted(`jira:${onceKey}`);
+    return 'posted';
+  }
+
+  private async findComment(issue: string, onceKey: string): Promise<boolean> {
+    let startAt = 0;
+    for (;;) {
+      const r = await this.c.request<{ comments: { properties?: { key: string; value: { once?: string } }[] }[]; total: number }>(
+        'GET', `/rest/api/3/issue/${encodeURIComponent(issue)}/comment?expand=properties&startAt=${startAt}&maxResults=100`);
+      if (r.comments.some((c) => c.properties?.some((p) => p.key === PROP && p.value?.once === onceKey))) return true;
+      startAt += r.comments.length;
+      if (!r.comments.length || startAt >= r.total) return false;
+    }
+  }
+
+  /** Move the issue by transition or status name (case-insensitive); the id is looked up, never hard-coded. Already there is fine. */
+  async transition(issue: string, to: string): Promise<'moved' | 'already'> {
+    const cur = await this.c.request<{ fields: { status?: { name?: string } } }>('GET', `/rest/api/3/issue/${encodeURIComponent(issue)}?fields=status`);
+    if (cur.fields.status?.name?.toLowerCase() === to.toLowerCase()) return 'already';
+    const r = await this.c.request<{ transitions: { id: string; name: string; to?: { name?: string } }[] }>('GET', `/rest/api/3/issue/${encodeURIComponent(issue)}/transitions`);
+    const t = r.transitions.find((x) => x.name.toLowerCase() === to.toLowerCase() || x.to?.name?.toLowerCase() === to.toLowerCase());
+    if (!t) throw new JiraError(`no transition to "${to}" from ${cur.fields.status?.name ?? 'the current status'} (have: ${r.transitions.map((x) => x.name).join(', ')})`, 409);
+    await this.c.request('POST', `/rest/api/3/issue/${encodeURIComponent(issue)}/transitions`, { transition: { id: t.id } });
+    return 'moved';
+  }
+
+  /**
+   * Log work once per key; time is rounded up to whole minutes. The key is taken before the post: a crash in between
+   * loses one worklog rather than doubling the team's hours.
+   */
+  async worklog(issue: string, onceKey: string, seconds: number, comment: string, started: Date): Promise<'logged' | 'already'> {
+    if (!this.once.markPosted(`jira-worklog:${onceKey}`)) return 'already';
+    const secs = Math.max(60, Math.ceil(seconds / 60) * 60);
+    const ts = started.toISOString().replace('Z', '+0000');
+    await this.c.request('POST', `/rest/api/3/issue/${encodeURIComponent(issue)}/worklog?notifyUsers=false`, { timeSpentSeconds: secs, started: ts, comment: toAdf(comment) });
+    return 'logged';
+  }
+}
+
 function jiraMessages(text: string): string {
   try {
     const j = JSON.parse(text) as { errorMessages?: string[]; errors?: Record<string, string> };
