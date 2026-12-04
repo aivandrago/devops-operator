@@ -13,6 +13,7 @@ import { move } from './lifecycle.js';
 import { QuotaError, type AgentTool, type Gate, type ModelPort, type Usage } from './model.js';
 import { makeRedactor, type Redactor } from './redact.js';
 import { runArgv, type RunResult } from './run.js';
+import type { Watcher } from './watches.js';
 import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
 
 export interface Ticket {
@@ -36,6 +37,8 @@ export interface OperatorOptions {
   tools?: (task: Task) => AgentTool[];
   coordinator?: string;
   leaseMs?: number;
+  /** Gives task agents `wait_for`; without it they cannot wait (SPEC §5.12). */
+  watcher?: Watcher;
 }
 
 export type Outcome =
@@ -43,6 +46,7 @@ export type Outcome =
   | { state: 'AwaitingApproval'; step: string; approvers: string[]; fourEyes: boolean; reason: string }
   | { state: 'Blocked'; reason: string }
   | { state: 'Parked'; reason: string }
+  | { state: 'Waiting'; step: string; watch: number; what: string }
   | { state: 'Done' | 'Failed'; report?: ReportAnswer };
 
 const TIER_ORDER: Tier[] = ['R', 'W0', 'W1', 'X'];
@@ -239,6 +243,16 @@ export class Operator {
     for (const step of plan.steps) {
       const rec = records.get(step.id);
       if (rec && ['done', 'skipped'].includes(rec.state)) continue;
+      let woken = '';
+      if (rec?.state === 'waiting') {
+        const ws = this.o.store.listWatches({ task: key }).filter((w) => w.step === step.id);
+        const last = ws[ws.length - 1];
+        if (last && last.status === 'active') return { state: 'Waiting', step: step.id, watch: last.id, what: last.kind };
+        const said = String((rec.result as { text?: string } | undefined)?.text ?? '').slice(0, 600);
+        const res = (last?.result as { summary?: string } | undefined)?.summary ?? 'no result';
+        // only the short event, never the poll history
+        woken = `\n\nYou asked to wait (watch ${last?.id}, ${last?.kind}). Outcome: ${last?.status}: ${res}.${said ? `\nWhat you wrote before waiting: ${said}` : ''}\nContinue this step from here.`;
+      }
       const d = decideTier(this.policy, step.tier, t.env);
       const needs = d.verdict === 'ask' || d.wouldBe === 'ask';
       if (d.verdict === 'deny' && !d.wouldBe) {
@@ -288,14 +302,20 @@ export class Operator {
           role: 'execute',
           model: this.modelOf(agentSpec),
           system: `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`,
-          prompt: `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}`,
-          tools: [this.runTool(t, gate), ...(this.o.tools?.(t) ?? [])],
+          prompt: `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}${woken}`,
+          tools: [this.runTool(t, gate), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...(this.o.tools?.(t) ?? [])],
           gate,
           ...(agentSpec.limits?.maxTurns ? { maxTurns: agentSpec.limits.maxTurns } : {}),
           ...(agentSpec.limits?.budgetUsd !== undefined ? { maxBudgetUsd: agentSpec.limits.budgetUsd } : {}),
         });
         this.spend(key, res.usage, `step ${step.id}`);
         const text = this.redact(res.text).slice(0, 4000);
+        const waiting = this.o.store.listWatches({ task: key, status: 'active' }).find((w) => w.step === step.id);
+        if (res.ok && waiting) {
+          // the agent ended its turn on wait_for: the step pauses with its claim held; no tokens while it waits
+          this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'waiting', result: { text, watch: waiting.id } });
+          return { state: 'Waiting', step: step.id, watch: waiting.id, what: waiting.kind };
+        }
         this.o.store.completeStep(claimKey, this.owner, claim.fence, res.ok, { text, denied: res.denied });
         this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: res.ok ? 'done' : 'failed', result: { text, denied: res.denied, error: res.error } });
         if (!res.ok) {

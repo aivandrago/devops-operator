@@ -11,7 +11,7 @@ import { canonicalJson, sha256 } from './hash.js';
 import {
   StateError, TTL,
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
-  type StateStore, type StepRecord, type Task, type TaskState,
+  type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
 } from './store.js';
 
 export const GENESIS = '0'.repeat(64);
@@ -49,6 +49,25 @@ const MIGRATIONS: string[] = [
   `
   CREATE TABLE spend (task TEXT NOT NULL, day TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (task, day)) WITHOUT ROWID;
   CREATE INDEX spend_day ON spend (day);
+  `,
+  `
+  CREATE TABLE watches (
+    id INTEGER PRIMARY KEY,
+    task TEXT NOT NULL,
+    step TEXT,
+    kind TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    next_at INTEGER NOT NULL,
+    deadline INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    result TEXT,
+    created INTEGER NOT NULL,
+    ended INTEGER
+  );
+  CREATE INDEX watches_due ON watches (status, next_at);
+  CREATE INDEX watches_task ON watches (task);
   `,
 ];
 
@@ -409,6 +428,53 @@ export class SqliteStateStore implements StateStore {
     const day = Number(this.get('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE day = ?', this.day())?.s ?? 0);
     const t = task === undefined ? 0 : Number(this.get('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE task = ?', task)?.s ?? 0);
     return { task: t, day };
+  }
+
+  // ------------------------------------------------------------------ watches (SPEC §5.12)
+  private toWatch(r: Row): Watch {
+    return {
+      id: Number(r.id), task: String(r.task), ...(r.step ? { step: String(r.step) } : {}), kind: String(r.kind), spec: parse(r.spec),
+      status: String(r.status) as WatchStatus, nextAt: Number(r.next_at), deadline: Number(r.deadline), attempts: Number(r.attempts),
+      errors: Number(r.errors), ...(r.result ? { result: parse(r.result) } : {}), created: Number(r.created), ...(r.ended ? { ended: Number(r.ended) } : {}),
+    };
+  }
+
+  addWatch(w: { task: string; step?: string; kind: string; spec: unknown; deadline: number; nextAt?: number }): Watch {
+    if (!this.getTask(w.task)) throw new StateError(`task ${w.task} not found`, 'not-found');
+    const now = this.now();
+    if (!(w.deadline > now)) throw new StateError('a watch needs a deadline in the future', 'invalid');
+    const r = this.run('INSERT INTO watches (task, step, kind, spec, next_at, deadline, created) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      w.task, w.step, w.kind, json(w.spec), w.nextAt ?? now, w.deadline, now);
+    return this.toWatch(this.get('SELECT * FROM watches WHERE id = ?', Number(r.lastInsertRowid))!);
+  }
+
+  getWatch(id: number): Watch | undefined {
+    const r = this.get('SELECT * FROM watches WHERE id = ?', id);
+    return r ? this.toWatch(r) : undefined;
+  }
+
+  listWatches(filter: { task?: string; status?: WatchStatus } = {}): Watch[] {
+    const where: string[] = [];
+    const p: unknown[] = [];
+    if (filter.task) { where.push('task = ?'); p.push(filter.task); }
+    if (filter.status) { where.push('status = ?'); p.push(filter.status); }
+    return this.all(`SELECT * FROM watches ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id`, ...p).map((r) => this.toWatch(r));
+  }
+
+  dueWatches(limit = 50): Watch[] {
+    return this.all("SELECT * FROM watches WHERE status = 'active' AND next_at <= ? ORDER BY next_at, id LIMIT ?", this.now(), limit).map((r) => this.toWatch(r));
+  }
+
+  /** Record a probe result. Only an active watch changes; ending it sets `ended`. Returns undefined if it was not active. */
+  updateWatch(id: number, patch: { status?: WatchStatus; nextAt?: number; result?: unknown; attempt?: boolean; error?: boolean }): Watch | undefined {
+    return this.tx(() => {
+      const cur = this.getWatch(id);
+      if (!cur || cur.status !== 'active') return undefined;
+      const status = patch.status ?? 'active';
+      this.run('UPDATE watches SET status = ?, next_at = ?, result = COALESCE(?, result), attempts = attempts + ?, errors = CASE WHEN ? THEN errors + 1 ELSE 0 END, ended = ? WHERE id = ?',
+        status, patch.nextAt ?? cur.nextAt, json(patch.result), patch.attempt ? 1 : 0, patch.error ? 1 : 0, status === 'active' ? null : this.now(), id);
+      return this.getWatch(id);
+    });
   }
 
   // ------------------------------------------------------------------ housekeeping

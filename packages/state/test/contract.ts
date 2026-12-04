@@ -190,6 +190,26 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(() => s.addSpend('A', -1)).toThrow(StateError);
     });
 
+    it('watches: due order, backoff, one ending only, filters', () => {
+      const { s, clock } = fresh();
+      withTask(s, 'A');
+      expect(() => s.addWatch({ task: 'nope', kind: 'http', spec: {}, deadline: clock.t + 1000 })).toThrow(StateError);
+      expect(() => s.addWatch({ task: 'A', kind: 'http', spec: {}, deadline: clock.t })).toThrow(StateError);
+      const w1 = s.addWatch({ task: 'A', step: 'pr', kind: 'github-checks', spec: { repo: 'acme/infra', pr: 812 }, deadline: clock.t + 60_000 });
+      const w2 = s.addWatch({ task: 'A', kind: 'http', spec: { url: 'https://x' }, deadline: clock.t + 60_000, nextAt: clock.t + 5000 });
+      expect(w1).toMatchObject({ status: 'active', attempts: 0, errors: 0, spec: { repo: 'acme/infra', pr: 812 }, step: 'pr' });
+      expect(s.dueWatches().map((w) => w.id)).toEqual([w1.id]);
+      s.updateWatch(w1.id, { nextAt: clock.t + 30_000, attempt: true, result: { pending: 3 } });
+      s.updateWatch(w1.id, { nextAt: clock.t + 30_000, attempt: true, error: true });
+      expect(s.getWatch(w1.id)).toMatchObject({ attempts: 2, errors: 1, result: { pending: 3 } });
+      clock.t += 5000;
+      expect(s.dueWatches().map((w) => w.id)).toEqual([w2.id]);
+      expect(s.updateWatch(w2.id, { status: 'fired', result: { ok: true }, attempt: true })).toMatchObject({ status: 'fired', ended: clock.t, errors: 0 });
+      expect(s.updateWatch(w2.id, { status: 'timeout' })).toBeUndefined(); // an ended watch never changes again
+      expect(s.listWatches({ task: 'A', status: 'active' }).map((w) => w.id)).toEqual([w1.id]);
+      expect(s.listWatches({ status: 'fired' }).length).toBe(1);
+    });
+
     it('checkpoints and sweep of expired rows', () => {
       const { s, clock } = fresh();
       s.setCheckpoint('A', '/data/ck/A.json', 'h1', 1000);
