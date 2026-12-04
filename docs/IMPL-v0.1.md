@@ -46,7 +46,7 @@ Each milestone ends green in CI and is merged to `master`.
 | **M4 Intake + posting** | Jira Cloud (REST v3 poll, comments, transitions, worklog), Slack Socket Mode (threads, buttons, `/devops-operator stop`), `seen` / `once_post` | a Jira ticket with the label is picked up once, answered once, even across restarts |
 | **M5 Workers** | worker container per task through a docker socket proxy, toolbox image (aws, terraform, gh, kubectl, git), egress allow-list proxy | a task's commands run only in its worker, and only to allowed hosts |
 | **M6 UI** | the dashboard from `demo/dashboard` on core's API (SSE): inbox, board, task view, approvals, catalogue, kill switch | approving in the UI resumes the task |
-| **M7 Playbooks + release** | P0, P5, P6, P1 (+P3), `doctor`, compose file, signed images, docs | the v0.1 acceptance list below |
+| **M7 Playbooks + release** | P0, P5, P6, P1 (+P3), recurring work (SPEC §5.11: theme tags at triage, the daily flow-scan watch, theme and bottleneck proposals with "Create ticket"), `doctor`, compose file, signed images, docs | the v0.1 acceptance list below |
 
 **v0.1 acceptance:** on a laptop with Docker, `docker compose up` + `devops-operator doctor` green; a red-CI ticket gets a root-cause comment
 and a fix PR; a Terraform bump ticket gets a PR with the plan; a prod apply waits for approval; the kill switch stops everything and
