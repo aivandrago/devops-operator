@@ -46,6 +46,10 @@ const MIGRATIONS: string[] = [
   CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
   CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
   `,
+  `
+  CREATE TABLE spend (task TEXT NOT NULL, day TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (task, day)) WITHOUT ROWID;
+  CREATE INDEX spend_day ON spend (day);
+  `,
 ];
 
 export interface SqliteOptions {
@@ -389,6 +393,22 @@ export class SqliteStateStore implements StateStore {
   getCheckpoint(task: string) {
     const r = this.get('SELECT path, hash, at FROM checkpoints WHERE task = ?', task);
     return r ? { path: String(r.path), hash: String(r.hash), at: Number(r.at) } : undefined;
+  }
+
+  // ------------------------------------------------------------------ spend (model cost, SPEC §5.4)
+  private day(): string {
+    return new Date(this.now()).toISOString().slice(0, 10);
+  }
+
+  addSpend(task: string, usd: number): void {
+    if (!(usd >= 0) || !Number.isFinite(usd)) throw new StateError(`bad spend ${usd}`, 'invalid');
+    this.run('INSERT INTO spend (task, day, usd) VALUES (?, ?, ?) ON CONFLICT (task, day) DO UPDATE SET usd = spend.usd + excluded.usd', task, this.day(), usd);
+  }
+
+  spent(task?: string): { task: number; day: number } {
+    const day = Number(this.get('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE day = ?', this.day())?.s ?? 0);
+    const t = task === undefined ? 0 : Number(this.get('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE task = ?', task)?.s ?? 0);
+    return { task: t, day };
   }
 
   // ------------------------------------------------------------------ housekeeping

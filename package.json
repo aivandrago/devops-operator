@@ -4,7 +4,7 @@
   "type": "module",
   "description": "An AI DevOps engineer, powered by Claude, that works tickets with a plan and asks before production changes.",
   "engines": { "node": ">=22.13" },
-  "workspaces": ["packages/resources", "packages/state", "packages/policy", "packages/cli"],
+  "workspaces": ["packages/resources", "packages/state", "packages/policy", "packages/core", "packages/cli"],
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty",

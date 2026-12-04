@@ -1,0 +1,44 @@
+/**
+ * The task state machine (SPEC §7). Every move is checked against this table and written to the audit.
+ *
+ * New → Triaged → (Clarifying) → Planned → (AwaitingApproval) → Executing → Verifying → Done
+ *                      ↘ Blocked (needs a human) ↙              ↘ Failed
+ */
+import type { StateStore, Task, TaskState } from '@devops-operator/state';
+
+export const TRANSITIONS: Record<TaskState, TaskState[]> = {
+  New: ['Triaged', 'Clarifying', 'Blocked', 'Failed'],
+  Triaged: ['Planned', 'Clarifying', 'Blocked', 'Failed'],
+  Clarifying: ['Triaged', 'Blocked', 'Failed'],
+  Planned: ['AwaitingApproval', 'Executing', 'Blocked', 'Failed', 'Planned'],
+  AwaitingApproval: ['Executing', 'Planned', 'Blocked', 'Failed'],
+  Executing: ['AwaitingApproval', 'Verifying', 'Planned', 'Blocked', 'Failed'],
+  Verifying: ['Done', 'Executing', 'Blocked', 'Failed'],
+  Done: [],
+  Blocked: ['Triaged', 'Planned', 'Failed'],
+  Failed: [],
+};
+
+export const TERMINAL: TaskState[] = ['Done', 'Failed'];
+
+export class TransitionError extends Error {
+  constructor(readonly from: TaskState, readonly to: TaskState, key: string) {
+    super(`${key}: cannot move from ${from} to ${to}`);
+    this.name = 'TransitionError';
+  }
+}
+
+export function canMove(from: TaskState, to: TaskState): boolean {
+  return TRANSITIONS[from].includes(to);
+}
+
+/** Move a task to a new state, or throw. A move to the same state is a no-op (no audit row) unless the table allows it. */
+export function move(store: StateStore, key: string, to: TaskState, actor: string, reason: string): Task {
+  const t = store.getTask(key);
+  if (!t) throw new Error(`task ${key} not found`);
+  if (t.state === to && !canMove(to, to)) return t;
+  if (!canMove(t.state, to)) throw new TransitionError(t.state, to, key);
+  const out = store.setTaskState(key, to);
+  store.audit({ task: key, actor, kind: 'task.state', data: { from: t.state, to, reason } });
+  return out;
+}

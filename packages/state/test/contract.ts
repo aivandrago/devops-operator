@@ -179,6 +179,17 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.tagCounts()).toEqual([{ tag: 'ci-red', tasks: 2 }, { tag: 'terraform', tasks: 1 }]);
     });
 
+    it('spend adds up per task and per UTC day', () => {
+      const { s, clock } = fresh();
+      s.addSpend('A', 0.5); s.addSpend('A', 0.25); s.addSpend('B', 1);
+      expect(s.spent('A')).toEqual({ task: 0.75, day: 1.75 });
+      clock.t += DAY;
+      s.addSpend('A', 0.1);
+      expect(s.spent('A').task).toBeCloseTo(0.85);
+      expect(s.spent().day).toBeCloseTo(0.1);
+      expect(() => s.addSpend('A', -1)).toThrow(StateError);
+    });
+
     it('checkpoints and sweep of expired rows', () => {
       const { s, clock } = fresh();
       s.setCheckpoint('A', '/data/ck/A.json', 'h1', 1000);
