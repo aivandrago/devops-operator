@@ -6,7 +6,7 @@
 export type Tier = 'R' | 'W0' | 'W1' | 'X';
 export type TaskState =
   | 'New' | 'Triaged' | 'Clarifying' | 'Planned' | 'AwaitingApproval' | 'Executing' | 'Verifying' | 'Done' | 'Blocked' | 'Failed';
-export type StepState = 'pending' | 'awaiting-approval' | 'running' | 'done' | 'failed' | 'skipped';
+export type StepState = 'pending' | 'awaiting-approval' | 'running' | 'waiting' | 'done' | 'failed' | 'skipped';
 export type Decision = 'approved' | 'rejected';
 
 export interface Task {
@@ -91,6 +91,26 @@ export interface AuditVerify {
   reason?: string;
 }
 
+/** A watch (SPEC §5.12): code waits on a service so the model does not. */
+export type WatchStatus = 'active' | 'fired' | 'failed' | 'timeout' | 'error' | 'cancelled';
+export interface Watch {
+  id: number;
+  task: string;
+  step?: string;
+  /** Probe kind, e.g. github-checks, jira-status, http, dns. */
+  kind: string;
+  spec: unknown;
+  status: WatchStatus;
+  nextAt: number;
+  deadline: number;
+  attempts: number;
+  /** Consecutive probe errors. */
+  errors: number;
+  result?: unknown;
+  created: number;
+  ended?: number;
+}
+
 export interface StateStore {
   // dedup (SPEC §5.7.1: seen, once_post)
   markSeen(source: string, id: string, ttlMs?: number): boolean;
@@ -138,6 +158,13 @@ export interface StateStore {
   // model spend in USD, per task and per UTC day
   addSpend(task: string, usd: number): void;
   spent(task?: string): { task: number; day: number };
+
+  // watches
+  addWatch(w: { task: string; step?: string; kind: string; spec: unknown; deadline: number; nextAt?: number }): Watch;
+  getWatch(id: number): Watch | undefined;
+  listWatches(filter?: { task?: string; status?: WatchStatus }): Watch[];
+  dueWatches(limit?: number): Watch[];
+  updateWatch(id: number, patch: { status?: WatchStatus; nextAt?: number; result?: unknown; attempt?: boolean; error?: boolean }): Watch | undefined;
 
   // housekeeping
   sweep(): number;
