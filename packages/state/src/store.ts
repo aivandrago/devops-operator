@@ -1,0 +1,152 @@
+/**
+ * The StateStore interface (SPEC §5.7). SQLite implements it on a laptop, PostgreSQL will implement it in Kubernetes mode;
+ * both must pass the same contract tests (test/contract.ts).
+ */
+
+export type Tier = 'R' | 'W0' | 'W1' | 'X';
+export type TaskState =
+  | 'New' | 'Triaged' | 'Clarifying' | 'Planned' | 'AwaitingApproval' | 'Executing' | 'Verifying' | 'Done' | 'Blocked' | 'Failed';
+export type StepState = 'pending' | 'awaiting-approval' | 'running' | 'done' | 'failed' | 'skipped';
+export type Decision = 'approved' | 'rejected';
+
+export interface Task {
+  key: string;
+  workspace: string;
+  title: string;
+  state: TaskState;
+  playbook?: string;
+  env?: string;
+  tier?: Tier;
+  epic?: string;
+  requester?: string;
+  /** Resource versions the task started with (SPEC §5.10.2). */
+  pins?: Record<string, string>;
+  created: number;
+  updated: number;
+}
+
+export interface PlanStep {
+  id: string;
+  do: string;
+  tier: Tier;
+}
+
+export interface Plan {
+  task: string;
+  version: number;
+  hash: string;
+  steps: PlanStep[];
+  created: number;
+}
+
+export interface StepRecord {
+  task: string;
+  step: string;
+  planVersion: number;
+  tier: Tier;
+  state: StepState;
+  result?: unknown;
+  updated: number;
+}
+
+export interface Approval {
+  task: string;
+  step: string;
+  planVersion: number;
+  decision: Decision;
+  by: string;
+  at: number;
+  comment?: string;
+}
+
+export interface ClaimResult {
+  /** True when this caller now owns the step. */
+  won: boolean;
+  /** Fencing token: increases every time ownership changes hands. Pass it to completeStep(). */
+  fence: number;
+  owner: string;
+  state: 'claimed' | 'done' | 'failed';
+}
+
+export interface AuditInput {
+  task?: string;
+  actor: string;
+  kind: string;
+  data?: unknown;
+}
+
+export interface AuditRow extends Required<Omit<AuditInput, 'task'>> {
+  seq: number;
+  at: number;
+  task: string | null;
+  prev: string;
+  hash: string;
+}
+
+export interface AuditVerify {
+  ok: boolean;
+  rows: number;
+  /** First broken row, when ok is false. */
+  brokenAt?: number;
+  reason?: string;
+}
+
+export interface StateStore {
+  // dedup (SPEC §5.7.1: seen, once_post)
+  markSeen(source: string, id: string, ttlMs?: number): boolean;
+  hasSeen(source: string, id: string): boolean;
+  markPosted(key: string, ttlMs?: number): boolean;
+
+  // exactly-once execution of W0/W1 steps
+  claimStep(key: string, owner: string, leaseMs: number): ClaimResult;
+  renewStep(key: string, owner: string, fence: number, leaseMs: number): boolean;
+  completeStep(key: string, owner: string, fence: number, ok: boolean, result?: unknown): boolean;
+  getClaim(key: string): (ClaimResult & { leaseUntil: number; result?: unknown }) | undefined;
+
+  // deny list checked before every tool call
+  addDeny(key: string, reason: string): void;
+  removeDeny(key: string): void;
+  isDenied(keys: string[]): { key: string; reason: string } | undefined;
+
+  // tasks, plans, steps
+  upsertTask(t: Omit<Task, 'created' | 'updated'> & Partial<Pick<Task, 'created'>>): Task;
+  getTask(key: string): Task | undefined;
+  listTasks(filter?: { workspace?: string; states?: TaskState[] }): Task[];
+  setTaskState(key: string, state: TaskState): Task;
+  addPlan(task: string, steps: PlanStep[]): Plan;
+  getPlan(task: string, version?: number): Plan | undefined;
+  setStep(rec: Omit<StepRecord, 'updated'>): StepRecord;
+  getSteps(task: string, planVersion?: number): StepRecord[];
+
+  // approvals
+  approve(a: Omit<Approval, 'at'> & { fourEyes?: boolean }): Approval;
+  getApproval(task: string, step: string, planVersion: number): Approval | undefined;
+
+  // audit
+  audit(e: AuditInput): AuditRow;
+  auditRows(fromSeq?: number, limit?: number): AuditRow[];
+  verifyAudit(): AuditVerify;
+  exportAudit(): string;
+
+  // quota (token bucket), tags, checkpoints
+  takeQuota(name: string, cost: number, capacity: number, refillPerSec: number): boolean;
+  tagTask(task: string, tag: string, source?: string): void;
+  tagCounts(sinceMs?: number): { tag: string; tasks: number }[];
+  setCheckpoint(task: string, path: string, hash: string, ttlMs?: number): void;
+  getCheckpoint(task: string): { path: string; hash: string; at: number } | undefined;
+
+  // housekeeping
+  sweep(): number;
+  backup(path: string): void;
+  close(): void;
+}
+
+export class StateError extends Error {
+  constructor(message: string, readonly code: 'not-found' | 'conflict' | 'forbidden' | 'invalid' | 'io') {
+    super(message);
+    this.name = 'StateError';
+  }
+}
+
+export const DAY = 24 * 60 * 60 * 1000;
+export const TTL = { seen: 30 * DAY, oncePost: 7 * DAY, onceStep: 90 * DAY, checkpointAfterDone: 30 * DAY } as const;

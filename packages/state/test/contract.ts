@@ -1,0 +1,192 @@
+/**
+ * The StateStore contract: every implementation (SQLite now, PostgreSQL later) must pass these.
+ * `make` gets a fake clock; the store must read time only from it.
+ */
+import { describe, expect, it } from 'vitest';
+import { DAY, StateError, type StateStore } from '../src/store.js';
+
+export interface Clock { t: number }
+
+export function stateStoreContract(name: string, make: (clock: Clock) => StateStore) {
+  const fresh = () => {
+    const clock = { t: 1_700_000_000_000 };
+    return { s: make(clock), clock };
+  };
+  const withTask = (s: StateStore, key = 'PLAT-1', requester?: string) =>
+    s.upsertTask({ key, workspace: 'acme', title: 'resize the db', state: 'Planned', ...(requester ? { requester } : {}) });
+
+  describe(`${name}: dedup`, () => {
+    it('markSeen is true only the first time, again after the TTL', () => {
+      const { s, clock } = fresh();
+      expect(s.markSeen('jira', 'PLAT-1:c1', 1000)).toBe(true);
+      expect(s.markSeen('jira', 'PLAT-1:c1', 1000)).toBe(false);
+      expect(s.hasSeen('jira', 'PLAT-1:c1')).toBe(true);
+      clock.t += 1001;
+      expect(s.hasSeen('jira', 'PLAT-1:c1')).toBe(false);
+      expect(s.markSeen('jira', 'PLAT-1:c1', 1000)).toBe(true);
+    });
+
+    it('markPosted dedups posts by key', () => {
+      const { s } = fresh();
+      expect(s.markPosted('PLAT-1:plan:v1')).toBe(true);
+      expect(s.markPosted('PLAT-1:plan:v1')).toBe(false);
+      expect(s.markPosted('PLAT-1:plan:v2')).toBe(true);
+    });
+  });
+
+  describe(`${name}: exactly-once steps`, () => {
+    it('the first claim wins with fence 1, others lose while the lease is live', () => {
+      const { s } = fresh();
+      expect(s.claimStep('PLAT-1/apply', 'w1', 60_000)).toMatchObject({ won: true, fence: 1 });
+      expect(s.claimStep('PLAT-1/apply', 'w2', 60_000)).toMatchObject({ won: false, fence: 1, owner: 'w1' });
+      expect(s.claimStep('PLAT-1/apply', 'w1', 60_000)).toMatchObject({ won: true, fence: 1 });
+    });
+
+    it('an expired lease is taken over with a higher fence; the stale owner cannot complete', () => {
+      const { s, clock } = fresh();
+      const a = s.claimStep('k', 'w1', 1000);
+      clock.t += 1001;
+      const b = s.claimStep('k', 'w2', 1000);
+      expect(b).toMatchObject({ won: true, fence: 2, owner: 'w2' });
+      expect(s.completeStep('k', 'w1', a.fence, true)).toBe(false);
+      expect(s.renewStep('k', 'w1', a.fence, 1000)).toBe(false);
+      expect(s.completeStep('k', 'w2', b.fence, true, { pr: 42 })).toBe(true);
+      expect(s.getClaim('k')).toMatchObject({ state: 'done', result: { pr: 42 } });
+    });
+
+    it('a done step is never claimed again', () => {
+      const { s, clock } = fresh();
+      const a = s.claimStep('k', 'w1', 1000);
+      s.completeStep('k', 'w1', a.fence, true);
+      clock.t += 10 * DAY;
+      expect(s.claimStep('k', 'w2', 1000)).toMatchObject({ won: false, state: 'done' });
+    });
+
+    it('renew keeps the lease alive', () => {
+      const { s, clock } = fresh();
+      const a = s.claimStep('k', 'w1', 1000);
+      clock.t += 900;
+      expect(s.renewStep('k', 'w1', a.fence, 1000)).toBe(true);
+      clock.t += 900;
+      expect(s.claimStep('k', 'w2', 1000).won).toBe(false);
+    });
+
+    it('sweep never removes a running claim', () => {
+      const { s, clock } = fresh();
+      s.claimStep('k', 'w1', 1000);
+      clock.t += 400 * DAY;
+      s.sweep();
+      expect(s.getClaim('k')).toBeDefined();
+    });
+  });
+
+  describe(`${name}: deny`, () => {
+    it('blocks by any matching key', () => {
+      const { s } = fresh();
+      s.addDeny('aws:222222222222', 'incident freeze');
+      expect(s.isDenied(['repo:infra', 'aws:222222222222'])).toEqual({ key: 'aws:222222222222', reason: 'incident freeze' });
+      s.removeDeny('aws:222222222222');
+      expect(s.isDenied(['aws:222222222222'])).toBeUndefined();
+      expect(s.isDenied([])).toBeUndefined();
+    });
+  });
+
+  describe(`${name}: tasks and plans`, () => {
+    it('stores tasks, keeps the first pins, refuses a workspace change', () => {
+      const { s } = fresh();
+      s.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 't', state: 'New', pins: { a: '1' } });
+      const t = s.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 't2', state: 'Triaged', pins: { a: '2' } });
+      expect(t).toMatchObject({ title: 't2', state: 'Triaged', pins: { a: '1' } });
+      expect(() => s.upsertTask({ key: 'PLAT-1', workspace: 'globex', title: 'x', state: 'New' })).toThrow(StateError);
+      expect(s.listTasks({ workspace: 'acme', states: ['Triaged'] })).toHaveLength(1);
+      expect(s.listTasks({ workspace: 'globex' })).toHaveLength(0);
+    });
+
+    it('plans are versioned with a content hash; steps follow the plan', () => {
+      const { s } = fresh();
+      withTask(s);
+      const p1 = s.addPlan('PLAT-1', [{ id: 'branch', do: 'branch', tier: 'W0' }, { id: 'apply', do: 'apply', tier: 'W1' }]);
+      const p2 = s.addPlan('PLAT-1', [{ id: 'apply', do: 'apply (new)', tier: 'W1' }]);
+      expect([p1.version, p2.version]).toEqual([1, 2]);
+      expect(p1.hash).not.toBe(p2.hash);
+      expect(s.getPlan('PLAT-1')!.version).toBe(2);
+      expect(s.getSteps('PLAT-1').map((x) => x.step)).toEqual(['apply']);
+      expect(s.getSteps('PLAT-1', 1).map((x) => x.step)).toEqual(['branch', 'apply']);
+      s.setStep({ task: 'PLAT-1', step: 'apply', planVersion: 2, tier: 'W1', state: 'done', result: { ok: 1 } });
+      expect(s.getSteps('PLAT-1')[0]).toMatchObject({ state: 'done', result: { ok: 1 } });
+      expect(() => s.addPlan('PLAT-1', [{ id: 'a', do: 'x', tier: 'R' }, { id: 'a', do: 'y', tier: 'R' }])).toThrow(/duplicate/);
+      expect(() => s.addPlan('NOPE-1', [])).toThrow(StateError);
+    });
+  });
+
+  describe(`${name}: approvals`, () => {
+    it('one decision per (task, step, plan version)', () => {
+      const { s } = fresh();
+      withTask(s);
+      s.addPlan('PLAT-1', [{ id: 'apply', do: 'apply', tier: 'W1' }]);
+      expect(s.approve({ task: 'PLAT-1', step: 'apply', planVersion: 1, decision: 'approved', by: 'lead' })).toMatchObject({ decision: 'approved' });
+      expect(() => s.approve({ task: 'PLAT-1', step: 'apply', planVersion: 1, decision: 'rejected', by: 'other' })).toThrow(/already approved/);
+      // a new plan version needs a new approval
+      s.addPlan('PLAT-1', [{ id: 'apply', do: 'apply v2', tier: 'W1' }]);
+      expect(s.getApproval('PLAT-1', 'apply', 2)).toBeUndefined();
+    });
+
+    it('four eyes: the requester cannot approve their own step', () => {
+      const { s } = fresh();
+      withTask(s, 'PLAT-2', 'alice');
+      s.addPlan('PLAT-2', [{ id: 'apply', do: 'apply', tier: 'W1' }]);
+      expect(() => s.approve({ task: 'PLAT-2', step: 'apply', planVersion: 1, decision: 'approved', by: 'alice', fourEyes: true })).toThrow(/four eyes/);
+      expect(s.approve({ task: 'PLAT-2', step: 'apply', planVersion: 1, decision: 'approved', by: 'bob', fourEyes: true }).by).toBe('bob');
+    });
+
+    it('an X step or an unknown step cannot be approved', () => {
+      const { s } = fresh();
+      withTask(s);
+      s.addPlan('PLAT-1', [{ id: 'nuke', do: 'x', tier: 'X' }]);
+      expect(() => s.approve({ task: 'PLAT-1', step: 'nuke', planVersion: 1, decision: 'approved', by: 'lead' })).toThrow(/never/);
+      expect(() => s.approve({ task: 'PLAT-1', step: 'ghost', planVersion: 1, decision: 'approved', by: 'lead' })).toThrow(StateError);
+    });
+  });
+
+  describe(`${name}: audit`, () => {
+    it('chains rows and verifies', () => {
+      const { s } = fresh();
+      for (let i = 0; i < 5; i++) s.audit({ task: 'PLAT-1', actor: 'core', kind: 'decision', data: { i, verdict: 'allow' } });
+      s.audit({ actor: 'ui', kind: 'login' });
+      const rows = s.auditRows();
+      expect(rows).toHaveLength(6);
+      expect(rows[0]!.prev).toBe('0'.repeat(64));
+      expect(rows[1]!.prev).toBe(rows[0]!.hash);
+      expect(s.verifyAudit()).toEqual({ ok: true, rows: 6 });
+      const lines = s.exportAudit().trim().split('\n');
+      expect(lines).toHaveLength(6);
+      expect(JSON.parse(lines[5]!)).toMatchObject({ seq: 6, actor: 'ui', task: null });
+    });
+  });
+
+  describe(`${name}: quota, tags, checkpoints, sweep`, () => {
+    it('token bucket refills over time', () => {
+      const { s, clock } = fresh();
+      expect(s.takeQuota('claude', 2, 2, 1)).toBe(true);
+      expect(s.takeQuota('claude', 1, 2, 1)).toBe(false);
+      clock.t += 1000;
+      expect(s.takeQuota('claude', 1, 2, 1)).toBe(true);
+    });
+
+    it('counts tags by distinct task', () => {
+      const { s } = fresh();
+      s.tagTask('A', 'ci-red'); s.tagTask('B', 'ci-red'); s.tagTask('A', 'ci-red'); s.tagTask('A', 'terraform');
+      expect(s.tagCounts()).toEqual([{ tag: 'ci-red', tasks: 2 }, { tag: 'terraform', tasks: 1 }]);
+    });
+
+    it('checkpoints and sweep of expired rows', () => {
+      const { s, clock } = fresh();
+      s.setCheckpoint('A', '/data/ck/A.json', 'h1', 1000);
+      expect(s.getCheckpoint('A')).toMatchObject({ path: '/data/ck/A.json', hash: 'h1' });
+      s.markSeen('jira', 'x', 1000);
+      clock.t += 1001;
+      expect(s.sweep()).toBe(2);
+      expect(s.getCheckpoint('A')).toBeUndefined();
+    });
+  });
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@devops-operator/resources",
+  "version": "0.1.0-dev",
+  "private": true,
+  "type": "module",
+  "description": "Declarative resources of devops-operator: schemas, YAML loader, validation and catalogue status.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist"],
+  "dependencies": {
+    "@sinclair/typebox": "^0.34.0",
+    "ajv": "^8.17.0",
+    "yaml": "^2.6.0"
+  }
+}
