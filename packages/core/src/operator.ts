@@ -8,7 +8,8 @@
  */
 import type { Agent, Catalogue, ModelConfig, Playbook, Policy, ToolServer, Workspace } from '@devops-operator/resources';
 import { decide, decideTier, type Call, type Decision } from '@devops-operator/policy';
-import type { Plan, StateStore, Task, Tier } from '@devops-operator/state';
+import type { Plan, PlanStep, StateStore, Task, Tier } from '@devops-operator/state';
+import { NEEDS_PERSON, diagnose, tail, type Diagnosis, type Failure } from './diagnose.js';
 import { move } from './lifecycle.js';
 import { QuotaError, type AgentTool, type Gate, type ModelPort, type Usage } from './model.js';
 import { makeRedactor, type Redactor } from './redact.js';
@@ -44,6 +45,8 @@ export interface OperatorOptions {
   broker?: Broker;
   now?: () => number;
 }
+
+interface StepGuard { failures: Failure[]; abort: (reason: Error) => void; stopped?: Diagnosis }
 
 export type Outcome =
   | { state: 'Clarifying'; questions: string[] }
@@ -204,6 +207,19 @@ export class Operator {
     this.o.store.audit({ task: key, actor: by, kind: `approval.${decision}`, data: { step, planVersion: plan.version, comment } });
   }
 
+  // ---------------------------------------------------------------- diagnosis
+  /** The step failed for a cause a person must fix: record the evidence, audit it once, and block with the fix. */
+  private blockWithDiagnosis(key: string, step: PlanStep, planVersion: number, claimKey: string, fence: number, g: StepGuard, completed = true): Outcome {
+    const d = g.stopped!;
+    const evidence = g.failures.filter((f) => f.diagnosis?.signature === d.signature).slice(-3).map((f) => ({ argv: f.argv, code: f.code, excerpt: f.excerpt.slice(-800) }));
+    if (completed) this.o.store.completeStep(claimKey, this.owner, fence, false, { diagnosis: d });
+    this.o.store.setStep({ task: key, step: step.id, planVersion, tier: step.tier, state: 'failed', result: { diagnosis: d, failures: g.failures.slice(-5) } });
+    this.o.store.audit({ task: key, actor: 'core', kind: 'step.diagnosis', data: { step: step.id, ...d, evidence } });
+    const what = `${d.cause.replace('-', ' ')} (${d.system}${d.action ? `: ${d.action}` : ''})`;
+    move(this.o.store, key, 'Blocked', 'core', `step ${step.id}: ${what}`);
+    return { state: 'Blocked', reason: `step ${step.id}: ${what}. ${d.fix}` };
+  }
+
   // ---------------------------------------------------------------- stop
   private readonly running = new Map<string, AbortController>();
 
@@ -238,7 +254,7 @@ export class Operator {
       });
   }
 
-  private runTool(task: Task, gate: Gate): AgentTool {
+  private runTool(task: Task, gate: Gate, guard?: StepGuard): AgentTool {
     return {
       name: 'run',
       description: 'Run one command on a tool server granted to you, without a shell. Writes need the plan step that allows them.',
@@ -253,8 +269,27 @@ export class Operator {
         const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
         if (d.verdict !== 'allow' || !d.argv) return { text: `refused: ${d.reason}`, isError: true };
         const res = await this.runner(d.argv, { redact: this.redact, signal });
-        this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'run', data: { argv: d.argv, tier: d.tier, code: res.code, ms: res.ms, truncated: res.truncated } });
-        return { text: `exit ${res.code}\n${res.stdout}${res.stderr ? `\n[stderr]\n${res.stderr}` : ''}`, isError: res.code !== 0 };
+        // a failed command keeps the tail of its output (redacted) and, when the rules know it, its cause
+        const excerpt = res.code !== 0 ? tail(this.redact(`${res.stderr}\n${res.stdout}`.trim()), 2000) : '';
+        const diag = res.code !== 0 ? diagnose(excerpt) : undefined;
+        this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'run', data: {
+          argv: d.argv, tier: d.tier, code: res.code, ms: res.ms, truncated: res.truncated,
+          ...(res.code !== 0 ? { error: excerpt.slice(-500), ...(diag ? { cause: diag.cause, system: diag.system, action: diag.action } : {}) } : {}),
+        } });
+        const out = { text: `exit ${res.code}\n${res.stdout}${res.stderr ? `\n[stderr]\n${res.stderr}` : ''}`, isError: res.code !== 0 };
+        if (guard && res.code !== 0) {
+          guard.failures.push({ argv: d.argv, code: res.code ?? -1, excerpt, ...(diag ? { diagnosis: diag } : {}), at: this.now() });
+          if (guard.failures.length > 20) guard.failures.shift();
+          if (diag) {
+            const same = guard.failures.filter((f) => f.diagnosis?.signature === diag.signature).length;
+            if (same >= (NEEDS_PERSON.includes(diag.cause) ? 2 : 3)) {
+              guard.stopped = diag;
+              guard.abort(new Error(`stopped by core: ${diag.cause} (${diag.system}${diag.action ? ` ${diag.action}` : ''}), ${same} times`));
+              return { text: `Stopped by core: the same ${diag.cause} ${same} times. A person must fix this: ${diag.fix}`, isError: true };
+            }
+          }
+        }
+        return out;
       },
     };
   }
@@ -332,6 +367,7 @@ export class Operator {
       const gate = this.gateFor(t, agentSpec);
       const ac = new AbortController();
       this.running.set(key, ac);
+      const guard: StepGuard = { failures: [], abort: (r) => ac.abort(r) };
       try {
         const res = await this.o.model.agent({
           signal: ac.signal,
@@ -339,12 +375,13 @@ export class Operator {
           model: this.modelOf(agentSpec),
           system: `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`,
           prompt: `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}${woken}`,
-          tools: [this.runTool(t, gate), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...(this.o.tools?.(t) ?? [])],
+          tools: [this.runTool(t, gate, guard), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...(this.o.tools?.(t) ?? [])],
           gate,
           ...(agentSpec.limits?.maxTurns ? { maxTurns: agentSpec.limits.maxTurns } : {}),
           ...(agentSpec.limits?.budgetUsd !== undefined ? { maxBudgetUsd: agentSpec.limits.budgetUsd } : {}),
         });
         this.spend(key, res.usage, `step ${step.id}`);
+        if (guard.stopped) return this.blockWithDiagnosis(key, step, plan.version, claimKey, claim.fence, guard);
         if (ac.signal.aborted) {
           // stopped by a person while the step ran: the stop already ended the task; record the step and leave
           this.o.store.completeStep(claimKey, this.owner, claim.fence, false, { stopped: true });
@@ -361,10 +398,13 @@ export class Operator {
         this.o.store.completeStep(claimKey, this.owner, claim.fence, res.ok, { text, denied: res.denied });
         this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: res.ok ? 'done' : 'failed', result: { text, denied: res.denied, error: res.error } });
         if (!res.ok) {
+          const known = [...guard.failures].reverse().find((f) => f.diagnosis && NEEDS_PERSON.includes(f.diagnosis.cause));
+          if (known) { guard.stopped = known.diagnosis!; return this.blockWithDiagnosis(key, step, plan.version, claimKey, claim.fence, guard, false); }
           move(this.o.store, key, 'Blocked', 'core', `step ${step.id} stopped: ${res.error}`);
           return { state: 'Blocked', reason: `step ${step.id} stopped (${res.error}): ${text.slice(0, 300)}` };
         }
       } catch (e) {
+        if (guard.stopped) return this.blockWithDiagnosis(key, step, plan.version, claimKey, claim.fence, guard);
         if (ac.signal.aborted) {
           this.o.store.completeStep(claimKey, this.owner, claim.fence, false, { stopped: true });
           this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'failed', result: 'stopped' });

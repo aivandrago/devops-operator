@@ -29,7 +29,7 @@ export interface DaemonOptions {
   log?: (line: string) => void;
 }
 
-const OUTBOX = new Set(['question', 'approval.requested', 'report', 'task.stopped']);
+const OUTBOX = new Set(['question', 'approval.requested', 'report', 'task.stopped', 'step.diagnosis']);
 const ACTIVE: TaskState[] = ['New', 'Triaged', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
 
 export interface TickResult { picked: string[]; ran: Record<string, Outcome['state']>; posted: string[]; errors: string[] }
@@ -136,6 +136,11 @@ function render(r: AuditRow): string {
     case 'report': {
       const links = (d.links as string[] | undefined) ?? [];
       return `${String(d.summary ?? '').trim()}${links.length ? `\n\n${links.join('\n')}` : ''}`;
+    }
+    case 'step.diagnosis': {
+      const ev = (d.evidence as { argv: string[]; excerpt: string }[] | undefined)?.at(-1);
+      const what = `${String(d.cause).replace('-', ' ')} (${d.system}${d.action ? `: ${d.action}` : ''}${d.resource ? ` on ${d.resource}` : ''})`;
+      return `Blocked at step ${d.step}: ${what}. I stopped instead of retrying, because only a person can fix this.\n\nWhat to do: ${d.fix}\n\n${ev ? `Last command: ${ev.argv.join(' ')}\n${ev.excerpt.split('\n').slice(-6).join('\n')}\n\n` : ''}After the fix, retry the step from the Slack thread or the dashboard.`;
     }
     case 'task.stopped':
       return `Stopped by ${r.actor}${d.reason ? ` (${d.reason})` : ''}. Nothing more will run for this ticket; its credentials are revoked.`;

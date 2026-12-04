@@ -6,7 +6,7 @@ export {
   type ModelPort, type Role, type Usage, type StructuredRequest, type StructuredResult,
   type AgentTool, type Gate, type AgentRequest, type AgentResult,
 } from './model.js';
-export { AgentSdkModel, gateToolCall, sdkEnv, type AgentSdkOptions } from './agent-sdk.js';
+export { AgentSdkModel, gateToolCall, sdkEnv, routesInEnv, routeWarning, type AgentSdkOptions, type ClaudeRoute } from './agent-sdk.js';
 export { ScriptedModel, type Script, type ScriptedCall } from './testing.js';
 export { triageSchema, planSchema, reportSchema, type TriageAnswer, type PlanAnswer, type ReportAnswer } from './schemas.js';
 export { Operator, type OperatorOptions, type Ticket, type Outcome, type Runner } from './operator.js';
@@ -19,3 +19,4 @@ export { JiraClient, JiraError, JiraPoster, adfText, toAdf, pollJira, type OnceP
 export { SlackWeb, SlackError, SocketMode, SlackThreads, SlackGroups, handleAction, isStopReply, type SlackFetch, type WsLike, type WsFactory, type Envelope, type TaskCard, type ApprovalPort, type ActionResult } from './slack.js';
 export { SlackIntake, type SlackMessage, type SlackClassifier, type Route, type SlackIntakeOptions, type WatchedChannel } from './slack-intake.js';
 export { Daemon, type DaemonOptions, type TickResult } from './daemon.js';
+export { diagnose, tail, NEEDS_PERSON, type Diagnosis, type Cause, type Failure } from './diagnose.js';

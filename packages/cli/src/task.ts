@@ -83,7 +83,13 @@ async function open(flags: Flags, io: Io) {
   const store = openWorkspaceState(flags.f.data ?? 'data', ws);
   const m = flags.f.model ?? 'claude';
   let model;
-  if (m === 'claude') model = new core.AgentSdkModel();
+  if (m === 'claude') {
+    // the Claude route comes from the workspace's ModelConfig (subscription when none says otherwise)
+    const route = ((cat.ofKind('ModelConfig')[0]?.resource?.spec as { route?: string } | undefined)?.route ?? 'subscription') as import('@devops-operator/core').ClaudeRoute;
+    const warn = core.routeWarning(route);
+    if (warn) io.err(`warning: ${warn}`);
+    model = new core.AgentSdkModel({ route });
+  }
   else if (m.startsWith('scripted:')) model = new core.ScriptedModel(scriptFrom(m.slice(9)) as never);
   else { io.err(`unknown --model ${m} (claude or scripted:<file.json>)`); store.close(); return undefined; }
   const events: string[] = [];
