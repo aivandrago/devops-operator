@@ -39,6 +39,7 @@ export interface OperatorOptions {
   leaseMs?: number;
   /** Gives task agents `wait_for`; without it they cannot wait (SPEC §5.12). */
   watcher?: Watcher;
+  now?: () => number;
 }
 
 export type Outcome =
@@ -55,9 +56,11 @@ export class Operator {
   private readonly owner: string;
   private readonly runner: Runner;
   private readonly redact = makeRedactor();
+  private readonly now: () => number;
 
   constructor(private readonly o: OperatorOptions) {
     this.owner = o.owner ?? `core-${process.pid}`;
+    this.now = o.now ?? Date.now;
     this.runner = o.runner ?? ((argv, opts) => runArgv(argv, opts));
   }
 
@@ -251,7 +254,10 @@ export class Operator {
         const said = String((rec.result as { text?: string } | undefined)?.text ?? '').slice(0, 600);
         const res = (last?.result as { summary?: string } | undefined)?.summary ?? 'no result';
         // only the short event, never the poll history
-        woken = `\n\nYou asked to wait (watch ${last?.id}, ${last?.kind}). Outcome: ${last?.status}: ${res}.${said ? `\nWhat you wrote before waiting: ${said}` : ''}\nContinue this step from here.`;
+        const quota = (rec.result as { quota?: string } | undefined)?.quota;
+        woken = quota
+          ? '\n\nThis step was paused earlier because the Claude quota ran out; the window is open again. Start the step.'
+          : `\n\nYou asked to wait (watch ${last?.id}, ${last?.kind}). Outcome: ${last?.status}: ${res}.${said ? `\nWhat you wrote before waiting: ${said}` : ''}\nContinue this step from here.`;
       }
       const d = decideTier(this.policy, step.tier, t.env);
       const needs = d.verdict === 'ask' || d.wouldBe === 'ask';
@@ -324,9 +330,16 @@ export class Operator {
         }
       } catch (e) {
         if (e instanceof QuotaError) {
-          // release by letting the lease run out; the step is retried after the quota window
+          const wait = e.retryAfterMs ?? 15 * 60_000;
+          this.o.store.audit({ task: key, actor: 'core', kind: 'quota.parked', data: { step: step.id, message: e.message, retryAfterMs: wait } });
+          if (this.o.watcher) {
+            // a quota watch: the step sleeps until the window opens and is woken like after any other wait; no tokens meanwhile
+            const at = this.now() + wait;
+            const w = this.o.watcher.add(key, step.id, 'until', new Date(at).toISOString(), `${Math.ceil(wait / 1000) + 3600}s`, at);
+            this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'waiting', result: { text: '', watch: w.id, quota: e.message } });
+            return { state: 'Parked', reason: `${e.message}; resumes at ${new Date(at).toISOString()}` };
+          }
           this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'pending' });
-          this.o.store.audit({ task: key, actor: 'core', kind: 'quota.parked', data: { step: step.id, message: e.message } });
           return { state: 'Parked', reason: e.message };
         }
         throw e;
@@ -374,6 +387,21 @@ export class Operator {
     return r.value;
   }
 
+  /**
+   * After a restart: drive every unfinished task of the workspace from its stored state. Steps that were running when
+   * the process died are taken over once their lease ends (new fence), so nothing runs twice in parallel.
+   * Tasks waiting for a person (Clarifying, Blocked) are left alone.
+   */
+  async resumeAll(): Promise<Record<string, Outcome>> {
+    const out: Record<string, Outcome> = {};
+    const tasks = this.o.store.listTasks({ workspace: this.o.workspace, states: ['New', 'Triaged', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'] });
+    for (const t of tasks) {
+      try { out[t.key] = await this.run(t.key); } catch (e) { out[t.key] = { state: 'Blocked', reason: (e as Error).message }; }
+    }
+    this.o.store.audit({ actor: 'core', kind: 'resume', data: { workspace: this.o.workspace, tasks: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.state])) } });
+    return out;
+  }
+
   /** Drive a task as far as it goes from where it is. */
   async run(key: string): Promise<Outcome> {
     const t = this.task(key);
@@ -383,7 +411,7 @@ export class Operator {
     }
     if (this.task(key).state === 'Triaged') await this.plan(key);
     const s = this.task(key).state;
-    if (s === 'Planned' || s === 'AwaitingApproval' || s === 'Executing') return this.advance(key);
+    if (s === 'Planned' || s === 'AwaitingApproval' || s === 'Executing' || s === 'Verifying') return this.advance(key);
     if (s === 'Done' || s === 'Failed') return { state: s };
     return { state: 'Blocked', reason: `task is ${s}` };
   }

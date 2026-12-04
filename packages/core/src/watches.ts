@@ -25,6 +25,8 @@ export interface ProbeDeps {
   githubApi?: string;
   jiraBase?: string;
   signal?: AbortSignal;
+  /** The watcher's clock (tests inject a fake one). */
+  now?: () => number;
 }
 
 export interface Probe<S = Record<string, string>> {
@@ -121,7 +123,21 @@ export const dnsRecord: Probe<{ name: string; type: string; value: string }> = {
   },
 };
 
-export const PROBES: Probe<any>[] = [githubChecks, jiraStatus, httpStatus, dnsRecord];
+/** A point in time: used to park a task until the Claude quota window opens again. Target: an ISO time. */
+export const untilTime: Probe<{ at: string }> = {
+  kind: 'until',
+  parse(t) {
+    const ms = Date.parse(t.trim());
+    if (Number.isNaN(ms)) throw new Error('target must be an ISO time, e.g. 2026-12-04T21:00:00Z');
+    return { at: new Date(ms).toISOString() };
+  },
+  describe: (s) => `until ${s.at}`,
+  async check(s, d) {
+    return (d.now ?? Date.now)() >= Date.parse(s.at) ? { state: 'ok', summary: `it is ${s.at}` } : { state: 'pending', summary: `waiting until ${s.at}` };
+  },
+};
+
+export const PROBES: Probe<any>[] = [githubChecks, jiraStatus, httpStatus, dnsRecord, untilTime];
 
 /** 30 s, 1, 2, then every 5 min. */
 export const BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
@@ -173,13 +189,13 @@ export class Watcher {
 
   kinds(): string[] { return [...this.probes.keys()]; }
 
-  add(task: string, step: string | undefined, kind: string, target: string, timeout?: string): Watch {
+  add(task: string, step: string | undefined, kind: string, target: string, timeout?: string, firstCheckAt?: number): Watch {
     const probe = this.probes.get(kind);
     if (!probe) throw new Error(`unknown watch kind "${kind}"; use one of ${this.kinds().join(', ')}`);
     const spec = probe.parse(target);
     const active = this.o.store.listWatches({ status: 'active' }).length;
     if (active >= (this.o.maxActive ?? 50)) throw new Error(`the workspace already has ${active} active watches (the cap)`);
-    const w = this.o.store.addWatch({ task, ...(step ? { step } : {}), kind, spec, deadline: this.now() + parseDuration(timeout) });
+    const w = this.o.store.addWatch({ task, ...(step ? { step } : {}), kind, spec, deadline: this.now() + parseDuration(timeout), ...(firstCheckAt ? { nextAt: firstCheckAt } : {}) });
     this.o.store.audit({ task, actor: 'core', kind: 'watch.added', data: { id: w.id, kind, what: probe.describe(spec), deadline: w.deadline } });
     return w;
   }
@@ -235,7 +251,7 @@ export class Watcher {
       let r: ProbeResult;
       try {
         if (!probe) throw new Error(`no probe for kind ${w.kind}`);
-        r = await probe.check(w.spec as never, this.o.deps);
+        r = await probe.check(w.spec as never, { ...this.o.deps, now: this.now });
       } catch (err) {
         const msg = (err as Error).message;
         this.o.store.audit({ task: w.task, actor: 'core', kind: 'watch.probe', data: { id: w.id, error: msg } });
@@ -262,7 +278,7 @@ export class Watcher {
   tool(task: string, step: string | undefined): AgentTool {
     return {
       name: 'wait_for',
-      description: `Wait for something outside without polling it yourself. Kinds: ${[...this.probes.values()].map((p) => p.kind).join(', ')}. `
+      description: `Wait for something outside without polling it yourself. Kinds: ${[...this.probes.values()].filter((p) => p.kind !== 'until').map((p) => p.kind).join(', ')}. `
         + 'Targets: github-checks "owner/repo#812", jira-status "PLAT-101=Done", http "https://host/path 200", dns "name CNAME value". '
         + 'After the call, end your turn: the task pauses and you are woken with the outcome (success, failure, timeout or an error).',
       schema: {
