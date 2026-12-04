@@ -464,6 +464,55 @@ The controller reconciles resources into status. The task lifecycle, the policy 
   - The chat answers "what repeats?" and "propose <tag>".
 - **Stand-up / weekly digest.** The top 3 rising themes and the top 3 proposals by hours saved.
 
+#### 5.11.1 Flow scans: bottlenecks, on a watch cycle (owner request 2026-12-04)
+
+Recurring work also looks at **how** tickets flow, not only at what they are about. A recurring watch (§5.12) runs the scan.
+It runs daily, and deeper weekly; "Scan now" runs it on demand.
+
+- **The scan is code and costs no tokens.** It reads the state store and the tracker:
+  - time in each state: queued, waiting for a human, blocked, working, verifying;
+  - who or what the waiting is on: approvers, requesters' answers, a missing permission, another team;
+  - rework: reopened tickets, rollbacks, red CI again after a fix;
+  - themes rising against the previous period.
+- **Thresholds turn a figure into a finding.** For example:
+  - median approval wait over 2 h;
+  - over 50% of approvals on one person;
+  - the same blocker 3 times in 30 days;
+  - a theme up more than 50%.
+
+  Only a finding calls the model. It writes one **Bottleneck proposal** with the figures, where the time goes, people's hours lost a month and the proposed change.
+- **Examples.**
+  - "W1 approvals wait 4.2 h, 70% on one approver → add a second approver for stage, keep four-eyes on prod."
+  - "Blocked on the GCP billing owner 3× → ask for a standing quota-admin role."
+  - "Red CI on payments-api reopened 6× → pin the base image digest."
+- **One finding, one proposal.**
+  - A finding that persists updates its proposal ("seen in 5 scans") instead of adding another.
+  - A dismissed one stays quiet for 30 days, unless its figure gets twice as bad.
+- **Same path as themes.** Bottleneck proposals sit next to theme proposals in the UI. "Create ticket" files a tracker ticket only after you confirm the draft.
+  Any change that follows is an ordinary task with a plan and approvals.
+
+#### 5.11.2 Recommendation sources: SKT Operator first (owner request 2026-12-04)
+
+Other operators that already measure a system can feed proposals in. The first one is the
+[SKT Operator](https://hypersurgery.dev/skt-operator/). It finds the kernel limit a Kubernetes node hits (listen queues, conntrack,
+softnet backlog, ephemeral ports, socket memory and others), tries the fix on a canary node against control nodes,
+and keeps it only if latency improves, with a confidence interval.
+
+- **Read through a watch.** A recurring watch (§5.12) lists SKT's objects in each cluster the workspace knows, at tier R: `NodeTuningState`
+  and `TuningExperiment` (`skt.hypersurgery.dev/v1alpha1`). It uses the cluster's read-only credential and costs no tokens.
+- **How the results map:**
+
+  | From SKT | In devops-operator |
+  |---|---|
+  | A symptom that persists on a pool, such as listen-queue overflows at peaks | A **Kernel (SKT)** finding in Recurring work, with the nodes, the counter and the latency impact |
+  | An experiment that is `Proposed` and waits for a person | An item in **Needs you**. Approving it here records the approval through SKT's own API, so SKT stays the owner of the change |
+  | A verdict `Improved` with its interval | A proven win. "Create ticket" files a ticket that pins the parameter in IaC for the other pools |
+  | A verdict `RolledBack` or `Regressed` | An event in the day stream. No ticket |
+- **Correlation.**
+  - A kernel finding on the nodes behind a service is joined with that service's recurring tickets, such as "slow API" or "timeouts", into one bottleneck.
+  - The proposal says which side to fix.
+- **Generic sources later.** The same adapter shape (list objects, map their status, never write) serves other recommenders: VPA recommendations, cost tools, Alert Operator rule findings.
+
 ### 5.12 Watches: waiting costs no tokens (owner decision 2026-12-04)
 
 A model must never wait in a loop. "Is CI green yet?" asked through an MCP tool every minute re-sends the whole task
