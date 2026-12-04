@@ -15,4 +15,4 @@ export { Broker, BrokerError, secretParts, KeyringError, SocketKeyring, type Bro
 export { awsSts, githubApp, appJwt, parseAwsRoot, type ExecFn, type FetchFn } from './minters.js';
 export { sshKey, sshConfig, destinationArgs, type SshOptions } from './ssh.js';
 export { kubeconfig, kubeconfigYaml, parseCluster, type ClusterInfo } from './kubeconfig.js';
-export { JiraClient, JiraError, adfText, pollJira, type JiraIssue, type JiraOptions, type FetchLike, type IntakeSink } from './jira.js';
+export { JiraClient, JiraError, JiraPoster, adfText, toAdf, pollJira, type OncePort, type JiraIssue, type JiraOptions, type FetchLike, type IntakeSink } from './jira.js';
