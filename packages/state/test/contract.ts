@@ -210,6 +210,18 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.listWatches({ status: 'fired' }).length).toBe(1);
     });
 
+    it('credential leases: one ending, filters, no values', () => {
+      const { s, clock } = fresh();
+      const a = s.addLease({ task: 'A', workspace: 'acme', credential: 'aws-nonprod', type: 'aws-sts', expires: clock.t + 3_600_000, revoke: { role: 'r', session: 'A' } });
+      s.addLease({ task: 'B', workspace: 'acme', credential: 'gh-app', type: 'github-app', expires: clock.t + 3_600_000 });
+      expect(a).toMatchObject({ status: 'active', revoke: { role: 'r', session: 'A' } });
+      expect(s.listLeases({ task: 'A', status: 'active' }).map((l) => l.id)).toEqual([a.id]);
+      clock.t += 10;
+      expect(s.endLease(a.id, 'revoked', 'inline deny')).toMatchObject({ status: 'revoked', ended: clock.t, note: 'inline deny' });
+      expect(s.endLease(a.id, 'expired')).toBeUndefined();
+      expect(s.listLeases({ workspace: 'acme', status: 'active' }).map((l) => l.credential)).toEqual(['gh-app']);
+    });
+
     it('checkpoints and sweep of expired rows', () => {
       const { s, clock } = fresh();
       s.setCheckpoint('A', '/data/ck/A.json', 'h1', 1000);

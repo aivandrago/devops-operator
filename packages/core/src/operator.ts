@@ -14,6 +14,7 @@ import { QuotaError, type AgentTool, type Gate, type ModelPort, type Usage } fro
 import { makeRedactor, type Redactor } from './redact.js';
 import { runArgv, type RunResult } from './run.js';
 import type { Watcher } from './watches.js';
+import type { Broker } from './broker.js';
 import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
 
 export interface Ticket {
@@ -39,6 +40,8 @@ export interface OperatorOptions {
   leaseMs?: number;
   /** Gives task agents `wait_for`; without it they cannot wait (SPEC §5.12). */
   watcher?: Watcher;
+  /** Revokes the task's credentials when it ends or blocks (SPEC §9.1.2). */
+  broker?: Broker;
   now?: () => number;
 }
 
@@ -402,8 +405,15 @@ export class Operator {
     return out;
   }
 
-  /** Drive a task as far as it goes from where it is. */
+  /** Drive a task as far as it goes from where it is; a task that ended or blocked loses its credentials. */
   async run(key: string): Promise<Outcome> {
+    const out = await this.drive(key);
+    const s = this.task(key).state;
+    if (this.o.broker && (s === 'Done' || s === 'Failed' || s === 'Blocked')) await this.o.broker.revokeTask(key, `task ${s}`);
+    return out;
+  }
+
+  private async drive(key: string): Promise<Outcome> {
     const t = this.task(key);
     if (t.state === 'New' || t.state === 'Clarifying') {
       const stop = await this.triage(key);
