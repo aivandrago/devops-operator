@@ -1,0 +1,20 @@
+{
+  "name": "devops-operator",
+  "private": true,
+  "type": "module",
+  "description": "An AI DevOps engineer, powered by Claude, that works tickets with a plan and asks before production changes.",
+  "engines": { "node": ">=22.13" },
+  "workspaces": ["packages/resources", "packages/state", "packages/policy", "packages/cli"],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty",
+    "test": "vitest run",
+    "validate:examples": "node packages/cli/dist/main.js validate examples/agents",
+    "ci": "npm run build && npm test && npm run validate:examples"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@devops-operator/cli",
+  "version": "0.1.0-dev",
+  "private": true,
+  "type": "module",
+  "description": "The devops-operator command line.",
+  "bin": { "devops-operator": "dist/main.js" },
+  "main": "dist/main.js",
+  "files": ["dist"],
+  "dependencies": {
+    "@devops-operator/policy": "0.1.0-dev",
+    "@devops-operator/resources": "0.1.0-dev",
+    "@devops-operator/state": "0.1.0-dev"
+  }
+}

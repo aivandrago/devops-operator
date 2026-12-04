@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { HELP, audit, get, schema, validate, type Io } from './commands.js';
+
+export async function run(argv: string[], io: Io): Promise<number> {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case 'validate': return validate(rest, io);
+    case 'get': return get(rest, io);
+    case 'schema': return schema(rest, io);
+    case 'audit': return audit(rest, io);
+    case undefined: case 'help': case '--help': case '-h': io.out(HELP); return 0;
+    default: io.err(`unknown command "${cmd}"\n\n${HELP}`); return 2;
+  }
+}
+
+const isMain = process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const io: Io = { out: (s) => process.stdout.write(s + '\n'), err: (s) => process.stderr.write(s + '\n') };
+  run(process.argv.slice(2), io).then(
+    (code) => { process.exitCode = code; },
+    (e: unknown) => { io.err(e instanceof Error ? e.message : String(e)); process.exitCode = 2; },
+  );
+}
