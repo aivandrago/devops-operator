@@ -16,8 +16,10 @@ metadata: { name: devops-slack }
 spec:
   type: slack
   mode: socket
-  channels: ["#platform", "#devops-requests", "#incidents"]
-  classifier: haiku-triage     # is this message about a task we hold?
+  channels: auto                       # every channel the bot was invited to (SPEC §7.1)
+  excludeChannels: ["#random"]
+  mentions: ["@devops", "@sre", "@devopsteam"]   # a mention of these groups is an ask for the team
+  classifier: haiku-triage     # is this message about a task we hold? is it an ask for the team?
   coordinator: coordinator
 ---
 apiVersion: devops-operator/v1alpha1

@@ -66,6 +66,14 @@ describe('schema errors', () => {
     expect(e.errors.join()).toContain('/spec: unknown field "autonmy"');
   });
 
+  it('Slack intake: channels auto or a list, team-group mentions', () => {
+    const intake = (spec: string) => one(`apiVersion: devops-operator/v1alpha1\nkind: Intake\nmetadata: { name: s }\nspec: { type: slack, coordinator: c, ${spec} }\n`);
+    expect(intake('channels: auto, mentions: ["@sre", "@devops"], excludeChannels: ["#random"]').errors).toEqual([]);
+    expect(intake('channels: ["#platform"]').errors).toEqual([]);
+    expect(intake('channels: everything').status).toBe('Invalid');
+    expect(intake('mentions: ["sre"]').errors.join()).toContain('/spec/mentions/0');
+  });
+
   it('rejects an unknown kind and a wrong apiVersion', () => {
     const e = one('apiVersion: v1\nkind: Pod\nmetadata: { name: p }\nspec: {}\n');
     expect(e.errors.join()).toContain('unknown kind "Pod"');
