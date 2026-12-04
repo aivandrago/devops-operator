@@ -30,3 +30,19 @@ jobs:
       - run: npm test
       - name: Validate the example resources
         run: node packages/cli/dist/main.js validate examples/agents
+
+  keyring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: keyring
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null .
