@@ -464,6 +464,37 @@ The controller reconciles resources into status. The task lifecycle, the policy 
   - The chat answers "what repeats?" and "propose <tag>".
 - **Stand-up / weekly digest.** The top 3 rising themes and the top 3 proposals by hours saved.
 
+### 5.12 Watches: waiting costs no tokens (owner decision 2026-12-04)
+
+A model must never wait in a loop. "Is CI green yet?" asked through an MCP tool every minute re-sends the whole task
+context each time and pays for it. Waiting is done by code that talks to the service's API; the model is used only to decide
+what to wait for and to read the outcome.
+
+- **One tool instead of a loop.** A task agent calls `wait_for(condition, timeout)`. Examples:
+  - all check runs of PR 812 finished;
+  - PLAT-101 moved to Done;
+  - the Deployment `api` rolled out;
+  - the Atlantis apply of PR 812 ended;
+  - DNS for `status.acme.io` resolves to the new target.
+- **The task pauses.** Core stores a **watch** in the state store and checkpoints the task. The agent stops (§5.5 "a paused agent costs nothing").
+- **A watch is code, not a model.**
+  - It is a typed probe on a service API: GitHub check runs or workflow runs, a Jira issue's status, a Kubernetes rollout, an AWS/GCP resource state, an HTTP or DNS check.
+  - Webhooks are used where the service has them (GitHub, Jira). Otherwise the scheduler polls on a cron with backoff: 30 s, then 1, 2 and 5 min, capped.
+  - Every probe call is tier R, goes through the policy engine and is written to the audit.
+  - It uses the task's own short-lived credential, scoped as in §9.1.
+- **The coordinator is told about every outcome, not only success.**
+  - Success: "CI green, 14/14 checks, 6 min".
+  - Failure: "red CI, `test (22)`, first failing step", with the last log lines, redacted.
+  - Timeout.
+  - An error of the probe itself, such as no access.
+
+  A failure that only went unreported would leave the task waiting forever. The coordinator wakes the task agent and passes it **only the short event**, never the raw poll history.
+- **Budget.** Watches cost API calls, not tokens. Each workspace has a cap on active watches and on probe calls per minute (the `quota` table).
+- **Visible.** The UI and the stand-up show "waiting for: CI on PR 812, 4 min, next check in 30 s".
+  You can cancel a watch or fire it by hand.
+- **Recurring checks** follow the same pattern. A cron watch such as "nightly: certificates that expire within 14 days" only creates a task
+  when its probe finds something. A quiet night costs no tokens.
+
 ## 6. Integrations
 
 | System | v1 use | How |
