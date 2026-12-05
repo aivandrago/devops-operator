@@ -75,6 +75,14 @@ host (outside docker)
     Credentials come per command: env, plus files written through stdin to `/work/.dop` with mode 600.
     Nothing is in the container's config.
   - The container is removed when the task ends, blocks or is stopped. On start, core removes containers left from a crash.
+- **docker-proxy** (`devops-operator docker-proxy`). Core holds only this proxy's socket, never Docker's, so neither a
+  bug nor a prompt injection can start a privileged container, mount the host, or touch other containers.
+  - Create is allowed only for the allowed images and the workspace label. The spec must be non-root, have a
+    read-only root, drop all capabilities and set `no-new-privileges`. Binds, mounts, devices, host namespaces and
+    unconfined profiles are refused. The only networks are `none` and the listed egress networks.
+  - Start, exec (never privileged or as root), inspect and remove work only on containers that carry the label.
+  - List is filtered to the label, so other containers stay invisible.
+  - Everything else is a 403, and it is logged.
   - Stage 1 runs the task's **commands** in the worker while the task agent's loop stays in core. Moving the agent
     loop itself into the worker comes later; it changes nothing for policy or credentials.
 
