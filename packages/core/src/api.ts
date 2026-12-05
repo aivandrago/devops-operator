@@ -19,6 +19,7 @@ import type { Operator, Outcome } from './operator.js';
 import type { SlackReplier } from './slack-reply.js';
 import type { Settings } from './settings.js';
 import type { ApiUsers } from './totp.js';
+import { dayView, fleetView, improveView } from './views.js';
 
 // ---------------------------------------------------------------- tokens
 
@@ -263,6 +264,21 @@ export class ApiServer {
 
     if (method === 'GET') {
       if (p === '/api/me') return { name: who.name, roles: who.roles, workspace: this.o.workspace };
+      if (p === '/api/day') {
+        const ranges: Record<string, number> = { '8h': 8 * 3_600_000, '1h': 3_600_000, '15m': 15 * 60_000 };
+        const range = url.searchParams.get('range') ?? '8h';
+        if (!ranges[range]) throw new HttpError(400, 'range is 8h, 1h or 15m');
+        return { range, ...dayView(store, { workspace: this.o.workspace, cat: this.catalogue, rangeMs: ranges[range]!, me: who.name, now: this.now() }) };
+      }
+      if (p === '/api/fleet') {
+        const operators = this.o.settings ? this.o.settings.list().map((x) => ({ kind: x.kind, name: x.name, type: x.type, enabled: x.enabled, shared: x.shared, waiting: x.waiting })) : [];
+        return fleetView(store, { workspace: this.o.workspace, cat: this.catalogue, operators });
+      }
+      if (p === '/api/improve') {
+        const days = Number(url.searchParams.get('days') ?? '30');
+        if (days !== 30 && days !== 90) throw new HttpError(400, 'days is 30 or 90');
+        return improveView(store, { workspace: this.o.workspace, cat: this.catalogue, days, now: this.now() });
+      }
       if (p === '/api/tasks') {
         const state = url.searchParams.get('state');
         return store.listTasks({ workspace: this.o.workspace, ...(state ? { states: [state as TaskState] } : {}) }).map((t) => ({ ...t, spent: store.spent(t.key).task }));

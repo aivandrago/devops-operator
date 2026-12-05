@@ -1038,6 +1038,7 @@ dashboard is served from the same port.
   - `/api/catalogue`: specs only, keychain item names and never values;
   - `/api/credentials`: the last probe of each credential;
   - `/api/audit?after=`;
+  - `/api/day?range=8h|1h|15m`, `/api/fleet`, `/api/improve?days=30|90`: the overview pages below;
   - `/api/events`: SSE of audit rows. The event id is the row's seq, and a reconnect resumes after `Last-Event-ID`.
 - **Write:**
   - `POST /api/tasks/<key>/approve|reject|retry|stop`. Approve, reject and retry answer 202, and the task runs on in
@@ -1063,7 +1064,16 @@ dashboard is served from the same port.
   - **Settings → Operators**: one switch per Source and Intake with what it changes, who switched it and why, Undo,
     and proposals that wait for a second person.
   - **Settings → Resources**: the resource editor (§5.10.6). **Inbox → Config changes to approve** for W1 config.
-  - The demo's other views (Day, Improve, Fleet) move onto the API next.
+  - **Day**: the day per operator over 8 h, 1 h or 15 min.
+    - One lane per task, built from the audit's state changes: Working, Waiting on a watch (0 tokens, cut out of
+      working time), Waiting for you, Blocked, Queued, with done and failed marks.
+    - A lane of your own decisions, and the log.
+  - **Improve**: what keeps coming back in 30 or 90 days, biggest wins first.
+    - Playbooks by people's hours a month: tasks a month times the playbook's `manualMinutes`, how long a person
+      takes by hand. Then tags that came back at least twice.
+    - The other operators' findings join when their sources report them (M7).
+  - **Fleet**: the operators on or off, the watches that wait (code waits, not the model), the agents and what
+    each works on now.
 - Every response carries `X-Robots-Tag: noindex`, and `/robots.txt` disallows everything. The UI is served with a
   strict CSP and `frame-ancestors 'none'`.
 

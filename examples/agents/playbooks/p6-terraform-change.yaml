@@ -18,3 +18,4 @@ spec:
     - { id: apply,   do: "terraform apply the reviewed plan",          tier: W1, runBy: core, credential: from-environment }
   verify: ["terraform plan shows no changes after apply", "the resource reports the new value"]
   rollback: "revert the PR and apply the previous state (W1)"
+  manualMinutes: 90   # a person by hand: PR, plan, review, apply, check

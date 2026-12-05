@@ -29,5 +29,6 @@ export { SlackReplier, type HandleResult, type ReplyMode, type SlackReplierOptio
 export { AgentRelay, RELAY_PL, RELAY_SOCK } from './ssh-relay.js';
 export { ApiServer, ApiTokens, type ApiOptions } from './api.js';
 export { ApiUsers, totp, stepAt, base32, unbase32, type SignIn } from './totp.js';
+export { dayView, fleetView, improveView, type DayView, type DayLane, type Segment, type LaneKind, type FleetView, type ImproveRow } from './views.js';
 export { Settings, type SettingsOptions, type OperatorSwitch, type OperatorKind, type SwitchResult, type CheckResult, type SaveResult, type ResourceRow, type SecretState } from './settings.js';
 export { configTier, changesFor, lineDiff, type ConfigTier, type DiffLine } from './editor.js';

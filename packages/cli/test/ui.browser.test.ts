@@ -74,6 +74,23 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.waitForSelector('.pill.ok >> text=Done', { timeout: 10_000 });
       expect(await page.textContent('table')).toContain('approved by platform-lead');
       if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-task.png'), fullPage: true });
+
+      // the overview pages: the day of the task, what comes back, the fleet
+      await page.goto(`http://127.0.0.1:${port}/#day`);
+      await page.waitForSelector('[data-lane="PLAT-7"] .sg[data-kind=you]');
+      expect(await page.locator('[data-lane="PLAT-7"] .mk.ok').count()).toBe(1);
+      await page.click('[data-range="15m"]');
+      await page.waitForSelector('[data-range="15m"].pri');
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-day.png'), fullPage: true });
+      await page.goto(`http://127.0.0.1:${port}/#improve`);
+      await page.waitForSelector('[data-what="p6-terraform-change"]');
+      expect(await page.textContent('[data-what="p6-terraform-change"]')).toContain('h');
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-improve.png'), fullPage: true });
+      await page.goto(`http://127.0.0.1:${port}/#fleet`);
+      await page.waitForSelector('[data-agents]');
+      expect(await page.textContent('[data-agents]')).toContain('terraform-specialist');
+      await page.waitForSelector('[data-fleet-op="Source/skt-staging"]');
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-fleet.png'), fullPage: true });
       // a reload keeps the session (cookie), and the kill switch needs a reason
       await page.goto(`http://127.0.0.1:${port}/#inbox`);
       await page.click('text=Stop everything in this workspace');
