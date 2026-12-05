@@ -373,6 +373,7 @@ same YAML shape.** Core runs what the resources say, and nothing about an agent 
 | `Agent` | a role (`coordinator`, `task`, `specialist`), its `ModelConfig`, instructions, allowed tools (a subset of `ToolServer`s), memory scopes, limits, optional A2A exposure | `coordinator`, `task-default`, `terraform-specialist` |
 | `Playbook` | when it applies (JQL, labels, text hints), which `Agent`, required inputs, steps with tiers, verification, rollback (§8) | `p6-terraform-change` |
 | `Policy` | tier rules per environment, approvers, the X list, budgets, working hours | `default`, `prod-strict` |
+| `Source` | a connection to another operator that feeds findings (§5.11.2): its type (`skt`, `subnet`, `alert`, later `vpa`, cost tools), the clusters or API it is read from, the read-only credential, and `enabled` | `skt-prod-eu`, `subnet-aws-org`, `alert-prom-prod` |
 | `Intake` | where work comes from: a Jira project with JQL, Slack channels, which coordinator gets it | `platform-jira`, `devops-slack` |
 | `Workspace` | **one job** (employer or client): the isolation boundary for intake, credentials, SSH, memory, state, policy, network and the Claude route (§9.1) | `acme`, `globex`, `personal` |
 
@@ -603,6 +604,16 @@ Operators that already measure a system feed findings into Recurring work. The f
 | `AlertSilence` (Alert Operator 0.3) | Never written by devops-operator. A silence is a ticket for the owning team |
 
 Field names for Subnet Operator and Alert Operator are taken from their public pages and will be confirmed with their teams before M7.
+
+**On and off per workspace (owner request 2026-12-05).** A workspace may not want every operator. Each one is a `Source`
+resource, and the Slack intake is an `Intake`; both have `enabled`, switched in Settings → Operators.
+- **Off** means devops-operator stops reading it: its inbox items are hidden, its watches pause, its findings leave
+  Recurring work, and agents lose the tools it provided (a step that needs them waits Blocked, it does not fail).
+  The other operator itself keeps running; nothing is deleted, and turning it on again brings everything back.
+- **Approvals.** Turning a source off narrows access and needs no second person. Turning on a source that was approved
+  before is a normal save. Connecting a new one (endpoint and credential) is W1, like any `Credential` (§5.10.6).
+- **Audited.** Each switch is a new version in `config.db` with who, when and why.
+- devops-operator itself cannot be switched off here; **Pause all** stops work (§9).
 
 ### 5.12 Watches: waiting costs no tokens (owner decision 2026-12-04)
 
@@ -863,6 +874,9 @@ The `Credential` resources do not change, only their `source`.
 - **Agents tree**: the coordinator → epics → task agents, with each agent's state (§5.5); a click opens the task.
 - **Recurring work** (§5.11): tag cloud of repeated themes, ranked wins, proposals.
 - **Storage by data**: size of every table of `state.db` / `memory.db` and the files on the volume, per workspace, growth a day.
+- **Settings** is a top-level view next to Inbox, Day, Improve and Fleet (owner request 2026-12-05). It has two parts:
+  - **Operators**: one switch per `Source` and for the Slack intake, with what turning it off changes (§5.11.2);
+  - **Resources**, below.
 - **Catalogue and Settings** (§5.10): agents, models, tool servers, credentials, playbooks, policies and intake, with status, version and "used by",
   **editable** (§5.10.6): a form generated from the JSON Schema plus a YAML tab, live validation, a diff and "what changes for agents" before saving,
   history with revert, new resources from templates. Secrets are never shown or typed here: a `Credential` shows "secret set / missing" and the
