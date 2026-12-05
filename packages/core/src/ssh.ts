@@ -100,8 +100,13 @@ export function sshKey(o: SshOptions): Minter {
         const r = await runTool(sshAdd, ['-q', '-t', String(lifetime), '-H', khPath, ...destinationArgs(spec.hosts), '-'], { env: { SSH_AUTH_SOCK: sock }, input: await ctx.root() });
         if (r.code !== 0) throw new Error(`ssh-add failed: ${r.stderr.trim().slice(0, 300)}`);
       } catch (e) {
+        // let the agent exit before the folder goes, or it can race the removal
+        const exited = agent.exitCode !== null || agent.signalCode !== null
+          ? Promise.resolve()
+          : new Promise<void>((r) => { agent.once('exit', () => r()); setTimeout(r, 2000).unref(); });
         agent.kill();
-        rmSync(dir, { recursive: true, force: true });
+        await exited;
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         throw e;
       }
       if (agent.pid) agents.set(agent.pid, agent);
