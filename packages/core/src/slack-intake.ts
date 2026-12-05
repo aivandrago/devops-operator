@@ -51,6 +51,8 @@ export interface SlackIntakeOptions {
   openTasks: () => { key: string; title: string }[];
   classifier?: SlackClassifier;
   threshold?: number;
+  /** Settings → Operators: while this returns false nothing is read (the Intake is off). */
+  enabled?: () => boolean;
 }
 
 export interface WatchedChannel { id: string; name: string }
@@ -96,6 +98,7 @@ export class SlackIntake {
   }
 
   async route(m: SlackMessage): Promise<Route> {
+    if (this.o.enabled && !this.o.enabled()) return { kind: 'ignored', why: 'the Slack intake is off' };
     if (m.subtype && m.subtype !== 'thread_broadcast') return { kind: 'ignored', why: `subtype ${m.subtype}` };
     if (m.bot_id || !m.user || m.user === this.o.botUserId) return { kind: 'ignored', why: 'from a bot' };
     const text = m.text ?? '';

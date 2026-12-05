@@ -1,0 +1,175 @@
+/**
+ * The config store `config.db` (SPEC §5.10.6): one row per resource version, never overwritten.
+ * A version is `running` (in force), `proposed` (W1, waits for a second person), `rejected`, or `superseded`
+ * (a running version that a later one replaced). The version in force for a resource is its running row.
+ */
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { canonicalJson, sha256 } from './hash.js';
+import { StateError } from './store.js';
+
+export type ConfigStatus = 'running' | 'proposed' | 'rejected' | 'superseded';
+
+export interface ConfigVersion {
+  id: number;
+  kind: string;
+  /** '' for a shared resource. */
+  workspace: string;
+  name: string;
+  version: number;
+  doc: Record<string, unknown>;
+  hash: string;
+  by: string;
+  at: number;
+  why: string;
+  status: ConfigStatus;
+  /** For a proposal: the running version it was made against (0: none). */
+  base: number;
+  decidedBy?: string;
+  decidedAt?: number;
+  comment?: string;
+}
+
+export interface ConfigInput {
+  kind: string;
+  workspace?: string;
+  name: string;
+  doc: Record<string, unknown>;
+  by: string;
+  why: string;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS versions (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL, workspace TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL,
+  doc TEXT NOT NULL, hash TEXT NOT NULL, by_whom TEXT NOT NULL, at INTEGER NOT NULL, why TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('running','proposed','rejected','superseded')),
+  base INTEGER NOT NULL DEFAULT 0, decided_by TEXT, decided_at INTEGER, comment TEXT,
+  UNIQUE (kind, workspace, name, version)
+);
+CREATE INDEX IF NOT EXISTS versions_key ON versions (kind, workspace, name, status);
+CREATE TRIGGER IF NOT EXISTS versions_no_delete BEFORE DELETE ON versions BEGIN SELECT RAISE(ABORT, 'config versions are kept'); END;
+`;
+
+type Row = Record<string, string | number | null>;
+
+function toVersion(r: Row): ConfigVersion {
+  return {
+    id: Number(r.id), kind: String(r.kind), workspace: String(r.workspace), name: String(r.name), version: Number(r.version),
+    doc: JSON.parse(String(r.doc)) as Record<string, unknown>, hash: String(r.hash), by: String(r.by_whom), at: Number(r.at), why: String(r.why),
+    status: String(r.status) as ConfigStatus, base: Number(r.base),
+    ...(r.decided_by !== null && r.decided_by !== undefined ? { decidedBy: String(r.decided_by) } : {}),
+    ...(r.decided_at !== null && r.decided_at !== undefined ? { decidedAt: Number(r.decided_at) } : {}),
+    ...(r.comment !== null && r.comment !== undefined ? { comment: String(r.comment) } : {}),
+  };
+}
+
+export class ConfigStore {
+  readonly db: DatabaseSync;
+  private readonly now: () => number;
+
+  constructor(readonly path: string, opts: { now?: () => number } = {}) {
+    this.now = opts.now ?? Date.now;
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
+    this.db.exec('PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
+    this.db.exec(SCHEMA);
+  }
+
+  close(): void { this.db.close(); }
+
+  private tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (e) {
+      try { this.db.exec('ROLLBACK'); } catch { /* already gone */ }
+      throw e;
+    }
+  }
+
+  private nextVersion(kind: string, ws: string, name: string): number {
+    const r = this.db.prepare('SELECT coalesce(max(version), 0) AS v FROM versions WHERE kind = ? AND workspace = ? AND name = ?').get(kind, ws, name) as Row;
+    return Number(r.v) + 1;
+  }
+
+  /** The version in force, if the store has one. */
+  current(kind: string, workspace: string | undefined, name: string): ConfigVersion | undefined {
+    const r = this.db.prepare("SELECT * FROM versions WHERE kind = ? AND workspace = ? AND name = ? AND status = 'running'").get(kind, workspace ?? '', name) as Row | undefined;
+    return r ? toVersion(r) : undefined;
+  }
+
+  /** Every version in force: what overlays the resource folder. */
+  running(): ConfigVersion[] {
+    return (this.db.prepare("SELECT * FROM versions WHERE status = 'running' ORDER BY id").all() as Row[]).map(toVersion);
+  }
+
+  pending(): ConfigVersion[] {
+    return (this.db.prepare("SELECT * FROM versions WHERE status = 'proposed' ORDER BY id").all() as Row[]).map(toVersion);
+  }
+
+  get(id: number): ConfigVersion | undefined {
+    const r = this.db.prepare('SELECT * FROM versions WHERE id = ?').get(id) as Row | undefined;
+    return r ? toVersion(r) : undefined;
+  }
+
+  history(kind: string, workspace: string | undefined, name: string): ConfigVersion[] {
+    return (this.db.prepare('SELECT * FROM versions WHERE kind = ? AND workspace = ? AND name = ? ORDER BY version').all(kind, workspace ?? '', name) as Row[]).map(toVersion);
+  }
+
+  /** Save a version that takes effect at once; the version in force before it is kept as superseded. */
+  save(i: ConfigInput): ConfigVersion {
+    return this.tx(() => {
+      const ws = i.workspace ?? '';
+      const v = this.nextVersion(i.kind, ws, i.name);
+      this.db.prepare("UPDATE versions SET status = 'superseded' WHERE kind = ? AND workspace = ? AND name = ? AND status = 'running'").run(i.kind, ws, i.name);
+      const r = this.db.prepare("INSERT INTO versions (kind, workspace, name, version, doc, hash, by_whom, at, why, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running') RETURNING *")
+        .get(i.kind, ws, i.name, v, JSON.stringify(i.doc), sha256(canonicalJson(i.doc)), i.by, this.now(), i.why) as Row;
+      return toVersion(r);
+    });
+  }
+
+  /** Store a W1 version as proposed: it counts only when a second person approves it. */
+  propose(i: ConfigInput): ConfigVersion {
+    return this.tx(() => {
+      const ws = i.workspace ?? '';
+      const open = this.db.prepare("SELECT id FROM versions WHERE kind = ? AND workspace = ? AND name = ? AND status = 'proposed'").get(i.kind, ws, i.name) as Row | undefined;
+      if (open) throw new StateError(`${i.kind} ${i.name} already has a proposal waiting (#${open.id})`, 'conflict');
+      const base = this.current(i.kind, ws, i.name)?.version ?? 0;
+      const v = this.nextVersion(i.kind, ws, i.name);
+      const r = this.db.prepare("INSERT INTO versions (kind, workspace, name, version, doc, hash, by_whom, at, why, status, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?) RETURNING *")
+        .get(i.kind, ws, i.name, v, JSON.stringify(i.doc), sha256(canonicalJson(i.doc)), i.by, this.now(), i.why, base) as Row;
+      return toVersion(r);
+    });
+  }
+
+  /**
+   * Decide a proposal. Approving makes it the version in force, but only if nothing changed since it was proposed
+   * ("version changed, reload"); the author can never approve their own proposal.
+   */
+  decide(id: number, by: string, decision: 'approved' | 'rejected', comment?: string): ConfigVersion {
+    return this.tx(() => {
+      const p = this.get(id);
+      if (!p || p.status !== 'proposed') throw new StateError(`no proposal #${id} waits`, 'not-found');
+      if (decision === 'approved') {
+        if (p.by === by) throw new StateError(`${by} proposed #${id}: a second person approves it`, 'forbidden');
+        const cur = this.current(p.kind, p.workspace, p.name)?.version ?? 0;
+        if (cur !== p.base) throw new StateError(`${p.kind} ${p.name} changed since #${id} was proposed (v${p.base} → v${cur}): propose again`, 'conflict');
+        this.db.prepare("UPDATE versions SET status = 'superseded' WHERE kind = ? AND workspace = ? AND name = ? AND status = 'running'").run(p.kind, p.workspace, p.name);
+      }
+      this.db.prepare('UPDATE versions SET status = ?, decided_by = ?, decided_at = ?, comment = ? WHERE id = ?')
+        .run(decision === 'approved' ? 'running' : 'rejected', by, this.now(), comment ?? null, id);
+      return this.get(id)!;
+    });
+  }
+}
+
+export function openConfigStore(dataDir: string, workspace: string, opts?: { now?: () => number }): ConfigStore {
+  if (!/^[a-z0-9-]+$/.test(workspace)) throw new StateError(`bad workspace name "${workspace}"`, 'invalid');
+  return new ConfigStore(`${dataDir}/${workspace}/config.db`, opts);
+}

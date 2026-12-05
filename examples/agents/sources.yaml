@@ -1,0 +1,23 @@
+# Operators that feed findings into Recurring work (SPEC §5.11.2). Each one is read-only and can be switched off per
+# workspace in Settings → Operators (or `devops-operator operators off <name>`); turning on a connection that was never on is W1.
+apiVersion: devops-operator/v1alpha1
+kind: Source
+metadata: { name: skt-staging, workspace: acme }
+spec:
+  type: skt                      # SKT Operator: kernel symptoms per node pool, canary approvals passed on to SKT
+  clusters: [eks-staging]
+---
+apiVersion: devops-operator/v1alpha1
+kind: Source
+metadata: { name: subnet-aws-org, workspace: acme }
+spec:
+  type: subnet                   # Subnet Operator: cloud network inventory
+  clusters: [eks-staging]
+---
+apiVersion: devops-operator/v1alpha1
+kind: Source
+metadata: { name: alert-prom-staging, workspace: acme }
+spec:
+  type: alert                    # Alert Operator: alert rules graded from Prometheus' own history
+  endpoint: https://alert-operator.staging.acme.example
+  enabled: false                 # not wanted yet: nothing is read until a person turns it on

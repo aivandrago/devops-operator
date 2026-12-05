@@ -556,6 +556,12 @@ The owner asked to set up every resource in the dashboard and to keep the settin
 - **YAML in and out.** `devops-operator apply -f <file|dir>` imports (the same validation and tiers), `devops-operator export [--workspace]`
   writes the §5.10.3 layout. Teams that want GitOps keep the YAML in git and run `apply -f` from CI; the store still records who and when.
 - **Not in v0.1:** concurrent editors merging changes (the second save gets "version changed, reload"), per-field permissions.
+- **Built so far (stage 1).** `config.db` lives at `data/<workspace>/config.db`. Rows are never deleted: a save marks the
+  version before it `superseded`, and a W1 version waits as `proposed` until a second person decides it. A proposal made
+  against a version that changed since is refused. The catalogue in force is the resource folder with the running
+  versions laid over it (same kind, workspace and name). It is rebuilt after every change, and new steps use it.
+  Settings → Operators writes there today; the import of the folder on an empty store and the editor come with the
+  resource editor.
 ### 5.11 Recurring work: where the organisation hurts (owner request 2026-12-04)
 
 **Goal.** Find the work that keeps coming back, so it can be automated, or the process or root cause behind it fixed, instead of being done again.
@@ -684,6 +690,11 @@ resource, and the Slack intake is an `Intake`; both have `enabled`, switched in 
   before is a normal save. Connecting a new one (endpoint and credential) is W1, like any `Credential` (§5.10.6).
 - **Audited.** Each switch is a new version in `config.db` with who, when and why.
 - devops-operator itself cannot be switched off here; **Pause all** stops work (§9).
+- **Built.** Settings → Operators in the dashboard, `GET /api/settings/operators`, and `devops-operator operators ls|on|off|approve|reject`.
+  - Off today: a Slack intake stops reading and its open asks leave the inbox; a Jira intake stops polling.
+  - A Source's `toolServers` are taken from agents. A step that needs one waits Blocked with "source … is off", is
+    shown in the inbox as waiting rather than failed, and continues by itself when the source is on again.
+  - The source adapters (listing SKT, Subnet and Alert objects into Recurring work) come in M7; they read the same switch.
 
 ### 5.12 Watches: waiting costs no tokens (owner decision 2026-12-04)
 
@@ -986,6 +997,8 @@ dashboard is served from the same port.
     the background, one run per task at a time.
   - `POST /api/asks/<id>/send|regenerate|not-ours|review`.
   - `POST /api/kill {on, reason}`: the workspace's deny entry. Turning it on also stops the running steps.
+  - `GET /api/settings/operators`, `POST /api/settings/operators/{Source|Intake}/<name> {on, why}`,
+    `POST /api/settings/proposals/<id>/approve|reject {comment}` (§5.11.2). Never your own proposal.
 - **The dashboard** (`packages/cli/ui`, a single page with no build step, served at `/`).
   - Sign-in with the token.
   - **Inbox**: approve or reject a step; blocked tasks with cause and fix, and **Retry step**; Slack asks with the
@@ -996,7 +1009,9 @@ dashboard is served from the same port.
   - Live through SSE.
   - Data only ever goes into the page as text. A browser test (Playwright, run where a Chromium exists) checks the
     M6 acceptance: approving in the UI resumes the task.
-  - The demo's other views (Day, Improve, Fleet, Settings, the resource editor) move onto the API next.
+  - **Settings → Operators**: one switch per Source and Intake with what it changes, who switched it and why, Undo,
+    and proposals that wait for a second person.
+  - The demo's other views (Day, Improve, Fleet, the resource editor) move onto the API next.
 - Every response carries `X-Robots-Tag: noindex`, and `/robots.txt` disallows everything. The UI is served with a
   strict CSP and `frame-ancestors 'none'`.
 

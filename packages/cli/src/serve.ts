@@ -87,12 +87,11 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   const w = await open(fl, io);
   if (!w) return 2;
   const core = await import('@devops-operator/core');
-  const { loadCatalogue } = await import('@devops-operator/resources');
   const tokens = new core.ApiTokens(tokensPath(fl, w.ws));
   if (!tokens.list().length) io.err(`warning: no API tokens yet; make one: devops-operator api token add <name> --ws ${w.ws}`);
   const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, log: (s) => io.err(s) });
   const server = new core.ApiServer({
-    store: w.store, operator: w.op, catalogue: loadCatalogue(fl.f.agents ?? 'agents'), workspace: w.ws, tokens,
+    store: w.store, operator: w.op, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens,
     health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s), ui: (p) => uiFile(p),
   });
   const ac = new AbortController();
@@ -111,5 +110,6 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     process.off('SIGTERM', stop);
     await server.close();
     w.store.close();
+    w.config.close();
   }
 }

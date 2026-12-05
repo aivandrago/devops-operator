@@ -3,7 +3,7 @@
  * A broken reference makes the referring resource Invalid, so it is never used half-configured.
  */
 import type { Catalogue, Entry } from './loader.js';
-import type { Agent, Credential, Intake, Kind, ModelConfig, Playbook, ToolServer, Workspace } from './kinds.js';
+import type { Agent, Credential, Intake, Kind, ModelConfig, Playbook, Source, ToolServer, Workspace } from './kinds.js';
 import { allowSelects } from './glob.js';
 import { canonicalJson, sha256 } from './hash.js';
 
@@ -130,6 +130,18 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         need(e, 'ModelConfig', i.spec.classifier, 'spec.classifier');
         if (i.spec.type === 'jira' && (!i.spec.site || !i.spec.jql)) e.errors.push('spec: a jira intake needs site and jql');
         if (i.spec.type === 'slack' && !i.spec.channels?.length) e.errors.push('spec.channels: a slack intake needs channels');
+        break;
+      }
+      case 'Source': {
+        const src = e.resource as Source;
+        if (!src.spec.clusters?.length && !src.spec.endpoint) e.errors.push('spec: a source is read from clusters or an endpoint');
+        for (const c of src.spec.clusters ?? []) {
+          const hit = need(e, 'Credential', c, 'spec.clusters');
+          if (hit && (hit.resource as Credential).spec.type !== 'kubeconfig') e.errors.push(`spec.clusters: "${c}" is not a kubeconfig credential`);
+        }
+        const cred = need(e, 'Credential', src.spec.credential, 'spec.credential');
+        if (cred && CORE_ONLY.includes((cred.resource as Credential).spec.type)) e.errors.push(`spec.credential: "${src.spec.credential}" is not a credential for reading another operator`);
+        for (const t of src.spec.toolServers ?? []) need(e, 'ToolServer', t, 'spec.toolServers');
         break;
       }
     }

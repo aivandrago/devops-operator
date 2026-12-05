@@ -76,6 +76,30 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.goto(`http://127.0.0.1:${port}/#inbox`);
       await page.click('text=Stop everything in this workspace');
       await page.waitForSelector('.toast.on >> text=the kill switch needs a reason');
+
+      // Settings → Operators: off with why, Undo, and a never-on connection that waits for a second person
+      await page.goto(`http://127.0.0.1:${port}/#settings`);
+      const skt = page.locator('[data-op="Source/skt-staging"]');
+      await skt.locator('input').fill('not needed in staging');
+      await skt.locator('button[data-sw]').click();
+      await page.waitForSelector('[data-op="Source/skt-staging"] [data-state=off]');
+      expect(await skt.textContent()).toContain('platform-lead');
+      expect(await skt.textContent()).toContain('not needed in staging');
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-settings.png'), fullPage: true });
+      await page.click('.toast.on button:has-text("Undo")');
+      await page.waitForSelector('[data-op="Source/skt-staging"] [data-state=on]');
+      await page.locator('[data-op="Source/alert-prom-staging"] button[data-sw]').click();
+      await page.waitForSelector('[data-op="Source/alert-prom-staging"] .pend');
+      expect(await page.textContent('[data-op="Source/alert-prom-staging"] .pend')).toContain('you cannot approve your own change');
+
+      const boris = (await cli('api', 'token', 'add', 'boris', '--roles', 'platform-lead', ...common)).out.split('\n')[0]!;
+      const other = await (await b.newContext()).newPage();
+      await other.goto(`http://127.0.0.1:${port}/#settings`);
+      await other.fill('input[aria-label="API token"]', boris);
+      await other.click('button:has-text("Sign in")');
+      await other.locator('[data-op="Source/alert-prom-staging"] .pend button.pri').click();
+      await other.waitForSelector('[data-op="Source/alert-prom-staging"] [data-state=on]');
+      await page.waitForSelector('[data-op="Source/alert-prom-staging"] [data-state=on]', { timeout: 10_000 }); // live on the first page too
       expect(errors).toEqual([]);
     } finally {
       await b.close();
