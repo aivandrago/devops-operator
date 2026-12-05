@@ -106,4 +106,5 @@ usage:
   devops-operator schema [kind]                    JSON Schema of the resource kinds
   devops-operator audit verify|export <state.db>   check or export the audit chain
   devops-operator task new|list|show|approve|reject|run|resume|tick   work tickets (task help)
-  devops-operator secret set|rm|ls                 root secrets in the OS keychain (a person only)`;
+  devops-operator secret set|rm|ls                 root secrets in the OS keychain (a person only)
+  devops-operator docker-proxy --listen <socket> …  the restricted Docker API proxy for workers`;
