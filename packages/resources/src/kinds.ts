@@ -232,6 +232,14 @@ export const IntakeSchema = kind(
       excludeChannels: Type.Optional(Strings),
       mentions: Type.Optional(Type.Array(Type.String({ pattern: '^@[a-z0-9._-]+$' }), { description: 'team user groups whose mentions are asks for the team, e.g. @sre' })),
       classifier: Type.Optional(Name),
+      reply: Type.Optional(Type.Union([Type.Literal('manual'), Type.Literal('suggest'), Type.Literal('auto')], {
+        description: 'Slack asks: manual (a card only), suggest (a card with a drafted reply, the default), auto (the bot answers informational asks itself)',
+      })),
+      replyChannels: Type.Optional(Type.Record(Type.String(), Type.Union([Type.Literal('manual'), Type.Literal('suggest'), Type.Literal('auto')]), {
+        description: 'per channel (name with or without #, or id): overrides reply; auto is opt-in per channel',
+      })),
+      replyModel: Type.Optional(Name),
+      autoConfidence: Type.Optional(Type.Number({ minimum: 0.5, maximum: 1, description: 'auto replies only at or above this confidence (default 0.85)' })),
       coordinator: Name,
     },
     closed,

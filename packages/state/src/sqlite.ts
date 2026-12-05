@@ -11,7 +11,7 @@ import { canonicalJson, sha256 } from './hash.js';
 import {
   StateError, TTL,
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
-  type Ask, type AskStatus, type Lease, type LeaseStatus, type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
+  type Ask, type AskDraft, type AskReply, type AskStatus, type Lease, type LeaseStatus, type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
 } from './store.js';
 
 export const GENESIS = '0'.repeat(64);
@@ -104,6 +104,11 @@ const MIGRATIONS: string[] = [
     UNIQUE (workspace, channel, thread)
   );
   CREATE INDEX asks_status ON asks (workspace, status);
+  `,
+  // 4: reply drafts and replies for Slack asks (suggest / auto, SPEC §7.1)
+  `
+  ALTER TABLE asks ADD COLUMN draft TEXT;
+  ALTER TABLE asks ADD COLUMN reply TEXT;
   `,
 ];
 
@@ -556,7 +561,26 @@ export class SqliteStateStore implements StateStore {
       user: String(r.user), groups: parse(r.groups) as string[], text: String(r.text), ...(r.link ? { link: String(r.link) } : {}),
       status: String(r.status) as AskStatus, messages: Number(r.messages), ...(r.ticket ? { ticket: String(r.ticket) } : {}),
       created: Number(r.created), updated: Number(r.updated),
+      ...(r.draft ? { draft: parse(r.draft) as AskDraft } : {}), ...(r.reply ? { reply: parse(r.reply) as AskReply } : {}),
     };
+  }
+
+  setAskDraft(id: number, draft: AskDraft): Ask | undefined {
+    const r = this.run("UPDATE asks SET draft = ?, updated = ? WHERE id = ? AND status = 'open'", json(draft), this.now(), id);
+    if (Number(r.changes) !== 1) return undefined;
+    return this.toAsk(this.get('SELECT * FROM asks WHERE id = ?', id)!);
+  }
+
+  /** Record the reply posted to the thread and close the ask as replied (once; an auto reply can be corrected later). */
+  setAskReply(id: number, reply: AskReply): Ask | undefined {
+    const r = this.run("UPDATE asks SET reply = ?, status = 'replied', updated = ? WHERE id = ? AND (status = 'open' OR (status = 'replied' AND reply IS NOT NULL))", json(reply), this.now(), id);
+    if (Number(r.changes) !== 1) return undefined;
+    return this.toAsk(this.get('SELECT * FROM asks WHERE id = ?', id)!);
+  }
+
+  getAsk(id: number): Ask | undefined {
+    const r = this.get('SELECT * FROM asks WHERE id = ?', id);
+    return r ? this.toAsk(r) : undefined;
   }
 
   addAsk(a: { workspace: string; channel: string; thread: string; ts: string; user: string; groups: string[]; text: string; link?: string }): { ask: Ask; created: boolean } {

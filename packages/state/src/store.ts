@@ -147,6 +147,37 @@ export interface Ask {
   ticket?: string;
   created: number;
   updated: number;
+  /** The drafted reply (reply mode suggest or auto). */
+  draft?: AskDraft;
+  /** The reply posted to the thread, by a person in one click or by the bot in auto mode. */
+  reply?: AskReply;
+}
+
+export interface AskDraft {
+  text: string;
+  /** What the operator recommends: answer in the thread, make a ticket (prefilled), or not the team's. */
+  recommend: 'reply' | 'ticket' | 'not-ours';
+  /** 0..1, from the model. */
+  confidence: number;
+  /** The answer only informs (no change, no promise of work): the only kind auto mode may post. */
+  informational: boolean;
+  ticket?: { title: string; body: string };
+  /** What the draft drew on: thread, task keys of similar closed tasks, runbooks. */
+  sources: string[];
+  at: number;
+  /** The draft was made again (Regenerate) this many times. */
+  regenerated?: number;
+}
+
+export interface AskReply {
+  ts: string;
+  text: string;
+  /** slack user id of the person who sent it, or 'bot' for auto mode */
+  by: string;
+  auto: boolean;
+  at: number;
+  /** Auto replies in the inbox: a person confirmed it, corrected the text, or deleted the message. */
+  review?: { by: string; verdict: 'good' | 'corrected' | 'deleted'; at: number };
 }
 
 export interface StateStore {
@@ -215,6 +246,9 @@ export interface StateStore {
   addAsk(a: { workspace: string; channel: string; thread: string; ts: string; user: string; groups: string[]; text: string; link?: string }): { ask: Ask; created: boolean };
   listAsks(filter?: { workspace?: string; status?: AskStatus }): Ask[];
   closeAsk(id: number, status: Exclude<AskStatus, 'open'>, ticket?: string): Ask | undefined;
+  getAsk(id: number): Ask | undefined;
+  setAskDraft(id: number, draft: AskDraft): Ask | undefined;
+  setAskReply(id: number, reply: AskReply): Ask | undefined;
 
   // housekeeping
   sweep(): number;

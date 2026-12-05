@@ -20,6 +20,9 @@ spec:
   excludeChannels: ["#random"]
   mentions: ["@devops", "@sre", "@devopsteam"]   # a mention of these groups is an ask for the team
   classifier: haiku-triage     # is this message about a task we hold? is it an ask for the team?
+  reply: suggest               # every ask card comes with a drafted reply (SPEC §7.1)
+  replyModel: sonnet-exec      # drafts only for messages that already became cards
+  replyChannels: { "#devops-help": auto }   # here the bot answers informational asks itself
   coordinator: coordinator
 ---
 apiVersion: devops-operator/v1alpha1
