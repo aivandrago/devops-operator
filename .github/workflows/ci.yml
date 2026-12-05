@@ -27,6 +27,8 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - name: Image for the real-Docker worker tests
+        run: docker pull -q alpine:3.20
       - run: npm test
       - name: Validate the example resources
         run: node packages/cli/dist/main.js validate examples/agents

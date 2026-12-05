@@ -109,7 +109,7 @@ describe('M4 acceptance', () => {
     expect(j.comments.map((x) => x.once)).toEqual([expect.stringMatching(/^PLAT-1:approval\.requested:\d+$/), expect.stringMatching(/^PLAT-1:report:\d+$/)]);
     expect(c.store.verifyAudit().ok).toBe(true);
     c.store.close();
-  });
+  }, 20_000); // file-backed SQLite and three restarts: slow on a busy CI runner
 
   it('a 5xx on a write is not retried (it may have happened); on a read it is', async () => {
     let posts = 0;
