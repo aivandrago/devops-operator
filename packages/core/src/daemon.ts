@@ -11,6 +11,7 @@ import { pollJira } from './jira.js';
 import type { Operator, Outcome } from './operator.js';
 import type { SlackThreads } from './slack.js';
 import type { Watcher } from './watches.js';
+import type { Broker, CredentialProbe } from './broker.js';
 
 export interface DaemonOptions {
   operator: Operator;
@@ -26,16 +27,20 @@ export interface DaemonOptions {
   };
   slack?: { threads: SlackThreads };
   watcher?: Watcher;
+  /** Credential health probes (SPEC §9.1.3): every credential is test-minted every `everyMs` (default 30 min). */
+  probes?: { broker: Pick<Broker, 'probeAll'>; everyMs?: number };
   log?: (line: string) => void;
+  now?: () => number;
 }
 
 const OUTBOX = new Set(['question', 'approval.requested', 'report', 'task.stopped', 'step.diagnosis']);
 const ACTIVE: TaskState[] = ['New', 'Triaged', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
 
-export interface TickResult { picked: string[]; ran: Record<string, Outcome['state']>; posted: string[]; errors: string[] }
+export interface TickResult { picked: string[]; ran: Record<string, Outcome['state']>; posted: string[]; errors: string[]; probes?: CredentialProbe[] }
 
 export class Daemon {
   private cursor = 0;
+  private nextProbe = 0;
   private readonly origin = new Map<string, string>();
   constructor(private readonly o: DaemonOptions) {}
 
@@ -49,6 +54,16 @@ export class Daemon {
         res.picked = (await pollJira(this.o.jira.client, this.o.jira.jql, this.o.operator, this.o.jira.source)).picked;
       } catch (e) {
         res.errors.push(`jira poll: ${(e as Error).message}`);
+      }
+    }
+    if (this.o.probes) {
+      const now = (this.o.now ?? Date.now)();
+      if (now >= this.nextProbe) {
+        this.nextProbe = now + (this.o.probes.everyMs ?? 30 * 60_000);
+        try {
+          res.probes = await this.o.probes.broker.probeAll();
+          for (const p of res.probes.filter((x) => !x.ok)) this.log(`credential ${p.credential}: ${p.cause ?? 'failed'}: ${p.error}`);
+        } catch (e) { res.errors.push(`probes: ${(e as Error).message}`); }
       }
     }
     if (this.o.watcher) {

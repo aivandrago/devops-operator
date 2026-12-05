@@ -160,6 +160,8 @@ export interface StateStore {
   renewStep(key: string, owner: string, fence: number, leaseMs: number): boolean;
   completeStep(key: string, owner: string, fence: number, ok: boolean, result?: unknown): boolean;
   getClaim(key: string): (ClaimResult & { leaseUntil: number; result?: unknown }) | undefined;
+  /** A person retries a failed step: its claim opens again with a new fence. A done step never reopens. */
+  reopenStep(key: string): boolean;
 
   // deny list checked before every tool call
   addDeny(key: string, reason: string): void;

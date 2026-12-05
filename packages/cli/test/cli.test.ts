@@ -144,6 +144,13 @@ describe('task commands', () => {
     expect((await cli('task', 'reject', 'PLAT-8', '--by', 'platform-lead', ...common)).err).toContain('--comment');
     const r = await cli('task', 'reject', 'PLAT-8', '--by', 'platform-lead', '--comment', 'freeze', ...common);
     expect(r.out).toContain('PLAT-8: Blocked');
+    // a rejected step is no error and nothing to retry: a person decided
+    expect((await cli('task', 'show', 'PLAT-8', '--errors', ...common)).out).toBe('PLAT-8: no errors recorded');
+    expect(JSON.parse((await cli('task', 'show', 'PLAT-8', '--errors', '-o', 'json', ...common)).out).steps).toEqual([]);
+    expect((await cli('task', 'retry', 'PLAT-8', ...common)).code).toBe(2); // --by is required
+    const rt = await cli('task', 'retry', 'PLAT-8', '--by', 'dana', ...common);
+    expect(rt.code).toBe(1);
+    expect(rt.err).toContain('no failed step');
     expect((await cli('task', 'resume', ...common)).out).toBe('nothing to resume');
     expect((await cli('task', 'tick', ...common)).out).toBe('0 watches active, none ended');
     expect((await cli('task', 'show', 'NOPE-1', ...common)).code).toBe(1);
