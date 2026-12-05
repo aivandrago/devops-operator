@@ -1,0 +1,28 @@
+name: toolbox image
+
+on:
+  push:
+    branches: [main]
+    paths: ['images/toolbox/**', '.github/workflows/toolbox.yml']
+  pull_request:
+    paths: ['images/toolbox/**', '.github/workflows/toolbox.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toolbox-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (amd64; every download is checked against its pinned sha256)
+        run: docker build -t devops-operator-toolbox:ci images/toolbox
+      - name: Smoke test as a hardened worker
+        run: images/toolbox/smoke.sh devops-operator-toolbox:ci
+      - name: Size
+        run: docker image inspect devops-operator-toolbox:ci --format 'size {{.Size}} bytes'
