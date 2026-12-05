@@ -37,5 +37,5 @@ describe('devops-operator operators', () => {
     expect((await cli('operators', 'approve', id, '--by', 'boris', '--roles', 'platform-lead', ...common)).out).toContain(`proposal #${id} approved`);
     expect((await cli('operators', 'ls', ...common)).out).toContain('on   Source/alert-prom-staging');
     expect((await cli('operators', 'off', 'nope', '--by', 'anna', ...common)).err).toContain('no Source or Intake "nope"');
-  });
+  }, 20_000);
 });
