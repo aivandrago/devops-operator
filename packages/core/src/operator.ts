@@ -242,8 +242,13 @@ export class Operator {
     if (!this.o.broker) return g;
     for (const name of names) {
       const m = await this.o.broker.mint(task, name, step);
-      if (m.env?.SSH_AUTH_SOCK) throw new Error(`${name}: ssh credentials do not reach a worker yet (the agent socket lives in core)`);
-      Object.assign(g.env, m.env ?? {});
+      const { SSH_AUTH_SOCK: agent, ...env } = m.env ?? {};
+      if (agent) {
+        // the agent stays in core; the worker gets a relay to it (ssh-relay.ts)
+        if (g.agentSocket) throw new Error(`${name}: one ssh credential per agent; this agent already has one`);
+        g.agentSocket = agent;
+      }
+      Object.assign(g.env, env);
       Object.assign(g.files, m.files ?? {});
       g.secrets.push(...m.secrets);
     }

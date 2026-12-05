@@ -86,8 +86,15 @@ host (outside docker)
     env goes with every command of the step, and their files go to `/work/.dop`. Paths such as `KUBECONFIG` and the
     git credential store point there. Every secret value goes to the redactor.
     If minting fails, the command is refused with the reason, and the next command tries again.
-  - `ssh-key` credentials do not reach a worker yet: the per-task ssh-agent socket lives in core, and the
-    docker-proxy forbids bind mounts. Forwarding that socket through core is a follow-up.
+  - **`ssh-key` credentials.** The per-task ssh-agent stays in core, and nothing is mounted (the docker-proxy forbids
+    bind mounts).
+    - A relay runs as a long exec in the worker, in perl from Debian's perl-base. It listens on
+      `/work/.dop/ssh/agent.sock` (mode 600, tmpfs).
+    - It carries each agent connection over the exec's stdin and stdout to core, which connects it to the task's agent.
+    - Commands get `SSH_AUTH_SOCK` set to the relay socket. `~/.ssh/config` includes the generated
+      `~/.dop/ssh/config`, which says `IdentityAgent SSH_AUTH_SOCK` and points at the pinned known_hosts.
+    - A command can sign, only for the hosts `ssh-add -h` allows, but can never read the key.
+    - The relay ends with the container. An agent gets one ssh credential.
   - The container is removed when the task ends, blocks or is stopped. On start, core removes containers left from a crash.
 - **Egress allow-list** (M5).
   - A worker joins only its workspace's internal Docker network, which has no route out. HTTP(S) goes through the

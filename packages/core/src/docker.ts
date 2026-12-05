@@ -33,11 +33,39 @@ export interface ExecRequest {
 
 export interface ExecResult { code: number | null; stdout: Buffer; stderr: Buffer }
 
+/** A long-running exec with its stdin open: bytes both ways until either side ends (the ssh agent relay). */
+export interface AttachedExec {
+  write(b: Buffer): void;
+  /** Close stdin: the command sees EOF. */
+  end(): void;
+  onStdout(cb: (b: Buffer) => void): void;
+  /** Resolves when the stream ends, with what the command wrote to stderr. */
+  closed: Promise<string>;
+}
+
+/** Docker's stdout/stderr framing, as a stream: chunks may split frames anywhere. */
+export class Demuxer {
+  private buf: Buffer = Buffer.alloc(0);
+  constructor(private readonly out: (b: Buffer) => void, private readonly err: (b: Buffer) => void) {}
+  push(chunk: Buffer): void {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+    while (this.buf.length >= 8) {
+      const size = this.buf.readUInt32BE(4);
+      if (this.buf.length < 8 + size) return;
+      const body = this.buf.subarray(8, 8 + size);
+      (this.buf[0] === 2 ? this.err : this.out)(body);
+      this.buf = this.buf.subarray(8 + size);
+    }
+  }
+}
+
 /** The calls a worker needs. `DockerApi` is the real one; tests may give a fake. */
 export interface DockerPort {
   create(spec: ContainerSpec): Promise<string>;
   start(id: string): Promise<void>;
   exec(id: string, req: ExecRequest): Promise<ExecResult>;
+  /** A long-running exec with stdin open (optional: only the ssh agent relay needs it). */
+  attach?(id: string, req: Omit<ExecRequest, 'stdin'>): Promise<AttachedExec>;
   remove(id: string): Promise<void>;
   /** Containers with all these labels (running or not). */
   list(labels: Record<string, string>): Promise<{ id: string; labels: Record<string, string> }[]>;
@@ -172,6 +200,43 @@ export class DockerApi implements DockerPort {
     const { stdout, stderr } = demux(raw);
     const info = await this.call<{ ExitCode: number | null; Running: boolean }>('GET', `/exec/${ex.Id}/json`);
     return { code: info.Running ? null : info.ExitCode, stdout, stderr };
+  }
+
+  async attach(id: string, q: Omit<ExecRequest, 'stdin'>): Promise<AttachedExec> {
+    const ex = await this.call<{ Id: string }>('POST', `/containers/${id}/exec`, {
+      Cmd: q.argv, Env: q.env ?? [], ...(q.user ? { User: q.user } : {}), ...(q.workdir ? { WorkingDir: q.workdir } : {}),
+      AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false,
+    });
+    const data = Buffer.from(JSON.stringify({ Detach: false, Tty: false }));
+    const sock = await new Promise<Duplex>((resolve, reject) => {
+      const req = http.request({ ...this.base, method: 'POST', path: `${this.v}/exec/${ex.Id}/start`, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Connection: 'Upgrade', Upgrade: 'tcp' } });
+      req.on('upgrade', (_res, s, head) => { if (head.length) s.unshift(head); resolve(s); });
+      req.on('response', (res) => {
+        const e: Buffer[] = [];
+        res.on('data', (c: Buffer) => e.push(c));
+        res.on('end', () => reject(new DockerError(res.statusCode ?? 0, `docker exec attach: ${res.statusCode} ${Buffer.concat(e).toString('utf8').trim()}`)));
+      });
+      req.on('error', reject);
+      req.write(data);
+      req.end();
+    });
+    const outs: ((b: Buffer) => void)[] = [];
+    const errs: Buffer[] = [];
+    const dm = new Demuxer((b) => { for (const cb of outs) cb(b); }, (b) => { if (errs.length < 64) errs.push(b); });
+    sock.on('data', (c: Buffer) => dm.push(c));
+    q.signal?.addEventListener('abort', () => sock.destroy(), { once: true });
+    const closed = new Promise<string>((resolve) => {
+      const done = () => resolve(Buffer.concat(errs).toString('utf8'));
+      sock.on('end', done);
+      sock.on('close', done);
+      sock.on('error', done);
+    });
+    return {
+      write: (b) => { if (!sock.destroyed) sock.write(b); },
+      end: () => { if (!sock.destroyed) sock.end(); },
+      onStdout: (cb) => { outs.push(cb); },
+      closed,
+    };
   }
 
   /** POST that Docker hijacks into a raw stream: write stdin (if any), half-close, read to the end. */

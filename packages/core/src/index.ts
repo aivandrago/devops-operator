@@ -20,9 +20,10 @@ export { SlackWeb, SlackError, SocketMode, SlackThreads, SlackGroups, handleActi
 export { SlackIntake, type SlackMessage, type SlackClassifier, type Route, type SlackIntakeOptions, type WatchedChannel } from './slack-intake.js';
 export { Daemon, type DaemonOptions, type TickResult } from './daemon.js';
 export { diagnose, tail, NEEDS_PERSON, type Diagnosis, type Cause, type Failure } from './diagnose.js';
-export { DockerApi, DockerError, demux, type DockerPort, type ContainerSpec, type ExecRequest, type ExecResult } from './docker.js';
+export { DockerApi, DockerError, demux, Demuxer, type AttachedExec, type DockerPort, type ContainerSpec, type ExecRequest, type ExecResult } from './docker.js';
 export { WorkerPool, containerName, FILES_DIR, LABEL_TASK, LABEL_WS, type WorkerOptions, type Grant } from './worker.js';
 export { DockerProxy, checkCreate, type DockerProxyOptions } from './docker-proxy.js';
 export { EgressProxy, alwaysBlocked, hostAllowed, hostMatches, patternCovered, taskEgress, type EgressDenial, type EgressGrant, type EgressProxyOptions } from './egress.js';
 export type { EgressPort } from './worker.js';
 export { SlackReplier, type HandleResult, type ReplyMode, type SlackReplierOptions } from './slack-reply.js';
+export { AgentRelay, RELAY_PL, RELAY_SOCK } from './ssh-relay.js';
