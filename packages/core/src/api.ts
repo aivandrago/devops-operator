@@ -18,6 +18,7 @@ import type { CredentialProbe } from './broker.js';
 import type { Operator, Outcome } from './operator.js';
 import type { SlackReplier } from './slack-reply.js';
 import type { Settings } from './settings.js';
+import type { ApiUsers } from './totp.js';
 
 // ---------------------------------------------------------------- tokens
 
@@ -77,6 +78,8 @@ export interface ApiOptions {
   catalogue: Catalogue;
   workspace: string;
   tokens: ApiTokens;
+  /** People who sign in to the dashboard with a one-time code (TOTP); tokens keep working for the API and CLI. */
+  users?: ApiUsers;
   replier?: SlackReplier;
   /** Settings → Operators (SPEC §5.11.2); its catalogue is the one in force. */
   settings?: Settings;
@@ -98,9 +101,11 @@ class HttpError extends Error {
 const ACTIVE: TaskState[] = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
 const SESSION_MS = 12 * 3_600_000;
 
+
 export class ApiServer {
   private server?: http.Server;
   private readonly sessions = new Map<string, { who: Omit<Who, 'via'>; until: number }>();
+  private readonly misses = new Map<string, number[]>();
   private readonly runs = new Map<string, Promise<unknown>>();
   private readonly streams = new Set<http.ServerResponse>();
   private readonly now: () => number;
@@ -219,10 +224,33 @@ export class ApiServer {
     const p = url.pathname;
     const method = req.method ?? 'GET';
 
+    if (p === '/api/session' && method === 'GET') return { code: (this.o.users?.list().length ?? 0) > 0 };
     if (p === '/api/session' && method === 'POST') {
       const b = await this.body(req);
-      const w = typeof b.token === 'string' ? this.o.tokens.verify(b.token) : undefined;
-      if (!w) throw new HttpError(401, 'unknown token');
+      // one address may miss twenty times in ten minutes, whatever names it tries
+      const from = req.socket.remoteAddress ?? '?';
+      const misses = (this.misses.get(from) ?? []).filter((t) => t > this.now() - 10 * 60_000);
+      if (misses.length >= 20) throw new HttpError(429, 'too many tries; wait ten minutes');
+      const miss = (status: number, msg: string, kind: string) => {
+        this.misses.set(from, [...misses, this.now()]);
+        this.o.store.audit({ actor: 'api', kind: 'api.signin.refused', data: { why: kind, ...(typeof b.name === 'string' ? { name: b.name.slice(0, 64) } : {}) } });
+        return new HttpError(status, msg);
+      };
+      let w: { name: string; roles: string[] } | undefined;
+      if (typeof b.code === 'string' || typeof b.name === 'string') {
+        if (!this.o.users) throw miss(401, 'sign-in with a code is not set up; use a token', 'no-users');
+        const r = this.o.users.verify(String(b.name ?? ''), String(b.code ?? ''));
+        if (!r.ok) {
+          if (r.why === 'locked') throw miss(429, 'too many wrong codes for this name; wait ten minutes', r.why);
+          if (r.why === 'reused') throw miss(401, 'this code was used already; wait for the next one', r.why);
+          throw miss(401, 'wrong name or code', r.why);
+        }
+        w = { name: r.name, roles: r.roles };
+        this.o.store.audit({ actor: r.name, kind: 'api.signin', data: { via: 'code' } });
+      } else {
+        w = typeof b.token === 'string' ? this.o.tokens.verify(b.token) : undefined;
+        if (!w) throw miss(401, 'unknown token', 'token');
+      }
       const sid = randomBytes(24).toString('base64url');
       this.sessions.set(sid, { who: w, until: this.now() + SESSION_MS });
       res.setHeader('Set-Cookie', `dop_session=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
