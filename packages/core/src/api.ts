@@ -1,0 +1,375 @@
+/**
+ * Core's HTTP API (SPEC §11): what the dashboard reads and does, and live updates over SSE.
+ *
+ * - Bound to 127.0.0.1 by default. Every /api call needs a person's API token (Bearer) or a session cookie made from
+ *   one (POST /api/session), so a browser's EventSource works without the token in a URL.
+ * - The token's name is who acts: approvals, retries and replies are recorded with it, and Policy approvers match it.
+ * - A write that moves a task answers at once (202) and the task runs on in the background, one run per task at a time.
+ * - Cookie writes need the X-DOP header (a cross-site form cannot set it); the cookie is HttpOnly and SameSite=Strict.
+ * - Nothing secret is served: the catalogue has keychain item names only, and audit rows are redacted when written.
+ */
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type net from 'node:net';
+import type { Catalogue } from '@devops-operator/resources';
+import type { StateStore, TaskState } from '@devops-operator/state';
+import type { CredentialProbe } from './broker.js';
+import type { Operator, Outcome } from './operator.js';
+import type { SlackReplier } from './slack-reply.js';
+
+// ---------------------------------------------------------------- tokens
+
+interface TokenEntry { name: string; hash: string; roles?: string[]; created: number }
+
+const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
+
+/** Personal API tokens, stored hashed in a 600 file next to the workspace state. */
+export class ApiTokens {
+  constructor(private readonly path: string, private readonly now: () => number = Date.now) {}
+
+  private read(): TokenEntry[] {
+    return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, 'utf8')) as TokenEntry[]) : [];
+  }
+
+  private write(list: TokenEntry[]): void {
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, this.path);
+  }
+
+  /** A new token for a person; shown once. Adding a name again replaces its token. */
+  add(name: string, roles: string[] = []): string {
+    if (!/^[a-z0-9][a-z0-9._-]{0,62}$/i.test(name)) throw new Error('a token name is a person or role name: letters, digits, . _ -');
+    const token = `dop_${randomBytes(24).toString('base64url')}`;
+    const list = this.read().filter((e) => e.name !== name);
+    list.push({ name, hash: hashOf(token), ...(roles.length ? { roles } : {}), created: this.now() });
+    this.write(list);
+    return token;
+  }
+
+  remove(name: string): boolean {
+    const list = this.read();
+    const left = list.filter((e) => e.name !== name);
+    if (left.length === list.length) return false;
+    this.write(left);
+    return true;
+  }
+
+  list(): { name: string; roles: string[]; created: number }[] {
+    return this.read().map((e) => ({ name: e.name, roles: e.roles ?? [], created: e.created }));
+  }
+
+  verify(token: string): { name: string; roles: string[] } | undefined {
+    const h = Buffer.from(hashOf(token), 'hex');
+    const e = this.read().find((x) => { const b = Buffer.from(x.hash, 'hex'); return b.length === h.length && timingSafeEqual(b, h); });
+    return e ? { name: e.name, roles: e.roles ?? [] } : undefined;
+  }
+}
+
+// ---------------------------------------------------------------- server
+
+export interface ApiOptions {
+  store: StateStore;
+  operator: Operator;
+  catalogue: Catalogue;
+  workspace: string;
+  tokens: ApiTokens;
+  replier?: SlackReplier;
+  health?: () => CredentialProbe[];
+  /** Static files of the dashboard (path -> content), served at / . */
+  ui?: (path: string) => { type: string; body: Buffer } | undefined;
+  /** How often SSE looks for new audit rows. */
+  pollMs?: number;
+  now?: () => number;
+  log?: (s: string) => void;
+}
+
+interface Who { name: string; roles: string[]; via: 'bearer' | 'cookie' }
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+const ACTIVE: TaskState[] = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
+const SESSION_MS = 12 * 3_600_000;
+
+export class ApiServer {
+  private server?: http.Server;
+  private readonly sessions = new Map<string, { who: Omit<Who, 'via'>; until: number }>();
+  private readonly runs = new Map<string, Promise<unknown>>();
+  private readonly streams = new Set<http.ServerResponse>();
+  private readonly now: () => number;
+
+  constructor(private readonly o: ApiOptions) {
+    this.now = o.now ?? Date.now;
+  }
+
+  /** Run a task in the background, after any run of it that is still going. */
+  kick(key: string): Promise<unknown> {
+    const prev = this.runs.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(() => this.o.operator.run(key)).catch((e) => { this.o.log?.(`run ${key}: ${(e as Error).message}`); });
+    this.runs.set(key, next);
+    void next.finally(() => { if (this.runs.get(key) === next) this.runs.delete(key); });
+    return next;
+  }
+
+  /** Wait until no background run is going (tests, shutdown). */
+  async idle(): Promise<void> {
+    while (this.runs.size) await Promise.all([...this.runs.values()]);
+  }
+
+  private who(req: http.IncomingMessage): Who | undefined {
+    const auth = req.headers.authorization;
+    if (auth?.startsWith('Bearer ')) {
+      const w = this.o.tokens.verify(auth.slice(7).trim());
+      return w ? { ...w, via: 'bearer' } : undefined;
+    }
+    const sid = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
+    const s = sid ? this.sessions.get(sid) : undefined;
+    if (!s || s.until < this.now()) { if (sid) this.sessions.delete(sid); return undefined; }
+    return { ...s.who, via: 'cookie' };
+  }
+
+  private async body(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+    const parts: Buffer[] = [];
+    let n = 0;
+    for await (const c of req) {
+      n += (c as Buffer).length;
+      if (n > 64 * 1024) throw new HttpError(413, 'body too large');
+      parts.push(c as Buffer);
+    }
+    if (!n) return {};
+    try {
+      const v = JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown;
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object');
+      return v as Record<string, unknown>;
+    } catch { throw new HttpError(400, 'the body must be a JSON object'); }
+  }
+
+  private task(key: string) {
+    const t = this.o.store.getTask(key);
+    if (!t || t.workspace !== this.o.workspace) throw new HttpError(404, `task ${key} not found`);
+    return t;
+  }
+
+  /** One task with everything the task view shows. */
+  taskView(key: string) {
+    const { store } = this.o;
+    const task = this.task(key);
+    const plan = store.getPlan(key);
+    const steps = store.getSteps(key, plan?.version);
+    return {
+      task, plan: plan ?? null, steps,
+      approvals: plan ? plan.steps.map((s) => store.getApproval(key, s.id, plan.version)).filter(Boolean) : [],
+      watches: store.listWatches({ task: key }),
+      spent: store.spent(key).task,
+      errors: this.o.operator.errors(key),
+      audit: store.auditRows(1, 1_000_000).filter((r) => r.task === key).slice(-50),
+    };
+  }
+
+  /** What needs a person: steps to approve, blocked tasks with their cause, Slack asks, answers sent automatically. */
+  inbox() {
+    const { store } = this.o;
+    const tasks = store.listTasks({ workspace: this.o.workspace });
+    const approvals = tasks.filter((t) => t.state === 'AwaitingApproval').map((t) => {
+      const plan = store.getPlan(t.key);
+      const step = plan ? store.getSteps(t.key, plan.version).find((s) => s.state === 'awaiting-approval') : undefined;
+      const ps = plan?.steps.find((s) => s.id === step?.step);
+      return { task: t.key, title: t.title, step: step?.step, tier: ps?.tier, does: ps?.do, env: t.env, requester: t.requester };
+    });
+    const audit = store.auditRows(1, 1_000_000);
+    const blocked = tasks.filter((t) => t.state === 'Blocked').map((t) => {
+      const last = [...audit].reverse().find((r) => r.task === t.key && (r.kind === 'step.diagnosis' || r.kind === 'transition'));
+      const d = last?.kind === 'step.diagnosis' ? last.data as { step: string; cause: string; system: string; fix: string } : undefined;
+      return { task: t.key, title: t.title, ...(d ? { step: d.step, cause: d.cause, system: d.system, fix: d.fix, retry: true } : { reason: String((last?.data as { why?: string } | undefined)?.why ?? 'blocked'), retry: false }) };
+    });
+    const weekAgo = this.now() - 7 * 86_400_000;
+    const asks = store.listAsks({ workspace: this.o.workspace, status: 'open' });
+    const answered = store.listAsks({ workspace: this.o.workspace, status: 'replied' }).filter((a) => a.reply?.auto && a.updated >= weekAgo);
+    return { approvals, blocked, asks, answeredAutomatically: answered, killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
+  }
+
+  private async route(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<unknown> {
+    const { store, operator: op } = this.o;
+    const p = url.pathname;
+    const method = req.method ?? 'GET';
+
+    if (p === '/api/session' && method === 'POST') {
+      const b = await this.body(req);
+      const w = typeof b.token === 'string' ? this.o.tokens.verify(b.token) : undefined;
+      if (!w) throw new HttpError(401, 'unknown token');
+      const sid = randomBytes(24).toString('base64url');
+      this.sessions.set(sid, { who: w, until: this.now() + SESSION_MS });
+      res.setHeader('Set-Cookie', `dop_session=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
+      return { name: w.name };
+    }
+    const who = this.who(req);
+    if (!who) throw new HttpError(401, 'an API token is needed (devops-operator api token add <name>)');
+    if (method !== 'GET' && who.via === 'cookie' && req.headers['x-dop'] !== '1') throw new HttpError(403, 'missing X-DOP header');
+    const roles = [who.name, ...who.roles];
+
+    if (method === 'GET') {
+      if (p === '/api/me') return { name: who.name, roles: who.roles, workspace: this.o.workspace };
+      if (p === '/api/tasks') {
+        const state = url.searchParams.get('state');
+        return store.listTasks({ workspace: this.o.workspace, ...(state ? { states: [state as TaskState] } : {}) }).map((t) => ({ ...t, spent: store.spent(t.key).task }));
+      }
+      const tm = /^\/api\/tasks\/([A-Za-z0-9_.-]+)$/.exec(p);
+      if (tm) return this.taskView(tm[1]!);
+      if (p === '/api/inbox') return this.inbox();
+      if (p === '/api/catalogue') return this.o.catalogue.entries.map((e) => ({ kind: e.kind, name: e.name, workspace: e.workspace ?? null, file: e.file, spec: e.resource?.spec ?? null, errors: e.errors ?? [] }));
+      if (p === '/api/credentials') return this.o.health?.() ?? [];
+      if (p === '/api/audit') {
+        const after = Number(url.searchParams.get('after') ?? 0);
+        const limit = Math.min(Number(url.searchParams.get('limit') ?? 200), 1000);
+        return store.auditRows(after + 1, limit);
+      }
+      if (p === '/api/events') { this.sse(req, res); return undefined; }
+      throw new HttpError(404, 'not found');
+    }
+
+    if (method !== 'POST') throw new HttpError(405, 'GET or POST');
+    const b = await this.body(req);
+    const str = (k: string) => (typeof b[k] === 'string' && (b[k] as string).trim() ? (b[k] as string).trim() : undefined);
+
+    const act = /^\/api\/tasks\/([A-Za-z0-9_.-]+)\/(approve|reject|retry|stop)$/.exec(p);
+    if (act) {
+      const key = act[1]!;
+      const t = this.task(key);
+      const what = act[2]!;
+      if (what === 'stop') {
+        const out = await op.stop(key, who.name, str('reason') ?? 'stopped from the dashboard');
+        return { task: key, state: (out as Outcome).state };
+      }
+      if (what === 'retry') {
+        if (t.state !== 'Blocked') throw new HttpError(409, `${key} is ${t.state}: only a blocked task has a step to retry`);
+        // the checks run now, the step in the background
+        const started = op.retry(key, who.name, str('step'), roles);
+        await Promise.race([started, new Promise((r) => setTimeout(r, 50))]).catch((e) => { throw new HttpError(409, (e as Error).message); });
+        this.runs.set(key, started.catch(() => undefined));
+        void started.catch(() => undefined).finally(() => this.runs.delete(key));
+        res.statusCode = 202;
+        return { task: key, accepted: 'retry' };
+      }
+      const plan = store.getPlan(key);
+      const step = str('step') ?? (plan ? store.getSteps(key, plan.version).find((s) => s.state === 'awaiting-approval')?.step : undefined);
+      if (!step) throw new HttpError(409, `${key} has no step waiting for approval`);
+      if (what === 'reject' && !str('comment')) throw new HttpError(400, 'a rejection needs a comment');
+      try {
+        op.approve(key, step, who.name, what === 'approve' ? 'approved' : 'rejected', str('comment') ?? 'from the dashboard', roles);
+      } catch (e) { throw new HttpError(403, (e as Error).message); }
+      void this.kick(key);
+      res.statusCode = 202;
+      return { task: key, step, decision: what === 'approve' ? 'approved' : 'rejected' };
+    }
+
+    const ask = /^\/api\/asks\/(\d+)\/(send|regenerate|not-ours|review)$/.exec(p);
+    if (ask) {
+      const id = Number(ask[1]);
+      const a = store.getAsk(id);
+      if (!a || a.workspace !== this.o.workspace) throw new HttpError(404, `ask ${id} not found`);
+      if (ask[2] === 'not-ours') {
+        if (!store.closeAsk(id, 'not-ours')) throw new HttpError(409, `ask ${id} is ${a.status}`);
+        store.audit({ actor: who.name, kind: 'ask.not-ours', data: { ask: id } });
+        return store.getAsk(id);
+      }
+      if (!this.o.replier) throw new HttpError(409, 'Slack is not connected');
+      try {
+        if (ask[2] === 'send') return await this.o.replier.send(id, who.name, str('text'));
+        if (ask[2] === 'regenerate') return await this.o.replier.draft(a, true);
+        const verdict = str('verdict');
+        if (verdict !== 'good' && verdict !== 'corrected' && verdict !== 'deleted') throw new HttpError(400, 'verdict: good, corrected or deleted');
+        return await this.o.replier.review(id, who.name, verdict, str('text'));
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(409, (e as Error).message);
+      }
+    }
+
+    if (p === '/api/kill') {
+      const key = `workspace:${this.o.workspace}`;
+      if (b.on === true) {
+        const reason = str('reason');
+        if (!reason) throw new HttpError(400, 'the kill switch needs a reason');
+        store.addDeny(key, `${reason} (${who.name})`);
+        store.audit({ actor: who.name, kind: 'kill.on', data: { workspace: this.o.workspace, reason } });
+        // running steps stop now; new commands and mints are refused by the deny list
+        for (const t of store.listTasks({ workspace: this.o.workspace, states: ['Executing', 'Verifying'] })) await op.stop(t.key, who.name, `kill switch: ${reason}`);
+      } else if (b.on === false) {
+        store.removeDeny(key);
+        store.audit({ actor: who.name, kind: 'kill.off', data: { workspace: this.o.workspace } });
+      } else throw new HttpError(400, 'on: true or false');
+      return { killed: store.isDenied([key]) ?? null };
+    }
+    throw new HttpError(404, 'not found');
+  }
+
+  /** Audit rows as they are written. The event id is the row's seq; a reconnect resumes after Last-Event-ID. */
+  private sse(req: http.IncomingMessage, res: http.ServerResponse): void {
+    let cursor = Number(req.headers['last-event-id'] ?? new URL(req.url ?? '/', 'http://x').searchParams.get('after') ?? NaN);
+    if (!Number.isFinite(cursor)) cursor = this.o.store.auditRows(1, 1_000_000).at(-1)?.seq ?? 0;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write(`retry: 2000\n: devops-operator ${this.o.workspace}\n\n`);
+    this.streams.add(res);
+    const tick = () => {
+      const rows = this.o.store.auditRows(cursor + 1, 200);
+      for (const r of rows) {
+        cursor = r.seq;
+        if (r.task) { const t = this.o.store.getTask(r.task); if (t && t.workspace !== this.o.workspace) continue; }
+        res.write(`id: ${r.seq}\nevent: audit\ndata: ${JSON.stringify(r)}\n\n`);
+      }
+    };
+    const t = setInterval(tick, this.o.pollMs ?? 500);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    tick();
+    const end = () => { clearInterval(t); clearInterval(ping); this.streams.delete(res); };
+    req.on('close', end);
+    res.on('error', end);
+  }
+
+  async listen(port: number, host = '127.0.0.1'): Promise<net.AddressInfo> {
+    const server = http.createServer((req, res) => {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (!url.pathname.startsWith('/api/')) {
+        if (url.pathname === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('User-agent: *\nDisallow: /\n'); return; }
+        const f = this.o.ui?.(url.pathname === '/' ? '/index.html' : url.pathname);
+        if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found\n'); return; }
+        res.writeHead(200, {
+          'Content-Type': f.type, 'Cache-Control': 'no-cache', 'X-Frame-Options': 'DENY',
+          'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+        });
+        res.end(f.body);
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      this.route(req, res, url).then((v) => {
+        if (url.pathname === '/api/events' && req.method === 'GET' && res.headersSent) return;
+        const body = JSON.stringify(v ?? null);
+        res.writeHead(res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, { 'Content-Type': 'application/json' });
+        res.end(body);
+      }, (e: unknown) => {
+        const status = e instanceof HttpError ? e.status : 500;
+        if (status === 500) this.o.log?.(`api ${req.method} ${url.pathname}: ${(e as Error).message}`);
+        if (res.headersSent) { res.end(); return; }
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: status === 500 ? 'internal error' : (e as Error).message }));
+      });
+    });
+    this.server = server;
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => resolve()); });
+    return server.address() as net.AddressInfo;
+  }
+
+  async close(): Promise<void> {
+    for (const r of this.streams) r.end();
+    this.streams.clear();
+    await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+    await this.idle();
+  }
+}

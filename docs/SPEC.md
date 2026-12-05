@@ -964,6 +964,31 @@ The `Credential` resources do not change, only their `source`.
 
 ## 11. UI (localhost:8080)
 
+**Core API** (M6). `devops-operator serve` runs the core loop and an HTTP API, on `127.0.0.1:8770` by default; the
+dashboard is served from the same port.
+- **Who.** Personal API tokens: `devops-operator api token add <name> [--roles …]`. A token is shown once and stored
+  hashed in `data/<ws>/api-tokens.json` (mode 600).
+  - The token's name is who acts. Approvals check it, and the roles, against the Policy approvers.
+  - A browser signs in with `POST /api/session`, which gives an HttpOnly, SameSite=Strict cookie for 12 hours. Writes
+    with that cookie need the `X-DOP: 1` header.
+- **Read:**
+  - `/api/me`;
+  - `/api/tasks`;
+  - `/api/tasks/<key>`: plan, steps, approvals, watches, spend, errors and the last audit rows;
+  - `/api/inbox`: steps to approve, blocked tasks with cause and fix, Slack asks with drafts, answers sent automatically
+    in the last 7 days, and the kill switch;
+  - `/api/catalogue`: specs only, keychain item names and never values;
+  - `/api/credentials`: the last probe of each credential;
+  - `/api/audit?after=`;
+  - `/api/events`: SSE of audit rows. The event id is the row's seq, and a reconnect resumes after `Last-Event-ID`.
+- **Write:**
+  - `POST /api/tasks/<key>/approve|reject|retry|stop`. Approve, reject and retry answer 202, and the task runs on in
+    the background, one run per task at a time.
+  - `POST /api/asks/<id>/send|regenerate|not-ours|review`.
+  - `POST /api/kill {on, reason}`: the workspace's deny entry. Turning it on also stops the running steps.
+- Every response carries `X-Robots-Tag: noindex`, and `/robots.txt` disallows everything. The UI is served with a
+  strict CSP and `frame-ancestors 'none'`.
+
 - **Agents tree**: the coordinator → epics → task agents, with each agent's state (§5.5); a click opens the task.
 - **Recurring work** (§5.11): tag cloud of repeated themes, ranked wins, proposals.
 - **Storage by data**: size of every table of `state.db` / `memory.db` and the files on the volume, per workspace, growth a day.

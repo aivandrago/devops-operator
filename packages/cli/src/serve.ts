@@ -1,0 +1,101 @@
+/**
+ * `devops-operator serve`: the core loop (operator on every active task, watches, the outbox) and the HTTP API the
+ * dashboard uses (SPEC §11), on 127.0.0.1 by default.
+ * `devops-operator api token add|rm|ls`: personal API tokens; the name is who approves, retries and replies.
+ */
+import { join } from 'node:path';
+import type { Io } from './commands.js';
+import { open, parse } from './task.js';
+
+export const SERVE_HELP = `devops-operator serve: run the core loop and the dashboard API
+
+usage:
+  serve [--listen 127.0.0.1:8770] [--every 30s]   the loop every --every, the API on --listen
+  api token add <name> [--roles a,b]              a personal API token (shown once); the name acts in the dashboard
+  api token rm <name>
+  api token ls
+
+common flags: --agents <dir> --data <dir> --ws <name> --model claude | scripted:<file.json>`;
+
+function tokensPath(fl: { f: Record<string, string> }, ws: string): string {
+  return join(fl.f.data ?? 'data', ws, 'api-tokens.json');
+}
+
+function seconds(s: string): number {
+  const m = /^(\d+)(ms|s|m)?$/.exec(s);
+  if (!m) throw new Error(`bad duration ${s} (e.g. 30s, 2m)`);
+  const n = Number(m[1]);
+  return m[2] === 'ms' ? n : m[2] === 'm' ? n * 60_000 : n * 1000;
+}
+
+export async function api(args: string[], io: Io): Promise<number> {
+  const [what, sub, ...rest] = args;
+  if (what !== 'token' || !['add', 'rm', 'ls'].includes(sub ?? '')) { io.err(SERVE_HELP); return 2; }
+  const fl = parse(rest);
+  const { loadCatalogue } = await import('@devops-operator/resources');
+  const cat = loadCatalogue(fl.f.agents ?? 'agents');
+  const wss = cat.ofKind('Workspace').map((e) => e.name);
+  const ws = fl.f.ws ?? wss[0];
+  if (!ws || !wss.includes(ws)) { io.err(`unknown workspace "${ws ?? ''}"`); return 2; }
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(fl.f.data ?? 'data', ws), { recursive: true, mode: 0o700 });
+  const core = await import('@devops-operator/core');
+  const t = new core.ApiTokens(tokensPath(fl, ws));
+  if (sub === 'ls') {
+    const l = t.list();
+    io.out(l.length ? l.map((e) => `${e.name}${e.roles.length ? ` (${e.roles.join(', ')})` : ''}  ${new Date(e.created).toISOString().slice(0, 10)}`).join('\n') : 'no tokens');
+    return 0;
+  }
+  const name = fl.pos[0];
+  if (!name) { io.err(`usage: devops-operator api token ${sub} <name>`); return 2; }
+  if (sub === 'rm') {
+    if (!t.remove(name)) { io.err(`no token for ${name}`); return 1; }
+    io.out(`token of ${name} removed`);
+    return 0;
+  }
+  try {
+    const token = t.add(name, fl.f.roles ? fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean) : []);
+    io.out(`${token}\n\nthe token of ${name} for workspace ${ws}; it is shown only now. Sign in to the dashboard with it.`);
+    return 0;
+  } catch (e) { io.err((e as Error).message); return 1; }
+}
+
+export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal; onListen?: (port: number) => void } = {}): Promise<number> {
+  const fl = parse(args);
+  if (fl.pos[0] === 'help' || fl.f.help !== undefined) { io.out(SERVE_HELP); return 0; }
+  let everyMs: number;
+  try { everyMs = seconds(fl.f.every ?? '30s'); } catch (e) { io.err((e as Error).message); return 2; }
+  const [host, portS] = (fl.f.listen ?? '127.0.0.1:8770').split(/:(?=\d+$)/);
+  const port = Number(portS);
+  if (!host || !Number.isInteger(port)) { io.err('--listen host:port'); return 2; }
+  if (!['127.0.0.1', 'localhost', '::1'].includes(host)) io.err(`warning: the API listens on ${host}: put it behind TLS and keep it off the internet`);
+
+  const w = await open(fl, io);
+  if (!w) return 2;
+  const core = await import('@devops-operator/core');
+  const { loadCatalogue } = await import('@devops-operator/resources');
+  const tokens = new core.ApiTokens(tokensPath(fl, w.ws));
+  if (!tokens.list().length) io.err(`warning: no API tokens yet; make one: devops-operator api token add <name> --ws ${w.ws}`);
+  const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, log: (s) => io.err(s) });
+  const server = new core.ApiServer({
+    store: w.store, operator: w.op, catalogue: loadCatalogue(fl.f.agents ?? 'agents'), workspace: w.ws, tokens,
+    health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s),
+  });
+  const ac = new AbortController();
+  const stop = () => ac.abort();
+  opts.signal?.addEventListener('abort', stop, { once: true });
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  try {
+    const a = await server.listen(port, host);
+    io.out(`devops-operator ${w.ws}: API on http://${host}:${a.port}, loop every ${everyMs / 1000}s`);
+    opts.onListen?.(a.port);
+    await daemon.serve(everyMs, ac.signal);
+    return 0;
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+    await server.close();
+    w.store.close();
+  }
+}
