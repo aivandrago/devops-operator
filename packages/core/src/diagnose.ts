@@ -4,7 +4,7 @@
  * cause in one step (three times for the rest) stops the agent; the task goes Blocked with the evidence and the fix.
  */
 
-export type Cause = 'expired-session' | 'missing-permission' | 'throttled' | 'not-found' | 'network';
+export type Cause = 'expired-session' | 'missing-permission' | 'egress-denied' | 'throttled' | 'not-found' | 'network';
 
 export interface Diagnosis {
   cause: Cause;
@@ -52,6 +52,10 @@ const RULES: Rule[] = [
     make: () => ({ cause: 'missing-permission', system: 'github', fix: 'The GitHub App installation lacks a permission or the repository. Add it in the App settings (or the Credential\'s repos), then retry.' }) },
   { re: /\b(403|Forbidden)\b.*atlassian|You do not have permission to/i,
     make: () => ({ cause: 'missing-permission', system: 'atlassian', fix: 'The Jira bot user lacks a project permission. Grant it in the project\'s permission scheme.' }) },
+  // ---- the worker's egress proxy refused the host (SPEC §4)
+  { re: /egress: (\S+) is not in the task's egress allow-list|CONNECT tunnel failed, response 403|Tunnel connection failed: 403|Received HTTP code 403 from proxy after CONNECT|proxyconnect tcp[^\n]*403/i,
+    make: (m) => ({ cause: 'egress-denied', system: 'generic', ...(m[1] ? { resource: m[1] } : {}),
+      fix: `The worker may not reach ${m[1] ? `\`${m[1]}\`` : 'that host'}. If the step needs it, add it to the egress of the ToolServer that uses it (and to the Workspace's egress), or change the plan. The audit has the refused host (egress.denied).` }) },
   // ---- the rest: the agent may still fix these, they only feed the loop guard
   { re: /\b(Throttling(?:Exception)?|Rate exceeded|TooManyRequests|RESOURCE_EXHAUSTED|429 Too Many Requests|QuotaExceeded|LimitExceeded)\b/i,
     make: () => ({ cause: 'throttled', system: 'generic', fix: 'The provider is throttling or a quota is used up. Wait, or ask for a quota increase; the operator does not retry in a tight loop.' }) },
@@ -78,7 +82,7 @@ export function diagnose(text: string): Diagnosis | undefined {
 }
 
 /** Causes only a person can fix: the step stops at the second occurrence (one retry); other causes at the third. */
-export const NEEDS_PERSON: Cause[] = ['expired-session', 'missing-permission'];
+export const NEEDS_PERSON: Cause[] = ['expired-session', 'missing-permission', 'egress-denied'];
 
 export interface Failure { argv: string[]; code: number; excerpt: string; diagnosis?: Diagnosis; at: number }
 

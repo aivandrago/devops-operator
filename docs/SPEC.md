@@ -89,6 +89,19 @@ host (outside docker)
   - `ssh-key` credentials do not reach a worker yet: the per-task ssh-agent socket lives in core, and the
     docker-proxy forbids bind mounts. Forwarding that socket through core is a follow-up.
   - The container is removed when the task ends, blocks or is stopped. On start, core removes containers left from a crash.
+- **Egress allow-list** (M5).
+  - A worker joins only its workspace's internal Docker network, which has no route out. HTTP(S) goes through the
+    egress proxy.
+  - The task's list is the `egress` of its agent's ToolServers, kept only where the Workspace's `egress` covers them.
+    `*.example.com` means any subdomain, not the apex. Whatever falls outside the workspace is reported, never added.
+  - Each task gets its own proxy token in `HTTPS_PROXY`. The token is redacted, and it is revoked with the container.
+  - Port 443 only by default. Loopback, link-local (cloud metadata) and multicast are refused even behind an allowed
+    name, so DNS cannot reach them.
+  - A refused host is a 403 to the command and an `egress.denied` audit row. `diagnose()` reports it as
+    `egress-denied`, which only a person can fix: add the host to the ToolServer's egress (and the Workspace's), or
+    change the plan.
+  - In stage 1 the proxy runs inside core and listens only on the workers' network. A separate container with a
+    control socket can come later without changing workers.
 - **docker-proxy** (`devops-operator docker-proxy`). Core holds only this proxy's socket, never Docker's, so neither a
   bug nor a prompt injection can start a privileged container, mount the host, or touch other containers.
   - Create is allowed only for the allowed images and the workspace label. The spec must be non-root, have a

@@ -9,7 +9,7 @@ spec:
   intake: [platform-jira, devops-slack]
   model: sonnet-exec                          # default ModelConfig route for its agents
   policy: default
-  egress: ["*.amazonaws.com", "github.com", "api.github.com", "acme.atlassian.net", "slack.com", "*.acme.internal"]
+  egress: ["*.amazonaws.com", "github.com", "api.github.com", "registry.terraform.io", "releases.hashicorp.com", "acme.atlassian.net", "slack.com", "*.acme.internal"]
   state: { dir: data/acme }                   # state.db + memory.db (SQLite, SPEC §5.7)
 ---
 apiVersion: devops-operator/v1alpha1
