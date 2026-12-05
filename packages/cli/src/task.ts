@@ -7,7 +7,7 @@ import type { Io } from './commands.js';
 
 interface Flags { pos: string[]; f: Record<string, string> }
 
-const BOOL = new Set(['json']);
+const BOOL = new Set(['json', 'errors']);
 function parse(args: string[]): Flags {
   const pos: string[] = [];
   const f: Record<string, string> = {};
@@ -39,7 +39,9 @@ export const TASK_HELP = `devops-operator task: work tickets by hand against the
 usage:
   task new <KEY> <title> [--body text] [--requester who]   take a ticket and drive it as far as it goes
   task list [--state S]                                    tasks of the workspace
-  task show <KEY> [-o json]                                plan, steps, approvals, watches, recent audit
+  task show <KEY> [-o json] [--errors]                     plan, steps, approvals, watches, recent audit;
+                                                           --errors: why steps failed, the evidence and the fix
+  task retry <KEY> [step] --by who                         run the failed step of a blocked task again
   task approve <KEY> [step] --by who [--comment text]      approve the step that waits, then continue
   task reject <KEY> [step] --by who --comment text         reject it (the task is blocked)
   task run <KEY>                                           drive one task from where it is
@@ -116,15 +118,54 @@ function outcome(key: string, o: { state: string } & Record<string, unknown>): s
   }
 }
 
+const at = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+
+/** `task show --errors`: per failed step the cause and the fix, then the evidence. */
+export function renderErrors(key: string, e: import('@devops-operator/core').TaskErrors): string {
+  const out: string[] = [];
+  if (!e.steps.length && !e.commands.length && !e.egress.length && !e.credentials.length) return `${key}: no errors recorded`;
+  for (const s of e.steps) {
+    const d = s.diagnosis;
+    out.push(`step ${s.step}: ${d ? `${d.cause} (${d.system}${d.action ? `: ${d.action}` : ''}${d.resource ? ` on ${d.resource}` : ''}${d.principal ? ` as ${d.principal}` : ''})` : (s.reason ?? 'failed')}`);
+    if (d) out.push(`  fix: ${d.fix}`);
+    for (const f of s.failures.slice(-3)) {
+      out.push(`  $ ${f.argv.join(' ')}   (exit ${f.code}, ${at(f.at)})`);
+      for (const line of f.excerpt.split('\n').slice(-6)) out.push(`    ${line}`);
+    }
+  }
+  if (e.commands.length) {
+    out.push('', 'failed commands');
+    for (const c of e.commands.slice(-10)) out.push(`  ${at(c.at)}  exit ${c.code}${c.cause ? ` ${c.cause}` : ''}  ${c.argv.join(' ')}`);
+  }
+  if (e.egress.length) {
+    out.push('', 'refused hosts (egress)');
+    for (const x of e.egress) out.push(`  ${at(x.at)}  ${x.host}:${x.port}  ${x.why}`);
+  }
+  if (e.credentials.length) {
+    out.push('', 'credentials');
+    for (const c of e.credentials) out.push(`  ${at(c.at)}  ${c.kind} ${c.credential}: ${c.why ?? c.error ?? ''}`);
+  }
+  if (e.retries.length) {
+    out.push('', 'retries');
+    for (const r of e.retries) out.push(`  ${at(r.at)}  ${r.step} by ${r.by}`);
+  }
+  if (e.steps.length) out.push('', `after the fix: devops-operator task retry ${key} --by <you>`);
+  return out.join('\n');
+}
+
 export async function task(args: string[], io: Io): Promise<number> {
   const [sub, ...rest] = args;
   if (!sub || sub === 'help' || sub === '--help') { io.out(TASK_HELP); return 0; }
   const fl = parse(rest);
-  const known = ['new', 'list', 'show', 'approve', 'reject', 'run', 'resume', 'tick'];
+  const known = ['new', 'list', 'show', 'approve', 'reject', 'run', 'resume', 'tick', 'retry'];
   if (!known.includes(sub)) { io.err(`unknown task command "${sub}"\n\n${TASK_HELP}`); return 2; }
   const need = (n: number, usage: string) => { if (fl.pos.length < n) { io.err(`usage: devops-operator task ${usage}`); return false; } return true; };
   if (sub === 'new' && !need(2, 'new <KEY> <title> [--body text] [--requester who]')) return 2;
   if (['show', 'run'].includes(sub) && !need(1, `${sub} <KEY>`)) return 2;
+  if (sub === 'retry') {
+    if (!need(1, 'retry <KEY> [step] --by who')) return 2;
+    if (!fl.f.by) { io.err('retry needs --by <who>: a retry is recorded with a name'); return 2; }
+  }
   if (['approve', 'reject'].includes(sub)) {
     if (!need(1, `${sub} <KEY> [step] --by who`)) return 2;
     if (!fl.f.by) { io.err(`${sub} needs --by <who>: approvals are recorded with a name`); return 2; }
@@ -171,8 +212,21 @@ export async function task(args: string[], io: Io): Promise<number> {
         io.out(table(rows));
         return 0;
       }
+      case 'retry': {
+        if (!known()) return 1;
+        try {
+          io.out(outcome(key, await op.retry(key, fl.f.by!, fl.pos[1]) as never));
+        } catch (e) { io.err((e as Error).message); return 1; }
+        return 0;
+      }
       case 'show': {
         if (!known()) return 1;
+        if (fl.f.errors !== undefined) {
+          const e = op.errors(key);
+          if (fl.f.o === 'json') { io.out(JSON.stringify(e, null, 2)); return 0; }
+          io.out(renderErrors(key, e));
+          return 0;
+        }
         const t = store.getTask(key)!;
         const plan = store.getPlan(key);
         const steps = store.getSteps(key, plan?.version);

@@ -61,6 +61,14 @@ interface StepGuard {
   grant?: Promise<Grant>;
 }
 
+export interface TaskErrors {
+  steps: { step: string; reason?: string; diagnosis?: Diagnosis; failures: Failure[] }[];
+  commands: { at: number; argv: string[]; code: number; error?: string; cause?: string }[];
+  egress: { at: number; host: string; port: number; why: string }[];
+  credentials: { at: number; kind: string; credential: string; why?: string; error?: string }[];
+  retries: { at: number; by: string; step: string }[];
+}
+
 export type Outcome =
   | { state: 'Clarifying'; questions: string[] }
   | { state: 'AwaitingApproval'; step: string; approvers: string[]; fourEyes: boolean; reason: string }
@@ -253,6 +261,56 @@ export class Operator {
     const what = `${d.cause.replace('-', ' ')} (${d.system}${d.action ? `: ${d.action}` : ''})`;
     move(this.o.store, key, 'Blocked', 'core', `step ${step.id}: ${what}`);
     return { state: 'Blocked', reason: `step ${step.id}: ${what}. ${d.fix}` };
+  }
+
+  // ---------------------------------------------------------------- retry, errors
+  /**
+   * A person fixed the cause (renewed the SSO session, granted the permission) and retries the step that blocked the
+   * task. Only a failed step of the current plan; done steps never run again. The step's approval stays: same plan,
+   * same step. The task then runs from there.
+   */
+  async retry(key: string, by: string, stepId?: string): Promise<Outcome> {
+    const t = this.task(key);
+    if (t.state !== 'Blocked') throw new Error(`${key} is ${t.state}: only a blocked task has a step to retry`);
+    const plan = this.o.store.getPlan(key);
+    if (!plan) throw new Error(`${key} has no plan: run it again instead (devops-operator task run ${key})`);
+    const recs = this.o.store.getSteps(key, plan.version);
+    const rec = stepId ? recs.find((r) => r.step === stepId) : plan.steps.map((s) => recs.find((r) => r.step === s.id)).find((r) => r?.state === 'failed');
+    if (!rec) throw new Error(stepId ? `${key} has no step ${stepId} in plan v${plan.version}` : `${key} has no failed step: it was blocked for another reason`);
+    if (rec.state !== 'failed') throw new Error(`step ${rec.step} is ${rec.state}, not failed`);
+    const step = plan.steps.find((s) => s.id === rec.step)!;
+    const diagnosis = (rec.result as { diagnosis?: Diagnosis } | undefined)?.diagnosis;
+    this.o.store.reopenStep(`${key}#${plan.version}#${step.id}`);
+    this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'pending' });
+    this.o.store.audit({ task: key, actor: by, kind: 'step.retry', data: { step: step.id, planVersion: plan.version, ...(diagnosis ? { cause: diagnosis.cause, system: diagnosis.system } : {}) } });
+    move(this.o.store, key, 'Planned', by, `retry step ${step.id}`);
+    return this.run(key);
+  }
+
+  /** What went wrong in a task: failed steps with their cause and evidence, failed commands, refused hosts. */
+  errors(key: string): TaskErrors {
+    this.task(key);
+    const plan = this.o.store.getPlan(key);
+    const steps = plan ? this.o.store.getSteps(key, plan.version).filter((r) => r.state === 'failed') : [];
+    const audit = this.o.store.auditRows(1, 1_000_000).filter((r) => r.task === key);
+    return {
+      steps: steps.map((r) => {
+        const res = r.result as { diagnosis?: Diagnosis; failures?: Failure[] } | string | undefined;
+        return {
+          step: r.step,
+          ...(typeof res === 'string' ? { reason: res } : {}),
+          ...(typeof res === 'object' && res?.diagnosis ? { diagnosis: res.diagnosis } : {}),
+          failures: typeof res === 'object' && res?.failures ? res.failures : [],
+        };
+      }),
+      commands: audit.filter((r) => r.kind === 'run' && (r.data as { code?: number }).code !== 0).slice(-20).map((r) => {
+        const d = r.data as { argv: string[]; code: number; error?: string; cause?: string };
+        return { at: r.at, argv: d.argv, code: d.code, ...(d.error ? { error: d.error } : {}), ...(d.cause ? { cause: d.cause } : {}) };
+      }),
+      egress: audit.filter((r) => r.kind === 'egress.denied').slice(-20).map((r) => ({ at: r.at, ...(r.data as { host: string; port: number; why: string }) })),
+      credentials: audit.filter((r) => r.kind === 'cred.failed' || r.kind === 'cred.refused').slice(-20).map((r) => ({ at: r.at, kind: r.kind, ...(r.data as { credential: string }) })),
+      retries: audit.filter((r) => r.kind === 'step.retry').map((r) => ({ at: r.at, by: r.actor, step: (r.data as { step: string }).step })),
+    };
   }
 
   // ---------------------------------------------------------------- stop

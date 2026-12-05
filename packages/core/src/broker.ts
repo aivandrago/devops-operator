@@ -13,6 +13,7 @@ import { connect } from 'node:net';
 import type { Agent, Catalogue, Credential, Playbook } from '@devops-operator/resources';
 import type { Lease, StateStore } from '@devops-operator/state';
 import type { Redactor } from './redact.js';
+import { diagnose } from './diagnose.js';
 
 export type KeyringErrorCode = 'locked' | 'not-allowed' | 'not-found' | 'bad-request' | 'unavailable' | 'backend' | 'allow-file';
 
@@ -69,6 +70,31 @@ export function secretParts(v: string): string[] {
   } catch { /* not JSON */ }
   // short pieces (labels, "-----BEGIN") are not secrets and would redact ordinary words
   return [...out].filter((x) => x.length >= 12);
+}
+
+export interface CredentialProbe {
+  credential: string;
+  ok: boolean;
+  /** mint: a session was minted and revoked; root: only the keychain item was read; none: nothing could be checked. */
+  checked: 'mint' | 'root' | 'none';
+  at: number;
+  ms: number;
+  expiresAt?: number;
+  error?: string;
+  code?: BrokerError['code'];
+  cause?: string;
+  fix?: string;
+  note?: string;
+}
+
+/** The last probe of each credential, from the audit (for Health and `devops-operator audit`). */
+export function credentialHealth(store: StateStore, workspace: string): CredentialProbe[] {
+  const last = new Map<string, CredentialProbe>();
+  for (const r of store.auditRows(1, 1_000_000)) {
+    const d = r.data as CredentialProbe & { workspace?: string };
+    if (r.kind === 'cred.probe' && d.workspace === workspace) last.set(d.credential, d);
+  }
+  return [...last.values()].sort((a, b) => a.credential.localeCompare(b.credential));
 }
 
 export class BrokerError extends Error {
@@ -162,6 +188,14 @@ export class Broker {
       const a = plan ? store.getApproval(taskKey, step, plan.version) : undefined;
       if (a?.decision !== 'approved') this.refuse(taskKey, name, `minting needs step ${step} approved (mintTier W1)`);
     }
+    return this.issue(taskKey, name, step, cred.spec, (dep) => this.mint(taskKey, dep, step));
+  }
+
+  /** Mint after the checks: the root through the keyring, the lease, the audit. */
+  private async issue(taskKey: string, name: string, step: string, spec: Credential['spec'], dependency: (name: string) => Promise<Minted>): Promise<Minted> {
+    const { store } = this.o;
+    const ws = this.o.workspace;
+    const cred = { spec };
     const minter = this.minters.get(cred.spec.type);
     if (!minter) throw new BrokerError('unsupported', `${cred.spec.type} credentials cannot be minted yet`);
 
@@ -170,7 +204,7 @@ export class Broker {
       task: taskKey, workspace: ws, name, spec: cred.spec, now: this.now,
       dependency: (dep: string) => {
         if (dep === name) throw new BrokerError('refused', `${name} cannot depend on itself`);
-        return this.mint(taskKey, dep, step);
+        return dependency(dep);
       },
       root: async () => {
         if (!source) throw new BrokerError('refused', `${name} has no keychain source`);
@@ -225,6 +259,54 @@ export class Broker {
     this.secrets.delete(l.id);
     const ended = this.o.store.listLeases({ task: l.task }).find((x) => x.id === l.id)!;
     this.o.store.audit({ task: l.task, actor: 'broker', kind: `cred.${ended.status}`, data: { lease: l.id, credential: l.credential, type: l.type, note: ended.note } });
+  }
+
+  // ---------------------------------------------------------------- health probes
+  /**
+   * Test-mint a credential, then revoke it at once: an expired SSO session or gcloud login, a revoked GitHub App key
+   * or a missing keychain item shows up in Health before a task needs it (SPEC §9.1.3). The minted session never
+   * leaves core. A credential minted only for approved W1 steps is checked for its root secret only.
+   */
+  async probe(name: string): Promise<CredentialProbe> {
+    const started = this.now();
+    const cred = this.spec<Credential['spec']>('Credential', name);
+    const done = (p: Omit<CredentialProbe, 'credential' | 'at' | 'ms'>): CredentialProbe => {
+      const r: CredentialProbe = { credential: name, at: started, ms: this.now() - started, ...p };
+      this.o.store.audit({ actor: 'broker', kind: 'cred.probe', data: { ...r, workspace: this.o.workspace } });
+      return r;
+    };
+    if (!cred || cred.workspace !== this.o.workspace) return done({ ok: false, checked: 'none', error: `no credential ${name} in workspace ${this.o.workspace}` });
+    const task = `probe:${name}`;
+    try {
+      if (cred.spec.mintTier === 'W1' || !this.minters.get(cred.spec.type)) {
+        const source = cred.spec.source?.keychain;
+        if (!source) return done({ ok: true, checked: 'none', note: 'nothing to check without a keychain source' });
+        const v = await this.o.keyring.get(this.o.workspace, source, task);
+        this.o.redact.add(...secretParts(v));
+        return done({ ok: true, checked: 'root', note: cred.spec.mintTier === 'W1' ? 'minted only for an approved W1 step: root secret read, not minted' : `${cred.spec.type} cannot be minted yet: root secret read` });
+      }
+      const probeDep = async (dep: string): Promise<Minted> => {
+        const d = this.spec<Credential['spec']>('Credential', dep);
+        if (!d || d.workspace !== this.o.workspace) throw new BrokerError('refused', `no credential ${dep} in workspace ${this.o.workspace}`);
+        return this.issue(task, dep, 'probe', d.spec, probeDep);
+      };
+      const m = await this.issue(task, name, 'probe', cred.spec, probeDep);
+      return done({ ok: true, checked: 'mint', expiresAt: m.expiresAt });
+    } catch (e) {
+      const error = this.o.redact((e as Error).message);
+      const diagnosis = diagnose(error);
+      return done({ ok: false, checked: 'mint', error, ...(e instanceof BrokerError ? { code: e.code } : {}), ...(diagnosis ? { cause: diagnosis.cause, fix: diagnosis.fix } : {}) });
+    } finally {
+      await this.revokeTask(task, 'probe');
+    }
+  }
+
+  /** Probe every credential of the workspace, one after another. */
+  async probeAll(): Promise<CredentialProbe[]> {
+    const names = this.o.catalogue.ofKind('Credential').filter((e) => e.workspace === this.o.workspace).map((e) => e.name);
+    const out: CredentialProbe[] = [];
+    for (const n of names) out.push(await this.probe(n));
+    return out;
   }
 
   /** Revoke every active credential of a task (task end, Blocked, Failed). Errors are recorded, never thrown. */

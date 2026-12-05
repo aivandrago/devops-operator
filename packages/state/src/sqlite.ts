@@ -228,6 +228,11 @@ export class SqliteStateStore implements StateStore {
     return Number(r.changes) === 1;
   }
 
+  reopenStep(key: string): boolean {
+    const r = this.run(`UPDATE once_step SET state = 'claimed', lease_until = 0, fence = fence + 1, result = NULL WHERE key = ? AND state = 'failed'`, key);
+    return Number(r.changes) === 1;
+  }
+
   getClaim(key: string) {
     const r = this.get('SELECT owner, fence, lease_until, state, result FROM once_step WHERE key = ?', key);
     if (!r) return undefined;

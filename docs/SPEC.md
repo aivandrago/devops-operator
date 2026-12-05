@@ -206,6 +206,23 @@ missing permission. Core recognises them by rules (no model) and hands them to a
   card "Needs you" with **Retry step** after the fix.
 - **Before it hurts.** A periodic test mint per credential shows an expired root login (SSO, gcloud) in Health before a
   task runs into it.
+  - Every 30 minutes by default.
+  - Each credential is minted inside core and revoked at once; the session never reaches a worker.
+  - A credential that only an approved W1 step may mint, or a type that has no minter yet, gets its keychain item read
+    instead.
+  - A credential that rides on another one (a kubeconfig on an STS session) fails with it, under the same cause.
+  - Each probe is an audit row, `cred.probe`. Health shows the last probe of each credential.
+- **Retry step.**
+  - `devops-operator task retry <KEY> [step] --by <who>` runs the failed step of a blocked task again once the cause is
+    fixed. The Slack and inbox buttons come with the Slack work.
+  - Only a failed step of the current plan can be retried. Its exactly-once claim opens again with a new fence; a done
+    step never runs again. The step's approval stays, because the plan and the step did not change.
+  - The retry is audited as `step.retry` with the person's name.
+- **`devops-operator task show <KEY> --errors`** lists:
+  - per failed step: the cause, the action, the resource and the principal, the fix, and the last commands with the
+    tail of their output;
+  - then the failed commands, the hosts the egress proxy refused, the credentials that failed or were refused, and the
+    retries.
 
 ### 5.5 Agent hierarchy: who decides, who talks
 
