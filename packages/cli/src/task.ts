@@ -8,7 +8,7 @@ import type { Io } from './commands.js';
 interface Flags { pos: string[]; f: Record<string, string> }
 
 const BOOL = new Set(['json', 'errors']);
-function parse(args: string[]): Flags {
+export function parse(args: string[]): Flags {
   const pos: string[] = [];
   const f: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
@@ -71,7 +71,7 @@ function scriptFrom(file: string) {
   };
 }
 
-async function open(flags: Flags, io: Io) {
+export async function open(flags: Flags, io: Io) {
   const agents = flags.f.agents ?? 'agents';
   if (!existsSync(agents)) { io.err(`no resource folder ${agents} (use --agents)`); return undefined; }
   const { loadCatalogue } = await import('@devops-operator/resources');
