@@ -986,6 +986,17 @@ dashboard is served from the same port.
     the background, one run per task at a time.
   - `POST /api/asks/<id>/send|regenerate|not-ours|review`.
   - `POST /api/kill {on, reason}`: the workspace's deny entry. Turning it on also stops the running steps.
+- **The dashboard** (`packages/cli/ui`, a single page with no build step, served at `/`).
+  - Sign-in with the token.
+  - **Inbox**: approve or reject a step; blocked tasks with cause and fix, and **Retry step**; Slack asks with the
+    draft to edit and Send / Regenerate / Not ours; answers sent automatically, with Good / Correct / Delete; the kill
+    switch.
+  - **Tasks**, and a task view with plan, approvals, errors and activity, and Stop.
+  - **Health**: credential probes.
+  - Live through SSE.
+  - Data only ever goes into the page as text. A browser test (Playwright, run where a Chromium exists) checks the
+    M6 acceptance: approving in the UI resumes the task.
+  - The demo's other views (Day, Improve, Fleet, Settings, the resource editor) move onto the API next.
 - Every response carries `X-Robots-Tag: noindex`, and `/robots.txt` disallows everything. The UI is served with a
   strict CSP and `frame-ancestors 'none'`.
 

@@ -3,7 +3,9 @@
  * dashboard uses (SPEC §11), on 127.0.0.1 by default.
  * `devops-operator api token add|rm|ls`: personal API tokens; the name is who approves, retries and replies.
  */
-import { join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Io } from './commands.js';
 import { open, parse } from './task.js';
 
@@ -16,6 +18,18 @@ usage:
   api token ls
 
 common flags: --agents <dir> --data <dir> --ws <name> --model claude | scripted:<file.json>`;
+
+const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
+
+/** The dashboard's files, from the package's ui folder only. */
+export function uiFile(path: string, dir = UI_DIR): { type: string; body: Buffer } | undefined {
+  const full = resolve(dir, `.${decodeURIComponent(path)}`);
+  if (!full.startsWith(resolve(dir) + sep)) return undefined;
+  const type = TYPES[extname(full)];
+  if (!type || !existsSync(full) || !statSync(full).isFile()) return undefined;
+  return { type, body: readFileSync(full) };
+}
 
 function tokensPath(fl: { f: Record<string, string> }, ws: string): string {
   return join(fl.f.data ?? 'data', ws, 'api-tokens.json');
@@ -79,7 +93,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, log: (s) => io.err(s) });
   const server = new core.ApiServer({
     store: w.store, operator: w.op, catalogue: loadCatalogue(fl.f.agents ?? 'agents'), workspace: w.ws, tokens,
-    health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s),
+    health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s), ui: (p) => uiFile(p),
   });
   const ac = new AbortController();
   const stop = () => ac.abort();

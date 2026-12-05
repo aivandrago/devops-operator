@@ -1,0 +1,85 @@
+/**
+ * The dashboard in a real browser (M6 acceptance: approving in the UI resumes the task).
+ * Runs only with DOP_PLAYWRIGHT=<path to playwright-core> and a Chromium it can launch; skipped otherwise.
+ */
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { Script } from 'node:vm';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { run } from '../src/main.js';
+import { serve, uiFile } from '../src/serve.js';
+
+const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
+const PW = process.env.DOP_PLAYWRIGHT;
+
+async function cli(...argv: string[]) {
+  const out: string[] = [];
+  const code = await run(argv, { out: (s) => out.push(s), err: () => undefined });
+  return { code, out: out.join('\n') };
+}
+
+describe('ui files', () => {
+  it('serves the page and nothing outside the ui folder', () => {
+    expect(uiFile('/index.html')!.type).toContain('text/html');
+    expect(uiFile('/../package.json')).toBeUndefined();
+    expect(uiFile('/%2e%2e/package.json')).toBeUndefined();
+    expect(uiFile('/nope.html')).toBeUndefined();
+  });
+  it('the page script parses (CI has no browser)', () => {
+    const html = uiFile('/index.html')!.body.toString('utf8');
+    const code = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
+    expect(() => new Script(code)).not.toThrow();
+    expect(html).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/); // data only as text
+  });
+});
+
+describe.runIf(!!PW)('dashboard in a browser', () => {
+  it('sign in, approve in the inbox, the task runs to Done', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const dir = mkdtempSync(join(tmpdir(), 'dop-ui-'));
+    const script = join(dir, 'script.json');
+    writeFileSync(script, JSON.stringify({
+      triage: { summary: 'resize', playbook: 'p6-terraform-change', environment: 'staging', inputs: [{ name: 'repo', value: 'acme/infra' }, { name: 'environment', value: 'staging' }, { name: 'change', value: 'm7i.xlarge' }], questions: [], tags: [] },
+      report: { outcome: 'done', summary: 'node group resized (dry run)', links: [] },
+    }));
+    const common = ['--agents', EXAMPLES, '--data', join(dir, 'data'), '--ws', 'acme', '--model', `scripted:${script}`];
+    const token = (await cli('api', 'token', 'add', 'platform-lead', ...common)).out.split('\n')[0]!;
+    await cli('task', 'new', 'PLAT-7', 'Resize staging node group', ...common);
+
+    const ac = new AbortController();
+    let port = 0;
+    const listening = new Promise<void>((r) => { void serve(['--listen', '127.0.0.1:0', '--every', '200ms', ...common], { out: () => undefined, err: () => undefined }, { signal: ac.signal, onListen: (p) => { port = p; r(); } }); });
+    await listening;
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    try {
+      const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
+      page.on('pageerror', (e) => errors.push(e.message));
+      page.on('console', (m) => { if (m.type() === 'error' && !/status of (400|401)/.test(m.text())) errors.push(m.text()); }); // expected refusals
+      await page.goto(`http://127.0.0.1:${port}/`);
+      await page.fill('input[aria-label="API token"]', token);
+      await page.click('button:has-text("Sign in")');
+      await page.waitForSelector('h2[data-sec=approvals][data-n="1"]');
+      expect(await page.textContent('.card')).toContain('PLAT-7');
+      await page.waitForSelector('#livedot.on');
+      expect(await page.textContent('#livetxt')).toBe('live');
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-inbox.png') });
+      await page.click('.card button.pri');
+      await page.waitForSelector('h2[data-sec=approvals][data-n="0"]', { timeout: 10_000 }); // the SSE refresh redraws the inbox
+      await page.goto(`http://127.0.0.1:${port}/#task/PLAT-7`);
+      await page.waitForSelector('.pill.ok >> text=Done', { timeout: 10_000 });
+      expect(await page.textContent('table')).toContain('approved by platform-lead');
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-task.png'), fullPage: true });
+      // a reload keeps the session (cookie), and the kill switch needs a reason
+      await page.goto(`http://127.0.0.1:${port}/#inbox`);
+      await page.click('text=Stop everything in this workspace');
+      await page.waitForSelector('.toast.on >> text=the kill switch needs a reason');
+      expect(errors).toEqual([]);
+    } finally {
+      await b.close();
+      ac.abort();
+    }
+  }, 60_000);
+});

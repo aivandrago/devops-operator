@@ -6,7 +6,7 @@
   "description": "The devops-operator command line.",
   "bin": { "devops-operator": "dist/main.js" },
   "main": "dist/main.js",
-  "files": ["dist"],
+  "files": ["dist", "ui"],
   "dependencies": {
     "@devops-operator/core": "0.1.0-dev",
     "@devops-operator/policy": "0.1.0-dev",
