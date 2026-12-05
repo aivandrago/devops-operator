@@ -24,6 +24,8 @@ export interface DaemonOptions {
     source: string;
     /** Status to move a done ticket to, e.g. "Done"; the ticket is left as it is when unset. */
     doneStatus?: string;
+    /** Settings → Operators: no polling while this returns false (the Intake is off). */
+    enabled?: () => boolean;
   };
   slack?: { threads: SlackThreads };
   watcher?: Watcher;
@@ -49,7 +51,7 @@ export class Daemon {
   /** One pass. Safe to run again at any time; every part is idempotent. */
   async tick(): Promise<TickResult> {
     const res: TickResult = { picked: [], ran: {}, posted: [], errors: [] };
-    if (this.o.jira) {
+    if (this.o.jira && (this.o.jira.enabled?.() ?? true)) {
       try {
         res.picked = (await pollJira(this.o.jira.client, this.o.jira.jql, this.o.operator, this.o.jira.source)).picked;
       } catch (e) {

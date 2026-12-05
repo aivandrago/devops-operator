@@ -81,8 +81,22 @@ export async function open(flags: Flags, io: Io) {
   const ws = flags.f.ws ?? wss[0];
   if (!ws || !wss.includes(ws)) { io.err(`unknown workspace "${ws ?? ''}" (one of ${wss.join(', ') || 'none'})`); return undefined; }
   const core = await import('@devops-operator/core');
-  const { openWorkspaceState } = await import('@devops-operator/state');
+  const { openWorkspaceState, openConfigStore } = await import('@devops-operator/state');
   const store = openWorkspaceState(flags.f.data ?? 'data', ws);
+  // the catalogue in force: the folder with config.db's versions over it (Settings → Operators, SPEC §5.10.6)
+  const config = openConfigStore(flags.f.data ?? 'data', ws);
+  let op: import('@devops-operator/core').Operator | undefined;
+  const settings = new core.Settings({
+    config, store, workspace: ws,
+    load: (overrides) => loadCatalogue(agents, { overrides }),
+    apply: (c) => op?.reload(c),
+    operator: { resumeSource: (n, by) => op?.resumeSource(n, by) ?? [], waitingOnSources: () => op?.waitingOnSources() ?? new Map() },
+  });
+  if (!settings.catalogue.ok) {
+    io.err(`the resources with the saved settings have errors: ${settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`).join(' | ')}`);
+    store.close(); config.close();
+    return undefined;
+  }
   const m = flags.f.model ?? 'claude';
   let model;
   if (m === 'claude') {
@@ -92,8 +106,9 @@ export async function open(flags: Flags, io: Io) {
     if (warn) io.err(`warning: ${warn}`);
     model = new core.AgentSdkModel({ route });
   }
+  else if (m === 'none') model = new core.ScriptedModel({ structured: {}, agent: () => { throw new Error('this command runs no model'); } } as never); // settings only
   else if (m.startsWith('scripted:')) model = new core.ScriptedModel(scriptFrom(m.slice(9)) as never);
-  else { io.err(`unknown --model ${m} (claude or scripted:<file.json>)`); store.close(); return undefined; }
+  else { io.err(`unknown --model ${m} (claude or scripted:<file.json>)`); store.close(); config.close(); return undefined; }
   const events: string[] = [];
   const watcher = new core.Watcher({
     store,
@@ -101,8 +116,8 @@ export async function open(flags: Flags, io: Io) {
     notify: (e) => { events.push(`watch ${e.watch} ${e.outcome}: ${e.what}: ${e.summary} (${e.task})`); },
     workspace: ws,
   });
-  const op = new core.Operator({ store, catalogue: cat, model, workspace: ws, watcher });
-  return { store, op, watcher, events, ws };
+  op = new core.Operator({ store, catalogue: settings.catalogue, model, workspace: ws, watcher });
+  return { store, op, watcher, events, ws, settings, config };
 }
 
 function outcome(key: string, o: { state: string } & Record<string, unknown>): string {

@@ -241,6 +241,24 @@ export const IntakeSchema = kind(
       replyModel: Type.Optional(Name),
       autoConfidence: Type.Optional(Type.Number({ minimum: 0.5, maximum: 1, description: 'auto replies only at or above this confidence (default 0.85)' })),
       coordinator: Name,
+      enabled: Type.Optional(Type.Boolean({ description: 'false: devops-operator stops reading this intake (Settings → Operators); default true' })),
+    },
+    closed,
+  ),
+);
+
+// ---------------------------------------------------------------- Source
+export const SourceTypes = ['skt', 'subnet', 'alert', 'vpa', 'cost'] as const;
+export const SourceSchema = kind(
+  'Source',
+  Type.Object(
+    {
+      type: Type.Union(SourceTypes.map((t) => Type.Literal(t)), { description: 'the operator this connection reads (SPEC §5.11.2)' }),
+      clusters: Type.Optional(Type.Array(Name, { description: 'kubeconfig Credentials of the clusters its objects are listed in' })),
+      endpoint: Type.Optional(Type.String({ pattern: '^https://', description: 'its API, when it is not read from clusters' })),
+      credential: Type.Optional(Name),
+      toolServers: Type.Optional(Type.Array(Name, { description: 'tool servers that come with this source; agents lose them while it is off' })),
+      enabled: Type.Optional(Type.Boolean({ description: 'false: devops-operator stops reading it (Settings → Operators); default true' })),
     },
     closed,
   ),
@@ -255,6 +273,7 @@ export const SCHEMAS = {
   Playbook: PlaybookSchema,
   Policy: PolicySchema,
   Intake: IntakeSchema,
+  Source: SourceSchema,
 } as const;
 
 export type Kind = keyof typeof SCHEMAS;
@@ -268,5 +287,6 @@ export type Agent = Static<typeof AgentSchema>;
 export type Playbook = Static<typeof PlaybookSchema>;
 export type Policy = Static<typeof PolicySchema>;
 export type Intake = Static<typeof IntakeSchema>;
-export type Resource = Workspace | ModelConfig | ToolServer | Credential | Agent | Playbook | Policy | Intake;
+export type Source = Static<typeof SourceSchema>;
+export type Resource = Workspace | ModelConfig | ToolServer | Credential | Agent | Playbook | Policy | Intake | Source;
 export type ResourceOf<K extends Kind> = Static<(typeof SCHEMAS)[K]>;

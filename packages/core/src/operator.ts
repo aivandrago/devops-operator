@@ -106,7 +106,9 @@ export class Operator {
   }
   private servers(): Record<string, ToolServer['spec']> {
     const out: Record<string, ToolServer['spec']> = {};
+    const off = this.o.catalogue.toolServersOff(this.o.workspace);
     for (const e of this.o.catalogue.ofKind('ToolServer')) {
+      if (off.has(e.name)) continue; // its Source is off: agents do not get it
       if (e.resource && (!e.workspace || e.workspace === this.o.workspace) && !(e.name in out && !e.workspace)) out[e.name] = (e.resource as ToolServer).spec;
     }
     return out;
@@ -343,6 +345,35 @@ export class Operator {
     return { state: 'Failed', reason: `stopped by ${by}` };
   }
 
+  /** Put a new catalogue in force (Settings changed); running steps keep what they started with. */
+  reload(catalogue: Catalogue): void {
+    (this.o as { catalogue: Catalogue }).catalogue = catalogue;
+  }
+
+  /** Tasks that wait because a Source they need is off, by source. */
+  waitingOnSources(): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const t of this.o.store.listTasks({ states: ['Blocked'] })) {
+      const s = this.sourceOffOf(t.key);
+      if (s) out.set(s, [...(out.get(s) ?? []), t.key]);
+    }
+    return out;
+  }
+
+  private sourceOffOf(key: string): string | undefined {
+    const rows = this.o.store.auditRows(1, 1_000_000).filter((r) => r.task === key && r.kind === 'task.state');
+    const last = rows[rows.length - 1];
+    const m = /^source (\S+) is off/.exec(String((last?.data as { reason?: string } | undefined)?.reason ?? ''));
+    return m ? m[1] : undefined;
+  }
+
+  /** A Source is on again: tasks that waited for it continue (the daemon runs them on its next pass). */
+  resumeSource(name: string, by: string): string[] {
+    const keys = this.waitingOnSources().get(name) ?? [];
+    for (const k of keys) move(this.o.store, k, 'Planned', by, `source ${name} is on again`);
+    return keys;
+  }
+
   // ---------------------------------------------------------------- the task agent's gate and tools
   gateFor(task: Task, agent: Agent['spec']): Gate {
     const servers = this.servers();
@@ -468,6 +499,16 @@ export class Operator {
       if (over) {
         move(this.o.store, key, 'Blocked', 'core', over);
         return { state: 'Blocked', reason: over };
+      }
+      const offServers = this.o.catalogue.toolServersOff(this.o.workspace);
+      const needOff = (this.agent(pb.agent).tools ?? []).map((x) => x.server).filter((x) => offServers.has(x));
+      if (needOff.length) {
+        // not a failure: the step waits until a person turns the source on again
+        const src = offServers.get(needOff[0]!)!;
+        const reason = `source ${src} is off (Settings → Operators): step ${step.id} needs ${needOff.join(', ')}`;
+        this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'pending' });
+        move(this.o.store, key, 'Blocked', 'core', reason);
+        return { state: 'Blocked', reason };
       }
       const claimKey = `${key}#${plan.version}#${step.id}`;
       const claim = this.o.store.claimStep(claimKey, this.owner, this.o.leaseMs ?? 15 * 60_000);

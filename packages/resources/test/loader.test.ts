@@ -35,9 +35,9 @@ describe('examples/agents', () => {
     expect(bad).toEqual([]);
   });
 
-  it('loads all eight kinds', () => {
+  it('loads all nine kinds', () => {
     expect(new Set(cat.entries.map((e) => e.kind))).toEqual(
-      new Set(['Workspace', 'ModelConfig', 'ToolServer', 'Credential', 'Agent', 'Playbook', 'Policy', 'Intake']),
+      new Set(['Workspace', 'ModelConfig', 'ToolServer', 'Credential', 'Agent', 'Playbook', 'Policy', 'Intake', 'Source']),
     );
   });
 

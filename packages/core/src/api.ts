@@ -17,6 +17,7 @@ import type { StateStore, TaskState } from '@devops-operator/state';
 import type { CredentialProbe } from './broker.js';
 import type { Operator, Outcome } from './operator.js';
 import type { SlackReplier } from './slack-reply.js';
+import type { Settings } from './settings.js';
 
 // ---------------------------------------------------------------- tokens
 
@@ -77,6 +78,8 @@ export interface ApiOptions {
   workspace: string;
   tokens: ApiTokens;
   replier?: SlackReplier;
+  /** Settings → Operators (SPEC §5.11.2); its catalogue is the one in force. */
+  settings?: Settings;
   health?: () => CredentialProbe[];
   /** Static files of the dashboard (path -> content), served at / . */
   ui?: (path: string) => { type: string; body: Buffer } | undefined;
@@ -104,6 +107,13 @@ export class ApiServer {
 
   constructor(private readonly o: ApiOptions) {
     this.now = o.now ?? Date.now;
+  }
+
+  /** The catalogue in force (Settings may have changed it since start). */
+  private get catalogue(): Catalogue { return this.o.settings?.catalogue ?? this.o.catalogue; }
+  private settings(): Settings {
+    if (!this.o.settings) throw new HttpError(409, 'settings are not available on this server');
+    return this.o.settings;
   }
 
   /** Run a task in the background, after any run of it that is still going. */
@@ -182,12 +192,24 @@ export class ApiServer {
     });
     const audit = store.auditRows(1, 1_000_000);
     const blocked = tasks.filter((t) => t.state === 'Blocked').map((t) => {
-      const last = [...audit].reverse().find((r) => r.task === t.key && (r.kind === 'step.diagnosis' || r.kind === 'transition'));
-      const d = last?.kind === 'step.diagnosis' ? last.data as { step: string; cause: string; system: string; fix: string } : undefined;
-      return { task: t.key, title: t.title, ...(d ? { step: d.step, cause: d.cause, system: d.system, fix: d.fix, retry: true } : { reason: String((last?.data as { why?: string } | undefined)?.why ?? 'blocked'), retry: false }) };
+      const mine = audit.filter((r) => r.task === t.key);
+      const moved = [...mine].reverse().find((r) => r.kind === 'task.state');
+      const why = String((moved?.data as { reason?: string } | undefined)?.reason ?? 'blocked');
+      // a task that waits for a source is not an error: it continues when the source is on again
+      const off = /^source (\S+) is off/.exec(why);
+      if (off) return { task: t.key, title: t.title, reason: why, source: off[1], retry: false };
+      const last = [...mine].reverse().find((r) => r.kind === 'step.diagnosis');
+      // the diagnosis of this block: written right before the move to Blocked, after the move before it
+      const before = [...mine].reverse().find((r) => r.kind === 'task.state' && r.seq < (moved?.seq ?? 0));
+      const d = last && last.seq > (before?.seq ?? 0) ? last.data as { step: string; cause: string; system: string; fix: string } : undefined;
+      return { task: t.key, title: t.title, ...(d ? { step: d.step, cause: d.cause, system: d.system, fix: d.fix, retry: true } : { reason: why, retry: false }) };
     });
     const weekAgo = this.now() - 7 * 86_400_000;
-    const asks = store.listAsks({ workspace: this.o.workspace, status: 'open' });
+    // asks belong to the Slack intake: while every Slack intake is off they leave the inbox
+    const cat = this.catalogue;
+    const slack = cat.operatorsOf(this.o.workspace).filter((e) => e.kind === 'Intake' && (e.resource?.spec as { type?: string }).type === 'slack');
+    const slackOff = slack.length > 0 && slack.every((e) => cat.isOff(e));
+    const asks = slackOff ? [] : store.listAsks({ workspace: this.o.workspace, status: 'open' });
     const answered = store.listAsks({ workspace: this.o.workspace, status: 'replied' }).filter((a) => a.reply?.auto && a.updated >= weekAgo);
     return { approvals, blocked, asks, answeredAutomatically: answered, killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
   }
@@ -220,7 +242,8 @@ export class ApiServer {
       const tm = /^\/api\/tasks\/([A-Za-z0-9_.-]+)$/.exec(p);
       if (tm) return this.taskView(tm[1]!);
       if (p === '/api/inbox') return this.inbox();
-      if (p === '/api/catalogue') return this.o.catalogue.entries.map((e) => ({ kind: e.kind, name: e.name, workspace: e.workspace ?? null, file: e.file, spec: e.resource?.spec ?? null, errors: e.errors ?? [] }));
+      if (p === '/api/settings/operators') return { operators: this.settings().list(), me: who.name };
+      if (p === '/api/catalogue') return this.catalogue.entries.map((e) => ({ kind: e.kind, name: e.name, workspace: e.workspace ?? null, file: e.file, spec: e.resource?.spec ?? null, errors: e.errors ?? [] }));
       if (p === '/api/credentials') return this.o.health?.() ?? [];
       if (p === '/api/audit') {
         const after = Number(url.searchParams.get('after') ?? 0);
@@ -264,6 +287,24 @@ export class ApiServer {
       void this.kick(key);
       res.statusCode = 202;
       return { task: key, step, decision: what === 'approve' ? 'approved' : 'rejected' };
+    }
+
+    const sw = /^\/api\/settings\/operators\/(Source|Intake)\/([a-z0-9-]+)$/.exec(p);
+    if (sw) {
+      if (typeof b.on !== 'boolean') throw new HttpError(400, 'on: true or false');
+      try { return this.settings().set(sw[1] as 'Source' | 'Intake', sw[2]!, b.on, who.name, str('why')); } catch (e) { throw new HttpError(409, (e as Error).message); }
+    }
+    const pr = /^\/api\/settings\/proposals\/(\d+)\/(approve|reject)$/.exec(p);
+    if (pr) {
+      try {
+        if (pr[2] === 'approve') return this.settings().approve(Number(pr[1]), who.name, roles, str('comment'));
+        if (!str('comment')) throw new HttpError(400, 'a rejection needs a comment');
+        this.settings().reject(Number(pr[1]), who.name, str('comment'));
+        return { id: Number(pr[1]), status: 'rejected' };
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError((e as { code?: string }).code === 'forbidden' || /may not/.test((e as Error).message) ? 403 : 409, (e as Error).message);
+      }
     }
 
     const ask = /^\/api\/asks\/(\d+)\/(send|regenerate|not-ours|review)$/.exec(p);

@@ -28,3 +28,4 @@ export type { EgressPort } from './worker.js';
 export { SlackReplier, type HandleResult, type ReplyMode, type SlackReplierOptions } from './slack-reply.js';
 export { AgentRelay, RELAY_PL, RELAY_SOCK } from './ssh-relay.js';
 export { ApiServer, ApiTokens, type ApiOptions } from './api.js';
+export { Settings, type SettingsOptions, type OperatorSwitch, type OperatorKind, type SwitchResult } from './settings.js';

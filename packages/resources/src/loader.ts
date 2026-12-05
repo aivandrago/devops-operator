@@ -28,6 +28,8 @@ export interface Entry {
   hash?: string;
   /** Set when the file is invalid and the last good version is served instead (hot reload). */
   stale?: boolean;
+  /** Set when the version comes from config.db rather than the folder, e.g. "config.db (v3)". */
+  source?: string;
 }
 
 const ajv = new Ajv({ allErrors: true, strict: true, allowUnionTypes: true });
@@ -104,9 +106,21 @@ export function parseResources(text: string, file: string): Entry[] {
   return entries;
 }
 
+/** A version from the config store that replaces the folder's document of the same kind, workspace and name. */
+export interface Override {
+  kind: string;
+  workspace?: string;
+  name: string;
+  doc: Record<string, unknown>;
+  /** Shown as the entry's file, e.g. "config.db (v3)". */
+  label: string;
+}
+
 export interface LoadOptions {
   /** Read a file relative to the resource folder (instructions). Defaults to the file system. */
   readText?: (path: string) => string | undefined;
+  /** Versions from config.db (SPEC §5.10.6) laid over the folder. */
+  overrides?: Override[];
 }
 
 export class Catalogue {
@@ -125,6 +139,28 @@ export class Catalogue {
 
   ofKind<K extends Kind>(kind: K): Entry[] {
     return this.entries.filter((e) => e.kind === kind);
+  }
+
+  /** Off in Settings → Operators: a Source or Intake with enabled: false. */
+  isOff(e: Entry): boolean {
+    return (e.kind === 'Source' || e.kind === 'Intake') && (e.resource?.spec as { enabled?: boolean } | undefined)?.enabled === false;
+  }
+
+  /** The Sources and Intakes one workspace sees (its own, then shared ones not shadowed by its own). */
+  operatorsOf(workspace: string): Entry[] {
+    const own = this.entries.filter((e) => (e.kind === 'Source' || e.kind === 'Intake') && e.resource && e.workspace === workspace);
+    const shared = this.entries.filter((e) => (e.kind === 'Source' || e.kind === 'Intake') && e.resource && !e.workspace && !own.some((o) => o.kind === e.kind && o.name === e.name));
+    return [...own, ...shared];
+  }
+
+  /** Tool servers that come with a Source that is off in this workspace: agents do not get them. */
+  toolServersOff(workspace: string): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const e of this.operatorsOf(workspace)) {
+      if (e.kind !== 'Source' || !this.isOff(e)) continue;
+      for (const t of (e.resource!.spec as { toolServers?: string[] }).toolServers ?? []) out.set(t, e.name);
+    }
+    return out;
   }
 
   /** Resolve a name the way a resource in `workspace` sees it: its own workspace first, then the shared resources. */
@@ -153,6 +189,15 @@ export function loadCatalogue(root: string, opts: LoadOptions = {}): Catalogue {
   for (const f of listYaml(root)) {
     const rel = relative(root, f).split(sep).join('/');
     entries.push(...parseResources(readText(f) ?? '', rel));
+  }
+  for (const o of opts.overrides ?? []) {
+    const key = entryKey(o.kind, o.name, o.workspace || undefined);
+    const at = entries.findIndex((e) => entryKey(e.kind, e.name, e.workspace) === key);
+    // the folder's file stays the base for relative paths (an agent's instructions)
+    const file = at >= 0 ? entries[at]!.file : o.label;
+    const parsed = parseResources(JSON.stringify(o.doc), file).map((e) => ({ ...e, source: o.label }));
+    if (at >= 0) entries.splice(at, 1, ...parsed);
+    else entries.push(...parsed);
   }
   // duplicates: the same kind/workspace/name twice is ambiguous, so both are invalid
   const seen = new Map<string, Entry>();
