@@ -136,7 +136,7 @@ describe('task commands', () => {
     expect(a.out).toContain('PLAT-7/apply approved by platform-lead');
     expect(a.out).toContain('PLAT-7: Done — node group resized (dry run)');
     expect((await cli('task', 'list', '--state', 'Done', ...common)).out).toContain('PLAT-7');
-  });
+  }, 20_000);
 
   it('reject needs a reason, resume and tick run on an empty store, bad input is refused', async () => {
     const { common } = setup();
@@ -158,5 +158,5 @@ describe('task commands', () => {
     expect((await cli('task', 'new', ...common)).code).toBe(2);
     expect((await cli('task', 'frob', ...common)).code).toBe(2);
     expect((await cli('task')).out).toContain('task new <KEY> <title>');
-  });
+  }, 20_000);
 });

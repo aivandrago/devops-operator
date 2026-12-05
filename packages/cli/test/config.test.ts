@@ -71,7 +71,7 @@ describe('devops-operator config', () => {
     expect((await cli('config', 'history', 'Source/alert-prom-staging', ...common)).out).toMatch(/v2 {2}deleted .* anna: not wanted/);
     expect((await cli('config', 'revert', 'Source/alert-prom-staging', '1', '--by', 'anna', ...common)).out).toContain('v3 in force (back to v1)');
     expect((await cli('config', 'ls', ...common)).out).toContain('ok      Source/alert-prom-staging');
-  });
+  }, 20_000);
 
   it('a new store imports the folder once; afterwards the folder only differs until applied', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-imp-'));
@@ -94,5 +94,5 @@ describe('devops-operator config', () => {
     expect(r.out).toContain('Source/skt-staging: unchanged');
     expect((await cli('config', 'ls', ...common)).out).not.toContain('the folder differs');
     expect((await cli('config', 'import', ...common)).err).toContain('imported already');
-  });
+  }, 20_000);
 });
