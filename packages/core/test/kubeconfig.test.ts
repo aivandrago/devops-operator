@@ -46,7 +46,7 @@ describe('kubeconfig', () => {
     expect(kc.clusters[0].cluster).toEqual({ server: 'https://ABC.gr7.eu-west-1.eks.amazonaws.com', 'certificate-authority-data': 'LS0tCA==' });
     expect(kc.users[0].user.exec).toMatchObject({ command: 'aws', args: ['eks', 'get-token', '--cluster-name', 'staging', '--region', 'eu-west-1', '--output', 'json'], interactiveMode: 'Never' });
     expect(m.files!['kube/config']).not.toMatch(/token:|sessionSecret/);
-    expect(m.env).toMatchObject({ KUBECONFIG: '~/.kube/devops-operator', AWS_ACCESS_KEY_ID: 'ASIATASKSESSION00001' });
+    expect(m.env).toMatchObject({ KUBECONFIG: '~/.dop/kube/config', AWS_ACCESS_KEY_ID: 'ASIATASKSESSION00001' });
 
     expect(store.listLeases({ task: 'PLAT-1' }).map((l) => l.credential)).toEqual(['aws-nonprod', 'eks-staging']);
     const ended = await broker.revokeTask('PLAT-1');

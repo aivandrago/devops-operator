@@ -55,7 +55,7 @@ export function kubeconfig(exec: ExecFn): Minter {
       if (!info.server.startsWith('https://')) throw new Error(`${ctx.name}: the cluster endpoint is not https`);
       const name = c.kind === 'eks' ? c.name : `${c.project}_${c.location}_${c.name}`;
       return {
-        env: { ...env, KUBECONFIG: '~/.kube/devops-operator' },
+        env: { ...env, KUBECONFIG: '~/.dop/kube/config' },
         files: { ...(session.files ?? {}), 'kube/config': kubeconfigYaml(name, info, plugin) },
         // the session's secrets are already registered by the broker when it minted `via`
         secrets: [],
