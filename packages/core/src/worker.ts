@@ -1,0 +1,151 @@
+/**
+ * Workers (SPEC §4, §9): every task gets its own short-lived container, and its commands run there, never on the core
+ * host. The container is hardened (non-root, read-only root, no capabilities, no new privileges, limits) and holds only
+ * what the task was given: the minted credentials as files in a tmpfs and env per command. It is removed when the task
+ * ends, is stopped or fails, and on core start for any container left from a crash.
+ */
+import type { DockerPort } from './docker.js';
+import type { Redactor } from './redact.js';
+import type { RunResult } from './run.js';
+
+export const LABEL_TASK = 'devops-operator.task';
+export const LABEL_WS = 'devops-operator.workspace';
+
+export interface WorkerOptions {
+  docker: DockerPort;
+  workspace: string;
+  /** The toolbox image, pinned by digest in production. */
+  image: string;
+  /** Docker network: the workspace's egress network behind the allow-list proxy; "none" when there is none. */
+  network?: string;
+  /** Process kept alive in the container; commands run as exec. */
+  cmd?: string[];
+  user?: string;
+  memoryMb?: number;
+  cpus?: number;
+  pids?: number;
+  /** Per-command timeout, enforced inside the container with coreutils `timeout`. */
+  timeoutSec?: number;
+  maxBytes?: number;
+  now?: () => number;
+}
+
+/** What a task's commands get: env per command, files under FILES_DIR, and the values the redactor must strip. */
+export interface Grant { env?: Record<string, string>; files?: Record<string, string>; secrets?: string[] }
+
+export const HOME = '/work';
+export const FILES_DIR = '/work/.dop';
+
+export function containerName(workspace: string, task: string): string {
+  return `dop-${workspace}-${task}`.toLowerCase().replace(/[^a-z0-9_.-]/g, '-').slice(0, 120);
+}
+
+export class WorkerPool {
+  private readonly ids = new Map<string, Promise<string>>();
+  private readonly written = new Map<string, Set<string>>();
+  constructor(private readonly o: WorkerOptions) {}
+
+  private labels(task: string) { return { [LABEL_TASK]: task, [LABEL_WS]: this.o.workspace }; }
+
+  /** The task's container, created and started on first use. */
+  ensure(task: string): Promise<string> {
+    let p = this.ids.get(task);
+    if (!p) {
+      p = (async () => {
+        const d = this.o.docker;
+        // a container left from before a crash is not reused: it may hold an old grant
+        for (const c of await d.list(this.labels(task))) await d.remove(c.id);
+        const id = await d.create({
+          name: containerName(this.o.workspace, task),
+          image: this.o.image,
+          cmd: this.o.cmd ?? ['tail', '-f', '/dev/null'],
+          user: this.o.user ?? '10001:10001',
+          workdir: HOME,
+          labels: this.labels(task),
+          env: [`HOME=${HOME}`, 'LANG=C.UTF-8'],
+          tmpfs: { [HOME]: 'rw,nosuid,nodev,size=512m,mode=1777', '/tmp': 'rw,nosuid,nodev,size=256m,mode=1777' },
+          network: this.o.network ?? 'none',
+          memoryBytes: (this.o.memoryMb ?? 1024) * 1024 * 1024,
+          nanoCpus: Math.round((this.o.cpus ?? 1) * 1e9),
+          pidsLimit: this.o.pids ?? 256,
+        });
+        await d.start(id);
+        return id;
+      })();
+      this.ids.set(task, p);
+      p.catch(() => this.ids.delete(task));
+    }
+    return p;
+  }
+
+  /** Write the grant's files (mode 600, under FILES_DIR). Content goes through stdin, never through argv or env. */
+  async put(task: string, files: Record<string, string>): Promise<void> {
+    const id = await this.ensure(task);
+    const done = this.written.get(task) ?? new Set<string>();
+    for (const [rel, content] of Object.entries(files)) {
+      if (rel.startsWith('/') || rel.split('/').includes('..')) throw new Error(`bad file path ${rel}`);
+      const path = `${FILES_DIR}/${rel}`;
+      const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', 'umask 077 && mkdir -p "$(dirname "$1")" && cat > "$1"', 'put', path], stdin: content });
+      if (r.code !== 0) throw new Error(`could not write ${rel} in the worker: ${r.stderr.toString('utf8').trim()}`);
+      done.add(rel);
+    }
+    this.written.set(task, done);
+  }
+
+  /** Run one argv in the task's container, like runArgv on the host: capped, redacted, a timeout, no shell. */
+  async run(task: string, argv: string[], opts: { redact: Redactor; signal?: AbortSignal; grant?: Grant }): Promise<RunResult> {
+    if (!argv.length) throw new Error('empty argv');
+    const t0 = (this.o.now ?? Date.now)();
+    const g = opts.grant ?? {};
+    for (const s of g.secrets ?? []) opts.redact.add(s);
+    const id = await this.ensure(task);
+    if (g.files && Object.keys(g.files).length) await this.put(task, g.files);
+    const env = Object.entries({ HOME, DOP_FILES: FILES_DIR, ...(g.env ?? {}) }).map(([k, v]) => `${k}=${v.replace(/^~\//, `${HOME}/`)}`);
+    const secs = this.o.timeoutSec ?? 600;
+    const max = this.o.maxBytes ?? 64 * 1024;
+    let truncated = false;
+    const cap = (b: Buffer) => {
+      if (b.length <= max) return b.toString('utf8');
+      truncated = true;
+      return `${b.subarray(0, max).toString('utf8')}\n… [output cut at ${max} bytes]`;
+    };
+    try {
+      const r = await this.o.docker.exec(id, { argv: ['timeout', '-s', 'TERM', '-k', '10', String(secs), ...argv], env, ...(opts.signal ? { signal: opts.signal } : {}) });
+      return {
+        code: r.code,
+        signal: null,
+        stdout: opts.redact(cap(r.stdout)),
+        stderr: opts.redact(cap(r.stderr)),
+        truncated,
+        // GNU timeout exits 124 (137 after -k); busybox reports the signal, 143. Only a run that lasted the limit counts.
+        timedOut: [124, 137, 143].includes(r.code ?? -1) && (this.o.now ?? Date.now)() - t0 >= secs * 900,
+        ms: (this.o.now ?? Date.now)() - t0,
+      };
+    } catch (e) {
+      if (opts.signal?.aborted) return { code: null, signal: 'SIGTERM', stdout: '', stderr: 'stopped', truncated: false, timedOut: false, ms: (this.o.now ?? Date.now)() - t0 };
+      throw e;
+    }
+  }
+
+  /** The task is over (done, failed, blocked or stopped): remove its container, and every file and process with it. */
+  async release(task: string): Promise<void> {
+    const p = this.ids.get(task);
+    this.ids.delete(task);
+    this.written.delete(task);
+    const id = p ? await p.catch(() => undefined) : undefined;
+    if (id) await this.o.docker.remove(id);
+    for (const c of await this.o.docker.list(this.labels(task))) await this.o.docker.remove(c.id);
+  }
+
+  /** On start: remove this workspace's containers whose task is not active any more. Returns the tasks removed. */
+  async reap(active: (task: string) => boolean): Promise<string[]> {
+    const gone: string[] = [];
+    for (const c of await this.o.docker.list({ [LABEL_WS]: this.o.workspace })) {
+      const t = c.labels[LABEL_TASK];
+      if (t && active(t) && this.ids.has(t)) continue;
+      await this.o.docker.remove(c.id);
+      if (t) gone.push(t);
+    }
+    return gone;
+  }
+}

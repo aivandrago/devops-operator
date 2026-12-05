@@ -1,0 +1,211 @@
+/**
+ * A small Docker Engine API client (SPEC §4, §9): only what core needs to run a worker, over a unix socket or TCP.
+ * In a deployment core never holds the Docker socket itself; it talks to the restricted docker-proxy (§4), which
+ * refuses everything but these calls for our image and labels.
+ */
+import http from 'node:http';
+import type { Duplex } from 'node:stream';
+
+export interface ContainerSpec {
+  name: string;
+  image: string;
+  cmd: string[];
+  user: string;
+  workdir: string;
+  labels: Record<string, string>;
+  env?: string[];
+  /** tmpfs mounts: path -> options (e.g. "rw,size=512m,mode=1777"). */
+  tmpfs: Record<string, string>;
+  network: string;
+  memoryBytes?: number;
+  nanoCpus?: number;
+  pidsLimit?: number;
+}
+
+export interface ExecRequest {
+  argv: string[];
+  env?: string[];
+  user?: string;
+  workdir?: string;
+  stdin?: string;
+  signal?: AbortSignal;
+}
+
+export interface ExecResult { code: number | null; stdout: Buffer; stderr: Buffer }
+
+/** The calls a worker needs. `DockerApi` is the real one; tests may give a fake. */
+export interface DockerPort {
+  create(spec: ContainerSpec): Promise<string>;
+  start(id: string): Promise<void>;
+  exec(id: string, req: ExecRequest): Promise<ExecResult>;
+  remove(id: string): Promise<void>;
+  /** Containers with all these labels (running or not). */
+  list(labels: Record<string, string>): Promise<{ id: string; labels: Record<string, string> }[]>;
+  inspect(id: string): Promise<{ running: boolean; user: string; readonlyRootfs: boolean; capDrop: string[]; network: string } | undefined>;
+}
+
+export class DockerError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = 'DockerError';
+  }
+}
+
+export interface DockerApiOptions {
+  /** e.g. /var/run/docker.sock, or the docker-proxy socket. */
+  socketPath?: string;
+  /** Or a TCP endpoint, e.g. http://docker-proxy:2375. */
+  url?: string;
+  /** API version prefix; Docker 24+ all speak 1.43. */
+  version?: string;
+}
+
+/** Demultiplex Docker's stdout/stderr stream (8-byte frame headers) when the exec has no TTY. */
+export function demux(buf: Buffer): { stdout: Buffer; stderr: Buffer } {
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  let i = 0;
+  while (i + 8 <= buf.length) {
+    const kind = buf[i]!;
+    const size = buf.readUInt32BE(i + 4);
+    const chunk = buf.subarray(i + 8, i + 8 + size);
+    (kind === 2 ? err : out).push(chunk);
+    i += 8 + size;
+  }
+  return { stdout: Buffer.concat(out), stderr: Buffer.concat(err) };
+}
+
+export class DockerApi implements DockerPort {
+  private readonly base: { socketPath?: string; host?: string; port?: number };
+  private readonly v: string;
+  constructor(o: DockerApiOptions = {}) {
+    if (o.url) {
+      const u = new URL(o.url);
+      this.base = { host: u.hostname, port: Number(u.port || 2375) };
+    } else this.base = { socketPath: o.socketPath ?? '/var/run/docker.sock' };
+    this.v = `/v${o.version ?? '1.43'}`;
+  }
+
+  private call<T>(method: string, path: string, body?: unknown, expect: number[] = [200, 201, 204]): Promise<T> {
+    const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+    return new Promise((resolve, reject) => {
+      const req = http.request({ ...this.base, method, path: this.v + path, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) } }, (res) => {
+        const parts: Buffer[] = [];
+        res.on('data', (c: Buffer) => parts.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(parts).toString('utf8');
+          if (!expect.includes(res.statusCode ?? 0)) {
+            let msg = text;
+            try { msg = (JSON.parse(text) as { message?: string }).message ?? text; } catch { /* plain text */ }
+            reject(new DockerError(res.statusCode ?? 0, `docker ${method} ${path}: ${res.statusCode} ${msg.trim()}`));
+            return;
+          }
+          if (!text) { resolve(undefined as T); return; }
+          try { resolve(JSON.parse(text) as T); } catch { resolve(text as T); }
+        });
+      });
+      req.on('error', reject);
+      if (data) req.write(data);
+      req.end();
+    });
+  }
+
+  async create(s: ContainerSpec): Promise<string> {
+    const r = await this.call<{ Id: string }>('POST', `/containers/create?name=${encodeURIComponent(s.name)}`, {
+      Image: s.image,
+      Cmd: s.cmd,
+      User: s.user,
+      WorkingDir: s.workdir,
+      Labels: s.labels,
+      Env: s.env ?? [],
+      AttachStdin: false, AttachStdout: false, AttachStderr: false, Tty: false, OpenStdin: false,
+      HostConfig: {
+        ReadonlyRootfs: true,
+        CapDrop: ['ALL'],
+        SecurityOpt: ['no-new-privileges'],
+        Privileged: false,
+        Tmpfs: s.tmpfs,
+        NetworkMode: s.network,
+        ...(s.memoryBytes ? { Memory: s.memoryBytes, MemorySwap: s.memoryBytes } : {}),
+        ...(s.nanoCpus ? { NanoCpus: s.nanoCpus } : {}),
+        ...(s.pidsLimit ? { PidsLimit: s.pidsLimit } : {}),
+        AutoRemove: false,
+        Init: true,
+      },
+    });
+    return r.Id;
+  }
+
+  async start(id: string): Promise<void> {
+    await this.call('POST', `/containers/${id}/start`, undefined, [204, 304]);
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.call('DELETE', `/containers/${id}?force=true&v=true`, undefined, [204, 404]);
+  }
+
+  async list(labels: Record<string, string>): Promise<{ id: string; labels: Record<string, string> }[]> {
+    const filters = encodeURIComponent(JSON.stringify({ label: Object.entries(labels).map(([k, v]) => `${k}=${v}`) }));
+    const r = await this.call<{ Id: string; Labels: Record<string, string> }[]>('GET', `/containers/json?all=true&filters=${filters}`);
+    return r.map((c) => ({ id: c.Id, labels: c.Labels ?? {} }));
+  }
+
+  async inspect(id: string) {
+    try {
+      const r = await this.call<{ State: { Running: boolean }; Config: { User: string }; HostConfig: { ReadonlyRootfs: boolean; CapDrop: string[] | null; NetworkMode: string } }>('GET', `/containers/${id}/json`);
+      return { running: r.State.Running, user: r.Config.User, readonlyRootfs: r.HostConfig.ReadonlyRootfs, capDrop: r.HostConfig.CapDrop ?? [], network: r.HostConfig.NetworkMode };
+    } catch (e) {
+      if (e instanceof DockerError && e.status === 404) return undefined;
+      throw e;
+    }
+  }
+
+  async exec(id: string, q: ExecRequest): Promise<ExecResult> {
+    const ex = await this.call<{ Id: string }>('POST', `/containers/${id}/exec`, {
+      Cmd: q.argv,
+      Env: q.env ?? [],
+      ...(q.user ? { User: q.user } : {}),
+      ...(q.workdir ? { WorkingDir: q.workdir } : {}),
+      AttachStdin: q.stdin !== undefined, AttachStdout: true, AttachStderr: true, Tty: false,
+    });
+    const raw = await this.stream(`/exec/${ex.Id}/start`, { Detach: false, Tty: false }, q.stdin, q.signal);
+    const { stdout, stderr } = demux(raw);
+    const info = await this.call<{ ExitCode: number | null; Running: boolean }>('GET', `/exec/${ex.Id}/json`);
+    return { code: info.Running ? null : info.ExitCode, stdout, stderr };
+  }
+
+  /** POST that Docker hijacks into a raw stream: write stdin (if any), half-close, read to the end. */
+  private stream(path: string, body: unknown, stdin: string | undefined, signal?: AbortSignal): Promise<Buffer> {
+    const data = Buffer.from(JSON.stringify(body));
+    return new Promise((resolve, reject) => {
+      const parts: Buffer[] = [];
+      let sock: Duplex | undefined;
+      const onAbort = () => { sock?.destroy(); req.destroy(new Error('aborted')); };
+      const req = http.request({ ...this.base, method: 'POST', path: this.v + path, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Connection: 'Upgrade', Upgrade: 'tcp' } });
+      const collect = (s: Duplex | http.IncomingMessage, head?: Buffer) => {
+        if (!(s instanceof http.IncomingMessage)) sock = s;
+        if (head?.length) parts.push(head);
+        s.on('data', (c: Buffer) => parts.push(c));
+        s.on('end', () => { signal?.removeEventListener('abort', onAbort); resolve(Buffer.concat(parts)); });
+        s.on('close', () => { signal?.removeEventListener('abort', onAbort); resolve(Buffer.concat(parts)); });
+        s.on('error', reject);
+        // stdin only on the hijacked socket; then half-close, so the command sees EOF
+        if (stdin !== undefined && sock) { sock.write(stdin); sock.end(); }
+      };
+      req.on('upgrade', (_res, s, head) => collect(s, head));
+      req.on('response', (res) => {
+        if ((res.statusCode ?? 0) >= 300) {
+          const e: Buffer[] = [];
+          res.on('data', (c: Buffer) => e.push(c));
+          res.on('end', () => reject(new DockerError(res.statusCode ?? 0, `docker exec start: ${res.statusCode} ${Buffer.concat(e).toString('utf8').trim()}`)));
+          return;
+        }
+        collect(res);
+      });
+      req.on('error', (e) => { if (!signal?.aborted) reject(e); else reject(new Error('aborted')); });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      req.write(data);
+      req.end();
+    });
+  }
+}
