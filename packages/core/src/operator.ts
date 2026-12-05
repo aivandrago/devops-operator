@@ -16,7 +16,7 @@ import { makeRedactor, type Redactor } from './redact.js';
 import { runArgv, type RunResult } from './run.js';
 import type { Watcher } from './watches.js';
 import type { Broker } from './broker.js';
-import type { WorkerPool } from './worker.js';
+import type { Grant, WorkerPool } from './worker.js';
 import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
 
 export interface Ticket {
@@ -49,7 +49,15 @@ export interface OperatorOptions {
   now?: () => number;
 }
 
-interface StepGuard { failures: Failure[]; abort: (reason: Error) => void; stopped?: Diagnosis }
+interface StepGuard {
+  failures: Failure[];
+  abort: (reason: Error) => void;
+  stopped?: Diagnosis;
+  /** The step's credentials for its worker: minted on the step's first command, once. */
+  step?: string;
+  credentials?: string[];
+  grant?: Promise<Grant>;
+}
 
 export type Outcome =
   | { state: 'Clarifying'; questions: string[] }
@@ -210,6 +218,21 @@ export class Operator {
     this.o.store.audit({ task: key, actor: by, kind: `approval.${decision}`, data: { step, planVersion: plan.version, comment } });
   }
 
+  // ---------------------------------------------------------------- credentials for the worker
+  /** Mint the agent's credentials for this step through the broker and merge them into one grant (SPEC §9.1.2). */
+  private async mintGrant(task: string, step: string, names: string[]): Promise<Grant> {
+    const g: Grant & { env: Record<string, string>; files: Record<string, string>; secrets: string[] } = { env: {}, files: {}, secrets: [] };
+    if (!this.o.broker) return g;
+    for (const name of names) {
+      const m = await this.o.broker.mint(task, name, step);
+      if (m.env?.SSH_AUTH_SOCK) throw new Error(`${name}: ssh credentials do not reach a worker yet (the agent socket lives in core)`);
+      Object.assign(g.env, m.env ?? {});
+      Object.assign(g.files, m.files ?? {});
+      g.secrets.push(...m.secrets);
+    }
+    return g;
+  }
+
   // ---------------------------------------------------------------- diagnosis
   /** The step failed for a cause a person must fix: record the evidence, audit it once, and block with the fix. */
   private blockWithDiagnosis(key: string, step: PlanStep, planVersion: number, claimKey: string, fence: number, g: StepGuard, completed = true): Outcome {
@@ -272,8 +295,17 @@ export class Operator {
       run: async (i, signal) => {
         const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
         if (d.verdict !== 'allow' || !d.argv) return { text: `refused: ${d.reason}`, isError: true };
+        let grant: Grant | undefined;
+        if (this.o.workers && guard) {
+          try {
+            grant = await (guard.grant ??= this.mintGrant(task.key, guard.step ?? 'step', guard.credentials ?? []));
+          } catch (e) {
+            guard.grant = undefined; // the next command tries again
+            return { text: `refused: the task's credentials could not be prepared: ${this.redact((e as Error).message)}`, isError: true };
+          }
+        }
         const res = this.o.workers
-          ? await this.o.workers.run(task.key, d.argv, { redact: this.redact, signal })
+          ? await this.o.workers.run(task.key, d.argv, { redact: this.redact, signal, ...(grant ? { grant } : {}) })
           : await this.runner(d.argv, { redact: this.redact, signal });
         // a failed command keeps the tail of its output (redacted) and, when the rules know it, its cause
         const excerpt = res.code !== 0 ? tail(this.redact(`${res.stderr}\n${res.stdout}`.trim()), 2000) : '';
@@ -373,7 +405,7 @@ export class Operator {
       const gate = this.gateFor(t, agentSpec);
       const ac = new AbortController();
       this.running.set(key, ac);
-      const guard: StepGuard = { failures: [], abort: (r) => ac.abort(r) };
+      const guard: StepGuard = { failures: [], abort: (r) => ac.abort(r), step: step.id, credentials: agentSpec.credentials ?? [] };
       try {
         const res = await this.o.model.agent({
           signal: ac.signal,

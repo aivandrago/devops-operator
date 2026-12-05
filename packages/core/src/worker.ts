@@ -42,7 +42,8 @@ export function containerName(workspace: string, task: string): string {
 
 export class WorkerPool {
   private readonly ids = new Map<string, Promise<string>>();
-  private readonly written = new Map<string, Set<string>>();
+  /** Per task: file -> content already in the worker, so an unchanged grant is not written again. */
+  private readonly written = new Map<string, Map<string, string>>();
   constructor(private readonly o: WorkerOptions) {}
 
   private labels(task: string) { return { [LABEL_TASK]: task, [LABEL_WS]: this.o.workspace }; }
@@ -81,13 +82,14 @@ export class WorkerPool {
   /** Write the grant's files (mode 600, under FILES_DIR). Content goes through stdin, never through argv or env. */
   async put(task: string, files: Record<string, string>): Promise<void> {
     const id = await this.ensure(task);
-    const done = this.written.get(task) ?? new Set<string>();
+    const done = this.written.get(task) ?? new Map<string, string>();
     for (const [rel, content] of Object.entries(files)) {
       if (rel.startsWith('/') || rel.split('/').includes('..')) throw new Error(`bad file path ${rel}`);
+      if (done.get(rel) === content) continue;
       const path = `${FILES_DIR}/${rel}`;
       const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', 'umask 077 && mkdir -p "$(dirname "$1")" && cat > "$1"', 'put', path], stdin: content });
       if (r.code !== 0) throw new Error(`could not write ${rel} in the worker: ${r.stderr.toString('utf8').trim()}`);
-      done.add(rel);
+      done.set(rel, content);
     }
     this.written.set(task, done);
   }
@@ -100,7 +102,7 @@ export class WorkerPool {
     for (const s of g.secrets ?? []) opts.redact.add(s);
     const id = await this.ensure(task);
     if (g.files && Object.keys(g.files).length) await this.put(task, g.files);
-    const env = Object.entries({ HOME, DOP_FILES: FILES_DIR, ...(g.env ?? {}) }).map(([k, v]) => `${k}=${v.replace(/^~\//, `${HOME}/`)}`);
+    const env = Object.entries({ HOME, DOP_FILES: FILES_DIR, ...(g.env ?? {}) }).map(([k, v]) => `${k}=${v.replace(/(^|=)~\//g, `$1${HOME}/`)}`); // "~/" at the start or after "=" is the worker's home
     const secs = this.o.timeoutSec ?? 600;
     const max = this.o.maxBytes ?? 64 * 1024;
     let truncated = false;

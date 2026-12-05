@@ -96,7 +96,7 @@ describe('github-app', () => {
     const { store, broker, redact } = world(privateKey, [githubApp(fetchFn)]);
     const m = await broker.mint('PLAT-1', 'gh-app', 'pr');
     expect(finalBody).toEqual({ repositories: ['infra-live', 'platform-api'] });
-    expect(m.env).toEqual({ GH_TOKEN: 'ghs_tasktoken00000000000000000000000000000', GITHUB_TOKEN: 'ghs_tasktoken00000000000000000000000000000' });
+    expect(m.env).toEqual({ GH_TOKEN: 'ghs_tasktoken00000000000000000000000000000', GITHUB_TOKEN: 'ghs_tasktoken00000000000000000000000000000', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials' });
     expect(log).toEqual([
       'GET /app/installations Bearer',
       'POST /app/installations/77/access_tokens Bearer',

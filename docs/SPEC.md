@@ -74,6 +74,12 @@ host (outside docker)
   - Core starts it on the task's first command and runs each command as a Docker `exec` under `timeout`.
     Credentials come per command: env, plus files written through stdin to `/work/.dop` with mode 600.
     Nothing is in the container's config.
+  - On a step's first command, core mints the agent's `credentials` through the broker, once for the step. Their
+    env goes with every command of the step, and their files go to `/work/.dop`. Paths such as `KUBECONFIG` and the
+    git credential store point there. Every secret value goes to the redactor.
+    If minting fails, the command is refused with the reason, and the next command tries again.
+  - `ssh-key` credentials do not reach a worker yet: the per-task ssh-agent socket lives in core, and the
+    docker-proxy forbids bind mounts. Forwarding that socket through core is a follow-up.
   - The container is removed when the task ends, blocks or is stopped. On start, core removes containers left from a crash.
 - **docker-proxy** (`devops-operator docker-proxy`). Core holds only this proxy's socket, never Docker's, so neither a
   bug nor a prompt injection can start a privileged container, mount the host, or touch other containers.

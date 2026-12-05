@@ -129,7 +129,7 @@ export function githubApp(fetchFn: FetchFn, api = 'https://api.github.com'): Min
       if (!names.length) throw new Error(`${ctx.name}: no installation repository matches ${spec.repositories.join(', ')}`);
       const t = (await call('POST', `/app/installations/${inst}/access_tokens`, jwt, { repositories: names.sort() })) as { token: string; expires_at: string };
       return {
-        env: { GH_TOKEN: t.token, GITHUB_TOKEN: t.token },
+        env: { GH_TOKEN: t.token, GITHUB_TOKEN: t.token, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials' },
         files: { 'git/credentials': `https://x-access-token:${t.token}@github.com\n` },
         secrets: [t.token],
         expiresAt: Date.parse(t.expires_at),
