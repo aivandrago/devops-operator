@@ -1018,8 +1018,17 @@ dashboard is served from the same port.
 - **Who.** Personal API tokens: `devops-operator api token add <name> [--roles …]`. A token is shown once and stored
   hashed in `data/<ws>/api-tokens.json` (mode 600).
   - The token's name is who acts. Approvals check it, and the roles, against the Policy approvers.
-  - A browser signs in with `POST /api/session`, which gives an HttpOnly, SameSite=Strict cookie for 12 hours. Writes
-    with that cookie need the `X-DOP: 1` header.
+  - People sign in to the dashboard with a one-time code: `devops-operator api user add <name> [--roles …]` prints
+    an `otpauth://` link once for an authenticator app (TOTP, RFC 6238: SHA-1, 30 s, 6 digits).
+    - The seed is kept only in `data/<ws>/api-users.json` (mode 600) on the core host. It is not in the keychain,
+      because core checks every sign-in without a person present.
+    - A code is accepted for one 30-second step either side and only once.
+    - Five wrong codes in ten minutes lock that name for ten minutes. Twenty misses in ten minutes from one address
+      lock that address.
+    - Sign-ins and refusals are audited, never with the code.
+  - Tokens stay for scripts, the CLI and a browser without an authenticator.
+  - A browser signs in with `POST /api/session` (`{name, code}` or `{token}`), which gives an HttpOnly,
+    SameSite=Strict cookie for 12 hours. Writes with that cookie need the `X-DOP: 1` header.
 - **Read:**
   - `/api/me`;
   - `/api/tasks`;
@@ -1042,7 +1051,7 @@ dashboard is served from the same port.
     `POST /api/config/save {yaml|doc, why}` (202 when proposed), `POST /api/config/revert {kind, name, workspace, version}`.
     The inbox carries `config`: changes that wait for a second person, with their diff.
 - **The dashboard** (`packages/cli/ui`, a single page with no build step, served at `/`).
-  - Sign-in with the token.
+  - Sign-in: **Code** (name and 6-digit code; it opens first once there are users) or **Token**.
   - **Inbox**: approve or reject a step; blocked tasks with cause and fix, and **Retry step**; Slack asks with the
     draft to edit and Send / Regenerate / Not ours; answers sent automatically, with Good / Correct / Delete; the kill
     switch.
@@ -1074,7 +1083,7 @@ dashboard is served from the same port.
   PRs/CI, approvals, budget/cost, buttons (approve, reject, pause, take over, give back).
 - **Approvals inbox**, **Audit log** (filterable, export), **Integrations** (connection health),
   **Playbooks**, **Policies**, **Team memory**, **Settings** (JQL, channels, hours, budgets, models, Claude access route).
-- Login on the UI (local user + TOTP). The UI listens on 127.0.0.1 by default.
+- Login on the UI (local user + TOTP, built in M6; a token also works). The UI listens on 127.0.0.1 by default.
 
 ## 12. Delivery
 

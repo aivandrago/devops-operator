@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { stepAt, totp } from '@devops-operator/core';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
@@ -48,6 +49,29 @@ describe('serve + api tokens', () => {
       if (state !== 'Done') await new Promise((r) => setTimeout(r, 100));
     }
     expect(state).toBe('Done');
+
+    // sign-in with a one-time code: the link once, a code once, refusals audited
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/session`)).json()).toEqual({ code: false });
+    const u = await cli('api', 'user', 'add', 'anna', '--roles', 'platform-lead', ...common);
+    const secret = /secret=([A-Z2-7]+)/.exec(u.out)![1]!;
+    expect(u.out).toContain("add this link to anna's authenticator app");
+    expect((await cli('api', 'user', 'ls', ...common)).out).toContain('anna (platform-lead)');
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/session`)).json()).toEqual({ code: true });
+    const signIn = (body: unknown) => fetch(`http://127.0.0.1:${port}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await signIn({ name: 'anna', code: '000000' })).status).toBe(401);
+    const code = totp(secret, stepAt(Date.now()));
+    const ok = await signIn({ name: 'anna', code });
+    expect(ok.status).toBe(200);
+    const cookie = ok.headers.get('set-cookie')!.split(';')[0]!;
+    expect(await (await fetch(`http://127.0.0.1:${port}/api/me`, { headers: { Cookie: cookie } })).json()).toMatchObject({ name: 'anna', roles: ['platform-lead'] });
+    const again = await signIn({ name: 'anna', code });
+    expect(again.status).toBe(401);
+    expect(((await again.json()) as { error: string }).error).toContain('used already');
+    const audit = (await cli('audit', 'export', join(dir, 'data', 'acme', 'state.db'))).out;
+    expect(audit).toContain('api.signin');
+    expect(audit).not.toContain(secret);
+    expect(audit).not.toContain(code);
+    expect((await cli('api', 'user', 'rm', 'anna', ...common)).out).toContain('user anna removed');
     ac.abort();
     for (let i = 0; i < 50 && !out.includes('exit 0'); i++) await new Promise((r) => setTimeout(r, 50));
     expect(out[0]).toContain('API on http://127.0.0.1:');

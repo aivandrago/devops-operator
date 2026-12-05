@@ -16,6 +16,10 @@ usage:
   api token add <name> [--roles a,b]              a personal API token (shown once); the name acts in the dashboard
   api token rm <name>
   api token ls
+  api user add <name> [--roles a,b]               sign-in with a one-time code: prints an otpauth:// link once,
+                                                  add it to an authenticator app (new seed if the user exists)
+  api user rm <name>
+  api user ls
 
 common flags: --agents <dir> --data <dir> --ws <name> --model claude | scripted:<file.json>`;
 
@@ -35,6 +39,10 @@ function tokensPath(fl: { f: Record<string, string> }, ws: string): string {
   return join(fl.f.data ?? 'data', ws, 'api-tokens.json');
 }
 
+function usersPath(fl: { f: Record<string, string> }, ws: string): string {
+  return join(fl.f.data ?? 'data', ws, 'api-users.json');
+}
+
 function seconds(s: string): number {
   const m = /^(\d+)(ms|s|m)?$/.exec(s);
   if (!m) throw new Error(`bad duration ${s} (e.g. 30s, 2m)`);
@@ -44,7 +52,7 @@ function seconds(s: string): number {
 
 export async function api(args: string[], io: Io): Promise<number> {
   const [what, sub, ...rest] = args;
-  if (what !== 'token' || !['add', 'rm', 'ls'].includes(sub ?? '')) { io.err(SERVE_HELP); return 2; }
+  if (!['token', 'user'].includes(what ?? '') || !['add', 'rm', 'ls'].includes(sub ?? '')) { io.err(SERVE_HELP); return 2; }
   const fl = parse(rest);
   const { loadCatalogue } = await import('@devops-operator/resources');
   const cat = loadCatalogue(fl.f.agents ?? 'agents');
@@ -54,6 +62,27 @@ export async function api(args: string[], io: Io): Promise<number> {
   const { mkdirSync } = await import('node:fs');
   mkdirSync(join(fl.f.data ?? 'data', ws), { recursive: true, mode: 0o700 });
   const core = await import('@devops-operator/core');
+  const roles = fl.f.roles ? fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean) : [];
+  if (what === 'user') {
+    const u = new core.ApiUsers(usersPath(fl, ws));
+    if (sub === 'ls') {
+      const l = u.list();
+      io.out(l.length ? l.map((e) => `${e.name}${e.roles.length ? ` (${e.roles.join(', ')})` : ''}  ${new Date(e.created).toISOString().slice(0, 10)}`).join('\n') : 'no users');
+      return 0;
+    }
+    const name = fl.pos[0];
+    if (!name) { io.err(`usage: devops-operator api user ${sub} <name>`); return 2; }
+    if (sub === 'rm') {
+      if (!u.remove(name)) { io.err(`no user ${name}`); return 1; }
+      io.out(`user ${name} removed`);
+      return 0;
+    }
+    try {
+      const r = u.add(name, roles, `devops-operator ${ws}`);
+      io.out(`${r.uri}\n\nadd this link to ${name}'s authenticator app (or type the key ${r.secret}); it is shown only now.\nThen sign in to the dashboard with the name ${name} and the 6-digit code.`);
+      return 0;
+    } catch (e) { io.err((e as Error).message); return 1; }
+  }
   const t = new core.ApiTokens(tokensPath(fl, ws));
   if (sub === 'ls') {
     const l = t.list();
@@ -68,7 +97,7 @@ export async function api(args: string[], io: Io): Promise<number> {
     return 0;
   }
   try {
-    const token = t.add(name, fl.f.roles ? fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean) : []);
+    const token = t.add(name, roles);
     io.out(`${token}\n\nthe token of ${name} for workspace ${ws}; it is shown only now. Sign in to the dashboard with it.`);
     return 0;
   } catch (e) { io.err((e as Error).message); return 1; }
@@ -88,10 +117,11 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   if (!w) return 2;
   const core = await import('@devops-operator/core');
   const tokens = new core.ApiTokens(tokensPath(fl, w.ws));
-  if (!tokens.list().length) io.err(`warning: no API tokens yet; make one: devops-operator api token add <name> --ws ${w.ws}`);
+  const users = new core.ApiUsers(usersPath(fl, w.ws));
+  if (!tokens.list().length && !users.list().length) io.err(`warning: nobody can sign in yet; add someone: devops-operator api user add <name> --ws ${w.ws}`);
   const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, log: (s) => io.err(s) });
   const server = new core.ApiServer({
-    store: w.store, operator: w.op, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens,
+    store: w.store, operator: w.op, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens, users,
     health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s), ui: (p) => uiFile(p),
   });
   const ac = new AbortController();

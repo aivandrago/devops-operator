@@ -131,25 +131,36 @@ const theme = localStorage.getItem('dop-theme') || (matchMedia('(prefers-color-s
 document.documentElement.dataset.theme = theme;
 
 // ---------------------------------------------------------------- login
-function showLogin() {
+async function showLogin(mode) {
   stopEvents();
-  const inp = h('input', { type: 'password', placeholder: 'dop_…', autocomplete: 'off', 'aria-label': 'API token' });
+  if (!mode) {
+    try { mode = (await (await fetch('/api/session', { credentials: 'same-origin' })).json()).code ? 'code' : 'token'; } catch { mode = 'token'; }
+  }
   const err = h('div', { class: 'err' });
+  const name = h('input', { type: 'text', placeholder: 'name', autocomplete: 'username', 'aria-label': 'Name' });
+  const code = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]*', maxlength: '6', placeholder: '123456', autocomplete: 'one-time-code', 'aria-label': 'Code' });
+  const tok = h('input', { type: 'password', placeholder: 'dop_…', autocomplete: 'off', 'aria-label': 'API token' });
   const go = async () => {
+    const body = mode === 'code' ? { name: name.value.trim(), code: code.value.trim() } : { token: tok.value.trim() };
     try {
-      const r = await fetch('/api/session', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: inp.value.trim() }) });
-      if (!r.ok) { err.textContent = 'Unknown token.'; return; }
-      inp.value = '';
+      const r = await fetch('/api/session', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) { err.textContent = (await r.json().catch(() => ({}))).error || (mode === 'code' ? 'Wrong name or code.' : 'Unknown token.'); code.value = ''; return; }
+      tok.value = ''; code.value = '';
       start();
     } catch (e) { err.textContent = e.message; }
   };
-  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  for (const i of [name, code, tok]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  const tab = (m, label) => h('button', { class: `btn${mode === m ? ' pri' : ''}`, 'data-login': m, onclick: () => showLogin(m) }, label);
   $app.replaceChildren(h('div', { class: 'login' },
     h('h1', {}, 'devops-operator'),
-    h('p', { class: 'sub' }, 'Sign in with your API token. Make one on the core host: ', h('code', {}, 'devops-operator api token add <name>')),
-    h('div', { class: 'row' }, inp, ' ', h('button', { class: 'btn pri', onclick: go }, 'Sign in')),
+    h('div', { class: 'row' }, tab('code', 'Code'), ' ', tab('token', 'Token')),
+    mode === 'code'
+      ? [h('p', { class: 'sub' }, 'Your name and the 6-digit code from your authenticator app. Someone with access to the core host adds you: ', h('code', {}, 'devops-operator api user add <name>')),
+        h('div', { class: 'row' }, name, ' ', code, ' ', h('button', { class: 'btn pri', onclick: go }, 'Sign in'))]
+      : [h('p', { class: 'sub' }, 'Your API token (also for scripts and the CLI). Make one on the core host: ', h('code', {}, 'devops-operator api token add <name>')),
+        h('div', { class: 'row' }, tok, ' ', h('button', { class: 'btn pri', onclick: go }, 'Sign in'))],
     err));
-  inp.focus();
+  (mode === 'code' ? name : tok).focus();
 }
 
 // ---------------------------------------------------------------- shell

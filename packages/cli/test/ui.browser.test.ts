@@ -9,6 +9,7 @@ import { Script } from 'node:vm';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
+import { stepAt, totp } from '@devops-operator/core';
 import { serve, uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -93,10 +94,17 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.waitForSelector('[data-op="Source/alert-prom-staging"] .pend');
       expect(await page.textContent('[data-op="Source/alert-prom-staging"] .pend')).toContain('you cannot approve your own change');
 
-      const boris = (await cli('api', 'token', 'add', 'boris', '--roles', 'platform-lead', ...common)).out.split('\n')[0]!;
+      // the second person signs in with a one-time code (the Code tab opens first once there are users)
+      const boris = /secret=([A-Z2-7]+)/.exec((await cli('api', 'user', 'add', 'boris', '--roles', 'platform-lead', ...common)).out)![1]!;
       const other = await (await b.newContext()).newPage();
+      other.on('pageerror', (e) => errors.push(e.message));
       await other.goto(`http://127.0.0.1:${port}/#settings`);
-      await other.fill('input[aria-label="API token"]', boris);
+      await other.waitForSelector('[data-login=code].pri');
+      await other.fill('input[aria-label="Name"]', 'boris');
+      await other.fill('input[aria-label="Code"]', '000000');
+      await other.click('button:has-text("Sign in")');
+      await other.waitForSelector('.login .err >> text=wrong name or code');
+      await other.fill('input[aria-label="Code"]', totp(boris, stepAt(Date.now())));
       await other.click('button:has-text("Sign in")');
       await other.locator('[data-op="Source/alert-prom-staging"] .pend button.pri').click();
       await other.waitForSelector('[data-op="Source/alert-prom-staging"] [data-state=on]');
