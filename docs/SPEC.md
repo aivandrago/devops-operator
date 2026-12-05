@@ -66,6 +66,14 @@ host (outside docker)
 - **Worker image** `devops-operator-toolbox`: git, gh, Bitbucket REST helper, aws-cli v2, gcloud,
   az (optional), kubectl, helm, argocd, terraform/terragrunt/tflint, jq/yq, ansible, docker CLI (no
   daemon), Atlassian CLI (acli), psql/mysql clients. Pinned versions. A playbook may add tools.
+  - **Stage 1** (M5, `images/toolbox`):
+    - aws-cli v2, gcloud with the GKE auth plugin, kubectl, terraform, gh, git, jq, yq, the ssh client and coreutils `timeout`.
+    - Every download is pinned by version and sha256 for amd64 and arm64. The base image is pinned by digest, and
+      the gcloud component snapshot is pinned to the SDK version.
+    - User 10001, `HOME=/work`, and update checks and telemetry off.
+    - CI builds it and runs a smoke test as a hardened worker, whenever `images/toolbox` changes.
+    - About 1.6 GB, mostly gcloud. It is built locally; publishing to a registry is a later decision, since the image
+      redistributes third-party binaries. The rest of the list above comes later.
 - **Egress**: workers reach the internet only through an allow-list proxy (cloud APIs, VCS, package registries
   named in the playbook, the model endpoint).
 - **Worker container** (M5). One per task, named `dop-<workspace>-<task>` and labelled with both.
