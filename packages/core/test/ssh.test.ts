@@ -28,8 +28,8 @@ describe('ssh-key helpers', () => {
     expect(destinationArgs(HOSTS)).toEqual(['-h', 'ops@bastion.acme.internal', '-h', 'bastion.acme.internal', '-h', 'bastion.acme.internal>ops@db1.prod.acme.internal']);
   });
   it('ssh_config pins the agent and the known hosts and never forwards the agent', () => {
-    const c = sshConfig(HOSTS, '/run/x/agent.sock', '~/.ssh/kh');
-    expect(c).toContain('Host db1.prod.acme.internal\n  User ops\n  ProxyJump bastion.acme.internal\n  IdentitiesOnly yes\n  IdentityAgent /run/x/agent.sock');
+    const c = sshConfig(HOSTS, '~/.dop/ssh/known_hosts');
+    expect(c).toContain('Host db1.prod.acme.internal\n  User ops\n  ProxyJump bastion.acme.internal\n  IdentitiesOnly yes\n  IdentityAgent SSH_AUTH_SOCK\n  UserKnownHostsFile ~/.dop/ssh/known_hosts');
     expect(c.match(/StrictHostKeyChecking yes/g)!.length).toBe(2);
     expect(c).toContain('ForwardAgent no');
   });
@@ -52,7 +52,7 @@ describe.skipIf(!haveSsh)('per-task ssh-agent (real OpenSSH)', () => {
     const list = spawnSync('ssh-add', ['-l'], { env: { ...process.env, SSH_AUTH_SOCK: sock }, encoding: 'utf8' });
     expect(list.status).toBe(0);
     expect(list.stdout).toMatch(/task-key \(ED25519\)/);
-    expect(minted.files!['ssh/config']).toContain(`IdentityAgent ${sock}`);
+    expect(minted.files!['ssh/config']).toContain('IdentityAgent SSH_AUTH_SOCK');
     expect(minted.files!['ssh/known_hosts']).toContain('bastion.acme.internal ssh-ed25519');
 
     // the private key is nowhere on disk under the agent folder, and not in what the worker gets

@@ -63,13 +63,14 @@ export function destinationArgs(hosts: { host: string; user: string; proxyJump?:
   return [...out].flatMap((d) => ['-h', d]);
 }
 
-export function sshConfig(hosts: { host: string; user: string; proxyJump?: string }[], sock: string, knownHosts: string): string {
+/** `IdentityAgent SSH_AUTH_SOCK` takes the socket from the environment: core's path on the host, the relay's in a worker. */
+export function sshConfig(hosts: { host: string; user: string; proxyJump?: string }[], knownHosts: string): string {
   return hosts.map((h) => [
     `Host ${h.host}`,
     `  User ${h.user}`,
     ...(h.proxyJump ? [`  ProxyJump ${h.proxyJump}`] : []),
     '  IdentitiesOnly yes',
-    `  IdentityAgent ${sock}`,
+    '  IdentityAgent SSH_AUTH_SOCK',
     `  UserKnownHostsFile ${knownHosts}`,
     '  StrictHostKeyChecking yes',
     '  ForwardAgent no',
@@ -104,10 +105,10 @@ export function sshKey(o: SshOptions): Minter {
         throw e;
       }
       if (agent.pid) agents.set(agent.pid, agent);
-      const workerKnown = '~/.ssh/devops-operator_known_hosts';
+      const workerKnown = '~/.dop/ssh/known_hosts'; // the file below, under FILES_DIR
       return {
         env: { SSH_AUTH_SOCK: sock },
-        files: { 'ssh/config': sshConfig(spec.hosts, sock, workerKnown), 'ssh/known_hosts': known },
+        files: { 'ssh/config': sshConfig(spec.hosts, workerKnown), 'ssh/known_hosts': known },
         secrets: [],
         expiresAt: ctx.now() + lifetime * 1000,
         revoke: { sock, dir, pid: agent.pid },

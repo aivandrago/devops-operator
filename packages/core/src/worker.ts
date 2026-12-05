@@ -5,6 +5,7 @@
  * ends, is stopped or fails, and on core start for any container left from a crash.
  */
 import type { DockerPort } from './docker.js';
+import { AgentRelay, RELAY_SOCK } from './ssh-relay.js';
 import type { Redactor } from './redact.js';
 import type { RunResult } from './run.js';
 
@@ -39,7 +40,7 @@ export interface EgressPort {
 }
 
 /** What a task's commands get: env per command, files under FILES_DIR, and the values the redactor must strip. */
-export interface Grant { env?: Record<string, string>; files?: Record<string, string>; secrets?: string[]; /** Hosts the task may reach through the egress proxy. */ egress?: string[] }
+export interface Grant { env?: Record<string, string>; files?: Record<string, string>; secrets?: string[]; /** Hosts the task may reach through the egress proxy. */ egress?: string[]; /** The task's ssh agent socket in core: relayed into the worker (ssh-relay.ts). */ agentSocket?: string }
 
 export const HOME = '/work';
 export const FILES_DIR = '/work/.dop';
@@ -52,6 +53,7 @@ export class WorkerPool {
   private readonly ids = new Map<string, Promise<string>>();
   /** Per task: file -> content already in the worker, so an unchanged grant is not written again. */
   private readonly written = new Map<string, Map<string, string>>();
+  private readonly relays = new Map<string, AgentRelay>();
   constructor(private readonly o: WorkerOptions) {}
 
   private labels(task: string) { return { [LABEL_TASK]: task, [LABEL_WS]: this.o.workspace }; }
@@ -111,6 +113,14 @@ export class WorkerPool {
     const id = await this.ensure(task);
     if (g.files && Object.keys(g.files).length) await this.put(task, g.files);
     const proxyEnv: Record<string, string> = {};
+    if (g.agentSocket) {
+      const cur = this.relays.get(task);
+      if (!cur || cur.agentSocket !== g.agentSocket) {
+        if (cur) await cur.close();
+        this.relays.set(task, await AgentRelay.start(this.o.docker, id, g.agentSocket, { user: this.o.user ?? '10001:10001' }));
+      }
+      proxyEnv.SSH_AUTH_SOCK = RELAY_SOCK;
+    }
     if (this.o.egress) {
       // the task's own token: the proxy lets it reach only its hosts; without a grant it reaches nothing
       const token = this.o.egress.proxy.grant({ task, workspace: this.o.workspace, hosts: g.egress ?? [] });
@@ -154,6 +164,9 @@ export class WorkerPool {
     this.ids.delete(task);
     this.written.delete(task);
     this.o.egress?.proxy.revoke(task, this.o.workspace);
+    const relay = this.relays.get(task);
+    this.relays.delete(task);
+    await relay?.close().catch(() => undefined);
     const id = p ? await p.catch(() => undefined) : undefined;
     if (id) await this.o.docker.remove(id);
     for (const c of await this.o.docker.list(this.labels(task))) await this.o.docker.remove(c.id);
