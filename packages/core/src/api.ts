@@ -12,7 +12,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type net from 'node:net';
-import type { Catalogue } from '@devops-operator/resources';
+import { jsonSchemas, type Catalogue } from '@devops-operator/resources';
 import type { StateStore, TaskState } from '@devops-operator/state';
 import type { CredentialProbe } from './broker.js';
 import type { Operator, Outcome } from './operator.js';
@@ -211,7 +211,7 @@ export class ApiServer {
     const slackOff = slack.length > 0 && slack.every((e) => cat.isOff(e));
     const asks = slackOff ? [] : store.listAsks({ workspace: this.o.workspace, status: 'open' });
     const answered = store.listAsks({ workspace: this.o.workspace, status: 'replied' }).filter((a) => a.reply?.auto && a.updated >= weekAgo);
-    return { approvals, blocked, asks, answeredAutomatically: answered, killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
+    return { approvals, blocked, asks, answeredAutomatically: answered, config: this.o.settings?.proposals() ?? [], killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
   }
 
   private async route(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<unknown> {
@@ -243,6 +243,18 @@ export class ApiServer {
       if (tm) return this.taskView(tm[1]!);
       if (p === '/api/inbox') return this.inbox();
       if (p === '/api/settings/operators') return { operators: this.settings().list(), me: who.name };
+      if (p === '/api/config/resources') return this.settings().resources();
+      if (p === '/api/config/proposals') return this.settings().proposals();
+      const sc = /^\/api\/config\/schema\/([A-Za-z]+)$/.exec(p);
+      if (sc) {
+        const schema = jsonSchemas()[sc[1]!];
+        if (!schema) throw new HttpError(404, `unknown kind ${sc[1]}`);
+        return schema;
+      }
+      const rm = /^\/api\/config\/resources\/([A-Za-z]+)\/([a-z0-9-]+)$/.exec(p);
+      if (rm) {
+        try { return this.settings().resource(rm[1]!, rm[2]!, url.searchParams.get('workspace') || undefined); } catch (e) { throw new HttpError(404, (e as Error).message); }
+      }
       if (p === '/api/catalogue') return this.catalogue.entries.map((e) => ({ kind: e.kind, name: e.name, workspace: e.workspace ?? null, file: e.file, spec: e.resource?.spec ?? null, errors: e.errors ?? [] }));
       if (p === '/api/credentials') return this.o.health?.() ?? [];
       if (p === '/api/audit') {
@@ -294,6 +306,28 @@ export class ApiServer {
       if (typeof b.on !== 'boolean') throw new HttpError(400, 'on: true or false');
       try { return this.settings().set(sw[1] as 'Source' | 'Intake', sw[2]!, b.on, who.name, str('why')); } catch (e) { throw new HttpError(409, (e as Error).message); }
     }
+    if (p === '/api/config/check' || p === '/api/config/save' || p === '/api/config/revert') {
+      const input = typeof b.yaml === 'string' ? { yaml: b.yaml } : b.doc && typeof b.doc === 'object' ? { doc: b.doc as Record<string, unknown> } : undefined;
+      try {
+        if (p === '/api/config/check') {
+          if (!input) throw new HttpError(400, 'yaml or doc');
+          return this.settings().check(input);
+        }
+        if (p === '/api/config/save') {
+          if (!input) throw new HttpError(400, 'yaml or doc');
+          const r = this.settings().save(input, who.name, str('why'));
+          if (r.status === 'proposed') res.statusCode = 202;
+          return r;
+        }
+        const version = Number(b.version);
+        if (!str('kind') || !str('name') || !Number.isInteger(version)) throw new HttpError(400, 'kind, name and version');
+        return this.settings().revert(str('kind')!, str('name')!, str('workspace'), version, who.name, str('why'));
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(422, (e as Error).message);
+      }
+    }
+
     const pr = /^\/api\/settings\/proposals\/(\d+)\/(approve|reject)$/.exec(p);
     if (pr) {
       try {

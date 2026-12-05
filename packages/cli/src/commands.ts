@@ -110,4 +110,5 @@ usage:
   devops-operator docker-proxy --listen <socket> …  the restricted Docker API proxy for workers
   devops-operator serve [--listen 127.0.0.1:8770]   the core loop and the dashboard API
   devops-operator api token add|rm|ls <name>        personal API tokens for the dashboard
-  devops-operator operators ls|on|off <name>        switch the operators a workspace reads (Settings → Operators)`;
+  devops-operator operators ls|on|off <name>        switch the operators a workspace reads (Settings → Operators)
+  devops-operator config ls|show|apply|history|revert edit resources; every save is a version in config.db`;

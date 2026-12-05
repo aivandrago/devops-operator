@@ -560,8 +560,37 @@ The owner asked to set up every resource in the dashboard and to keep the settin
   version before it `superseded`, and a W1 version waits as `proposed` until a second person decides it. A proposal made
   against a version that changed since is refused. The catalogue in force is the resource folder with the running
   versions laid over it (same kind, workspace and name). It is rebuilt after every change, and new steps use it.
-  Settings → Operators writes there today; the import of the folder on an empty store and the editor come with the
-  resource editor.
+  Settings → Operators and the resource editor write there.
+- **The resource editor (built).** Settings → Resources lists every resource of the workspace, where its version
+  comes from (a folder file or `config.db (vN)`), whether it is valid, and what waits.
+  - Each resource opens in a **Form** generated from the same JSON Schema as the validator (scalars, enums and string
+    lists; nested fields fold and are edited in YAML) and a **YAML** tab. Both edit one document.
+  - Every keystroke is **checked** with the loader that `validate` uses. The check shows:
+    - the resource's own errors;
+    - the resources the change would break;
+    - its tier and why;
+    - what changes for agents ("terraform-specialist gets apply on terraform-cli");
+    - a diff against the version in force.
+  - An invalid version, or one that breaks another resource, cannot be saved.
+  - **W1 for config.** These changes are proposed and shown in the inbox with their diff for a second person:
+    - any Policy or Credential;
+    - an Agent that gets a tool, an allow entry, a credential, more spawns or higher limits;
+    - a ToolServer that lowers a tool's tier, changes what a tool matches, adds a tool or drops a deny rule;
+    - a Workspace that switches policy;
+    - a Source connection that was never on.
+
+    A new ToolServer gives nobody anything by itself, so it is saved at once. Everything else is in force at once.
+  - **History and revert.** Every version with who, when and why. Revert saves an old version as a new one, and the
+    same tiers apply.
+  - **New resources** start from templates: an MCP or CLI tool server, an AWS or kubeconfig credential, an agent, a
+    playbook, an SKT source.
+  - **Secrets.** A Credential shows whether its keychain item is set, read from the bridge's allow list (names only),
+    and the `devops-operator secret set` command. Values never appear in YAML, the page or the API.
+  - **Only people edit.** The write API takes a person's token. Task agents have none, and no tool server offers it.
+  - **CLI:** `devops-operator config ls|show|apply -f [--dry-run]|history|revert|approve`. Teams that keep YAML in git
+    run `config apply -f` from CI; the store still records who and why.
+  - Not yet: deleting a resource, sign-in with TOTP (tokens today), and importing the folder into an empty store
+    (the folder stays the base layer).
 ### 5.11 Recurring work: where the organisation hurts (owner request 2026-12-04)
 
 **Goal.** Find the work that keeps coming back, so it can be automated, or the process or root cause behind it fixed, instead of being done again.
@@ -999,6 +1028,10 @@ dashboard is served from the same port.
   - `POST /api/kill {on, reason}`: the workspace's deny entry. Turning it on also stops the running steps.
   - `GET /api/settings/operators`, `POST /api/settings/operators/{Source|Intake}/<name> {on, why}`,
     `POST /api/settings/proposals/<id>/approve|reject {comment}` (§5.11.2). Never your own proposal.
+  - The editor (§5.10.6): `GET /api/config/resources`, `GET /api/config/resources/<Kind>/<name>[?workspace=]`,
+    `GET /api/config/schema/<Kind>`, `GET /api/config/proposals`, `POST /api/config/check {yaml|doc}`,
+    `POST /api/config/save {yaml|doc, why}` (202 when proposed), `POST /api/config/revert {kind, name, workspace, version}`.
+    The inbox carries `config`: changes that wait for a second person, with their diff.
 - **The dashboard** (`packages/cli/ui`, a single page with no build step, served at `/`).
   - Sign-in with the token.
   - **Inbox**: approve or reject a step; blocked tasks with cause and fix, and **Retry step**; Slack asks with the
@@ -1011,7 +1044,8 @@ dashboard is served from the same port.
     M6 acceptance: approving in the UI resumes the task.
   - **Settings → Operators**: one switch per Source and Intake with what it changes, who switched it and why, Undo,
     and proposals that wait for a second person.
-  - The demo's other views (Day, Improve, Fleet, the resource editor) move onto the API next.
+  - **Settings → Resources**: the resource editor (§5.10.6). **Inbox → Config changes to approve** for W1 config.
+  - The demo's other views (Day, Improve, Fleet) move onto the API next.
 - Every response carries `X-Robots-Tag: noindex`, and `/robots.txt` disallows everything. The UI is served with a
   strict CSP and `frame-ancestors 'none'`.
 

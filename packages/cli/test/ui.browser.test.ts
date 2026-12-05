@@ -100,6 +100,37 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await other.locator('[data-op="Source/alert-prom-staging"] .pend button.pri').click();
       await other.waitForSelector('[data-op="Source/alert-prom-staging"] [data-state=on]');
       await page.waitForSelector('[data-op="Source/alert-prom-staging"] [data-state=on]', { timeout: 10_000 }); // live on the first page too
+
+      // the resource editor: a playbook through the form, in force at once
+      await page.click('[data-res="Playbook/p6-terraform-change"]');
+      await page.waitForSelector('[data-check=unchanged]');
+      await page.fill('input[data-field=title]', 'Terraform change, reviewed');
+      await page.waitForSelector('[data-tier=now]');
+      expect(await page.textContent('#edcheck')).toContain('spec.title changed');
+      await page.fill('#edwhy', 'clearer title');
+      await page.click('#edsave');
+      await page.waitForSelector('text=clearer title');
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-editor.png'), fullPage: true });
+
+      // an agent that gets apply, in YAML: W1, approved by the second person in their inbox
+      await page.goto(`http://127.0.0.1:${port}/#settings`);
+      await page.click('[data-res="Agent/terraform-specialist"]');
+      await page.waitForSelector('[data-check=unchanged]');
+      await page.click('[data-tab=yaml]');
+      await page.evaluate(() => {
+        const ta = document.getElementById('edyaml') as HTMLTextAreaElement;
+        ta.value = ta.value.replace(/allow:\n(\s+)- fmt/, 'allow:\n$1- apply\n$1- fmt');
+        ta.dispatchEvent(new Event('input'));
+      });
+      await page.waitForSelector('[data-tier=W1]');
+      expect(await page.textContent('#edcheck')).toContain('terraform-specialist gets apply on terraform-cli');
+      await page.click('#edsave');
+      await page.waitForSelector('.toast.on >> text=waits for a second person');
+      await other.goto(`http://127.0.0.1:${port}/#inbox`);
+      await other.waitForSelector('h2[data-sec=config][data-n="1"]');
+      if (process.env.DOP_SHOTS) await other.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-proposal.png'), fullPage: true });
+      await other.click('[data-proposal] button.pri');
+      await other.waitForSelector('.toast.on >> text=is in force');
       expect(errors).toEqual([]);
     } finally {
       await b.close();

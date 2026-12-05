@@ -4,16 +4,17 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import type { Io } from './commands.js';
+import { secretIsSet } from './secret.js';
 
 interface Flags { pos: string[]; f: Record<string, string> }
 
-const BOOL = new Set(['json', 'errors']);
+const BOOL = new Set(['json', 'errors', 'shared', 'dry-run']);
 export function parse(args: string[]): Flags {
   const pos: string[] = [];
   const f: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === '-o') { f.o = args[++i] ?? ''; continue; }
+    if (a === '-o' || a === '-f') { f[a.slice(1)] = args[++i] ?? ''; continue; }
     if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split('=', 2) as [string, string | undefined];
       f[k] = v ?? (BOOL.has(k) ? 'true' : args[++i] ?? '');
@@ -91,6 +92,7 @@ export async function open(flags: Flags, io: Io) {
     load: (overrides) => loadCatalogue(agents, { overrides }),
     apply: (c) => op?.reload(c),
     operator: { resumeSource: (n, by) => op?.resumeSource(n, by) ?? [], waitingOnSources: () => op?.waitingOnSources() ?? new Map() },
+    secrets: secretIsSet(ws, flags.f.allow),
   });
   if (!settings.catalogue.ok) {
     io.err(`the resources with the saved settings have errors: ${settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`).join(' | ')}`);
