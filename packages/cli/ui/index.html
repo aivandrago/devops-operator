@@ -378,11 +378,21 @@ const KIND_ORDER = ['Workspace', 'Policy', 'ModelConfig', 'Credential', 'ToolSer
 const cfgHref = (r) => `#config/${r.kind}/${encodeURIComponent(r.name)}${r.workspace ? '' : '/shared'}`;
 
 async function resourceList() {
-  const rows = await api('GET', '/api/config/resources');
+  const [rows, gone, drift] = await Promise.all([api('GET', '/api/config/resources'), api('GET', '/api/config/deleted'), api('GET', '/api/config/drift')]);
+  const restore = (x) => {
+    const b = h('button', { class: 'btn', 'data-restore': `${x.kind}/${x.name}` }, `Restore v${x.version - 1}`);
+    b.addEventListener('click', () => act(b, () => api('POST', '/api/config/revert', { kind: x.kind, name: x.name, workspace: x.workspace || undefined, version: x.version - 1, why: 'restored' }), `${x.kind}/${x.name} restored`));
+    return h('div', { class: 'card', 'data-deleted': `${x.kind}/${x.name}` }, h('div', { class: 'hd' }, h('span', { class: 'key' }, `${x.kind}/${x.name}`), h('span', { class: 'pill' }, 'deleted'),
+      h('span', { class: 'muted' }, `${x.by}, ${ago(x.at)}: ${x.why}`)), h('div', { class: 'row' }, b));
+  };
+  const differs = [...drift.differs, ...drift.newInFolder.map((x) => `${x} (new)`)];
   rows.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.name.localeCompare(b.name));
   return h('div', {},
     h('div', { class: 'row', style: 'margin-bottom:10px' }, h('a', { class: 'btn pri', href: '#config/new', style: 'text-decoration:none' }, 'New resource'),
       h('span', { class: 'muted' }, 'Every save is a version with who and why. Policy, Credential, and changes that widen an agent or a tool server wait for a second person.')),
+    h('p', { class: 'muted' }, drift.storeMode ? 'config.db is the source of truth; the folder only holds the files resources point at.' : 'The YAML folder is the base layer; versions saved here are laid over it.'),
+    differs.length ? h('div', { class: 'fix', 'data-drift': '' }, `The folder differs from what is in force: ${differs.join(', ')}. Nothing changes until someone runs: `, h('code', {}, 'devops-operator config apply -f <folder> --dry-run'), ' and then without --dry-run.') : null,
+    gone.length ? h('div', {}, h('h2', {}, `Deleted (${gone.length})`), gone.map(restore)) : null,
     h('table', {}, h('thead', {}, h('tr', {}, ...['Kind', 'Name', 'Scope', 'Version from', 'State'].map((x) => h('th', {}, x)))),
       h('tbody', {}, rows.map((r) => h('tr', { class: 'click', 'data-res': `${r.kind}/${r.name}`, onclick: () => { location.hash = cfgHref(r); } },
         h('td', { class: 'muted' }, r.kind), h('td', { class: 'key' }, r.name), h('td', { class: 'muted' }, r.workspace ? 'workspace' : 'shared'),
@@ -399,7 +409,7 @@ function templates(ws) {
     'ToolServer (CLI)': `${m('ToolServer', 'new-cli')}spec:\n  type: cli\n  image: devops-operator-toolbox\n  tools:\n    - { name: version, match: "kubectl version *", tier: R }\n`,
     'Credential (AWS STS)': `${m('Credential', 'new-aws')}spec:\n  type: aws-sts\n  roleArn: arn:aws:iam::111111111111:role/devops-operator\n  source: { keychain: aws-source }\n  ttl: 1h\n`,
     'Credential (kubeconfig)': `${m('Credential', 'new-cluster')}spec:\n  type: kubeconfig\n  cluster: arn:aws:eks:eu-west-1:111111111111:cluster/example\n`,
-    Agent: `${m('Agent', 'new-agent')}spec:\n  role: task\n  model: sonnet-exec\n  instructions: prompts/task.md\n  tools: []\n  credentials: []\n`,
+    Agent: `${m('Agent', 'new-agent')}spec:\n  role: task\n  model: sonnet-exec\n  instructions: agents/prompts/task.md   # from the resource folder\n  tools: []\n  credentials: []\n`,
     Playbook: `${m('Playbook', 'new-playbook')}spec:\n  title: New playbook\n  agent: task-default\n  steps:\n    - { id: look, do: "read the current state", tier: R }\n`,
     'Source (SKT Operator)': `${m('Source', 'new-skt')}spec:\n  type: skt\n  clusters: []\n`,
   };
@@ -500,6 +510,18 @@ function diffView(diff) {
   return h('pre', { class: 'diff' }, out);
 }
 
+function delBtn(r, why) {
+  const b = h('button', { class: 'btn bad', id: 'eddelete' }, 'Delete');
+  b.addEventListener('click', () => {
+    if (!confirm(`Delete ${r.kind}/${r.name}? It stays in the history and can be restored.`)) return;
+    act(b, async () => {
+      await api('POST', '/api/config/delete', { kind: r.kind, name: r.name, workspace: r.workspace || undefined, why: why.value || undefined });
+      location.hash = '#settings';
+    }, `${r.kind}/${r.name} deleted`);
+  });
+  return b;
+}
+
 async function viewConfig(arg) {
   if (arg === 'new') {
     const t = templates(me ? me.workspace : 'default');
@@ -551,7 +573,7 @@ function drawEditor() {
     r && r.pending ? h('div', { class: 'pend' }, `Proposal #${r.pending.id} by ${r.pending.by} waits for a second person: ${r.pending.why}. Approve it in the Inbox.`) : null,
     tabs, ed.tab === 'form' ? formBox : ta,
     h('div', { id: 'edcheck', style: 'margin-top:12px' }),
-    h('div', { class: 'row' }, save, why),
+    h('div', { class: 'row' }, save, why, r && r.kind !== 'Workspace' ? delBtn(r, why) : null),
     h('h2', {}, 'History'), hist]);
   renderCheck();
 }

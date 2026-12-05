@@ -245,6 +245,10 @@ export class ApiServer {
       if (p === '/api/settings/operators') return { operators: this.settings().list(), me: who.name };
       if (p === '/api/config/resources') return this.settings().resources();
       if (p === '/api/config/proposals') return this.settings().proposals();
+      if (p === '/api/config/deleted') return this.settings().deleted();
+      if (p === '/api/config/drift') return { storeMode: this.settings().storeMode, ...this.settings().drift() };
+      const hm = /^\/api\/config\/history\/([A-Za-z]+)\/([a-z0-9-]+)$/.exec(p);
+      if (hm) return this.settings().history(hm[1]!, hm[2]!, url.searchParams.get('workspace') || undefined);
       const sc = /^\/api\/config\/schema\/([A-Za-z]+)$/.exec(p);
       if (sc) {
         const schema = jsonSchemas()[sc[1]!];
@@ -305,6 +309,10 @@ export class ApiServer {
     if (sw) {
       if (typeof b.on !== 'boolean') throw new HttpError(400, 'on: true or false');
       try { return this.settings().set(sw[1] as 'Source' | 'Intake', sw[2]!, b.on, who.name, str('why')); } catch (e) { throw new HttpError(409, (e as Error).message); }
+    }
+    if (p === '/api/config/delete') {
+      if (!str('kind') || !str('name')) throw new HttpError(400, 'kind and name');
+      try { return this.settings().remove(str('kind')!, str('name')!, str('workspace'), who.name, str('why')); } catch (e) { throw new HttpError(422, (e as Error).message); }
     }
     if (p === '/api/config/check' || p === '/api/config/save' || p === '/api/config/revert') {
       const input = typeof b.yaml === 'string' ? { yaml: b.yaml } : b.doc && typeof b.doc === 'object' ? { doc: b.doc as Record<string, unknown> } : undefined;

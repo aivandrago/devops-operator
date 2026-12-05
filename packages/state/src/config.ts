@@ -29,6 +29,8 @@ export interface ConfigVersion {
   decidedBy?: string;
   decidedAt?: number;
   comment?: string;
+  /** The folder file the resource came from: relative paths in it (an agent's instructions) resolve from there. */
+  file?: string;
 }
 
 export interface ConfigInput {
@@ -38,6 +40,7 @@ export interface ConfigInput {
   doc: Record<string, unknown>;
   by: string;
   why: string;
+  file?: string;
 }
 
 const SCHEMA = `
@@ -50,6 +53,7 @@ CREATE TABLE IF NOT EXISTS versions (
   UNIQUE (kind, workspace, name, version)
 );
 CREATE INDEX IF NOT EXISTS versions_key ON versions (kind, workspace, name, status);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TRIGGER IF NOT EXISTS versions_no_delete BEFORE DELETE ON versions BEGIN SELECT RAISE(ABORT, 'config versions are kept'); END;
 `;
 
@@ -63,6 +67,7 @@ function toVersion(r: Row): ConfigVersion {
     ...(r.decided_by !== null && r.decided_by !== undefined ? { decidedBy: String(r.decided_by) } : {}),
     ...(r.decided_at !== null && r.decided_at !== undefined ? { decidedAt: Number(r.decided_at) } : {}),
     ...(r.comment !== null && r.comment !== undefined ? { comment: String(r.comment) } : {}),
+    ...(r.file !== null && r.file !== undefined ? { file: String(r.file) } : {}),
   };
 }
 
@@ -77,6 +82,23 @@ export class ConfigStore {
     if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
+    const cols = (this.db.prepare('PRAGMA table_info(versions)').all() as Row[]).map((c) => String(c.name));
+    if (!cols.includes('file')) this.db.exec('ALTER TABLE versions ADD COLUMN file TEXT');
+  }
+
+  /** A setting of the store itself, e.g. when the folder was imported. */
+  meta(key: string): string | undefined {
+    const r = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as Row | undefined;
+    return r ? String(r.value) : undefined;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  /** No version at all: a fresh store. */
+  isEmpty(): boolean {
+    return !(this.db.prepare('SELECT 1 FROM versions LIMIT 1').get());
   }
 
   close(): void { this.db.close(); }
@@ -127,9 +149,10 @@ export class ConfigStore {
     return this.tx(() => {
       const ws = i.workspace ?? '';
       const v = this.nextVersion(i.kind, ws, i.name);
+      const file = i.file ?? this.current(i.kind, ws, i.name)?.file ?? null;
       this.db.prepare("UPDATE versions SET status = 'superseded' WHERE kind = ? AND workspace = ? AND name = ? AND status = 'running'").run(i.kind, ws, i.name);
-      const r = this.db.prepare("INSERT INTO versions (kind, workspace, name, version, doc, hash, by_whom, at, why, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running') RETURNING *")
-        .get(i.kind, ws, i.name, v, JSON.stringify(i.doc), sha256(canonicalJson(i.doc)), i.by, this.now(), i.why) as Row;
+      const r = this.db.prepare("INSERT INTO versions (kind, workspace, name, version, doc, hash, by_whom, at, why, status, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?) RETURNING *")
+        .get(i.kind, ws, i.name, v, JSON.stringify(i.doc), sha256(canonicalJson(i.doc)), i.by, this.now(), i.why, file) as Row;
       return toVersion(r);
     });
   }
@@ -142,8 +165,9 @@ export class ConfigStore {
       if (open) throw new StateError(`${i.kind} ${i.name} already has a proposal waiting (#${open.id})`, 'conflict');
       const base = this.current(i.kind, ws, i.name)?.version ?? 0;
       const v = this.nextVersion(i.kind, ws, i.name);
-      const r = this.db.prepare("INSERT INTO versions (kind, workspace, name, version, doc, hash, by_whom, at, why, status, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?) RETURNING *")
-        .get(i.kind, ws, i.name, v, JSON.stringify(i.doc), sha256(canonicalJson(i.doc)), i.by, this.now(), i.why, base) as Row;
+      const file = i.file ?? this.current(i.kind, ws, i.name)?.file ?? null;
+      const r = this.db.prepare("INSERT INTO versions (kind, workspace, name, version, doc, hash, by_whom, at, why, status, base, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?) RETURNING *")
+        .get(i.kind, ws, i.name, v, JSON.stringify(i.doc), sha256(canonicalJson(i.doc)), i.by, this.now(), i.why, base, file) as Row;
       return toVersion(r);
     });
   }

@@ -589,8 +589,17 @@ The owner asked to set up every resource in the dashboard and to keep the settin
   - **Only people edit.** The write API takes a person's token. Task agents have none, and no tool server offers it.
   - **CLI:** `devops-operator config ls|show|apply -f [--dry-run]|history|revert|approve`. Teams that keep YAML in git
     run `config apply -f` from CI; the store still records who and why.
-  - Not yet: deleting a resource, sign-in with TOTP (tokens today), and importing the folder into an empty store
-    (the folder stays the base layer).
+  - **Delete** saves a tombstone version, so the resource keeps its history and **Restore** (a revert to the version
+    before) brings it back. Deleting is refused while another resource uses it, and needs nobody else because it only
+    narrows. A Workspace is not deleted from its own dashboard.
+- **The folder is imported once.** On the first start of a workspace with an empty `config.db`, core imports
+  the folder's resources (this workspace's and the shared ones) as v1 by `import`, each with the file it came from.
+  From then on **config.db is the source of truth**.
+  - The folder is no longer read for resources, only for the files they point at (agent instructions resolve from
+    the original file).
+  - A folder edit, even a broken file, changes nothing in force. Settings and `config ls` show where the folder
+    differs, and `config apply -f <folder> [--dry-run]` brings the differences in under the usual checks and tiers.
+  - A store made before this (switches only) keeps the folder as its base layer until `devops-operator config import`.
 ### 5.11 Recurring work: where the organisation hurts (owner request 2026-12-04)
 
 **Goal.** Find the work that keeps coming back, so it can be automated, or the process or root cause behind it fixed, instead of being done again.

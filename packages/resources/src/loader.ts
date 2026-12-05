@@ -112,8 +112,15 @@ export interface Override {
   workspace?: string;
   name: string;
   doc: Record<string, unknown>;
-  /** Shown as the entry's file, e.g. "config.db (v3)". */
+  /** Shown as the entry's source, e.g. "config.db (v3)". */
   label: string;
+  /** The folder file it came from, the base for relative paths when the folder's own document is not loaded. */
+  file?: string;
+}
+
+/** A config.db version that deletes the resource: `{ kind, metadata, deleted: true }`. */
+export function isTombstone(doc: Record<string, unknown>): boolean {
+  return doc.deleted === true;
 }
 
 export interface LoadOptions {
@@ -121,6 +128,11 @@ export interface LoadOptions {
   readText?: (path: string) => string | undefined;
   /** Versions from config.db (SPEC §5.10.6) laid over the folder. */
   overrides?: Override[];
+  /**
+   * false: the folder's YAML is not read, only the overrides (config.db is the source of truth once the folder was
+   * imported). The folder still holds the files resources point at, such as agent instructions.
+   */
+  folder?: boolean;
 }
 
 export class Catalogue {
@@ -186,15 +198,21 @@ export function loadCatalogue(root: string, opts: LoadOptions = {}): Catalogue {
     try { return readFileSync(p, 'utf8'); } catch { return undefined; }
   });
   const entries: Entry[] = [];
-  for (const f of listYaml(root)) {
-    const rel = relative(root, f).split(sep).join('/');
-    entries.push(...parseResources(readText(f) ?? '', rel));
+  if (opts.folder !== false) {
+    for (const f of listYaml(root)) {
+      const rel = relative(root, f).split(sep).join('/');
+      entries.push(...parseResources(readText(f) ?? '', rel));
+    }
   }
   for (const o of opts.overrides ?? []) {
     const key = entryKey(o.kind, o.name, o.workspace || undefined);
     const at = entries.findIndex((e) => entryKey(e.kind, e.name, e.workspace) === key);
+    if (isTombstone(o.doc)) {
+      if (at >= 0) entries.splice(at, 1);
+      continue;
+    }
     // the folder's file stays the base for relative paths (an agent's instructions)
-    const file = at >= 0 ? entries[at]!.file : o.label;
+    const file = at >= 0 ? entries[at]!.file : o.file ?? o.label;
     const parsed = parseResources(JSON.stringify(o.doc), file).map((e) => ({ ...e, source: o.label }));
     if (at >= 0) entries.splice(at, 1, ...parsed);
     else entries.push(...parsed);

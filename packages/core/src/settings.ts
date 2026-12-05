@@ -16,7 +16,12 @@ export interface SettingsOptions {
   store: StateStore;
   workspace: string;
   /** The resource folder with these config.db versions laid over it. */
-  load: (overrides: Override[]) => Catalogue;
+  load: (overrides: Override[], opts?: { folder?: boolean }) => Catalogue;
+  /**
+   * Import the folder into an empty config.db once (SPEC §5.10.6): from then on config.db is the source of truth and
+   * the folder only holds the files resources point at. Without it the folder stays the base layer.
+   */
+  importFolder?: { from: string };
   /** Called with the catalogue in force after every change. */
   apply?: (catalogue: Catalogue) => void;
   operator?: { resumeSource(name: string, by: string): string[]; waitingOnSources(): Map<string, string[]> };
@@ -107,7 +112,78 @@ export class Settings {
   private cat: Catalogue;
 
   constructor(private readonly o: SettingsOptions) {
-    this.cat = o.load(this.overrides());
+    if (o.importFolder && o.config.isEmpty()) this.importFolder(o.importFolder.from);
+    this.cat = this.load(this.overrides());
+  }
+
+  /** True once the folder was imported: config.db alone says what is in force. */
+  get storeMode(): boolean { return this.o.config.meta('imported') !== undefined; }
+
+  private load(overrides: Override[]): Catalogue {
+    return this.o.load(overrides, { folder: !this.storeMode });
+  }
+
+  /**
+   * Import the folder: every resource the store has no version of yet becomes v1, then config.db is the source of
+   * truth. Also for a store that only had switches before (`config import`).
+   */
+  importFolder(from: string): number {
+    if (this.storeMode) throw new Error('the folder was imported already; bring changes in with config apply -f');
+    const folder = this.o.load([], { folder: true });
+    if (!folder.ok) throw new Error(`the folder has errors; run devops-operator validate ${from}`);
+    const rows = folder.entries.filter((e) => e.resource && !(e.kind === 'Workspace' && e.name !== this.o.workspace) && (!e.workspace || e.workspace === this.o.workspace) && !this.o.config.current(e.kind, e.workspace, e.name));
+    for (const e of rows) {
+      this.o.config.save({ kind: e.kind, workspace: e.workspace ?? '', name: e.name, doc: e.resource as unknown as Doc, by: 'import', why: `imported from ${from}/${e.file}`, file: e.file });
+    }
+    this.o.config.setMeta('imported', JSON.stringify({ at: Date.now(), from, count: rows.length }));
+    this.o.store.audit({ actor: 'core', kind: 'config.imported', data: { from, count: rows.length } });
+    if (this.cat) this.put();
+    return rows.length;
+  }
+
+  /** In store mode: folder documents that differ from the version in force, or that the store does not have. */
+  drift(): { differs: string[]; newInFolder: string[] } {
+    if (!this.storeMode) return { differs: [], newInFolder: [] };
+    const out = { differs: [] as string[], newInFolder: [] as string[] };
+    for (const e of this.o.load([], { folder: true }).entries) {
+      if (!e.resource || (e.workspace && e.workspace !== this.o.workspace) || (e.kind === 'Workspace' && e.name !== this.o.workspace)) continue;
+      const cur = this.o.config.current(e.kind, e.workspace, e.name);
+      const id = `${e.kind}/${e.name}`;
+      if (!cur) out.newInFolder.push(id);
+      else if (cur.doc.deleted !== true && canonicalJson(cur.doc) !== canonicalJson(e.resource)) out.differs.push(id);
+    }
+    return out;
+  }
+
+  /** Resources deleted here (their last version is a tombstone): restore by reverting to the version before. */
+  deleted() {
+    return this.o.config.running().filter((r) => r.doc.deleted === true)
+      .map((r) => ({ kind: r.kind, name: r.name, workspace: r.workspace || null, version: r.version, by: r.by, at: r.at, why: r.why }));
+  }
+
+  /** Every version of one resource, also of a deleted one. */
+  history(kind: string, name: string, workspace?: string) {
+    return this.o.config.history(kind, workspace, name).map((v) => ({ version: v.version, by: v.by, at: v.at, why: v.why, status: v.status, deleted: v.doc.deleted === true, ...(v.decidedBy ? { decidedBy: v.decidedBy } : {}) }));
+  }
+
+  /**
+   * Delete a resource: a tombstone version, so history and restore keep working. Refused while other resources use
+   * it (they would become invalid). Deleting narrows what agents can do, so it needs nobody else.
+   */
+  remove(kind: string, name: string, workspace: string | undefined, by: string, why?: string): { version: number } {
+    const e = this.exact(this.cat, kind, name, workspace);
+    if (!e) throw new Error(`no ${kind} "${name}"${workspace ? ` in workspace ${workspace}` : ' (shared)'}`);
+    if (kind === 'Workspace') throw new Error('a Workspace is not deleted from its own dashboard');
+    const doc = { apiVersion: (e.resource as unknown as Doc | undefined)?.apiVersion, kind, metadata: { name, ...(workspace ? { workspace } : {}) }, deleted: true };
+    const trial = this.load(this.overrides({ kind, workspace: workspace ?? '', name, doc } as unknown as ConfigVersion));
+    const was = new Set(this.cat.invalid.map((x) => entryKey(x.kind, x.name, x.workspace)));
+    const breaks = trial.invalid.filter((x) => !was.has(entryKey(x.kind, x.name, x.workspace))).map((x) => `${x.kind}/${x.name}: ${x.errors[0] ?? 'invalid'}`);
+    if (breaks.length) throw new Error(`${kind} ${name} is still used: ${breaks.join('; ')}`);
+    const reason = why?.trim() || 'deleted in Settings';
+    const v = this.o.config.save({ kind, workspace: workspace ?? '', name, doc, by, why: reason, ...(e.source ? {} : { file: e.file }) });
+    this.o.store.audit({ actor: by, kind: 'config.deleted', data: { kind, name, version: v.version, why: reason } });
+    this.put();
+    return { version: v.version };
   }
 
   /** The catalogue in force: the folder with config.db's running versions over it. */
@@ -115,7 +191,7 @@ export class Settings {
 
   private overrides(extra?: ConfigVersion): Override[] {
     const rows = this.o.config.running().filter((r) => !extra || !(r.kind === extra.kind && r.workspace === extra.workspace && r.name === extra.name));
-    return [...rows, ...(extra ? [extra] : [])].map((r) => ({ kind: r.kind, workspace: r.workspace || undefined, name: r.name, doc: r.doc, label: `config.db (v${r.version})` }));
+    return [...rows, ...(extra ? [extra] : [])].map((r) => ({ kind: r.kind, workspace: r.workspace || undefined, name: r.name, doc: r.doc, label: `config.db (v${r.version})`, ...(r.file ? { file: r.file } : {}) }));
   }
 
   private entry(kind: OperatorKind, name: string): Entry {
@@ -159,13 +235,13 @@ export class Settings {
   /** Was exactly this connection on before: in the folder's reviewed config, or in a version that was in force? */
   private wasOn(e: { kind: string; name: string; workspace?: string }, doc: Record<string, unknown>): boolean {
     const c = connection(doc);
-    const folder = this.o.load([]).entries.find((x) => x.kind === e.kind && x.name === e.name && x.workspace === e.workspace);
+    const folder = this.o.load([], { folder: true }).entries.find((x) => x.kind === e.kind && x.name === e.name && x.workspace === e.workspace);
     if (folder?.resource && on(folder.resource as unknown as Record<string, unknown>) && connection(folder.resource as unknown as Record<string, unknown>) === c) return true;
     return this.o.config.history(e.kind, e.workspace, e.name).some((v) => (v.status === 'running' || v.status === 'superseded') && on(v.doc) && connection(v.doc) === c);
   }
 
   private put(): void {
-    this.cat = this.o.load(this.overrides());
+    this.cat = this.load(this.overrides());
     this.o.apply?.(this.cat);
   }
 
@@ -177,7 +253,7 @@ export class Settings {
     (doc.spec as Record<string, unknown>).enabled = enabled;
     const reason = why?.trim() || `switched ${enabled ? 'on' : 'off'} in Settings`;
     // the new version must load cleanly before it can count
-    const trial = this.o.load(this.overrides({ kind, workspace: e.workspace ?? '', name, doc } as ConfigVersion))
+    const trial = this.load(this.overrides({ kind, workspace: e.workspace ?? '', name, doc, file: this.o.config.current(kind, e.workspace, name)?.file } as ConfigVersion))
       .operatorsOf(this.o.workspace).find((x) => x.kind === kind && x.name === name);
     if (!trial || trial.status === 'Invalid') throw new Error(`${kind} ${name}: ${trial?.errors.join('; ') ?? 'not loadable'}`);
     const input = { kind, workspace: e.workspace ?? '', name, doc, by, why: reason };
@@ -221,7 +297,7 @@ export class Settings {
   /** Every resource this workspace sees: its own and the shared ones. */
   resources(): ResourceRow[] {
     const pending = this.o.config.pending();
-    return this.cat.entries.filter((e) => !e.workspace || e.workspace === this.o.workspace).map((e) => {
+    return this.cat.entries.filter((e) => (!e.workspace || e.workspace === this.o.workspace) && !(e.kind === 'Workspace' && e.name !== this.o.workspace)).map((e) => {
       const p = pending.find((x) => x.kind === e.kind && x.name === e.name && x.workspace === (e.workspace ?? ''));
       const secret = this.secretOf(e);
       return {
@@ -265,9 +341,10 @@ export class Settings {
     const name = typeof meta.name === 'string' ? meta.name : undefined;
     const ws = typeof meta.workspace === 'string' ? meta.workspace : undefined;
     if (!kind || !name) return { ...empty, doc, yaml: toYaml(doc), errors: ['kind and metadata.name are needed'] };
+    if (doc.deleted !== undefined) return { ...empty, kind, name, doc, yaml: toYaml(doc), errors: ['deleted: use Delete, not a field'] };
     if (ws && ws !== this.o.workspace) return { ...empty, kind, name, doc, yaml: toYaml(doc), errors: [`metadata.workspace: this dashboard edits workspace ${this.o.workspace}, not ${ws}`] };
     const before = this.exact(this.cat, kind, name, ws)?.resource as unknown as Doc | undefined;
-    const trial = this.o.load(this.overrides({ kind, workspace: ws ?? '', name, doc } as ConfigVersion));
+    const trial = this.load(this.overrides({ kind, workspace: ws ?? '', name, doc, file: this.o.config.current(kind, ws, name)?.file } as ConfigVersion));
     const e = this.exact(trial, kind, name, ws);
     const errors = e ? [...e.errors] : ['not loadable'];
     const was = new Set(this.cat.invalid.map((x) => entryKey(x.kind, x.name, x.workspace)));
@@ -291,7 +368,8 @@ export class Settings {
     if (!c.ok) throw new Error([...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].join('; '));
     if (c.unchanged) throw new Error(`${c.kind} ${c.name}: nothing changed`);
     const reason = why?.trim() || (c.isNew ? `new ${c.kind}` : 'edited in Settings');
-    const row = { kind: c.kind!, workspace: c.workspace ?? '', name: c.name!, doc: c.doc!, by, why: reason };
+    const cur = this.exact(this.cat, c.kind!, c.name!, c.workspace ?? undefined);
+    const row = { kind: c.kind!, workspace: c.workspace ?? '', name: c.name!, doc: c.doc!, by, why: reason, ...(cur && !cur.source ? { file: cur.file } : {}) };
     if (c.tier === 'W1') {
       const p = this.o.config.propose(row);
       this.o.store.audit({ actor: by, kind: 'config.proposed', data: { id: p.id, kind: c.kind, name: c.name, version: p.version, why: reason, tier: 'W1', because: c.why, changes: c.changes } });
