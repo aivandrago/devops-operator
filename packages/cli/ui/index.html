@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>devops-operator</title>
+<style>
+/* devops-operator · desk (live): the dashboard on core's API (SPEC §11). Same palette as the demo; colour only for meaning. */
+:root{
+  --bg:#f4f4f1; --panel:#fff; --sunk:#f0f0ec; --hov:#f7f7f4; --ink:#17181a; --ink2:#3c3e43; --mute:#64676e; --faint:#8d9097; --line:#e2e2dd; --line2:#ebebe7;
+  --pri:#17181a; --prit:#fff; --prih:#34363b; --focus:#4b5fd6; --sel:#eef0fb;
+  --run:#2f74d9; --runt:#1f58ad; --runbg:#e9f1fc; --you:#d65f0c; --yout:#9c4300; --youbg:#fcefe4; --ok:#1e9955; --okt:#15703d; --okbg:#e5f4eb;
+  --bad:#d23b3b; --badt:#a52626; --badbg:#fbe9e9; --wt:#8b8f97; --wtbg:#f0f0ed;
+  --sh:0 1px 1px rgba(20,20,20,.03),0 2px 8px rgba(20,20,20,.04);
+  --sans:Geist,Inter,"Segoe UI",system-ui,-apple-system,sans-serif;
+  --mono:"Geist Mono","JetBrains Mono",ui-monospace,Menlo,Consolas,monospace; color-scheme:light;
+}
+:root[data-theme=dark]{
+  --bg:#101113; --panel:#17181b; --sunk:#1d1e22; --hov:#1c1d21; --ink:#ececee; --ink2:#c8c9ce; --mute:#9b9ea6; --faint:#71747c; --line:#2a2c31; --line2:#222328;
+  --pri:#ececee; --prit:#111214; --prih:#ffffff; --focus:#8b9bff; --sel:#1f2233;
+  --run:#5b9bf0; --runt:#8ab8ff; --runbg:#16243a; --you:#f08a3e; --yout:#ffb27a; --youbg:#33220f; --ok:#3cc47a; --okt:#7ee0a6; --okbg:#122a1d;
+  --bad:#f06464; --badt:#ff9a9a; --badbg:#361718; --wt:#8a8e97; --wtbg:#202126;
+  --sh:0 1px 1px rgba(0,0,0,.3),0 2px 10px rgba(0,0,0,.2); color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans)}
+button,input,textarea,select{font:inherit;color:inherit}
+a{color:var(--focus)}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;height:52px;padding:0 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+.brand{font-weight:650;letter-spacing:-.01em}
+.brand small{font-weight:400;color:var(--mute);margin-left:6px}
+nav{display:flex;gap:2px}
+nav a{padding:6px 11px;border-radius:7px;color:var(--ink2);text-decoration:none}
+nav a.on{background:var(--sunk);color:var(--ink);font-weight:550}
+nav a .n{display:inline-block;min-width:18px;margin-left:5px;padding:0 5px;border-radius:9px;background:var(--youbg);color:var(--yout);font-size:12px;text-align:center}
+.sp{flex:1}
+.live{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--wt)}
+.dot.on{background:var(--ok)}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:5px 11px;cursor:pointer}
+.btn:hover{background:var(--hov)}
+.btn.pri{background:var(--pri);color:var(--prit);border-color:var(--pri)}
+.btn.pri:hover{background:var(--prih)}
+.btn.bad{color:var(--badt);border-color:var(--bad)}
+.btn:disabled{opacity:.5;cursor:default}
+main{max-width:1180px;margin:0 auto;padding:22px 18px 60px}
+h1{font-size:20px;margin:0 0 4px;letter-spacing:-.01em}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:26px 0 10px;font-weight:600}
+.sub{color:var(--mute);margin:0 0 14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:0 0 10px;box-shadow:var(--sh)}
+.card .hd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.card .ti{font-weight:600}
+.card .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+.key{font-family:var(--mono);font-size:12.5px;color:var(--ink2)}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--wtbg);color:var(--ink2)}
+.pill.you{background:var(--youbg);color:var(--yout)}
+.pill.run{background:var(--runbg);color:var(--runt)}
+.pill.ok{background:var(--okbg);color:var(--okt)}
+.pill.bad{background:var(--badbg);color:var(--badt)}
+.fix{margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--sunk);color:var(--ink2)}
+.muted{color:var(--mute)}
+.empty{color:var(--faint);padding:10px 2px}
+textarea{width:100%;min-height:70px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel);resize:vertical}
+input[type=text],input[type=password]{border:1px solid var(--line);border-radius:7px;padding:6px 10px;background:var(--panel);min-width:260px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line2);vertical-align:top}
+th{font-size:12px;color:var(--mute);font-weight:600;background:var(--sunk)}
+tr.click{cursor:pointer}
+tr.click:hover td{background:var(--hov)}
+pre{font-family:var(--mono);font-size:12px;background:var(--sunk);border-radius:8px;padding:8px 10px;overflow:auto;margin:6px 0 0;white-space:pre-wrap}
+.kill{padding:10px 14px;border-radius:10px;background:var(--badbg);color:var(--badt);margin:0 0 14px;border:1px solid var(--bad)}
+.login{max-width:440px;margin:12vh auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:24px;box-shadow:var(--sh)}
+.err{color:var(--badt);margin-top:8px;min-height:1.2em}
+.toast{position:fixed;right:18px;bottom:18px;background:var(--pri);color:var(--prit);padding:9px 14px;border-radius:9px;box-shadow:var(--sh);opacity:0;transition:opacity .2s}
+.toast.on{opacity:1}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+'use strict';
+// ---------------------------------------------------------------- tiny helpers (data only ever goes in as text)
+const $app = document.getElementById('app');
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else e.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of kids.flat()) if (c !== undefined && c !== null && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return e;
+}
+const ago = (ms) => { const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
+const STATE = { Done: 'ok', Failed: 'bad', Blocked: 'bad', AwaitingApproval: 'you', Clarifying: 'you', Executing: 'run', Verifying: 'run', Planned: 'run', Triaged: 'run', New: '' };
+const pill = (s) => h('span', { class: `pill ${STATE[s] ?? ''}` }, s);
+let toastT;
+function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); }
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, credentials: 'same-origin', headers: { ...(method !== 'GET' ? { 'X-DOP': '1', 'Content-Type': 'application/json' } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+  const j = await r.json().catch(() => null);
+  if (r.status === 401) { showLogin(); throw new Error('sign in'); }
+  if (!r.ok) throw new Error(j && j.error ? j.error : `HTTP ${r.status}`);
+  return j;
+}
+async function act(btn, fn, done) {
+  btn.disabled = true;
+  try { await fn(); if (done) toast(done); refresh(); } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
+
+// ---------------------------------------------------------------- theme
+const theme = localStorage.getItem('dop-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+document.documentElement.dataset.theme = theme;
+
+// ---------------------------------------------------------------- login
+function showLogin() {
+  stopEvents();
+  const inp = h('input', { type: 'password', placeholder: 'dop_…', autocomplete: 'off', 'aria-label': 'API token' });
+  const err = h('div', { class: 'err' });
+  const go = async () => {
+    try {
+      const r = await fetch('/api/session', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: inp.value.trim() }) });
+      if (!r.ok) { err.textContent = 'Unknown token.'; return; }
+      inp.value = '';
+      start();
+    } catch (e) { err.textContent = e.message; }
+  };
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  $app.replaceChildren(h('div', { class: 'login' },
+    h('h1', {}, 'devops-operator'),
+    h('p', { class: 'sub' }, 'Sign in with your API token. Make one on the core host: ', h('code', {}, 'devops-operator api token add <name>')),
+    h('div', { class: 'row' }, inp, ' ', h('button', { class: 'btn pri', onclick: go }, 'Sign in')),
+    err));
+  inp.focus();
+}
+
+// ---------------------------------------------------------------- shell
+let me = null;
+let inboxCount = 0;
+let killed = null;
+function route() { const r = location.hash.replace(/^#\/?/, '') || 'inbox'; const [view, arg] = r.split('/'); return { view, arg: arg ? decodeURIComponent(arg) : undefined }; }
+function shell(content) {
+  const { view } = route();
+  const link = (v, label, n) => h('a', { href: `#${v}`, class: view === v || (v === 'tasks' && view === 'task') ? 'on' : '' }, label, n ? h('span', { class: 'n' }, n) : null);
+  $app.replaceChildren(
+    h('div', { class: 'top' },
+      h('div', { class: 'brand' }, 'devops-operator', h('small', {}, me ? me.workspace : '')),
+      h('nav', {}, link('inbox', 'Inbox', inboxCount), link('tasks', 'Tasks'), link('health', 'Health')),
+      h('div', { class: 'sp' }),
+      h('div', { class: 'live', title: 'live updates' }, h('span', { class: `dot ${evOpen ? 'on' : ''}`, id: 'livedot' }), h('span', { id: 'livetxt' }, evOpen ? 'live' : 'offline')),
+      h('button', { class: 'btn', title: 'theme', onclick: () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('dop-theme', t); } }, '◐'),
+      h('span', { class: 'muted' }, me ? me.name : '')),
+    h('main', {}, killed ? h('div', { class: 'kill' }, `Kill switch is on: ${killed.reason}. No command runs and no credential is minted in this workspace.`) : null, content));
+}
+
+// ---------------------------------------------------------------- inbox
+async function viewInbox() {
+  const ib = await api('GET', '/api/inbox');
+  killed = ib.killed;
+  inboxCount = ib.approvals.length + ib.blocked.length + ib.asks.length;
+  const out = [h('h1', {}, 'Inbox'), h('p', { class: 'sub' }, inboxCount ? `${inboxCount} need you` : 'Nothing needs you right now.')];
+
+  out.push(h('h2', { 'data-sec': 'approvals', 'data-n': ib.approvals.length }, `Approve (${ib.approvals.length})`));
+  if (!ib.approvals.length) out.push(h('div', { class: 'empty' }, 'No step waits for approval.'));
+  for (const a of ib.approvals) {
+    const comment = h('input', { type: 'text', placeholder: 'comment (needed to reject)' });
+    const ok = h('button', { class: 'btn pri' }, 'Approve');
+    const no = h('button', { class: 'btn bad' }, 'Reject');
+    ok.addEventListener('click', () => act(ok, () => api('POST', `/api/tasks/${encodeURIComponent(a.task)}/approve`, { step: a.step, comment: comment.value || undefined }), `${a.task}/${a.step} approved`));
+    no.addEventListener('click', () => act(no, () => api('POST', `/api/tasks/${encodeURIComponent(a.task)}/reject`, { step: a.step, comment: comment.value }), `${a.task}/${a.step} rejected`));
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'hd' }, h('a', { class: 'key', href: `#task/${encodeURIComponent(a.task)}` }, a.task), h('span', { class: 'ti' }, a.title), h('span', { class: 'pill you' }, `${a.step} · ${a.tier}`), a.env ? h('span', { class: 'pill' }, a.env) : null),
+      a.does ? h('div', { class: 'muted' }, a.does) : null,
+      h('div', { class: 'row' }, ok, no, comment)));
+  }
+
+  out.push(h('h2', { 'data-sec': 'blocked', 'data-n': ib.blocked.length }, `Blocked (${ib.blocked.length})`));
+  if (!ib.blocked.length) out.push(h('div', { class: 'empty' }, 'No task is blocked.'));
+  for (const b of ib.blocked) {
+    const retry = h('button', { class: 'btn pri' }, 'Retry step');
+    retry.addEventListener('click', () => act(retry, () => api('POST', `/api/tasks/${encodeURIComponent(b.task)}/retry`, { step: b.step }), `${b.task}: retrying ${b.step}`));
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'hd' }, h('a', { class: 'key', href: `#task/${encodeURIComponent(b.task)}` }, b.task), h('span', { class: 'ti' }, b.title), b.cause ? h('span', { class: 'pill bad' }, `${b.step}: ${b.cause} (${b.system})`) : h('span', { class: 'pill bad' }, b.reason)),
+      b.fix ? h('div', { class: 'fix' }, b.fix) : null,
+      b.retry ? h('div', { class: 'row' }, retry, h('span', { class: 'muted' }, 'after the fix')) : null));
+  }
+
+  out.push(h('h2', { 'data-sec': 'asks', 'data-n': ib.asks.length }, `Asked in Slack (${ib.asks.length})`));
+  if (!ib.asks.length) out.push(h('div', { class: 'empty' }, 'No open ask.'));
+  for (const a of ib.asks) {
+    const d = a.draft;
+    const ta = h('textarea', { 'aria-label': 'reply' });
+    ta.value = d ? d.text : '';
+    const send = h('button', { class: 'btn pri' }, 'Send reply');
+    const regen = h('button', { class: 'btn' }, 'Regenerate');
+    const notOurs = h('button', { class: 'btn' }, 'Not ours');
+    send.addEventListener('click', () => act(send, () => api('POST', `/api/asks/${a.id}/send`, { text: ta.value }), 'reply posted in the thread'));
+    regen.addEventListener('click', () => act(regen, () => api('POST', `/api/asks/${a.id}/regenerate`, {}), 'new draft'));
+    notOurs.addEventListener('click', () => act(notOurs, () => api('POST', `/api/asks/${a.id}/not-ours`, {}), 'closed as not ours'));
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'hd' }, h('span', { class: 'ti' }, a.groups.length ? `@${a.groups.join(', @')}` : 'to the team'), h('span', { class: 'muted' }, `${a.messages} message(s) · ${ago(a.created)}`), a.link ? h('a', { href: a.link, target: '_blank', rel: 'noopener noreferrer' }, 'thread') : null),
+      h('pre', {}, a.text),
+      d ? h('div', { class: 'row' }, h('span', { class: `pill ${d.recommend === 'reply' ? 'ok' : d.recommend === 'ticket' ? 'you' : ''}` }, `recommends: ${d.recommend}`), h('span', { class: 'muted' }, `confidence ${Math.round(d.confidence * 100)}%${d.informational ? ' · informational' : ''}`)) : h('div', { class: 'muted' }, 'No draft (reply mode manual).'),
+      d && d.ticket ? h('div', { class: 'fix' }, h('b', {}, 'Ticket draft: '), d.ticket.title, h('pre', {}, d.ticket.body)) : null,
+      h('div', { class: 'row' }, ta),
+      h('div', { class: 'row' }, send, regen, notOurs)));
+  }
+
+  out.push(h('h2', {}, `Answered automatically (${ib.answeredAutomatically.length})`));
+  if (!ib.answeredAutomatically.length) out.push(h('div', { class: 'empty' }, 'No automatic answer in the last 7 days.'));
+  for (const a of ib.answeredAutomatically) {
+    const r = a.reply;
+    const ta = h('textarea', { 'aria-label': 'corrected reply' });
+    ta.value = r.text;
+    const good = h('button', { class: 'btn' }, 'Good');
+    const fix = h('button', { class: 'btn' }, 'Correct');
+    const del = h('button', { class: 'btn bad' }, 'Delete');
+    good.addEventListener('click', () => act(good, () => api('POST', `/api/asks/${a.id}/review`, { verdict: 'good' }), 'marked good'));
+    fix.addEventListener('click', () => act(fix, () => api('POST', `/api/asks/${a.id}/review`, { verdict: 'corrected', text: ta.value }), 'message corrected'));
+    del.addEventListener('click', () => act(del, () => api('POST', `/api/asks/${a.id}/review`, { verdict: 'deleted' }), 'message deleted'));
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'hd' }, h('span', { class: 'ti' }, 'Asked'), h('span', { class: 'muted' }, ago(r.at)), r.review ? h('span', { class: `pill ${r.review.verdict === 'deleted' ? 'bad' : 'ok'}` }, `${r.review.verdict} by ${r.review.by}`) : h('span', { class: 'pill you' }, 'to review')),
+      h('pre', {}, a.text),
+      r.review && r.review.verdict === 'deleted' ? null : h('div', {}, h('div', { class: 'row' }, ta), h('div', { class: 'row' }, good, fix, del))));
+  }
+
+  out.push(h('h2', {}, 'Kill switch'));
+  const reason = h('input', { type: 'text', placeholder: 'reason (needed)' });
+  const kb = h('button', { class: killed ? 'btn' : 'btn bad' }, killed ? 'Turn off' : 'Stop everything in this workspace');
+  kb.addEventListener('click', () => act(kb, () => api('POST', '/api/kill', killed ? { on: false } : { on: true, reason: reason.value }), killed ? 'kill switch off' : 'kill switch on'));
+  out.push(h('div', { class: 'card' }, h('div', { class: 'row' }, kb, killed ? null : reason)));
+  shell(out);
+}
+
+// ---------------------------------------------------------------- tasks
+async function viewTasks() {
+  const tasks = await api('GET', '/api/tasks');
+  const rows = tasks.slice().sort((a, b) => b.updated - a.updated).map((t) => h('tr', { class: 'click', onclick: () => { location.hash = `#task/${encodeURIComponent(t.key)}`; } },
+    h('td', { class: 'key' }, t.key), h('td', {}, pill(t.state)), h('td', {}, t.title), h('td', { class: 'muted' }, t.playbook || '–'), h('td', { class: 'muted' }, t.env || '–'), h('td', { class: 'muted' }, t.tier || '–'), h('td', { class: 'muted' }, `$${t.spent.toFixed(2)}`), h('td', { class: 'muted' }, ago(t.updated))));
+  shell([h('h1', {}, 'Tasks'), h('p', { class: 'sub' }, `${tasks.length} in this workspace`),
+    tasks.length ? h('table', {}, h('thead', {}, h('tr', {}, ...['Key', 'State', 'Title', 'Playbook', 'Env', 'Tier', 'Spent', 'Updated'].map((x) => h('th', {}, x)))), h('tbody', {}, rows)) : h('div', { class: 'empty' }, 'No tasks yet.')]);
+}
+
+async function viewTask(key) {
+  const v = await api('GET', `/api/tasks/${encodeURIComponent(key)}`);
+  const t = v.task;
+  const stop = h('button', { class: 'btn bad' }, 'Stop task');
+  stop.addEventListener('click', () => { if (confirm(`Stop ${t.key}? The running step is aborted and its credentials are revoked.`)) act(stop, () => api('POST', `/api/tasks/${encodeURIComponent(t.key)}/stop`, { reason: 'stopped from the dashboard' }), `${t.key} stopped`); });
+  const out = [h('div', { class: 'hd' }, h('a', { href: '#tasks' }, '← Tasks')),
+    h('h1', {}, h('span', { class: 'key' }, t.key), ' ', t.title),
+    h('p', { class: 'sub' }, pill(t.state), ` · playbook ${t.playbook || '–'} · env ${t.env || '–'} · tier ${t.tier || '–'} · spent $${v.spent.toFixed(2)}`, t.requester ? ` · requester ${t.requester}` : ''),
+    !['Done', 'Failed'].includes(t.state) ? h('div', { class: 'row' }, stop) : null];
+  if (v.plan) {
+    const by = Object.fromEntries(v.steps.map((s) => [s.step, s]));
+    const ap = Object.fromEntries(v.approvals.map((a) => [a.step, a]));
+    out.push(h('h2', {}, `Plan v${v.plan.version}`), h('table', {}, h('thead', {}, h('tr', {}, ...['Step', 'Tier', 'State', 'Approval', 'Does'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, v.plan.steps.map((s) => h('tr', {}, h('td', { class: 'key' }, s.id), h('td', {}, s.tier), h('td', {}, (by[s.id] || {}).state || 'pending'), h('td', { class: 'muted' }, ap[s.id] ? `${ap[s.id].decision} by ${ap[s.id].by}` : '–'), h('td', {}, s.do))))));
+  }
+  const e = v.errors;
+  if (e.steps.length || e.commands.length || e.egress.length || e.credentials.length) {
+    out.push(h('h2', {}, 'Errors'));
+    for (const s of e.steps) {
+      const d = s.diagnosis;
+      out.push(h('div', { class: 'card' }, h('div', { class: 'hd' }, h('span', { class: 'ti' }, `step ${s.step}`), d ? h('span', { class: 'pill bad' }, `${d.cause} (${d.system}${d.action ? `: ${d.action}` : ''})`) : h('span', { class: 'pill bad' }, s.reason || 'failed')),
+        d ? h('div', { class: 'fix' }, d.fix) : null,
+        ...s.failures.slice(-3).map((f) => h('pre', {}, `$ ${f.argv.join(' ')}   (exit ${f.code})\n${f.excerpt}`))));
+    }
+    for (const x of e.egress) out.push(h('div', { class: 'card' }, h('span', { class: 'pill bad' }, 'egress refused'), ' ', `${x.host}:${x.port} — ${x.why}`));
+    for (const c of e.credentials) out.push(h('div', { class: 'card' }, h('span', { class: 'pill bad' }, c.kind), ' ', `${c.credential}: ${c.why || c.error || ''}`));
+  }
+  out.push(h('h2', {}, 'Activity'), h('table', {}, h('tbody', {}, v.audit.slice().reverse().map((r) => h('tr', {}, h('td', { class: 'muted' }, new Date(r.at).toLocaleString()), h('td', {}, r.actor), h('td', { class: 'key' }, r.kind))))));
+  shell(out);
+}
+
+// ---------------------------------------------------------------- health
+async function viewHealth() {
+  const creds = await api('GET', '/api/credentials');
+  const row = (c) => h('tr', {},
+    h('td', { class: 'key' }, c.credential),
+    h('td', {}, h('span', { class: `pill ${c.ok ? 'ok' : 'bad'}` }, c.ok ? 'ok' : (c.cause || 'failed'))),
+    h('td', { class: 'muted' }, c.checked),
+    h('td', { class: 'muted' }, ago(c.at)),
+    h('td', {}, c.ok ? (c.note || '') : `${c.error || ''}${c.fix ? ` — ${c.fix}` : ''}`));
+  const head = h('thead', {}, h('tr', {}, ...['Credential', 'Status', 'Checked', 'When', 'Detail'].map((x) => h('th', {}, x))));
+  shell([
+    h('h1', {}, 'Health'),
+    h('p', { class: 'sub' }, 'Each credential is test-minted every 30 minutes and revoked at once, so an expired login shows here before a task runs into it.'),
+    creds.length ? h('table', {}, head, h('tbody', {}, creds.map(row))) : h('div', { class: 'empty' }, 'No probe has run yet.'),
+  ]);
+}
+
+// ---------------------------------------------------------------- live updates
+let es = null;
+let evOpen = false;
+let pending = null;
+function startEvents() {
+  stopEvents();
+  es = new EventSource('/api/events');
+  const mark = (on) => { evOpen = on; const d = document.getElementById('livedot'); const t = document.getElementById('livetxt'); if (d) d.classList.toggle('on', on); if (t) t.textContent = on ? 'live' : 'offline'; };
+  es.onopen = () => mark(true);
+  es.onerror = () => mark(false);
+  es.addEventListener('audit', () => { clearTimeout(pending); pending = setTimeout(refresh, 300); });
+}
+function stopEvents() { if (es) es.close(); es = null; evOpen = false; }
+
+async function refresh() {
+  const { view, arg } = route();
+  try {
+    if (view === 'inbox') await viewInbox();
+    else if (view === 'tasks') await viewTasks();
+    else if (view === 'task' && arg) await viewTask(arg);
+    else if (view === 'health') await viewHealth();
+    else { location.hash = '#inbox'; }
+  } catch (e) { if (e.message !== 'sign in') shell([h('div', { class: 'kill' }, e.message)]); }
+}
+
+async function start() {
+  try { me = await api('GET', '/api/me'); } catch { return; }
+  if (route().view !== 'inbox') { try { const ib = await api('GET', '/api/inbox'); killed = ib.killed; inboxCount = ib.approvals.length + ib.blocked.length + ib.asks.length; } catch { /* shown by the view */ } }
+  startEvents();
+  refresh();
+}
+addEventListener('hashchange', refresh);
+start();
+</script>
+</body>
+</html>
