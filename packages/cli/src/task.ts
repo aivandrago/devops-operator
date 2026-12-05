@@ -77,10 +77,12 @@ export async function open(flags: Flags, io: Io) {
   if (!existsSync(agents)) { io.err(`no resource folder ${agents} (use --agents)`); return undefined; }
   const { loadCatalogue } = await import('@devops-operator/resources');
   const cat = loadCatalogue(agents);
-  if (!cat.ok) { io.err(`the resources in ${agents} have errors; run: devops-operator validate ${agents}`); return undefined; }
   const wss = cat.ofKind('Workspace').map((e) => e.name);
   const ws = flags.f.ws ?? wss[0];
   if (!ws || !wss.includes(ws)) { io.err(`unknown workspace "${ws ?? ''}" (one of ${wss.join(', ') || 'none'})`); return undefined; }
+  // once imported, config.db is the source of truth and a broken folder file changes nothing
+  const known = existsSync(`${flags.f.data ?? 'data'}/${ws}/config.db`);
+  if (!cat.ok && !known) { io.err(`the resources in ${agents} have errors; run: devops-operator validate ${agents}`); return undefined; }
   const core = await import('@devops-operator/core');
   const { openWorkspaceState, openConfigStore } = await import('@devops-operator/state');
   const store = openWorkspaceState(flags.f.data ?? 'data', ws);
@@ -89,7 +91,8 @@ export async function open(flags: Flags, io: Io) {
   let op: import('@devops-operator/core').Operator | undefined;
   const settings = new core.Settings({
     config, store, workspace: ws,
-    load: (overrides) => loadCatalogue(agents, { overrides }),
+    load: (overrides, o) => loadCatalogue(agents, { overrides, ...(o?.folder === false ? { folder: false } : {}) }),
+    importFolder: { from: agents },
     apply: (c) => op?.reload(c),
     operator: { resumeSource: (n, by) => op?.resumeSource(n, by) ?? [], waitingOnSources: () => op?.waitingOnSources() ?? new Map() },
     secrets: secretIsSet(ws, flags.f.allow),
@@ -103,7 +106,7 @@ export async function open(flags: Flags, io: Io) {
   let model;
   if (m === 'claude') {
     // the Claude route comes from the workspace's ModelConfig (subscription when none says otherwise)
-    const route = ((cat.ofKind('ModelConfig')[0]?.resource?.spec as { route?: string } | undefined)?.route ?? 'subscription') as import('@devops-operator/core').ClaudeRoute;
+    const route = ((settings.catalogue.ofKind('ModelConfig')[0]?.resource?.spec as { route?: string } | undefined)?.route ?? 'subscription') as import('@devops-operator/core').ClaudeRoute;
     const warn = core.routeWarning(route);
     if (warn) io.err(`warning: ${warn}`);
     model = new core.AgentSdkModel({ route });

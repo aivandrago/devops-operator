@@ -57,6 +57,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
     try {
       const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
       page.on('pageerror', (e) => errors.push(e.message));
+      page.on('dialog', (d) => { void d.accept(); }); // confirm() before Delete
       page.on('console', (m) => { if (m.type() === 'error' && !/status of (400|401)/.test(m.text())) errors.push(m.text()); }); // expected refusals
       await page.goto(`http://127.0.0.1:${port}/`);
       await page.fill('input[aria-label="API token"]', token);
@@ -131,6 +132,16 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       if (process.env.DOP_SHOTS) await other.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-proposal.png'), fullPage: true });
       await other.click('[data-proposal] button.pri');
       await other.waitForSelector('.toast.on >> text=is in force');
+
+      // delete a source nobody uses, then restore it from Settings
+      await page.goto(`http://127.0.0.1:${port}/#settings`);
+      await page.click('[data-res="Source/subnet-aws-org"]');
+      await page.waitForSelector('[data-check=unchanged]');
+      await page.click('#eddelete');
+      await page.waitForSelector('[data-deleted="Source/subnet-aws-org"]');
+      expect(await page.locator('[data-res="Source/subnet-aws-org"]').count()).toBe(0);
+      await page.click('[data-restore="Source/subnet-aws-org"]');
+      await page.waitForSelector('[data-res="Source/subnet-aws-org"]');
       expect(errors).toEqual([]);
     } finally {
       await b.close();
