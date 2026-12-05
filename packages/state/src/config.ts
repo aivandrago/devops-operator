@@ -103,8 +103,15 @@ export class ConfigStore {
 
   close(): void { this.db.close(); }
 
+  /** Several saves in one transaction: all or none, and one sync to disk (the folder import). */
+  batch<T>(fn: () => T): T { return this.tx(fn); }
+
+  private inTx = false;
+
   private tx<T>(fn: () => T): T {
+    if (this.inTx) return fn();
     this.db.exec('BEGIN IMMEDIATE');
+    this.inTx = true;
     try {
       const out = fn();
       this.db.exec('COMMIT');
@@ -112,6 +119,8 @@ export class ConfigStore {
     } catch (e) {
       try { this.db.exec('ROLLBACK'); } catch { /* already gone */ }
       throw e;
+    } finally {
+      this.inTx = false;
     }
   }
 

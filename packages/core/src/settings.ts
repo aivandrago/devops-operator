@@ -132,10 +132,12 @@ export class Settings {
     const folder = this.o.load([], { folder: true });
     if (!folder.ok) throw new Error(`the folder has errors; run devops-operator validate ${from}`);
     const rows = folder.entries.filter((e) => e.resource && !(e.kind === 'Workspace' && e.name !== this.o.workspace) && (!e.workspace || e.workspace === this.o.workspace) && !this.o.config.current(e.kind, e.workspace, e.name));
-    for (const e of rows) {
-      this.o.config.save({ kind: e.kind, workspace: e.workspace ?? '', name: e.name, doc: e.resource as unknown as Doc, by: 'import', why: `imported from ${from}/${e.file}`, file: e.file });
-    }
-    this.o.config.setMeta('imported', JSON.stringify({ at: Date.now(), from, count: rows.length }));
+    this.o.config.batch(() => {
+      for (const e of rows) {
+        this.o.config.save({ kind: e.kind, workspace: e.workspace ?? '', name: e.name, doc: e.resource as unknown as Doc, by: 'import', why: `imported from ${from}/${e.file}`, file: e.file });
+      }
+      this.o.config.setMeta('imported', JSON.stringify({ at: Date.now(), from, count: rows.length }));
+    });
     this.o.store.audit({ actor: 'core', kind: 'config.imported', data: { from, count: rows.length } });
     if (this.cat) this.put();
     return rows.length;
