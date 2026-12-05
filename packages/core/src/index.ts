@@ -23,3 +23,5 @@ export { diagnose, tail, NEEDS_PERSON, type Diagnosis, type Cause, type Failure 
 export { DockerApi, DockerError, demux, type DockerPort, type ContainerSpec, type ExecRequest, type ExecResult } from './docker.js';
 export { WorkerPool, containerName, FILES_DIR, LABEL_TASK, LABEL_WS, type WorkerOptions, type Grant } from './worker.js';
 export { DockerProxy, checkCreate, type DockerProxyOptions } from './docker-proxy.js';
+export { EgressProxy, alwaysBlocked, hostAllowed, hostMatches, patternCovered, taskEgress, type EgressDenial, type EgressGrant, type EgressProxyOptions } from './egress.js';
+export type { EgressPort } from './worker.js';

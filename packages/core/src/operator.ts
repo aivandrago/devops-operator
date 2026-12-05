@@ -17,6 +17,7 @@ import { runArgv, type RunResult } from './run.js';
 import type { Watcher } from './watches.js';
 import type { Broker } from './broker.js';
 import type { Grant, WorkerPool } from './worker.js';
+import { taskEgress } from './egress.js';
 import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
 
 export interface Ticket {
@@ -56,6 +57,7 @@ interface StepGuard {
   /** The step's credentials for its worker: minted on the step's first command, once. */
   step?: string;
   credentials?: string[];
+  tools?: string[];
   grant?: Promise<Grant>;
 }
 
@@ -218,10 +220,17 @@ export class Operator {
     this.o.store.audit({ task: key, actor: by, kind: `approval.${decision}`, data: { step, planVersion: plan.version, comment } });
   }
 
+  // ---------------------------------------------------------------- egress
+  /** The egress proxy refused a host for a task of this workspace: audit it (the evidence behind an egress-denied). */
+  recordEgressDenial(d: { task?: string; workspace?: string; host: string; port: number; why: string }): void {
+    if (d.workspace && d.workspace !== this.o.workspace) return;
+    this.o.store.audit({ ...(d.task ? { task: d.task } : {}), actor: 'egress-proxy', kind: 'egress.denied', data: { host: d.host, port: d.port, why: d.why } });
+  }
+
   // ---------------------------------------------------------------- credentials for the worker
   /** Mint the agent's credentials for this step through the broker and merge them into one grant (SPEC §9.1.2). */
-  private async mintGrant(task: string, step: string, names: string[]): Promise<Grant> {
-    const g: Grant & { env: Record<string, string>; files: Record<string, string>; secrets: string[] } = { env: {}, files: {}, secrets: [] };
+  private async mintGrant(task: string, step: string, names: string[], tools: string[]): Promise<Grant> {
+    const g: Grant & { env: Record<string, string>; files: Record<string, string>; secrets: string[] } = { env: {}, files: {}, secrets: [], egress: taskEgress(this.o.catalogue, this.o.workspace, tools).allow };
     if (!this.o.broker) return g;
     for (const name of names) {
       const m = await this.o.broker.mint(task, name, step);
@@ -298,7 +307,7 @@ export class Operator {
         let grant: Grant | undefined;
         if (this.o.workers && guard) {
           try {
-            grant = await (guard.grant ??= this.mintGrant(task.key, guard.step ?? 'step', guard.credentials ?? []));
+            grant = await (guard.grant ??= this.mintGrant(task.key, guard.step ?? 'step', guard.credentials ?? [], guard.tools ?? []));
           } catch (e) {
             guard.grant = undefined; // the next command tries again
             return { text: `refused: the task's credentials could not be prepared: ${this.redact((e as Error).message)}`, isError: true };
@@ -405,7 +414,7 @@ export class Operator {
       const gate = this.gateFor(t, agentSpec);
       const ac = new AbortController();
       this.running.set(key, ac);
-      const guard: StepGuard = { failures: [], abort: (r) => ac.abort(r), step: step.id, credentials: agentSpec.credentials ?? [] };
+      const guard: StepGuard = { failures: [], abort: (r) => ac.abort(r), step: step.id, credentials: agentSpec.credentials ?? [], tools: (agentSpec.tools ?? []).map((t) => t.server) };
       try {
         const res = await this.o.model.agent({
           signal: ac.signal,

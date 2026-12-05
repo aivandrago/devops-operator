@@ -28,10 +28,18 @@ export interface WorkerOptions {
   timeoutSec?: number;
   maxBytes?: number;
   now?: () => number;
+  /** The egress proxy: grants per task, and its URL as workers see it (e.g. http://dop-egress:3128). */
+  egress?: { proxy: EgressPort; url: string };
+}
+
+/** What the worker pool needs from the egress proxy (EgressProxy in-process, or a client of it). */
+export interface EgressPort {
+  grant(g: { task: string; workspace: string; hosts: string[] }, token?: string): string;
+  revoke(task: string, workspace: string): void;
 }
 
 /** What a task's commands get: env per command, files under FILES_DIR, and the values the redactor must strip. */
-export interface Grant { env?: Record<string, string>; files?: Record<string, string>; secrets?: string[] }
+export interface Grant { env?: Record<string, string>; files?: Record<string, string>; secrets?: string[]; /** Hosts the task may reach through the egress proxy. */ egress?: string[] }
 
 export const HOME = '/work';
 export const FILES_DIR = '/work/.dop';
@@ -102,7 +110,18 @@ export class WorkerPool {
     for (const s of g.secrets ?? []) opts.redact.add(s);
     const id = await this.ensure(task);
     if (g.files && Object.keys(g.files).length) await this.put(task, g.files);
-    const env = Object.entries({ HOME, DOP_FILES: FILES_DIR, ...(g.env ?? {}) }).map(([k, v]) => `${k}=${v.replace(/(^|=)~\//g, `$1${HOME}/`)}`); // "~/" at the start or after "=" is the worker's home
+    const proxyEnv: Record<string, string> = {};
+    if (this.o.egress) {
+      // the task's own token: the proxy lets it reach only its hosts; without a grant it reaches nothing
+      const token = this.o.egress.proxy.grant({ task, workspace: this.o.workspace, hosts: g.egress ?? [] });
+      opts.redact.add(token);
+      const u = new URL(this.o.egress.url);
+      u.username = encodeURIComponent(task);
+      u.password = token;
+      const url = u.toString().replace(/\/$/, '');
+      Object.assign(proxyEnv, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '', no_proxy: '' });
+    }
+    const env = Object.entries({ HOME, DOP_FILES: FILES_DIR, ...(g.env ?? {}), ...proxyEnv }).map(([k, v]) => `${k}=${v.replace(/(^|=)~\//g, `$1${HOME}/`)}`); // "~/" at the start or after "=" is the worker's home
     const secs = this.o.timeoutSec ?? 600;
     const max = this.o.maxBytes ?? 64 * 1024;
     let truncated = false;
@@ -134,6 +153,7 @@ export class WorkerPool {
     const p = this.ids.get(task);
     this.ids.delete(task);
     this.written.delete(task);
+    this.o.egress?.proxy.revoke(task, this.o.workspace);
     const id = p ? await p.catch(() => undefined) : undefined;
     if (id) await this.o.docker.remove(id);
     for (const c of await this.o.docker.list(this.labels(task))) await this.o.docker.remove(c.id);
