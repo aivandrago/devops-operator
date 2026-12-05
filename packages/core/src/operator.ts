@@ -16,6 +16,7 @@ import { makeRedactor, type Redactor } from './redact.js';
 import { runArgv, type RunResult } from './run.js';
 import type { Watcher } from './watches.js';
 import type { Broker } from './broker.js';
+import type { WorkerPool } from './worker.js';
 import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
 
 export interface Ticket {
@@ -43,6 +44,8 @@ export interface OperatorOptions {
   watcher?: Watcher;
   /** Revokes the task's credentials when it ends or blocks (SPEC §9.1.2). */
   broker?: Broker;
+  /** Runs every command of a task in the task's own container (SPEC §4, M5). Without it, commands run on the host (dev only). */
+  workers?: WorkerPool;
   now?: () => number;
 }
 
@@ -238,6 +241,7 @@ export class Operator {
       else this.o.store.updateWatch(w.id, { status: 'cancelled', result: { summary: `cancelled by ${by}` } });
     }
     await this.o.broker?.revokeTask(key, `task stopped by ${by}`);
+    await this.o.workers?.release(key).catch(() => undefined);
     return { state: 'Failed', reason: `stopped by ${by}` };
   }
 
@@ -268,7 +272,9 @@ export class Operator {
       run: async (i, signal) => {
         const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
         if (d.verdict !== 'allow' || !d.argv) return { text: `refused: ${d.reason}`, isError: true };
-        const res = await this.runner(d.argv, { redact: this.redact, signal });
+        const res = this.o.workers
+          ? await this.o.workers.run(task.key, d.argv, { redact: this.redact, signal })
+          : await this.runner(d.argv, { redact: this.redact, signal });
         // a failed command keeps the tail of its output (redacted) and, when the rules know it, its cause
         const excerpt = res.code !== 0 ? tail(this.redact(`${res.stderr}\n${res.stdout}`.trim()), 2000) : '';
         const diag = res.code !== 0 ? diagnose(excerpt) : undefined;
@@ -489,7 +495,11 @@ export class Operator {
   async run(key: string): Promise<Outcome> {
     const out = await this.drive(key);
     const s = this.task(key).state;
-    if (this.o.broker && (s === 'Done' || s === 'Failed' || s === 'Blocked')) await this.o.broker.revokeTask(key, `task ${s}`);
+    if (s === 'Done' || s === 'Failed' || s === 'Blocked') {
+      if (this.o.broker) await this.o.broker.revokeTask(key, `task ${s}`);
+      // the container goes too: nothing of the task stays on a worker
+      if (this.o.workers) await this.o.workers.release(key);
+    }
     return out;
   }
 

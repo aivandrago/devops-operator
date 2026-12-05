@@ -68,6 +68,15 @@ host (outside docker)
   daemon), Atlassian CLI (acli), psql/mysql clients. Pinned versions. A playbook may add tools.
 - **Egress**: workers reach the internet only through an allow-list proxy (cloud APIs, VCS, package registries
   named in the playbook, the model endpoint).
+- **Worker container** (M5). One per task, named `dop-<workspace>-<task>` and labelled with both.
+  - Hardened: user 10001, read-only root, `/work` and `/tmp` as tmpfs, all capabilities dropped,
+    `no-new-privileges`, memory/CPU/pids limits, and no network unless the workspace's egress network is given.
+  - Core starts it on the task's first command and runs each command as a Docker `exec` under `timeout`.
+    Credentials come per command: env, plus files written through stdin to `/work/.dop` with mode 600.
+    Nothing is in the container's config.
+  - The container is removed when the task ends, blocks or is stopped. On start, core removes containers left from a crash.
+  - Stage 1 runs the task's **commands** in the worker while the task agent's loop stays in core. Moving the agent
+    loop itself into the worker comes later; it changes nothing for policy or credentials.
 
 ### 5.1 AI layer: Claude first
 
