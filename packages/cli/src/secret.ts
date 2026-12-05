@@ -65,6 +65,11 @@ export function defaultAllowFile(): string {
 function readAllow(path: string): string[] {
   return existsSync(path) ? readFileSync(path, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : [];
 }
+/** For the dashboard: is <workspace>/<item> set? From the allow list, so names only and never a value. */
+export function secretIsSet(ws: string, allowFile = defaultAllowFile()): (item: string) => boolean {
+  return (item) => readAllow(allowFile).includes(`${ws}/${item}`);
+}
+
 function writeAllow(path: string, names: string[]): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, [...new Set(names)].sort().join('\n') + '\n', { mode: 0o600 });

@@ -78,6 +78,9 @@ pre{font-family:var(--mono);font-size:12px;background:var(--sunk);border-radius:
 .sw{display:flex;gap:14px;align-items:flex-start}
 .sw .body{flex:1}
 .sw.off{opacity:.78}
+.diff .add{color:var(--okt);background:var(--okbg)}
+.diff .del{color:var(--badt);background:var(--badbg)}
+select{border:1px solid var(--line);border-radius:7px;padding:5px 8px;background:var(--panel)}
 .pend{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--youbg);color:var(--yout)}
 </style>
 </head>
@@ -153,10 +156,10 @@ function showLogin() {
 let me = null;
 let inboxCount = 0;
 let killed = null;
-function route() { const r = location.hash.replace(/^#\/?/, '') || 'inbox'; const [view, arg] = r.split('/'); return { view, arg: arg ? decodeURIComponent(arg) : undefined }; }
+function route() { const r = location.hash.replace(/^#\/?/, '') || 'inbox'; const [view, ...rest] = r.split('/'); return { view, arg: rest.length ? rest.map(decodeURIComponent).join('/') : undefined }; }
 function shell(content) {
   const { view } = route();
-  const link = (v, label, n) => h('a', { href: `#${v}`, class: view === v || (v === 'tasks' && view === 'task') ? 'on' : '' }, label, n ? h('span', { class: 'n' }, n) : null);
+  const link = (v, label, n) => h('a', { href: `#${v}`, class: view === v || (v === 'tasks' && view === 'task') || (v === 'settings' && view === 'config') ? 'on' : '' }, label, n ? h('span', { class: 'n' }, n) : null);
   $app.replaceChildren(
     h('div', { class: 'top' },
       h('div', { class: 'brand' }, 'devops-operator', h('small', {}, me ? me.workspace : '')),
@@ -172,7 +175,7 @@ function shell(content) {
 async function viewInbox() {
   const ib = await api('GET', '/api/inbox');
   killed = ib.killed;
-  inboxCount = ib.approvals.length + ib.blocked.length + ib.asks.length;
+  inboxCount = ib.approvals.length + ib.blocked.length + ib.asks.length + (ib.config || []).length;
   const out = [h('h1', {}, 'Inbox'), h('p', { class: 'sub' }, inboxCount ? `${inboxCount} need you` : 'Nothing needs you right now.')];
 
   out.push(h('h2', { 'data-sec': 'approvals', 'data-n': ib.approvals.length }, `Approve (${ib.approvals.length})`));
@@ -187,6 +190,25 @@ async function viewInbox() {
       h('div', { class: 'hd' }, h('a', { class: 'key', href: `#task/${encodeURIComponent(a.task)}` }, a.task), h('span', { class: 'ti' }, a.title), h('span', { class: 'pill you' }, `${a.step} · ${a.tier}`), a.env ? h('span', { class: 'pill' }, a.env) : null),
       a.does ? h('div', { class: 'muted' }, a.does) : null,
       h('div', { class: 'row' }, ok, no, comment)));
+  }
+
+  const cfg = ib.config || [];
+  if (cfg.length) {
+    out.push(h('h2', { 'data-sec': 'config', 'data-n': cfg.length }, `Config changes to approve (${cfg.length})`));
+    for (const p of cfg) {
+      const mine = me && p.by === me.name;
+      const ok = h('button', { class: 'btn pri' }, 'Approve');
+      const no = h('button', { class: 'btn bad' }, 'Reject');
+      const comment = h('input', { type: 'text', placeholder: 'comment (needed to reject)' });
+      ok.addEventListener('click', () => act(ok, () => api('POST', `/api/settings/proposals/${p.id}/approve`, { comment: comment.value || undefined }), `${p.kind}/${p.name} is in force`));
+      no.addEventListener('click', () => act(no, () => api('POST', `/api/settings/proposals/${p.id}/reject`, { comment: comment.value }), 'proposal rejected'));
+      out.push(h('div', { class: 'card', 'data-proposal': p.id },
+        h('div', { class: 'hd' }, h('a', { class: 'key', href: cfgHref(p) }, `${p.kind}/${p.name}`), h('span', { class: 'pill you' }, `W1 · v${p.version}`), h('span', { class: 'muted' }, `by ${p.by}, ${ago(p.at)}: ${p.why}`)),
+        p.because.length ? h('div', { class: 'muted' }, `Why W1: ${p.because.join('; ')}`) : null,
+        p.changes.length ? h('div', { class: 'fix' }, p.changes.join(' · ')) : null,
+        diffView(p.diff),
+        mine ? h('div', { class: 'row muted' }, 'Waiting for a second person: you cannot approve your own change.') : h('div', { class: 'row' }, ok, no, comment)));
+    }
   }
 
   out.push(h('h2', { 'data-sec': 'blocked', 'data-n': ib.blocked.length }, `Blocked (${ib.blocked.length})`));
@@ -348,7 +370,190 @@ async function viewSettings() {
     h('p', { class: 'sub' }, 'Operators this workspace reads. Off stops reading: nothing is deleted, the other operator keeps running, and on brings everything back. Each switch is a new version with who, when and why. Turning on a connection that was never on needs a second person.'),
     h('h2', {}, `Operators (${src.length})`), src.length ? src.map(card) : h('div', { class: 'empty' }, 'No Source resources in this workspace.'),
     h('h2', {}, `Intake (${intake.length})`), intake.length ? intake.map(card) : h('div', { class: 'empty' }, 'No Intake resources.'),
-    h('h2', {}, 'Resources'), h('div', { class: 'empty' }, 'The resource editor comes next. Until then resources are edited in the YAML folder and checked with devops-operator validate.')]);
+    h('h2', {}, 'Resources'), await resourceList()]);
+}
+
+// ---------------------------------------------------------------- settings: the resource editor
+const KIND_ORDER = ['Workspace', 'Policy', 'ModelConfig', 'Credential', 'ToolServer', 'Agent', 'Playbook', 'Intake', 'Source'];
+const cfgHref = (r) => `#config/${r.kind}/${encodeURIComponent(r.name)}${r.workspace ? '' : '/shared'}`;
+
+async function resourceList() {
+  const rows = await api('GET', '/api/config/resources');
+  rows.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.name.localeCompare(b.name));
+  return h('div', {},
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, h('a', { class: 'btn pri', href: '#config/new', style: 'text-decoration:none' }, 'New resource'),
+      h('span', { class: 'muted' }, 'Every save is a version with who and why. Policy, Credential, and changes that widen an agent or a tool server wait for a second person.')),
+    h('table', {}, h('thead', {}, h('tr', {}, ...['Kind', 'Name', 'Scope', 'Version from', 'State'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, rows.map((r) => h('tr', { class: 'click', 'data-res': `${r.kind}/${r.name}`, onclick: () => { location.hash = cfgHref(r); } },
+        h('td', { class: 'muted' }, r.kind), h('td', { class: 'key' }, r.name), h('td', { class: 'muted' }, r.workspace ? 'workspace' : 'shared'),
+        h('td', { class: 'muted' }, r.origin),
+        h('td', {}, r.status === 'Invalid' ? h('span', { class: 'pill bad' }, 'invalid') : h('span', { class: 'pill ok' }, 'ready'),
+          r.pending ? h('span', { class: 'pill you', style: 'margin-left:6px' }, `#${r.pending} waits`) : null,
+          r.secret && r.secret.set === false ? h('span', { class: 'pill bad', style: 'margin-left:6px' }, 'secret missing') : null))))));
+}
+
+function templates(ws) {
+  const m = (kind, name) => `apiVersion: devops-operator/v1alpha1\nkind: ${kind}\nmetadata:\n  name: ${name}\n  workspace: ${ws}\n`;
+  return {
+    'ToolServer (MCP over HTTP)': `${m('ToolServer', 'new-mcp')}spec:\n  type: mcp-http\n  url: https://mcp.example.com/mcp\n  tools:\n    - { name: "get_*", tier: R }\n    - { name: "list_*", tier: R }\n`,
+    'ToolServer (CLI)': `${m('ToolServer', 'new-cli')}spec:\n  type: cli\n  image: devops-operator-toolbox\n  tools:\n    - { name: version, match: "kubectl version *", tier: R }\n`,
+    'Credential (AWS STS)': `${m('Credential', 'new-aws')}spec:\n  type: aws-sts\n  roleArn: arn:aws:iam::111111111111:role/devops-operator\n  source: { keychain: aws-source }\n  ttl: 1h\n`,
+    'Credential (kubeconfig)': `${m('Credential', 'new-cluster')}spec:\n  type: kubeconfig\n  cluster: arn:aws:eks:eu-west-1:111111111111:cluster/example\n`,
+    Agent: `${m('Agent', 'new-agent')}spec:\n  role: task\n  model: sonnet-exec\n  instructions: prompts/task.md\n  tools: []\n  credentials: []\n`,
+    Playbook: `${m('Playbook', 'new-playbook')}spec:\n  title: New playbook\n  agent: task-default\n  steps:\n    - { id: look, do: "read the current state", tier: R }\n`,
+    'Source (SKT Operator)': `${m('Source', 'new-skt')}spec:\n  type: skt\n  clusters: []\n`,
+  };
+}
+
+let ed = null; // the editor: { res, yaml, doc, tab, check }
+let checkT;
+
+function schemaSpec(schema) { return schema && schema.properties && schema.properties.spec ? schema.properties.spec : null; }
+const isEnum = (s) => s && Array.isArray(s.anyOf) && s.anyOf.every((x) => x.const !== undefined);
+
+function field(name, s, value, required, set) {
+  const label = h('label', { class: 'muted', style: 'display:block;font-size:12px;margin-top:10px' }, name, required ? ' *' : '', s.description ? ` — ${s.description}` : '');
+  let input;
+  if (isEnum(s)) {
+    input = h('select', { 'data-field': name }, required ? null : h('option', { value: '' }, '(not set)'), s.anyOf.map((x) => h('option', { value: String(x.const) }, String(x.const))));
+    input.value = value === undefined ? '' : String(value);
+    input.addEventListener('change', () => set(input.value === '' ? undefined : input.value));
+  } else if (s.type === 'boolean') {
+    input = h('select', { 'data-field': name }, h('option', { value: '' }, '(not set)'), h('option', { value: 'true' }, 'true'), h('option', { value: 'false' }, 'false'));
+    input.value = value === undefined ? '' : String(value);
+    input.addEventListener('change', () => set(input.value === '' ? undefined : input.value === 'true'));
+  } else if (s.type === 'string' || s.type === 'number' || s.type === 'integer') {
+    input = h('input', { type: 'text', 'data-field': name, style: 'min-width:420px' });
+    input.value = value === undefined ? '' : String(value);
+    input.addEventListener('input', () => { const v = input.value.trim(); set(v === '' ? undefined : s.type === 'string' ? input.value : Number(v)); });
+  } else if (s.type === 'array' && s.items && (s.items.type === 'string' || isEnum(s.items))) {
+    input = h('input', { type: 'text', 'data-field': name, placeholder: 'comma separated', style: 'min-width:420px' });
+    input.value = Array.isArray(value) ? value.join(', ') : '';
+    input.addEventListener('input', () => { const v = input.value.split(',').map((x) => x.trim()).filter(Boolean); set(v.length ? v : undefined); });
+  } else {
+    const n = Array.isArray(value) ? `${value.length} item(s)` : value === undefined ? 'not set' : 'set';
+    input = h('details', { 'data-field': name }, h('summary', { class: 'muted' }, `${n} — edit in YAML`), value === undefined ? null : h('pre', {}, JSON.stringify(value, null, 1)));
+  }
+  return h('div', {}, label, input);
+}
+
+function renderForm(box) {
+  const d = ed.doc || {};
+  const spec = schemaSpec(ed.schema);
+  const meta = d.metadata || {};
+  const kids = [];
+  const nameIn = h('input', { type: 'text', 'data-field': 'metadata.name', style: 'min-width:260px' });
+  nameIn.value = meta.name || '';
+  nameIn.disabled = !!ed.res;
+  nameIn.addEventListener('input', () => { ed.doc.metadata = { ...(ed.doc.metadata || {}), name: nameIn.value.trim() }; scheduleCheck({ doc: ed.doc }); });
+  kids.push(h('label', { class: 'muted', style: 'display:block;font-size:12px' }, 'metadata.name *'), nameIn);
+  if (!spec) kids.push(h('div', { class: 'empty' }, 'No form for this kind: use YAML.'));
+  else for (const [k, s] of Object.entries(spec.properties || {})) {
+    kids.push(field(k, s, (d.spec || {})[k], (spec.required || []).includes(k), (v) => {
+      ed.doc.spec = { ...(ed.doc.spec || {}) };
+      if (v === undefined) delete ed.doc.spec[k]; else ed.doc.spec[k] = v;
+      scheduleCheck({ doc: ed.doc });
+    }));
+  }
+  box.replaceChildren(...kids);
+}
+
+function scheduleCheck(input) {
+  clearTimeout(checkT);
+  checkT = setTimeout(async () => {
+    try {
+      const c = await api('POST', '/api/config/check', input);
+      ed.check = c;
+      if (c.doc && input.yaml !== undefined) ed.doc = c.doc;
+      if (!ed.schema && c.kind) ed.schema = await api('GET', `/api/config/schema/${c.kind}`).catch(() => null);
+      if (c.yaml && input.doc !== undefined) ed.yaml = c.yaml;
+      renderCheck();
+    } catch (e) { toast(e.message); }
+  }, 250);
+}
+
+function renderCheck() {
+  const box = document.getElementById('edcheck');
+  const save = document.getElementById('edsave');
+  if (!box || !ed.check) return;
+  const c = ed.check;
+  const problems = [...c.errors, ...c.breaks.map((b) => `breaks ${b}`)];
+  save.disabled = !c.ok || c.unchanged;
+  box.replaceChildren(
+    h('div', { class: 'row' },
+      problems.length ? h('span', { class: 'pill bad', 'data-check': 'invalid' }, `${problems.length} problem(s)`) : c.unchanged ? h('span', { class: 'pill', 'data-check': 'unchanged' }, 'no change') : h('span', { class: 'pill ok', 'data-check': 'ok' }, 'valid'),
+      c.unchanged || problems.length ? null : c.tier === 'W1' ? h('span', { class: 'pill you', 'data-tier': 'W1' }, `W1: a second person approves (${c.why.join('; ')})`) : h('span', { class: 'pill run', 'data-tier': 'now' }, 'in force when saved')),
+    problems.length ? h('pre', { 'data-problems': '' }, problems.join('\n')) : null,
+    c.warnings.length ? h('div', { class: 'muted' }, c.warnings.join(' · ')) : null,
+    c.changes.length && !c.unchanged ? h('div', { class: 'fix' }, h('b', {}, 'What changes: '), c.changes.join(' · ')) : null,
+    c.diff.some((l) => l.op !== ' ') ? diffView(c.diff) : null);
+}
+
+/** Changed lines with three lines of context; the rest folds into "…". */
+function diffView(diff) {
+  const near = diff.map((_, i) => diff.slice(Math.max(0, i - 3), i + 4).some((l) => l.op !== ' '));
+  const out = [];
+  diff.forEach((l, i) => {
+    if (near[i]) out.push(h('span', { class: l.op === '+' ? 'add' : l.op === '-' ? 'del' : '' }, `${l.op} ${l.text}\n`));
+    else if (i === 0 || near[i - 1]) out.push(h('span', { class: 'muted' }, '  …\n'));
+  });
+  return h('pre', { class: 'diff' }, out);
+}
+
+async function viewConfig(arg) {
+  if (arg === 'new') {
+    const t = templates(me ? me.workspace : 'default');
+    const pick = h('select', { 'aria-label': 'template' }, Object.keys(t).map((k) => h('option', { value: k }, k)));
+    const go = h('button', { class: 'btn pri' }, 'Start');
+    go.addEventListener('click', () => { const y = t[pick.value]; ed = { res: null, yaml: y, doc: null, tab: 'yaml', check: null, schema: null }; drawEditor(); scheduleCheck({ yaml: y }); });
+    shell([h('div', { class: 'hd' }, h('a', { href: '#settings' }, '← Settings')), h('h1', {}, 'New resource'),
+      h('p', { class: 'sub' }, 'Start from a template; nothing is saved until you press Save.'), h('div', { class: 'row' }, pick, go)]);
+    return;
+  }
+  const [kind, name, scope] = arg.split('/');
+  const res = await api('GET', `/api/config/resources/${kind}/${encodeURIComponent(name)}${scope === 'shared' ? '' : `?workspace=${encodeURIComponent(me.workspace)}`}`);
+  ed = { res, yaml: res.yaml, doc: res.doc, tab: 'form', check: null, schema: res.schema };
+  drawEditor();
+  scheduleCheck({ yaml: res.yaml });
+}
+
+function drawEditor() {
+  const r = ed.res;
+  const title = r ? `${r.kind}/${r.name}` : 'New resource';
+  const formBox = h('div', { id: 'edform' });
+  const ta = h('textarea', { id: 'edyaml', spellcheck: 'false', style: 'min-height:360px;font-family:var(--mono);font-size:12.5px' });
+  ta.value = ed.yaml || '';
+  ta.addEventListener('input', () => { ed.yaml = ta.value; scheduleCheck({ yaml: ta.value }); });
+  const tabs = h('div', { class: 'row' },
+    h('button', { class: `btn ${ed.tab === 'form' ? 'pri' : ''}`, 'data-tab': 'form', onclick: () => { ed.tab = 'form'; drawEditor(); } }, 'Form'),
+    h('button', { class: `btn ${ed.tab === 'yaml' ? 'pri' : ''}`, 'data-tab': 'yaml', onclick: () => { ed.tab = 'yaml'; drawEditor(); } }, 'YAML'));
+  if (ed.tab === 'form') { if (ed.doc) renderForm(formBox); else formBox.replaceChildren(h('div', { class: 'empty' }, 'Fix the YAML first: the form needs a document that parses.')); }
+  const why = h('input', { type: 'text', id: 'edwhy', placeholder: 'why (kept in the history)', style: 'min-width:320px' });
+  const save = h('button', { class: 'btn pri', id: 'edsave', disabled: true }, 'Save');
+  save.addEventListener('click', () => act(save, async () => {
+    const r2 = await api('POST', '/api/config/save', ed.tab === 'yaml' ? { yaml: ed.yaml, why: why.value || undefined } : { doc: ed.doc, why: why.value || undefined });
+    if (r2.status === 'proposed') toast(`W1: proposal #${r2.id} waits for a second person`);
+    else toast(`saved: v${r2.version} is in force`);
+    const c = ed.check;
+    location.hash = `#config/${c.kind}/${encodeURIComponent(c.name)}${c.workspace ? '' : '/shared'}`;
+  }));
+  const hist = r && r.history.length ? h('table', {}, h('thead', {}, h('tr', {}, ...['Version', 'State', 'By', 'When', 'Why', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, r.history.slice().reverse().map((v) => {
+      const back = h('button', { class: 'btn', 'data-revert': v.version }, 'Revert to this');
+      back.addEventListener('click', () => act(back, () => api('POST', '/api/config/revert', { kind: r.kind, name: r.name, workspace: r.workspace || undefined, version: v.version }), `reverted to v${v.version}`));
+      return h('tr', {}, h('td', { class: 'key' }, `v${v.version}`), h('td', {}, v.status), h('td', {}, v.by, v.decidedBy ? ` (approved by ${v.decidedBy})` : ''), h('td', { class: 'muted' }, ago(v.at)), h('td', {}, v.why),
+        h('td', {}, ['superseded', 'rejected'].includes(v.status) ? back : null));
+    }))) : h('div', { class: 'empty' }, r ? `As in ${r.origin}: no version saved here yet.` : 'New: no history.');
+  shell([h('div', { class: 'hd' }, h('a', { href: '#settings' }, '← Settings')),
+    h('h1', {}, title), r ? h('p', { class: 'sub' }, `${r.workspace ? `workspace ${r.workspace}` : 'shared'} · from ${r.origin}`) : null,
+    r && r.secret ? h('div', { class: r.secret.set === false ? 'kill' : 'fix', 'data-secret': r.secret.set === false ? 'missing' : 'set' },
+      `Secret ${r.secret.item}: ${r.secret.set === null ? 'cannot tell from here' : r.secret.set ? 'set' : 'missing'}. Values never go in YAML or this page; set it on the core host: `, h('code', {}, r.secret.command)) : null,
+    r && r.pending ? h('div', { class: 'pend' }, `Proposal #${r.pending.id} by ${r.pending.by} waits for a second person: ${r.pending.why}. Approve it in the Inbox.`) : null,
+    tabs, ed.tab === 'form' ? formBox : ta,
+    h('div', { id: 'edcheck', style: 'margin-top:12px' }),
+    h('div', { class: 'row' }, save, why),
+    h('h2', {}, 'History'), hist]);
+  renderCheck();
 }
 
 // ---------------------------------------------------------------- live updates
@@ -361,7 +566,8 @@ function startEvents() {
   const mark = (on) => { evOpen = on; const d = document.getElementById('livedot'); const t = document.getElementById('livetxt'); if (d) d.classList.toggle('on', on); if (t) t.textContent = on ? 'live' : 'offline'; };
   es.onopen = () => mark(true);
   es.onerror = () => mark(false);
-  es.addEventListener('audit', () => { clearTimeout(pending); pending = setTimeout(refresh, 300); });
+  // the editor is not redrawn under the person's hands; everything else follows the audit
+  es.addEventListener('audit', () => { if (route().view === 'config') return; clearTimeout(pending); pending = setTimeout(refresh, 300); });
 }
 function stopEvents() { if (es) es.close(); es = null; evOpen = false; }
 
@@ -373,13 +579,14 @@ async function refresh() {
     else if (view === 'task' && arg) await viewTask(arg);
     else if (view === 'health') await viewHealth();
     else if (view === 'settings') await viewSettings();
+    else if (view === 'config' && arg) await viewConfig(arg);
     else { location.hash = '#inbox'; }
   } catch (e) { if (e.message !== 'sign in') shell([h('div', { class: 'kill' }, e.message)]); }
 }
 
 async function start() {
   try { me = await api('GET', '/api/me'); } catch { return; }
-  if (route().view !== 'inbox') { try { const ib = await api('GET', '/api/inbox'); killed = ib.killed; inboxCount = ib.approvals.length + ib.blocked.length + ib.asks.length; } catch { /* shown by the view */ } }
+  if (route().view !== 'inbox') { try { const ib = await api('GET', '/api/inbox'); killed = ib.killed; inboxCount = ib.approvals.length + ib.blocked.length + ib.asks.length + (ib.config || []).length; } catch { /* shown by the view */ } }
   startEvents();
   refresh();
 }
