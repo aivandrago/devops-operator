@@ -269,7 +269,7 @@ export class Operator {
    * task. Only a failed step of the current plan; done steps never run again. The step's approval stays: same plan,
    * same step. The task then runs from there.
    */
-  async retry(key: string, by: string, stepId?: string): Promise<Outcome> {
+  async retry(key: string, by: string, stepId?: string, roles?: string[]): Promise<Outcome> {
     const t = this.task(key);
     if (t.state !== 'Blocked') throw new Error(`${key} is ${t.state}: only a blocked task has a step to retry`);
     const plan = this.o.store.getPlan(key);
@@ -279,6 +279,9 @@ export class Operator {
     if (!rec) throw new Error(stepId ? `${key} has no step ${stepId} in plan v${plan.version}` : `${key} has no failed step: it was blocked for another reason`);
     if (rec.state !== 'failed') throw new Error(`step ${rec.step} is ${rec.state}, not failed`);
     const step = plan.steps.find((s) => s.id === rec.step)!;
+    // whoever may approve the step may retry it; an R step anyone of the team
+    const approvers = decideTier(this.policy, step.tier, t.env).approvers ?? [];
+    if (approvers.length && !(roles ?? [by]).some((r) => approvers.includes(r))) throw new Error(`${by} may not retry a ${step.tier} step (${approvers.join(', ')})`);
     const diagnosis = (rec.result as { diagnosis?: Diagnosis } | undefined)?.diagnosis;
     this.o.store.reopenStep(`${key}#${plan.version}#${step.id}`);
     this.o.store.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'pending' });

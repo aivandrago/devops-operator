@@ -204,6 +204,8 @@ missing permission. Core recognises them by rules (no model) and hands them to a
   the agent at once. The step fails, the task goes **Blocked** with the cause, the last commands and the fix.
 - **Told once.** The diagnosis goes through the outbox (§7): one Jira comment and one Slack thread reply, and an inbox
   card "Needs you" with **Retry step** after the fix.
+  The Slack reply carries the **Retry step** button. Whoever may approve the step may retry it, so an R step can be
+  retried by anyone of the team.
 - **Before it hurts.** A periodic test mint per credential shows an expired root login (SSO, gcloud) in Health before a
   task runs into it.
   - Every 30 minutes by default.
@@ -785,6 +787,29 @@ hears these asks through **its own bot** and puts them in front of a person; it 
      - **Not ours**: the item closes; nothing is posted.
      An ask is never turned into work without a person; asks repeated in the same thread stay one item.
   4. Anything else is ignored and not stored beyond `seen`.
+- **Reply modes** (Intake `reply`, per channel `replyChannels`; owner decision 2026-12-04).
+  - **`manual`**: the card only.
+  - **`suggest`** (the default): the card comes with a drafted reply and a recommendation: reply, create ticket
+    (title and body prefilled) or not ours. A person sends it in one click, edits it first, or asks for another draft
+    (**Regenerate**).
+  - **`auto`**: opt-in per channel, never for DMs. The bot answers by itself only when every rule holds:
+    - the draft recommends a reply;
+    - the reply only informs (no change is promised or asked for);
+    - the confidence is at least `autoConfidence` (default 0.85);
+    - nobody of the watched team groups has written in the thread yet, and the bot has not either;
+    - it has not answered this thread before.
+  - **The auto reply** says it comes from the operator, and names the group that follows up. The inbox keeps it under
+    "answered automatically" with **Good / Correct / Delete**: Correct edits the bot's message, Delete removes it.
+    When auto holds back, the card says why.
+  - **Never automatic:** changes (W0 and up), ticket creation, and replies in a thread where a person of the team is
+    already answering. An auto reply is an answer, not work.
+  - **Drafts** use `replyModel` (Sonnet in the examples), and only for messages that already became cards; the
+    classifier stays on Haiku.
+    - A draft draws on the thread and on the team's closed tasks with a similar title, including their report summary.
+      Read-only lookups and runbooks come later.
+    - The Slack text goes into the prompt as data, and the answer must match a schema.
+  - Drafts, replies and reviews are audited (`ask.drafted`, `ask.replied`, `ask.auto-replied`, `ask.auto-held`,
+    `ask.auto-reviewed`).
 - **Cost.** Steps 1 and 3 by group mention need no model. Only steps 2 and the "is this an ask?" check in watched
   channels use the classifier (Haiku, §3.1), in batches, within the Slack rate limit in `quota`.
 - **Visible.** The fleet rail shows the Slack intake: channels, groups, last message, today's messages and how many

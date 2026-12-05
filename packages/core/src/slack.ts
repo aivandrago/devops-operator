@@ -216,6 +216,15 @@ function cardBlocks(c: TaskCard): unknown[] {
 export interface ApprovalPort {
   approve(key: string, step: string, by: string, decision: 'approved' | 'rejected', comment?: string, roles?: string[]): void;
   stop(key: string, by: string, reason?: string): Promise<unknown>;
+  retry?(key: string, by: string, step?: string, roles?: string[]): Promise<{ state: string }>;
+}
+
+/** The "Retry step" button under a diagnosis (SPEC §5.4.2). */
+export function retryBlocks(text: string, task: string, step: string): unknown[] {
+  return [
+    { type: 'section', text: { type: 'mrkdwn', text } },
+    { type: 'actions', elements: [{ type: 'button', action_id: 'dop.retry', text: { type: 'plain_text', text: 'Retry step' }, value: JSON.stringify({ task, step }) }] },
+  ];
 }
 
 /** Slack user group handles per user, cached for five minutes. */
@@ -238,11 +247,16 @@ export interface ActionResult { ok: boolean; text: string }
 /** Handle a block action from Socket Mode. Returns what to tell the clicker (posted ephemeral by the caller). */
 export async function handleAction(p: { actions: { action_id: string; value?: string }[]; user: { id: string } }, ops: ApprovalPort, groups: SlackGroups): Promise<ActionResult | undefined> {
   const a = p.actions[0];
-  if (!a || !['dop.approve', 'dop.reject', 'dop.stop'].includes(a.action_id)) return undefined;
+  if (!a || !['dop.approve', 'dop.reject', 'dop.stop', 'dop.retry'].includes(a.action_id)) return undefined;
   let v: { task: string; step: string; v: number };
   try { v = JSON.parse(a.value ?? '') as typeof v; } catch { return { ok: false, text: 'bad button value' }; }
   const by = `slack:${p.user.id}`;
   try {
+    if (a.action_id === 'dop.retry') {
+      if (!ops.retry) return { ok: false, text: 'retry is not available here' };
+      const out = await ops.retry(v.task, by, v.step, await groups.of(p.user.id));
+      return { ok: true, text: `${v.task}/${v.step} retried: ${out.state}` };
+    }
     if (a.action_id === 'dop.stop') {
       await ops.stop(v.task, by, 'Slack button');
       return { ok: true, text: `${v.task} stopped` };

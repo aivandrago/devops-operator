@@ -9,7 +9,7 @@ import type { AuditRow, StateStore, TaskState } from '@devops-operator/state';
 import type { JiraClient, JiraPoster } from './jira.js';
 import { pollJira } from './jira.js';
 import type { Operator, Outcome } from './operator.js';
-import type { SlackThreads } from './slack.js';
+import { retryBlocks, type SlackThreads } from './slack.js';
 import type { Watcher } from './watches.js';
 import type { Broker, CredentialProbe } from './broker.js';
 
@@ -121,7 +121,7 @@ export class Daemon {
       const plan = this.o.store.getPlan(task);
       did = (r.kind === 'approval.requested' && d.step && plan
         ? await this.o.slack.threads.askApproval(card, { step: d.step, planVersion: plan.version, tier: d.tier ?? '', what: plan.steps.find((s) => s.id === d.step)?.do ?? d.step, approvers: d.approvers ?? [], fourEyes: d.fourEyes ?? false })
-        : await this.o.slack.threads.reply(card, onceKey, text)) === 'posted' || did;
+        : await this.o.slack.threads.reply(card, onceKey, text, r.kind === 'step.diagnosis' && d.step ? retryBlocks(text, task, d.step) : undefined)) === 'posted' || did;
     }
     this.o.store.markSeen('answer', onceKey);
     if (did) this.log(`posted ${onceKey}`);
