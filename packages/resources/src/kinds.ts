@@ -183,6 +183,8 @@ export const PlaybookSchema = kind(
       ),
       verify: Type.Optional(Strings),
       rollback: Type.Optional(Type.String()),
+      /** How long a person takes to do this by hand, for Improve's people's hours a month. */
+      manualMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_080 })),
     },
     closed,
   ),

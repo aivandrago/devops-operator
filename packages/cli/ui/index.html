@@ -72,6 +72,36 @@ pre{font-family:var(--mono);font-size:12px;background:var(--sunk);border-radius:
 .kill{padding:10px 14px;border-radius:10px;background:var(--badbg);color:var(--badt);margin:0 0 14px;border:1px solid var(--bad)}
 .login{max-width:440px;margin:12vh auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:24px;box-shadow:var(--sh)}
 .err{color:var(--badt);margin-top:8px;min-height:1.2em}
+.seg{display:flex;gap:6px;margin:0 0 12px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin:0 0 10px;color:var(--ink2);font-size:13px}
+.legend i{display:inline-block;width:14px;height:8px;border-radius:4px;margin-right:6px;vertical-align:middle}
+.day{border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--sh);overflow:hidden}
+.day .lane{display:grid;grid-template-columns:210px 1fr;border-top:1px solid var(--line);min-height:34px}
+.day .lane:first-child{border-top:0}
+.day .ll{padding:6px 10px;font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.day .ll b{font-family:var(--mono);font-weight:600;margin-right:6px}
+.day .ll span{color:var(--mute)}
+.day .tr{position:relative;background:var(--sunk)}
+.day .gh{padding:6px 10px;font-weight:600;background:var(--panel);border-top:1px solid var(--line)}
+.day .ax{position:relative;height:22px;font-size:11.5px;color:var(--mute)}
+.day .ax span{position:absolute;top:4px;transform:translateX(-50%)}
+.sg{position:absolute;top:12px;height:10px;border-radius:4px;min-width:2px}
+.sg.work{background:var(--run)}
+.sg.watch{background:repeating-linear-gradient(45deg,var(--wt) 0 3px,transparent 3px 6px);border:1px solid var(--wt)}
+.sg.you{background:var(--you)}
+.sg.blocked{background:var(--bad)}
+.sg.queued{background:var(--line);border:1px solid var(--wt)}
+.sg.live{box-shadow:0 0 0 2px var(--panel) inset}
+.mk{position:absolute;top:8px;width:10px;height:18px;margin-left:-5px;border-radius:3px}
+.mk.ok{background:var(--ok)}
+.mk.bad{background:var(--bad)}
+.mk.ins{background:var(--you);width:6px;margin-left:-3px}
+table.t{border-collapse:collapse;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+table.t th,table.t td{padding:8px 10px;border-top:1px solid var(--line);text-align:left;font-size:13.5px}
+table.t th{background:var(--sunk);border-top:0;font-weight:600;color:var(--ink2)}
+table.t .n{text-align:right;font-variant-numeric:tabular-nums}
+.day a.lane{color:inherit;text-decoration:none}
+.day a.lane:hover .tr{background:var(--wtbg)}
 .toast{position:fixed;right:18px;bottom:18px;background:var(--pri);color:var(--prit);padding:9px 14px;border-radius:9px;box-shadow:var(--sh);opacity:0;transition:opacity .2s}
 .toast.on{opacity:1}
 .toast button{margin-left:12px;border:1px solid currentColor;background:transparent;color:inherit;border-radius:6px;padding:1px 8px;cursor:pointer}
@@ -174,12 +204,100 @@ function shell(content) {
   $app.replaceChildren(
     h('div', { class: 'top' },
       h('div', { class: 'brand' }, 'devops-operator', h('small', {}, me ? me.workspace : '')),
-      h('nav', {}, link('inbox', 'Inbox', inboxCount), link('tasks', 'Tasks'), link('health', 'Health'), link('settings', 'Settings')),
+      h('nav', {}, link('inbox', 'Inbox', inboxCount), link('day', 'Day'), link('improve', 'Improve'), link('fleet', 'Fleet'), link('tasks', 'Tasks'), link('health', 'Health'), link('settings', 'Settings')),
       h('div', { class: 'sp' }),
       h('div', { class: 'live', title: 'live updates' }, h('span', { class: `dot ${evOpen ? 'on' : ''}`, id: 'livedot' }), h('span', { id: 'livetxt' }, evOpen ? 'live' : 'offline')),
       h('button', { class: 'btn', title: 'theme', onclick: () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('dop-theme', t); } }, '◐'),
       h('span', { class: 'muted' }, me ? me.name : '')),
     h('main', {}, killed ? h('div', { class: 'kill' }, `Kill switch is on: ${killed.reason}. No command runs and no credential is minted in this workspace.`) : null, content));
+}
+
+// ---------------------------------------------------------------- day
+const LANES = [['work', 'Working'], ['watch', 'Waiting on a watch · 0 tokens'], ['you', 'Waiting for you'], ['blocked', 'Blocked'], ['queued', 'Queued']];
+const hm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+function segButtons(cur, opts, key) {
+  return h('div', { class: 'seg' }, opts.map(([v, label]) => {
+    const b = h('button', { class: `btn${cur === v ? ' pri' : ''}`, [`data-${key}`]: v }, label);
+    b.addEventListener('click', () => { localStorage.setItem(`dop-${key}`, v); refresh(); });
+    return b;
+  }));
+}
+async function viewDay() {
+  const range = localStorage.getItem('dop-range') || '8h';
+  const d = await api('GET', `/api/day?range=${range}`);
+  const span = d.to - d.from;
+  const X = (v) => `${(Math.max(0, Math.min(1, (v - d.from) / span)) * 100).toFixed(2)}%`;
+  const W = (a, b) => `${Math.max(0.3, ((Math.min(b, d.to) - Math.max(a, d.from)) / span) * 100).toFixed(2)}%`;
+  const step = span > 2 * 3600e3 ? 3600e3 : span > 30 * 60e3 ? 10 * 60e3 : 2 * 60e3;
+  const ticks = [];
+  for (let v = Math.ceil(d.from / step) * step; v < d.to; v += step) ticks.push(v);
+  const lanes = [h('div', { class: 'lane' }, h('div', { class: 'll' }), h('div', { class: 'ax' }, ticks.map((v) => h('span', { style: `left:${X(v)}` }, hm(v)))))];
+  for (const g of d.groups) {
+    lanes.push(h('div', { class: 'gh' }, g.operator));
+    if (!g.lanes.length) lanes.push(h('div', { class: 'lane' }, h('div', { class: 'll' }, h('span', {}, 'No task activity in this window')), h('div', { class: 'tr' })));
+    for (const l of g.lanes) {
+      const marks = [];
+      if (l.done) marks.push(h('span', { class: 'mk ok', style: `left:${X(l.done)}`, title: `${l.key} done ${hm(l.done)}` }));
+      if (l.failed) marks.push(h('span', { class: 'mk bad', style: `left:${X(l.failed)}`, title: `${l.key} failed ${hm(l.failed)}` }));
+      lanes.push(h('a', { class: 'lane', href: `#task/${encodeURIComponent(l.key)}`, 'data-lane': l.key },
+        h('div', { class: 'll', title: l.title }, h('b', {}, l.key), h('span', {}, l.title)),
+        h('div', { class: 'tr' }, l.segments.map((sg) => h('span', {
+          class: `sg ${sg.kind}${sg.to === null ? ' live' : ''}`, 'data-kind': sg.kind, style: `left:${X(sg.from)};width:${W(sg.from, sg.to ?? d.to)}`,
+          title: `${l.key} · ${(LANES.find((x) => x[0] === sg.kind) || [])[1]}${sg.note ? ` · ${sg.note}` : ''} · ${hm(sg.from)}–${sg.to === null ? 'now' : hm(sg.to)}`,
+        })), marks)));
+    }
+  }
+  lanes.push(h('div', { class: 'gh' }, 'Your decisions'));
+  lanes.push(h('div', { class: 'lane' }, h('div', { class: 'll' }, h('span', {}, d.yours.length ? `${d.yours.length} in this window` : 'none in this window')),
+    h('div', { class: 'tr' }, d.yours.map((y) => h('span', { class: 'mk ins', style: `left:${X(y.at)}`, title: `${hm(y.at)} · ${y.task || ''} ${y.text}` })))));
+  shell([h('h1', {}, 'The day, per operator'),
+    h('p', { class: 'sub' }, 'Where the time went: working, waiting on a watch (code waits, no tokens), waiting for a person, blocked.'),
+    segButtons(range, [['8h', '8 h'], ['1h', '1 h'], ['15m', '15 min']], 'range'),
+    h('div', { class: 'legend' }, LANES.map(([k, label]) => h('span', {}, h('i', { class: `sg ${k}`, style: 'position:static' }), label))),
+    h('div', { class: 'day' }, lanes),
+    h('h2', {}, 'Log'),
+    d.log.length ? h('table', { class: 't', 'data-log': '' }, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Task'), h('th', {}, 'Who'), h('th', {}, 'What')),
+      d.log.slice(0, 50).map((r) => h('tr', {}, h('td', {}, hm(r.at)), h('td', { class: 'key' }, r.task || ''), h('td', {}, r.actor), h('td', {}, r.text))))
+      : h('div', { class: 'empty' }, 'Nothing happened in this window.')]);
+}
+
+// ---------------------------------------------------------------- improve
+async function viewImprove() {
+  const days = localStorage.getItem('dop-days') || '30';
+  const r = await api('GET', `/api/improve?days=${days}`);
+  shell([h('h1', {}, 'Improve: what keeps coming back'),
+    h('p', { class: 'sub' }, "Biggest wins first: people's hours a month a playbook takes by hand (its manualMinutes), then how often it comes back."),
+    segButtons(days, [['30', '30 days'], ['90', '90 days']], 'days'),
+    r.rows.length ? h('table', { class: 't', 'data-improve': '' },
+      h('tr', {}, h('th', {}, 'What'), h('th', {}, 'Kind'), h('th', { class: 'n' }, 'Tasks'), h('th', { class: 'n' }, 'A month'), h('th', { class: 'n' }, "People's hours a month"), h('th', { class: 'n' }, 'Done / failed')),
+      r.rows.map((x) => h('tr', { 'data-what': x.what },
+        h('td', { class: 'key' }, x.what), h('td', {}, x.kind), h('td', { class: 'n' }, String(x.tasks)), h('td', { class: 'n' }, String(x.perMonth)),
+        h('td', { class: 'n' }, x.hoursPerMonth === null ? '—' : `${x.hoursPerMonth} h`), h('td', { class: 'n' }, x.kind === 'playbook' ? `${x.done} / ${x.failed}` : ''))))
+      : h('div', { class: 'empty' }, 'Nothing came back twice in this window.'),
+    h('p', { class: 'muted' }, "Findings from the other operators (cluster, network, alerts) join this list when their sources report them.")]);
+}
+
+// ---------------------------------------------------------------- fleet
+async function viewFleet() {
+  const f = await api('GET', '/api/fleet');
+  const counts = Object.entries(f.counts).map(([k, n]) => `${n} ${k}`).join(' · ') || 'no tasks';
+  shell([h('h1', {}, 'Fleet'),
+    h('p', { class: 'sub' }, counts),
+    h('h2', {}, 'Operators'),
+    h('div', { class: 'row' }, h('span', { class: 'pill ok' }, 'devops-operator: on'), ' ',
+      f.operators.map((o) => h('span', { class: `pill ${o.enabled ? 'ok' : ''}`, 'data-fleet-op': `${o.kind}/${o.name}` }, `${o.name} (${o.type}): ${o.enabled ? 'on' : 'off'}${o.waiting.length ? ` · ${o.waiting.length} waiting` : ''}`), ' ')),
+    h('p', { class: 'muted' }, 'Turn operators on or off in ', h('a', { href: '#settings' }, 'Settings'), '.'),
+    h('h2', {}, `Watches (${f.watches.length})`),
+    h('p', { class: 'muted' }, 'Waiting is done by code, not by the model: no tokens are spent while a watch waits.'),
+    f.watches.length ? h('table', { class: 't', 'data-watches': '' }, h('tr', {}, h('th', {}, 'Task'), h('th', {}, 'Waits on'), h('th', {}, 'Since'), h('th', {}, 'Next look'), h('th', {}, 'Gives up'), h('th', { class: 'n' }, 'Looks')),
+      f.watches.map((w) => h('tr', {}, h('td', { class: 'key' }, h('a', { href: `#task/${encodeURIComponent(w.task)}` }, w.task)), h('td', {}, w.kind + (w.step ? ` (${w.step})` : '')),
+        h('td', {}, ago(w.since)), h('td', {}, hm(w.nextAt)), h('td', {}, hm(w.deadline)), h('td', { class: 'n' }, String(w.attempts) + (w.errors ? ` (${w.errors} errors)` : '')))))
+      : h('div', { class: 'empty' }, 'No watch is waiting.'),
+    h('h2', {}, 'Inside devops-operator'),
+    h('table', { class: 't', 'data-agents': '' }, h('tr', {}, h('th', {}, 'Agent'), h('th', {}, 'Model'), h('th', { class: 'n' }, 'Working on')),
+      f.agents.map((a) => h('tr', {}, h('td', { class: 'key' }, a.name), h('td', {}, a.model || ''), h('td', { class: 'n' }, String(a.working))))),
+    f.workers.length ? h('div', {}, h('h2', {}, 'Working now'), f.workers.map((w) => h('div', { class: 'card' }, h('div', { class: 'hd' },
+      h('a', { class: 'key', href: `#task/${encodeURIComponent(w.task)}` }, w.task), h('span', { class: 'ti' }, w.title), h('span', { class: 'pill run' }, w.state), w.agent ? h('span', { class: 'muted' }, w.agent) : null)))) : null]);
 }
 
 // ---------------------------------------------------------------- inbox
@@ -611,6 +729,9 @@ async function refresh() {
     else if (view === 'tasks') await viewTasks();
     else if (view === 'task' && arg) await viewTask(arg);
     else if (view === 'health') await viewHealth();
+    else if (view === 'day') await viewDay();
+    else if (view === 'improve') await viewImprove();
+    else if (view === 'fleet') await viewFleet();
     else if (view === 'settings') await viewSettings();
     else if (view === 'config' && arg) await viewConfig(arg);
     else { location.hash = '#inbox'; }
