@@ -129,6 +129,32 @@ export interface Lease {
 
 /** A team ask heard in Slack with no ticket yet (SPEC §7.1); one per thread. */
 export type AskStatus = 'open' | 'ticket' | 'replied' | 'not-ours';
+
+/** A flow-scan finding and its proposal (SPEC §5.11.1): one per key, updated while it persists. */
+export type FindingStatus = 'open' | 'dismissed' | 'ticketed';
+export interface Finding {
+  id: number;
+  workspace: string;
+  /** Stable identity, e.g. approval-wait or blocker:<hash>; a finding that persists keeps it. */
+  key: string;
+  kind: 'bottleneck' | 'theme' | 'source';
+  title: string;
+  /** The figure the threshold looked at (hours, a share, a count, a ratio); a dismissed finding wakes at twice it. */
+  figure: number;
+  data: Record<string, unknown>;
+  proposal: string;
+  /** People's (or waiting) hours a month, an estimate; null when unknown. */
+  hours: number | null;
+  first: number;
+  last: number;
+  /** In how many scans it was seen. */
+  seen: number;
+  status: FindingStatus;
+  dismissedAt?: number;
+  dismissedBy?: string;
+  ticket?: string;
+}
+export type FindingInput = Pick<Finding, 'workspace' | 'key' | 'kind' | 'title' | 'figure' | 'data' | 'proposal' | 'hours'>;
 export interface Ask {
   id: number;
   workspace: string;
@@ -249,6 +275,14 @@ export interface StateStore {
   getAsk(id: number): Ask | undefined;
   setAskDraft(id: number, draft: AskDraft): Ask | undefined;
   setAskReply(id: number, reply: AskReply): Ask | undefined;
+
+  // flow-scan findings (SPEC §5.11.1)
+  /** Add or update by key. A dismissed finding stays quiet for 30 days unless its figure doubles. */
+  upsertFinding(f: FindingInput): { finding: Finding; change: 'new' | 'updated' | 'quiet' | 'reopened' };
+  listFindings(filter?: { workspace?: string; status?: FindingStatus }): Finding[];
+  getFinding(id: number): Finding | undefined;
+  dismissFinding(id: number, by: string): Finding | undefined;
+  ticketFinding(id: number, ticket: string): Finding | undefined;
 
   // housekeeping
   sweep(): number;

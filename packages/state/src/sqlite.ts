@@ -11,7 +11,7 @@ import { canonicalJson, sha256 } from './hash.js';
 import {
   StateError, TTL,
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
-  type Ask, type AskDraft, type AskReply, type AskStatus, type Lease, type LeaseStatus, type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
+  type Ask, type AskDraft, type Finding, type FindingInput, type FindingStatus, type AskReply, type AskStatus, type Lease, type LeaseStatus, type StateStore, type StepRecord, type Task, type TaskState, type Watch, type WatchStatus,
 } from './store.js';
 
 export const GENESIS = '0'.repeat(64);
@@ -109,6 +109,17 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE asks ADD COLUMN draft TEXT;
   ALTER TABLE asks ADD COLUMN reply TEXT;
+  `,
+  // 5: flow-scan findings and their proposals (SPEC §5.11.1)
+  `
+  CREATE TABLE findings (
+    id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+    figure REAL NOT NULL, data TEXT NOT NULL, proposal TEXT NOT NULL, hours REAL,
+    first INTEGER NOT NULL, last INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL CHECK (status IN ('open','dismissed','ticketed')),
+    dismissed_at INTEGER, dismissed_by TEXT, dismissed_figure REAL, ticket TEXT,
+    UNIQUE (workspace, key)
+  );
   `,
 ];
 
@@ -576,6 +587,62 @@ export class SqliteStateStore implements StateStore {
     const r = this.run("UPDATE asks SET reply = ?, status = 'replied', updated = ? WHERE id = ? AND (status = 'open' OR (status = 'replied' AND reply IS NOT NULL))", json(reply), this.now(), id);
     if (Number(r.changes) !== 1) return undefined;
     return this.toAsk(this.get('SELECT * FROM asks WHERE id = ?', id)!);
+  }
+
+  upsertFinding(f: FindingInput): { finding: Finding; change: 'new' | 'updated' | 'quiet' | 'reopened' } {
+    const now = this.now();
+    const cur = this.get('SELECT * FROM findings WHERE workspace = ? AND key = ?', f.workspace, f.key);
+    if (!cur) {
+      const r = this.get('INSERT INTO findings (workspace, key, kind, title, figure, data, proposal, hours, first, last, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'open\') RETURNING *',
+        f.workspace, f.key, f.kind, f.title, f.figure, JSON.stringify(f.data), f.proposal, f.hours, now, now)!;
+      return { finding: this.toFinding(r), change: 'new' };
+    }
+    let status = String(cur.status);
+    let change: 'updated' | 'quiet' | 'reopened' = 'updated';
+    if (status === 'dismissed') {
+      const quietUntil = Number(cur.dismissed_at) + 30 * 86_400_000;
+      const worse = f.figure >= 2 * Number(cur.dismissed_figure ?? cur.figure);
+      if (now < quietUntil && !worse) change = 'quiet';
+      else { status = 'open'; change = 'reopened'; }
+    }
+    const r = this.get('UPDATE findings SET title = ?, figure = ?, data = ?, proposal = ?, hours = ?, last = ?, seen = seen + 1, status = ? WHERE id = ? RETURNING *',
+      f.title, f.figure, JSON.stringify(f.data), f.proposal, f.hours, now, status, Number(cur.id))!;
+    return { finding: this.toFinding(r), change };
+  }
+
+  listFindings(filter: { workspace?: string; status?: FindingStatus } = {}): Finding[] {
+    const where: string[] = [];
+    const p: unknown[] = [];
+    if (filter.workspace) { where.push('workspace = ?'); p.push(filter.workspace); }
+    if (filter.status) { where.push('status = ?'); p.push(filter.status); }
+    return this.all(`SELECT * FROM findings ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY COALESCE(hours, -1) DESC, figure DESC, id`, ...p).map((r) => this.toFinding(r));
+  }
+
+  getFinding(id: number): Finding | undefined {
+    const r = this.get('SELECT * FROM findings WHERE id = ?', id);
+    return r ? this.toFinding(r) : undefined;
+  }
+
+  dismissFinding(id: number, by: string): Finding | undefined {
+    const r = this.get("UPDATE findings SET status = 'dismissed', dismissed_at = ?, dismissed_by = ?, dismissed_figure = figure WHERE id = ? AND status = 'open' RETURNING *", this.now(), by, id);
+    return r ? this.toFinding(r) : undefined;
+  }
+
+  ticketFinding(id: number, ticket: string): Finding | undefined {
+    const r = this.get("UPDATE findings SET status = 'ticketed', ticket = ? WHERE id = ? AND status = 'open' RETURNING *", ticket, id);
+    return r ? this.toFinding(r) : undefined;
+  }
+
+  private toFinding(r: Row): Finding {
+    return {
+      id: Number(r.id), workspace: String(r.workspace), key: String(r.key), kind: String(r.kind) as Finding['kind'], title: String(r.title),
+      figure: Number(r.figure), data: JSON.parse(String(r.data)) as Record<string, unknown>, proposal: String(r.proposal),
+      hours: r.hours === null || r.hours === undefined ? null : Number(r.hours),
+      first: Number(r.first), last: Number(r.last), seen: Number(r.seen), status: String(r.status) as FindingStatus,
+      ...(r.dismissed_at !== null && r.dismissed_at !== undefined ? { dismissedAt: Number(r.dismissed_at) } : {}),
+      ...(r.dismissed_by !== null && r.dismissed_by !== undefined ? { dismissedBy: String(r.dismissed_by) } : {}),
+      ...(r.ticket !== null && r.ticket !== undefined ? { ticket: String(r.ticket) } : {}),
+    };
   }
 
   getAsk(id: number): Ask | undefined {

@@ -108,6 +108,7 @@ usage:
   devops-operator task new|list|show|approve|reject|run|resume|tick   work tickets (task help)
   devops-operator secret set|rm|ls                 root secrets in the OS keychain (a person only)
   devops-operator docker-proxy --listen <socket> …  the restricted Docker API proxy for workers
+  devops-operator findings [--scan]                where tickets wait and what keeps coming back (draft, dismiss, ticket)
   devops-operator doctor [--online]                is this install ready: resources, state, sign-in, Claude, secrets, Docker
   devops-operator serve [--listen 127.0.0.1:8770]   the core loop and the dashboard API
   devops-operator api token add|rm|ls <name>        personal API tokens for the dashboard

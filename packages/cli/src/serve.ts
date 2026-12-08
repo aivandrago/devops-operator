@@ -133,7 +133,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     io.err(`warning: no sign-in: everyone on this machine acts as ${noAuth.name}${noAuth.roles.length ? ` (${noAuth.roles.join(', ')})` : ''} and is recorded so in the audit`);
     w.store.audit({ actor: noAuth.name, kind: 'api.no-auth', data: { roles: noAuth.roles, listen: `${host}:${port}` } });
   } else if (!tokens.list().length && !users.list().length) io.err(`warning: nobody can sign in yet; add someone: devops-operator api user add <name> --ws ${w.ws}`);
-  const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, log: (s) => io.err(s) });
+  const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, flowScan: { workspace: w.ws }, log: (s) => io.err(s) });
   const server = new core.ApiServer({
     store: w.store, operator: w.op, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}),
     health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s), ui: (p) => uiFile(p),
