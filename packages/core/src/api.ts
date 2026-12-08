@@ -81,6 +81,11 @@ export interface ApiOptions {
   tokens: ApiTokens;
   /** People who sign in to the dashboard with a one-time code (TOTP); tokens keep working for the API and CLI. */
   users?: ApiUsers;
+  /**
+   * No sign-in: every request from this machine acts as this name (`serve --no-auth`). Only requests whose Host is
+   * localhost answer, so a web page cannot reach it by DNS rebinding, and writes still need the X-DOP header.
+   */
+  noAuth?: { name: string; roles: string[] };
   replier?: SlackReplier;
   /** Settings → Operators (SPEC §5.11.2); its catalogue is the one in force. */
   settings?: Settings;
@@ -101,6 +106,13 @@ class HttpError extends Error {
 
 const ACTIVE: TaskState[] = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
 const SESSION_MS = 12 * 3_600_000;
+
+/** The Host header names this machine: localhost, 127.0.0.1 or [::1], with any port. */
+export function localHost(host: string | undefined): boolean {
+  if (!host) return false;
+  const name = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0]!;
+  return ['localhost', '127.0.0.1', '[::1]'].includes(name.toLowerCase());
+}
 
 
 export class ApiServer {
@@ -141,6 +153,10 @@ export class ApiServer {
     if (auth?.startsWith('Bearer ')) {
       const w = this.o.tokens.verify(auth.slice(7).trim());
       return w ? { ...w, via: 'bearer' } : undefined;
+    }
+    if (this.o.noAuth) {
+      if (!localHost(req.headers.host)) throw new HttpError(403, 'without sign-in the API answers only to http://localhost or http://127.0.0.1');
+      return { name: this.o.noAuth.name, roles: this.o.noAuth.roles, via: 'cookie' };
     }
     const sid = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
     const s = sid ? this.sessions.get(sid) : undefined;
@@ -225,7 +241,7 @@ export class ApiServer {
     const p = url.pathname;
     const method = req.method ?? 'GET';
 
-    if (p === '/api/session' && method === 'GET') return { code: (this.o.users?.list().length ?? 0) > 0 };
+    if (p === '/api/session' && method === 'GET') return { code: (this.o.users?.list().length ?? 0) > 0, signIn: !this.o.noAuth };
     if (p === '/api/session' && method === 'POST') {
       const b = await this.body(req);
       // one address may miss twenty times in ten minutes, whatever names it tries

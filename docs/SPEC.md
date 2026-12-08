@@ -1060,6 +1060,14 @@ dashboard is served from the same port.
       lock that address.
     - Sign-ins and refusals are audited, never with the code.
   - Tokens stay for scripts, the CLI and a browser without an authenticator.
+  - **No sign-in** (`serve --no-auth --as <name> --roles …`, or `compose.no-auth.yaml`), for one person on their own
+    machine:
+    - Every request acts as that name, and the audit records that the API runs without sign-in.
+    - It starts only on a loopback address, or in the core container (`DOP_IN_CONTAINER=1`), whose port compose
+      publishes on the host's 127.0.0.1.
+    - It answers only to a Host of localhost, 127.0.0.1 or [::1], which stops DNS rebinding.
+    - Writes still need the `X-DOP` header, which stops cross-site forms.
+    - Tokens keep working alongside it.
   - A browser signs in with `POST /api/session` (`{name, code}` or `{token}`), which gives an HttpOnly,
     SameSite=Strict cookie for 12 hours. Writes with that cookie need the `X-DOP: 1` header.
 - **Read:**

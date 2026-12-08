@@ -48,6 +48,13 @@ jobs:
             [ "$s" = Done ] && break; sleep 1
           done
           echo "state: $s"; [ "$s" = Done ]
+      - name: Without sign-in (compose.no-auth.yaml)
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f compose.no-auth.yaml up -d
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8770/api/me > /dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8770/api/me | jq -e '.name == "local" and (.roles | index("platform-lead"))'
+          [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8770/api/me)" = 403 ]
       - name: Hardened
         run: docker inspect "$(docker compose ps -q core)" --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' | grep -x 'node true \[ALL\]'
       - name: Size

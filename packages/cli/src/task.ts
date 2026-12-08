@@ -8,7 +8,7 @@ import { secretIsSet } from './secret.js';
 
 interface Flags { pos: string[]; f: Record<string, string> }
 
-const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online']);
+const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online', 'no-auth']);
 export function parse(args: string[]): Flags {
   const pos: string[] = [];
   const f: Record<string, string> = {};

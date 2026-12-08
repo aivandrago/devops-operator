@@ -30,7 +30,7 @@ RUN ln -s /app/packages/cli/dist/main.js /usr/local/bin/devops-operator \
  && chown -R node:node /op
 USER node
 WORKDIR /op
-ENV HOME=/home/node NODE_ENV=production DO_NOT_TRACK=1 DISABLE_TELEMETRY=1
+ENV HOME=/home/node NODE_ENV=production DO_NOT_TRACK=1 DISABLE_TELEMETRY=1 DOP_IN_CONTAINER=1
 VOLUME ["/op/data"]
 EXPOSE 8770
 LABEL org.opencontainers.image.title="devops-operator" \
