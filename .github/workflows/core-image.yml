@@ -1,0 +1,108 @@
+name: core image
+
+# Pull requests build the core image and run it with the compose file (scripted model, a task to Done). main
+# publishes it to ghcr.io (amd64 + arm64) and signs it with cosign (keyless, GitHub's OIDC identity).
+on:
+  push:
+    branches: [main]
+    paths: ['packages/**', 'package.json', 'package-lock.json', 'tsconfig*.json', 'images/core/**', 'examples/**', 'compose.yaml', '.dockerignore', '.github/workflows/core-image.yml']
+  pull_request:
+    paths: ['packages/**', 'package.json', 'package-lock.json', 'tsconfig*.json', 'images/core/**', 'examples/**', 'compose.yaml', '.dockerignore', '.github/workflows/core-image.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/devops-operator
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DOP_MODEL: scripted:demo/scripted-model.json
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker compose build core
+      - name: Up
+        run: |
+          docker compose up -d
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8770/api/session > /dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8770/ > /dev/null
+      - name: A task runs to Done through the API
+        run: |
+          set -euo pipefail
+          TOKEN=$(docker compose run -T --rm core api token add ci --roles platform-lead < /dev/null 2> /dev/null | head -1)
+          docker compose run -T --rm core task new PLAT-7 "Resize staging node group" --model "$DOP_MODEL" < /dev/null
+          curl -sf -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8770/api/tasks/PLAT-7/approve
+          for i in $(seq 1 30); do
+            s=$(curl -sf -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/api/tasks/PLAT-7 | jq -r .task.state)
+            [ "$s" = Done ] && break; sleep 1
+          done
+          echo "state: $s"; [ "$s" = Done ]
+      - name: Hardened
+        run: docker inspect "$(docker compose ps -q core)" --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' | grep -x 'node true \[ALL\]'
+      - name: Size
+        run: docker image inspect "${IMAGE}:latest" --format 'size {{.Size}} bytes'
+      - name: Logs
+        if: always()
+        run: docker compose logs core | tail -40
+
+  publish:
+    needs: compose
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags
+        id: tags
+        run: |
+          echo "sha=${IMAGE}:sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "latest=${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+      - name: Build and push (amd64 + arm64)
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/core/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: |
+            ${{ steps.tags.outputs.sha }}
+            ${{ steps.tags.outputs.latest }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/core-image.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "published ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"

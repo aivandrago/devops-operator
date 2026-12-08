@@ -73,7 +73,6 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=devops-operator-toolbox
             org.opencontainers.image.description=CLIs for devops-operator task workers (aws, gcloud, terraform, kubectl, gh, git, jq, yq)
-            org.opencontainers.image.licenses=MIT AND BUSL-1.1 AND Apache-2.0
       - uses: sigstore/cosign-installer@v3
       - name: Sign (keyless)
         env:

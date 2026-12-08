@@ -1105,7 +1105,17 @@ dashboard is served from the same port.
 
 ## 12. Delivery
 
-- `docker compose up` with an `.env` + `config.yaml`. The images are signed and also published as an SBOM.
+- `docker compose up` (`compose.yaml` at the repository root, built in M7):
+  - **Core** is `ghcr.io/aivandrago/devops-operator` (`images/core`); the workers use the toolbox image (§4).
+    - Both are published from `main` for amd64 and arm64, with SBOM and provenance, and signed with cosign keyless.
+  - **Container:** user `node`, a read-only root (tmpfs for /tmp and HOME), no capabilities, no new privileges.
+  - **Port and folders:** the port is published on the host's 127.0.0.1 only. The working folder is `/op`, with
+    resources in `/op/agents` and the `data` volume in `/op/data`, so `docker compose run core <command>` needs no flags.
+  - **Model:** `DOP_MODEL` picks it: `claude` by default (subscription through `CLAUDE_CODE_OAUTH_TOKEN`), or
+    `scripted:demo/scripted-model.json` to try it without Claude.
+  - **Not yet in compose:** the keychain bridge and the worker docker proxy, so secrets and worker containers need the
+    host install for now.
+  - **CI:** a CI job builds the image on every change, runs compose, and drives a task to Done through the API.
 - `devops-operator doctor` checks every integration, its scopes and the Claude access before the first run.
 - **Dry-run mode** (default on first install): it does everything up to Plan and posts the plan to the UI only, without writing to
   Jira or Slack. This lets the team see what it would do for a week before turning it on.
