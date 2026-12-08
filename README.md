@@ -35,6 +35,7 @@ git clone https://github.com/aivandrago/devops-operator.git && cd devops-operato
 export DOP_MODEL=scripted:demo/scripted-model.json
 docker compose up -d
 docker compose run -T --rm core api user add <you> --roles platform-lead   # an otpauth:// link for your authenticator app, shown once
+docker compose run -T --rm core doctor --model "$DOP_MODEL"   # is it ready? one line per check
 docker compose run -T --rm core task new PLAT-7 "Resize staging node group" --model "$DOP_MODEL"
 ```
 

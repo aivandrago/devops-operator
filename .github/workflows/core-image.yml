@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: core-image-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # a publish on main always finishes
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/devops-operator
@@ -35,6 +35,8 @@ jobs:
           docker compose up -d
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8770/api/session > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8770/ > /dev/null
+      - name: doctor is green in the container
+        run: docker compose run -T --rm core doctor --model "$DOP_MODEL" < /dev/null
       - name: A task runs to Done through the API
         run: |
           set -euo pipefail

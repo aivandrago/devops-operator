@@ -8,6 +8,7 @@ import { dockerProxy } from './docker-proxy.js';
 import { api, serve } from './serve.js';
 import { operators } from './operators.js';
 import { config } from './config.js';
+import { doctor } from './doctor.js';
 
 export async function run(argv: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = argv;
@@ -23,6 +24,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     case 'api': return api(rest, io);
     case 'operators': return operators(rest, io);
     case 'config': return config(rest, io);
+    case 'doctor': return doctor(rest, io);
     case undefined: case 'help': case '--help': case '-h': io.out(HELP); return 0;
     default: io.err(`unknown command "${cmd}"\n\n${HELP}`); return 2;
   }
