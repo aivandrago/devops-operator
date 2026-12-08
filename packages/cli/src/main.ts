@@ -9,6 +9,7 @@ import { api, serve } from './serve.js';
 import { operators } from './operators.js';
 import { config } from './config.js';
 import { doctor } from './doctor.js';
+import { findings } from './findings.js';
 
 export async function run(argv: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = argv;
@@ -25,6 +26,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     case 'operators': return operators(rest, io);
     case 'config': return config(rest, io);
     case 'doctor': return doctor(rest, io);
+    case 'findings': return findings(rest, io);
     case undefined: case 'help': case '--help': case '-h': io.out(HELP); return 0;
     default: io.err(`unknown command "${cmd}"\n\n${HELP}`); return 2;
   }

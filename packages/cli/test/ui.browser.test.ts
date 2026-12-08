@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
 import { stepAt, totp } from '@devops-operator/core';
+import { openWorkspaceState } from '@devops-operator/state';
 import { serve, uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -48,6 +49,12 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
     const common = ['--agents', EXAMPLES, '--data', join(dir, 'data'), '--ws', 'acme', '--model', `scripted:${script}`];
     const token = (await cli('api', 'token', 'add', 'platform-lead', ...common)).out.split('\n')[0]!;
     await cli('task', 'new', 'PLAT-7', 'Resize staging node group', ...common);
+    // two findings the daily scan would have made
+    const st = openWorkspaceState(join(dir, 'data'), 'acme');
+    for (const [key, title, hours] of [['approval-wait', 'Approvals wait 4.2 h (median of 9)', 31.5], ['rework', '3 tickets reopened after Done or Failed', null]] as const) {
+      st.upsertFinding({ workspace: 'acme', key, kind: 'bottleneck', title, figure: 4.2, data: { tasks: ['PLAT-1', 'PLAT-2'] }, proposal: 'Add a second approver for stage; keep four-eyes on prod.', hours });
+    }
+    st.close();
 
     const ac = new AbortController();
     let port = 0;
@@ -85,7 +92,21 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.goto(`http://127.0.0.1:${port}/#improve`);
       await page.waitForSelector('[data-what="p6-terraform-change"]');
       expect(await page.textContent('[data-what="p6-terraform-change"]')).toContain('h');
+      expect(await page.textContent('[data-finding="approval-wait"]')).toContain('~31.5 h a month (estimate)');
       if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-improve.png'), fullPage: true });
+      // Create ticket: the draft first, nothing filed; no tracker here, so the key of one filed by hand
+      await page.click('[data-finding="approval-wait"] [data-ticket]');
+      await page.waitForSelector('[data-draft] pre.draft');
+      expect(await page.textContent('pre.draft')).toContain('Tickets: PLAT-1, PLAT-2');
+      expect(await page.locator('[data-confirm]').count()).toBe(0);
+      if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-finding-draft.png'), fullPage: true });
+      await page.fill('[data-ticket-key]', 'PLAT-99');
+      await page.click('[data-record]');
+      await page.waitForSelector('[data-finding="approval-wait"]', { state: 'detached' });
+      await page.click('[data-finding="rework"] [data-dismiss]');
+      await page.waitForSelector('[data-finding="rework"]', { state: 'detached' });
+      await page.click('[data-scan]');
+      await page.waitForSelector('.toast.on >> text=Scanned');
       await page.goto(`http://127.0.0.1:${port}/#fleet`);
       await page.waitForSelector('[data-agents]');
       expect(await page.textContent('[data-agents]')).toContain('terraform-specialist');

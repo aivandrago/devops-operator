@@ -667,6 +667,26 @@ It runs daily, and deeper weekly; "Scan now" runs it on demand.
 - **Same path as themes.** Bottleneck proposals sit next to theme proposals in the UI. "Create ticket" files a tracker ticket only after you confirm the draft.
   Any change that follows is an ordinary task with a plan and approvals.
 
+**Built for v0.1 (M7).**
+- **The scan:**
+  - `serve` scans daily; "Scan now" and `devops-operator findings --scan` scan on demand.
+  - It is code over the state: no model call, no tokens.
+- **Findings, with their thresholds:**
+  - median approval wait over 2 h (at least 3 approvals);
+  - over 50% of approvals on one person (at least 4);
+  - the same blocker 3× in 30 days (its reason without numbers and ids);
+  - 3 tickets reopened after Done or Failed;
+  - a theme up more than 50% (at least 3 tasks).
+- **One finding per key, in table `findings`:**
+  - "seen in N scans";
+  - a dismissed one stays quiet for 30 days, unless its figure doubles.
+- **Proposals and tickets:**
+  - The proposals are fixed texts per kind of finding for now. The Opus-written proposal per finding comes next.
+  - "Create ticket" shows the draft first and files nothing until the human confirms.
+  - With no tracker connected, the human files the ticket and records its key.
+  - Each of those steps is audited.
+- **Tags:** theme tags at triage are stored (`task_tags`). The workspace `Taxonomy` vocabulary and the weekly theme proposal come after v0.1.
+
 #### 5.11.2 Recommendation sources: our other operators (owner request 2026-12-04)
 
 Operators that already measure a system feed findings into Recurring work. The first three are ours:

@@ -12,6 +12,7 @@ import type { Operator, Outcome } from './operator.js';
 import { retryBlocks, type SlackThreads } from './slack.js';
 import type { Watcher } from './watches.js';
 import type { Broker, CredentialProbe } from './broker.js';
+import { flowScan } from './flowscan.js';
 
 export interface DaemonOptions {
   operator: Operator;
@@ -31,6 +32,8 @@ export interface DaemonOptions {
   watcher?: Watcher;
   /** Credential health probes (SPEC §9.1.3): every credential is test-minted every `everyMs` (default 30 min). */
   probes?: { broker: Pick<Broker, 'probeAll'>; everyMs?: number };
+  /** The flow scan (SPEC §5.11.1), daily by default; code over the state, no tokens. */
+  flowScan?: { workspace: string; everyMs?: number };
   log?: (line: string) => void;
   now?: () => number;
 }
@@ -43,6 +46,7 @@ export interface TickResult { picked: string[]; ran: Record<string, Outcome['sta
 export class Daemon {
   private cursor = 0;
   private nextProbe = 0;
+  private nextScan = 0;
   private readonly origin = new Map<string, string>();
   constructor(private readonly o: DaemonOptions) {}
 
@@ -66,6 +70,18 @@ export class Daemon {
           res.probes = await this.o.probes.broker.probeAll();
           for (const p of res.probes.filter((x) => !x.ok)) this.log(`credential ${p.credential}: ${p.cause ?? 'failed'}: ${p.error}`);
         } catch (e) { res.errors.push(`probes: ${(e as Error).message}`); }
+      }
+    }
+    if (this.o.flowScan) {
+      const now = (this.o.now ?? Date.now)();
+      if (now >= this.nextScan) {
+        this.nextScan = now + (this.o.flowScan.everyMs ?? 86_400_000);
+        try {
+          const r = flowScan(this.o.store, { workspace: this.o.flowScan.workspace, now });
+          const fresh = r.findings.filter((x) => x.change === 'new' || x.change === 'reopened');
+          this.o.store.audit({ actor: 'core', kind: 'flow.scan', data: { findings: r.findings.length, new: fresh.length } });
+          for (const x of fresh) this.log(`finding: ${x.finding.title}`);
+        } catch (e) { res.errors.push(`flow scan: ${(e as Error).message}`); }
       }
     }
     if (this.o.watcher) {

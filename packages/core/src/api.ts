@@ -20,6 +20,7 @@ import type { SlackReplier } from './slack-reply.js';
 import type { Settings } from './settings.js';
 import type { ApiUsers } from './totp.js';
 import { dayView, fleetView, improveView } from './views.js';
+import { findingTicketDraft, flowScan } from './flowscan.js';
 
 // ---------------------------------------------------------------- tokens
 
@@ -86,6 +87,8 @@ export interface ApiOptions {
    * localhost answer, so a web page cannot reach it by DNS rebinding, and writes still need the X-DOP header.
    */
   noAuth?: { name: string; roles: string[] };
+  /** Files a finding's ticket in the tracker after the human confirmed the draft; returns the ticket key. */
+  fileTicket?: (draft: { summary: string; description: string }) => Promise<string>;
   replier?: SlackReplier;
   /** Settings → Operators (SPEC §5.11.2); its catalogue is the one in force. */
   settings?: Settings;
@@ -295,6 +298,17 @@ export class ApiServer {
         if (days !== 30 && days !== 90) throw new HttpError(400, 'days is 30 or 90');
         return improveView(store, { workspace: this.o.workspace, cat: this.catalogue, days, now: this.now() });
       }
+      if (p === '/api/findings') {
+        const status = url.searchParams.get('status') ?? 'open';
+        if (!['open', 'dismissed', 'ticketed'].includes(status)) throw new HttpError(400, 'status is open, dismissed or ticketed');
+        return { findings: store.listFindings({ workspace: this.o.workspace, status: status as 'open' }), tracker: !!this.o.fileTicket };
+      }
+      const fd = /^\/api\/findings\/(\d+)\/draft$/.exec(p);
+      if (fd) {
+        const f = store.getFinding(Number(fd[1]));
+        if (!f || f.workspace !== this.o.workspace) throw new HttpError(404, 'no such finding');
+        return findingTicketDraft(f);
+      }
       if (p === '/api/tasks') {
         const state = url.searchParams.get('state');
         return store.listTasks({ workspace: this.o.workspace, ...(state ? { states: [state as TaskState] } : {}) }).map((t) => ({ ...t, spent: store.spent(t.key).task }));
@@ -363,6 +377,31 @@ export class ApiServer {
       void this.kick(key);
       res.statusCode = 202;
       return { task: key, step, decision: what === 'approve' ? 'approved' : 'rejected' };
+    }
+
+    if (p === '/api/findings/scan') {
+      const r = flowScan(store, { workspace: this.o.workspace, now: this.now() });
+      store.audit({ actor: who.name, kind: 'flow.scan', data: { findings: r.findings.length, new: r.findings.filter((x) => x.change === 'new').length } });
+      return r;
+    }
+    const fa = /^\/api\/findings\/(\d+)\/(dismiss|ticket)$/.exec(p);
+    if (fa) {
+      const f = store.getFinding(Number(fa[1]));
+      if (!f || f.workspace !== this.o.workspace) throw new HttpError(404, 'no such finding');
+      if (f.status !== 'open') throw new HttpError(409, `the finding is ${f.status}`);
+      if (fa[2] === 'dismiss') {
+        store.audit({ actor: who.name, kind: 'finding.dismissed', data: { id: f.id, key: f.key, figure: f.figure } });
+        return store.dismissFinding(f.id, who.name);
+      }
+      // Create ticket (W0): the human confirmed the draft. Filed by the tracker when one is wired, else the key they filed.
+      let ticket = str('ticket');
+      if (!ticket) {
+        if (b.confirm !== true) throw new HttpError(400, 'confirm: true files the draft (GET /api/findings/<id>/draft), or ticket: <key> records one you filed');
+        if (!this.o.fileTicket) throw new HttpError(409, 'no tracker is connected: file the draft yourself and send ticket: <key>');
+        try { ticket = await this.o.fileTicket(findingTicketDraft(f)); } catch (e) { throw new HttpError(502, `the tracker refused: ${(e as Error).message}`); }
+      } else if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$|^https:\/\//.test(ticket)) throw new HttpError(400, 'ticket is a key like PLAT-12 or an https link');
+      store.audit({ actor: who.name, kind: 'finding.ticket', data: { id: f.id, key: f.key, ticket } });
+      return store.ticketFinding(f.id, ticket);
     }
 
     const sw = /^\/api\/settings\/operators\/(Source|Intake)\/([a-z0-9-]+)$/.exec(p);
