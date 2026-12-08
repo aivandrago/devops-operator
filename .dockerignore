@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+.git
+.github
+.claude
+data
+demo
+bench
+docs
+keyring
+images/toolbox

@@ -1,0 +1,40 @@
+# devops-operator on one machine: `docker compose up -d`, then open http://127.0.0.1:8770
+#
+#   docker compose run --rm core api user add <you> --roles platform-lead   # sign-in with a code (link shown once)
+#   docker compose run --rm core task new PLAT-7 "Resize staging node group"
+#   docker compose run --rm core config ls
+#
+# Model: Claude through your subscription (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`), or without Claude:
+#   DOP_MODEL=scripted:demo/scripted-model.json docker compose up -d
+# The example resources are in dry-run: nothing outside changes. Put your own folder in place of ./examples/agents.
+services:
+  core:
+    image: ghcr.io/aivandrago/devops-operator:latest
+    build:
+      context: .
+      dockerfile: images/core/Dockerfile
+    command: ["serve", "--listen", "0.0.0.0:8770", "--model", "${DOP_MODEL:-claude}"]
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      DOP_MODEL: ${DOP_MODEL:-claude}
+    ports:
+      - "127.0.0.1:8770:8770"   # the host only; put TLS in front before anyone else reaches it
+    volumes:
+      - data:/op/data                       # state.db, config.db, sign-in files
+      - ./examples/agents:/op/agents:ro     # resources (imported into config.db on the first start)
+      - ./examples/demo:/op/demo:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/node
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8770/api/session').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  data: {}

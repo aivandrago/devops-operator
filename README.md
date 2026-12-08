@@ -22,3 +22,32 @@ an MCP server itself, so you can drive it from Claude Code. Other model provider
 
 Status: **design, implementation of v0.1 started**. Specification: [docs/SPEC.md](docs/SPEC.md). Implementation plan: [docs/IMPL-v0.1.md](docs/IMPL-v0.1.md).
 Live dashboard concept (made-up data): https://hypersurgery.dev/devops-operator/dashboard/
+
+## Quick start (Docker)
+
+Docker Desktop, OrbStack or Docker Engine with compose. The images are on ghcr.io for amd64 and arm64 (Apple
+Silicon included), signed with cosign.
+
+```sh
+git clone https://github.com/aivandrago/devops-operator.git && cd devops-operator
+
+# without Claude: a scripted model and the example resources, all in dry-run
+export DOP_MODEL=scripted:demo/scripted-model.json
+docker compose up -d
+docker compose run -T --rm core api user add <you> --roles platform-lead   # an otpauth:// link for your authenticator app, shown once
+docker compose run -T --rm core task new PLAT-7 "Resize staging node group" --model "$DOP_MODEL"
+```
+
+Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Approve the `apply` step in the Inbox,
+and the task runs to Done. Day, Improve, Fleet and Settings show the rest.
+
+With Claude through your subscription: run `claude setup-token`, then `export CLAUDE_CODE_OAUTH_TOKEN=…` and
+`docker compose up -d` without `DOP_MODEL`. The example resources stay in dry-run, so Claude triages and plans but
+changes nothing. Put your own resource folder in place of `./examples/agents` in `compose.yaml`.
+
+- **Data:** the `data` volume holds the state, the config versions and the sign-in files. Remove it with `docker compose down -v`.
+- **Port:** the port is published on 127.0.0.1 only.
+- **Container:** core runs as a non-root user with a read-only root and no capabilities.
+
+From source instead: Node ≥ 22.13, `npm ci && npm run build`, then
+`node packages/cli/dist/main.js serve --agents examples/agents --data ./data`.

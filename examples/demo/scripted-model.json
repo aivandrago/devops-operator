@@ -1,0 +1,15 @@
+{
+  "triage": {
+    "summary": "resize the staging node group",
+    "playbook": "p6-terraform-change",
+    "environment": "staging",
+    "inputs": [
+      { "name": "repo", "value": "acme/infra" },
+      { "name": "environment", "value": "staging" },
+      { "name": "change", "value": "m7i.xlarge" }
+    ],
+    "questions": [],
+    "tags": ["node-pool"]
+  },
+  "report": { "outcome": "done", "summary": "node group resized (dry run)", "links": [] }
+}
