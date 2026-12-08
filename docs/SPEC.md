@@ -904,6 +904,31 @@ scope, model, steps with tiers, verification and rollback. Teams add their own.
 | P11 | Dependency / base-image update | PRs per repo |
 | P0 | Unknown ticket | questions + proposed plan, never acts without approval |
 
+**Built for v0.1** (`examples/agents/playbooks`). Each one has a dry-run test from intake to Done or to the step
+that waits for approval.
+- **P0** `p0-unknown`:
+  - reads the ticket (R);
+  - asks its questions and posts a proposed plan in the ticket (W0);
+  - acts only after approval (W1).
+- **P1** `p1-access`:
+  - checks the request (R);
+  - branch and PR with the grant and its expiry (W0);
+  - apply by core (W1);
+  - an expiry watch that opens the removal PR (W0).
+- **P3** `p3-new-repo`:
+  - checks the name and the template (R);
+  - creates the repository and its branch protection (W1);
+  - pipeline PR (W0);
+  - secrets wired by core (W1).
+- **P5** `p5-red-ci`, with the `ci-fixer` agent (GitHub tools without merge):
+  - reads the failing run's logs (R);
+  - writes the root cause in the ticket (W0);
+  - the smallest fix on a branch and a PR (W0);
+  - waits for the PR's checks with `wait_for` (R). No W1 step: a person merges.
+- **P6** `p6-terraform-change`:
+  - branch (W0), plan (R), PR (W0);
+  - apply by core (W1).
+
 ## 9. Permission model
 
 | Tier | Examples | Default |

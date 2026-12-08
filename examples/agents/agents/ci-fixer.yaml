@@ -1,0 +1,13 @@
+apiVersion: devops-operator/v1alpha1
+kind: Agent
+metadata: { name: ci-fixer, labels: { team: platform } }
+spec:
+  role: task
+  model: sonnet-exec
+  instructions: prompts/ci-fixer.md
+  tools:
+    - server: github-mcp
+      allow: [get_*, list_*, create_branch, create_pull_request, add_comment]   # no merge: a person merges
+  credentials: [gh-app]
+  memory: { read: [global, team:platform, repo], propose: [repo] }
+  limits: { maxTurns: 50, budgetUsd: 2, wallClock: 1h }

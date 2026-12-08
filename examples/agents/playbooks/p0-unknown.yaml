@@ -1,0 +1,16 @@
+apiVersion: devops-operator/v1alpha1
+kind: Playbook
+metadata: { name: p0-unknown }
+spec:
+  title: A ticket no playbook fits
+  match:
+    hints: []          # the coordinator picks it when nothing else matches; it never acts without approval
+  agent: task-default
+  inputs: []
+  steps:
+    - { id: read,      do: "read the ticket, its links and comments, the related repos and the memory; list what is unclear", tier: R }
+    - { id: questions, do: "ask the requester the open questions in the ticket, all in one comment", tier: W0 }
+    - { id: proposal,  do: "post a proposed plan in the ticket: the steps, the systems each touches, the tier of each, the rollback", tier: W0 }
+    - { id: act,       do: "carry out the plan that was approved, step by step, and report each result", tier: W1 }
+  verify: ["the requester confirms in the ticket that it is what they asked for"]
+  rollback: "the rollback of the approved plan"
