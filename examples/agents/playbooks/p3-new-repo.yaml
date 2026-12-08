@@ -1,0 +1,22 @@
+apiVersion: devops-operator/v1alpha1
+kind: Playbook
+metadata: { name: p3-new-repo }
+spec:
+  title: New repository with a CI pipeline from the template
+  match:
+    jql: 'labels in (new-repo)'
+    hints: ["new repo", "new repository", "create a repo", "pipeline from template", "bootstrap"]
+  agent: task-default
+  inputs:
+    - { name: name,     required: true }
+    - { name: template, required: true }
+    - { name: team,     required: true }
+  steps:
+    - { id: check,      do: "check the name is free and follows the naming rules, and the template exists", tier: R }
+    - { id: create,     do: "create the repository from the template, owned by the team", tier: W1 }
+    - { id: protection, do: "set branch protection on the default branch: reviews, required checks, no force push", tier: W1 }
+    - { id: pipeline,   do: "open a PR that adds the CI pipeline from the template", tier: W0 }
+    - { id: secrets,    do: "wire the pipeline's secrets from the secret store (names only in the ticket)", tier: W1, runBy: core, credential: from-environment }
+  verify: ["the first pipeline run is green", "branch protection is on"]
+  rollback: "archive the repository"
+  manualMinutes: 120

@@ -1,0 +1,23 @@
+apiVersion: devops-operator/v1alpha1
+kind: Playbook
+metadata: { name: p1-access }
+spec:
+  title: Access request (cloud role, GitHub team, Bitbucket group, Kubernetes namespace)
+  match:
+    jql: 'labels in (access, permissions)'
+    hints: ["access", "permission", "role", "add me to", "grant", "team", "group", "namespace"]
+  agent: task-default
+  inputs:
+    - { name: who,     required: true }
+    - { name: what,    required: true }   # e.g. aws role ReadOnly in acme-staging, github team platform
+    - { name: environment, required: true, oneOf: [dev, staging, prod] }
+    - { name: expires, required: false }  # 30d when not given; never "forever" without a reason in the ticket
+  steps:
+    - { id: check,  do: "check the request: the person exists, the role is the narrowest that does the job, who must approve", tier: R }
+    - { id: branch, do: "add the grant with its expiry in the IaC repo (or the group change file) on a branch", tier: W0 }
+    - { id: pr,     do: "open the PR with who, what, why and until when; link the ticket", tier: W0 }
+    - { id: apply,  do: "apply the reviewed grant", tier: W1, runBy: core, credential: from-environment }
+    - { id: expiry, do: "set a watch for the expiry that opens the PR removing the grant and tells the requester a week before", tier: W0 }
+  verify: ["the person has exactly the requested access", "the expiry watch exists"]
+  rollback: "revert the PR and apply; the grant is gone"
+  manualMinutes: 30
