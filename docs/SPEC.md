@@ -72,8 +72,16 @@ host (outside docker)
       the gcloud component snapshot is pinned to the SDK version.
     - User 10001, `HOME=/work`, and update checks and telemetry off.
     - CI builds it and runs a smoke test as a hardened worker, whenever `images/toolbox` changes.
-    - About 1.6 GB, mostly gcloud. It is built locally; publishing to a registry is a later decision, since the image
-      redistributes third-party binaries. The rest of the list above comes later.
+    - About 1.6 GB, mostly gcloud.
+    - Published from `main` as `ghcr.io/aivandrago/devops-operator-toolbox` (`latest` and `sha-<commit>`, amd64 +
+      arm64, with SBOM and provenance), and signed with cosign keyless by the workflow. Check it with:
+      `cosign verify ghcr.io/aivandrago/devops-operator-toolbox:latest --certificate-identity
+      https://github.com/aivandrago/devops-operator/.github/workflows/toolbox.yml@refs/heads/main
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+    - The image carries third-party binaries under their own licenses, among them terraform under the Business
+      Source License 1.1. Using it to run your own infrastructure is what that license permits; it is not offered as
+      a hosted service.
+    - The rest of the list above comes later.
 - **Egress**: workers reach the internet only through an allow-list proxy (cloud APIs, VCS, package registries
   named in the playbook, the model endpoint).
 - **Worker container** (M5). One per task, named `dop-<workspace>-<task>` and labelled with both.

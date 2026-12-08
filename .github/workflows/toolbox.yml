@@ -1,11 +1,14 @@
 name: toolbox image
 
+# Pull requests build and smoke-test the image. main publishes it to ghcr.io (amd64 + arm64) and signs it with
+# cosign (keyless, GitHub's OIDC identity), so `cosign verify` can check it came from this workflow.
 on:
   push:
     branches: [main]
     paths: ['images/toolbox/**', '.github/workflows/toolbox.yml']
   pull_request:
     paths: ['images/toolbox/**', '.github/workflows/toolbox.yml']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,6 +16,9 @@ permissions:
 concurrency:
   group: toolbox-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/devops-operator-toolbox
 
 jobs:
   build:
@@ -26,3 +32,58 @@ jobs:
         run: images/toolbox/smoke.sh devops-operator-toolbox:ci
       - name: Size
         run: docker image inspect devops-operator-toolbox:ci --format 'size {{.Size}} bytes'
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags
+        id: tags
+        run: |
+          echo "sha=${IMAGE}:sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "latest=${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+      - name: Build and push (amd64 + arm64)
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: images/toolbox
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: |
+            ${{ steps.tags.outputs.sha }}
+            ${{ steps.tags.outputs.latest }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=devops-operator-toolbox
+            org.opencontainers.image.description=CLIs for devops-operator task workers (aws, gcloud, terraform, kubectl, gh, git, jq, yq)
+            org.opencontainers.image.licenses=MIT AND BUSL-1.1 AND Apache-2.0
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/toolbox.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "published ${IMAGE}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
