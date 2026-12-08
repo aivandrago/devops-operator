@@ -1141,7 +1141,15 @@ dashboard is served from the same port.
   - **Not yet in compose:** the keychain bridge and the worker docker proxy, so secrets and worker containers need the
     host install for now.
   - **CI:** a CI job builds the image on every change, runs compose, and drives a task to Done through the API.
-- `devops-operator doctor` checks every integration, its scopes and the Claude access before the first run.
+- `devops-operator doctor` checks the install before the first run.
+  - Each check is one line, ok, warn or fail, with the command that fixes it. It exits 1 when anything fails.
+  - **What it checks (built in M7):**
+    - Node with SQLite, the resources, and whether the folder differs from config.db;
+    - the state's audit chain and who can sign in;
+    - the Claude route and its credential (names only, never values) and the keychain items the credentials need;
+    - which operators are on, Docker for workers, and the policy's autonomy.
+  - `--online` also reaches the enabled Jira and Slack intakes over HTTPS.
+  - Checking each integration's scopes comes with the integrations' own probes.
 - **Dry-run mode** (default on first install): it does everything up to Plan and posts the plan to the UI only, without writing to
   Jira or Slack. This lets the team see what it would do for a week before turning it on.
 
