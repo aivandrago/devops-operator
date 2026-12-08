@@ -1,0 +1,8 @@
+# No sign-in, for one person on their own machine:
+#   docker compose -f compose.yaml -f compose.no-auth.yaml up -d
+# Everyone who can reach http://127.0.0.1:8770 on this machine acts as DOP_AS (default: local) with DOP_ROLES, and is
+# recorded so in the audit. The API answers only to a localhost Host header and writes need the X-DOP header, so a web
+# page cannot drive it. Keep the port on 127.0.0.1 (compose.yaml does).
+services:
+  core:
+    command: ["serve", "--listen", "0.0.0.0:8770", "--model", "${DOP_MODEL:-claude}", "--no-auth", "--as", "${DOP_AS:-local}", "--roles", "${DOP_ROLES:-platform-lead}"]

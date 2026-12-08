@@ -42,6 +42,13 @@ docker compose run -T --rm core task new PLAT-7 "Resize staging node group" --mo
 Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Approve the `apply` step in the Inbox,
 and the task runs to Done. Day, Improve, Fleet and Settings show the rest.
 
+Without any sign-in, for one person on their own machine:
+`docker compose -f compose.yaml -f compose.no-auth.yaml up -d`.
+- Everyone who reaches http://127.0.0.1:8770 on this machine acts as `DOP_AS` (default `local`) with `DOP_ROLES`
+  (default `platform-lead`), and the audit says so.
+- It answers only to a localhost address, and writes need the dashboard's own header, so a web page cannot drive it.
+- Outside Docker: `serve --no-auth --as <you> --roles platform-lead`, on 127.0.0.1 only.
+
 With Claude through your subscription: run `claude setup-token`, then `export CLAUDE_CODE_OAUTH_TOKEN=…` and
 `docker compose up -d` without `DOP_MODEL`. The example resources stay in dry-run, so Claude triages and plans but
 changes nothing. Put your own resource folder in place of `./examples/agents` in `compose.yaml`.

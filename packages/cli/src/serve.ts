@@ -13,6 +13,9 @@ export const SERVE_HELP = `devops-operator serve: run the core loop and the dash
 
 usage:
   serve [--listen 127.0.0.1:8770] [--every 30s]   the loop every --every, the API on --listen
+  serve --no-auth [--as <name>] [--roles a,b]     no sign-in: everyone on this machine acts as --as (default: local);
+                                                  only on a loopback address, or in the container compose publishes
+                                                  on the host's 127.0.0.1 (DOP_IN_CONTAINER=1)
   api token add <name> [--roles a,b]              a personal API token (shown once); the name acts in the dashboard
   api token rm <name>
   api token ls
@@ -111,17 +114,28 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   const [host, portS] = (fl.f.listen ?? '127.0.0.1:8770').split(/:(?=\d+$)/);
   const port = Number(portS);
   if (!host || !Number.isInteger(port)) { io.err('--listen host:port'); return 2; }
-  if (!['127.0.0.1', 'localhost', '::1'].includes(host)) io.err(`warning: the API listens on ${host}: put it behind TLS and keep it off the internet`);
+  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
+  if (fl.f['no-auth'] !== undefined && !loopback && process.env.DOP_IN_CONTAINER !== '1') {
+    io.err(`--no-auth only listens on 127.0.0.1: anyone who reaches ${host} could approve production steps`);
+    return 2;
+  }
+  if (!loopback && process.env.DOP_IN_CONTAINER !== '1') io.err(`warning: the API listens on ${host}: put it behind TLS and keep it off the internet`);
 
   const w = await open(fl, io);
   if (!w) return 2;
   const core = await import('@devops-operator/core');
   const tokens = new core.ApiTokens(tokensPath(fl, w.ws));
   const users = new core.ApiUsers(usersPath(fl, w.ws));
-  if (!tokens.list().length && !users.list().length) io.err(`warning: nobody can sign in yet; add someone: devops-operator api user add <name> --ws ${w.ws}`);
+  const noAuth = fl.f['no-auth'] !== undefined
+    ? { name: fl.f.as || 'local', roles: fl.f.roles ? fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean) : [] }
+    : undefined;
+  if (noAuth) {
+    io.err(`warning: no sign-in: everyone on this machine acts as ${noAuth.name}${noAuth.roles.length ? ` (${noAuth.roles.join(', ')})` : ''} and is recorded so in the audit`);
+    w.store.audit({ actor: noAuth.name, kind: 'api.no-auth', data: { roles: noAuth.roles, listen: `${host}:${port}` } });
+  } else if (!tokens.list().length && !users.list().length) io.err(`warning: nobody can sign in yet; add someone: devops-operator api user add <name> --ws ${w.ws}`);
   const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, log: (s) => io.err(s) });
   const server = new core.ApiServer({
-    store: w.store, operator: w.op, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens, users,
+    store: w.store, operator: w.op, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}),
     health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s), ui: (p) => uiFile(p),
   });
   const ac = new AbortController();
