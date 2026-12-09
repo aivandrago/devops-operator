@@ -100,6 +100,11 @@ export class Operator {
   private get ws(): Workspace['spec'] { return this.spec('Workspace', this.o.workspace); }
   private get policy(): Policy['spec'] { return this.spec('Policy', this.ws.policy ?? 'default'); }
   private agent(name: string): Agent['spec'] { return this.spec('Agent', name); }
+  /** The role's own words first, then the agent's instructions file (written by the team, part of its pinned version). */
+  private system(agent: string, role: string): string {
+    const text = this.o.catalogue.find('Agent', agent, this.o.workspace)?.instructions?.trim();
+    return text ? `${role}\n\n# Your instructions (agent ${agent})\n\n${text}` : role;
+  }
   private modelOf(agent: Agent['spec']): string { return this.spec<ModelConfig['spec']>('ModelConfig', agent.model).model; }
   private playbooks(): string[] {
     return this.o.catalogue.ofKind('Playbook').filter((e) => e.resource && (!e.workspace || e.workspace === this.o.workspace)).map((e) => e.name);
@@ -153,7 +158,7 @@ export class Operator {
     const r = await this.o.model.structured<TriageAnswer>({
       role: 'triage',
       model: this.modelOf(coord),
-      system: 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits, the environment, the inputs the ticket states, and ask only for what is missing.',
+      system: this.system(this.o.coordinator ?? 'coordinator', 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits, the environment, the inputs the ticket states, and ask only for what is missing.'),
       prompt: [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', `Playbooks: ${playbooks.map((p) => `${p} (${this.spec<Playbook['spec']>('Playbook', p).title})`).join('; ')}`].join('\n\n'),
       schema: triageSchema(playbooks, envs),
     });
@@ -198,7 +203,7 @@ export class Operator {
     const r = await this.o.model.structured<PlanAnswer>({
       role: 'plan',
       model: this.modelOf(coord),
-      system: 'You write the plan for a playbook. Fill in each step for this ticket; never add, drop or reorder steps.',
+      system: this.system(this.o.coordinator ?? 'coordinator', 'You write the plan for a playbook. Fill in each step for this ticket; never add, drop or reorder steps.'),
       prompt: [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', `Environment: ${t.env ?? 'unknown'}`, `Playbook ${t.playbook}:`, ...pb.steps.map((s) => `- ${s.id}: ${s.do}`)].join('\n'),
       schema: planSchema(pb.steps.map((s) => s.id)),
     });
@@ -527,7 +532,7 @@ export class Operator {
           signal: ac.signal,
           role: 'execute',
           model: this.modelOf(agentSpec),
-          system: `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`,
+          system: this.system(pb.agent, `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`),
           prompt: `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}${woken}`,
           tools: [this.runTool(t, gate, guard), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...(this.o.tools?.(t) ?? [])],
           gate,
@@ -591,7 +596,7 @@ export class Operator {
       const res = await this.o.model.agent({
         role: 'verify',
         model: this.modelOf(agentSpec),
-        system: 'You verify a finished change with read-only commands. Answer PASS or FAIL on the first line, then the evidence.',
+        system: this.system(pb.agent, 'You verify a finished change with read-only commands. Answer PASS or FAIL on the first line, then the evidence.'),
         prompt: `Ticket ${key}. Check:\n${pb.verify.map((v) => `- ${v}`).join('\n')}`,
         tools: [this.runTool(this.task(key), gate)],
         gate,
@@ -615,7 +620,7 @@ export class Operator {
     const r = await this.o.model.structured<ReportAnswer>({
       role: 'report',
       model: this.modelOf(this.agent(this.o.coordinator ?? 'coordinator')),
-      system: 'You write the short closing report for the ticket.',
+      system: this.system(this.o.coordinator ?? 'coordinator', 'You write the short closing report for the ticket.'),
       prompt: [`Ticket ${key}: ${t.title}`, dryRun ? 'This was a dry run: nothing was written.' : '', ...steps.map((s) => `- ${s.step} ${s.tier} ${s.state}: ${JSON.stringify(s.result ?? '').slice(0, 300)}`)].join('\n'),
       schema: reportSchema,
     });

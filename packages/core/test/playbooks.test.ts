@@ -10,17 +10,21 @@ const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 async function drive(playbook: string, inputs: TriageAnswer['inputs'], title: string) {
   const store = new SqliteStateStore(':memory:');
   const prompts: string[] = [];
+  const systems: Record<string, string> = {};
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const model = new ScriptedModel({
     structured: {
-      triage: () => ({ summary: title, playbook, environment: 'staging', inputs, questions: [], tags: [playbook] }),
+      triage: (req) => {
+        systems.triage = req.system ?? '';
+        return { summary: title, playbook, environment: 'staging', inputs, questions: [], tags: [playbook] };
+      },
       plan: (req) => ({
         steps: ((req.schema as { properties: { steps: { items: { properties: { id: { enum: string[] } } } } } }).properties.steps.items.properties.id.enum).map((id) => ({ id, detail: `detail for ${id}` })),
         risks: [], rollback: 'as in the playbook',
       }),
       report: () => ({ outcome: 'done', summary: `${playbook} (dry run)`, links: [] }),
     },
-    agent: (req) => { prompts.push(req.prompt); return { calls: [], text: 'ok' }; },
+    agent: (req) => { prompts.push(req.prompt); systems[req.role ?? 'agent'] = req.system ?? ''; return { calls: [], text: 'ok' }; },
     costUsd: 0.01,
   });
   const cat = loadCatalogue(EXAMPLES);
@@ -29,7 +33,7 @@ async function drive(playbook: string, inputs: TriageAnswer['inputs'], title: st
   op.intake({ key: 'PLAT-1', title, requester: 'dana' });
   const first = await op.run('PLAT-1');
   const steps = () => Object.fromEntries(store.getSteps('PLAT-1').map((s) => [s.step, s.state]));
-  return { store, op, first, steps, prompts, agent: (cat.ofKind('Playbook').find((e) => e.name === playbook)!.resource!.spec as { agent: string }).agent };
+  return { store, op, first, steps, prompts, systems, agent: (cat.ofKind('Playbook').find((e) => e.name === playbook)!.resource!.spec as { agent: string }).agent };
 }
 
 describe('the v0.1 playbooks (dry-run)', () => {
@@ -39,6 +43,17 @@ describe('the v0.1 playbooks (dry-run)', () => {
     expect(r.first).toMatchObject({ state: 'Done' });
     expect(r.steps()).toEqual({ logs: 'done', cause: 'skipped', fix: 'skipped', pr: 'skipped', checks: 'done' });
     expect(r.prompts.some((p) => p.includes('Plan step logs (R)'))).toBe(true);
+  });
+
+  it("each agent works with its own instructions file: the coordinator's at triage, the playbook agent's on its steps", async () => {
+    const d = await drive('p5-red-ci', [{ name: 'repo', value: 'acme/payments-api' }, { name: 'run', value: '4711' }], 'CI red on main');
+    expect(d.systems.triage).toContain('You triage infrastructure tickets');
+    expect(d.systems.triage).toContain('# Your instructions (agent coordinator)');
+    expect(d.systems.triage).toContain('You are the coordinator of devops-operator.');
+    expect(d.systems.execute).toContain('You are a task agent working ticket PLAT-1');
+    expect(d.systems.execute).toContain('# Your instructions (agent ci-fixer)');
+    expect(d.systems.execute).toContain("Read the failing run's logs first.");
+    expect(d.systems.execute).not.toContain('coordinator of devops-operator');
   });
 
   it('P0 unknown ticket: reads, then stops before acting', async () => {

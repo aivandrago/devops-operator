@@ -26,6 +26,8 @@ export interface Entry {
   warnings: string[];
   /** sha256 of the canonical resource (+ instruction file for agents); pinned by tasks. */
   hash?: string;
+  /** An agent's instructions: the text of its spec.instructions file, read with the resource. */
+  instructions?: string;
   /** Set when the file is invalid and the last good version is served instead (hot reload). */
   stale?: boolean;
   /** Set when the version comes from config.db rather than the folder, e.g. "config.db (v3)". */
