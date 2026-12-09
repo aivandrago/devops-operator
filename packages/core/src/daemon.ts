@@ -13,6 +13,7 @@ import { retryBlocks, type SlackThreads } from './slack.js';
 import type { Watcher } from './watches.js';
 import type { Broker, CredentialProbe } from './broker.js';
 import { flowScan } from './flowscan.js';
+import { TaskRuns } from './runs.js';
 
 export interface DaemonOptions {
   operator: Operator;
@@ -36,6 +37,12 @@ export interface DaemonOptions {
   flowScan?: { workspace: string; everyMs?: number };
   log?: (line: string) => void;
   now?: () => number;
+  /**
+   * Tickets run side by side, at most `runs.wip` at a time (default 3), one run per ticket. Share it with the API.
+   * A tick waits up to `settleMs` for the runs it started (default: until they end); the rest go on in the background.
+   */
+  runs?: TaskRuns;
+  settleMs?: number;
 }
 
 const OUTBOX = new Set(['question', 'approval.requested', 'report', 'task.stopped', 'step.diagnosis']);
@@ -47,8 +54,11 @@ export class Daemon {
   private cursor = 0;
   private nextProbe = 0;
   private nextScan = 0;
+  readonly runs: TaskRuns;
   private readonly origin = new Map<string, string>();
-  constructor(private readonly o: DaemonOptions) {}
+  constructor(private readonly o: DaemonOptions) {
+    this.runs = o.runs ?? new TaskRuns((k) => o.operator.run(k), { log: (s) => this.log(s) });
+  }
 
   private log(s: string): void { this.o.log?.(s); }
 
@@ -87,12 +97,16 @@ export class Daemon {
     if (this.o.watcher) {
       try { await this.o.watcher.tick(); } catch (e) { res.errors.push(`watches: ${(e as Error).message}`); }
     }
+    const started: Promise<unknown>[] = [];
     for (const t of this.o.store.listTasks({ states: ACTIVE })) {
-      try {
-        res.ran[t.key] = (await this.o.operator.run(t.key)).state;
-      } catch (e) {
-        res.errors.push(`${t.key}: ${(e as Error).message}`);
-      }
+      if (this.runs.has(t.key)) continue;          // its agent is still at work
+      if (this.runs.size >= this.runs.wip) break;  // the rest wait for a free slot (oldest first)
+      started.push(this.runs.kick(t.key).then((o) => { if (o) res.ran[t.key] = o.state; }));
+    }
+    if (started.length) {
+      const all = Promise.allSettled(started);
+      if (this.o.settleMs === undefined) await all;
+      else await Promise.race([all, new Promise((r) => setTimeout(r, this.o.settleMs))]);
     }
     await this.flush(res);
     for (const e of res.errors) this.log(`error: ${e}`);

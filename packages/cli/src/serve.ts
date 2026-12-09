@@ -13,6 +13,7 @@ export const SERVE_HELP = `devops-operator serve: run the core loop and the dash
 
 usage:
   serve [--listen 127.0.0.1:8770] [--every 30s]   the loop every --every, the API on --listen
+        [--wip 3]                                 how many tickets work at once (each with its own agent)
   serve --no-auth [--as <name>] [--roles a,b]     no sign-in: everyone on this machine acts as --as (default: local);
                                                   only on a loopback address, or in the container compose publishes
                                                   on the host's 127.0.0.1 (DOP_IN_CONTAINER=1)
@@ -111,6 +112,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   if (fl.pos[0] === 'help' || fl.f.help !== undefined) { io.out(SERVE_HELP); return 0; }
   let everyMs: number;
   try { everyMs = seconds(fl.f.every ?? '30s'); } catch (e) { io.err((e as Error).message); return 2; }
+  const wip = Number(fl.f.wip ?? '3');
+  if (!Number.isInteger(wip) || wip < 1 || wip > 50) { io.err('--wip is a whole number from 1 to 50'); return 2; }
   const [host, portS] = (fl.f.listen ?? '127.0.0.1:8770').split(/:(?=\d+$)/);
   const port = Number(portS);
   if (!host || !Number.isInteger(port)) { io.err('--listen host:port'); return 2; }
@@ -133,9 +136,11 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     io.err(`warning: no sign-in: everyone on this machine acts as ${noAuth.name}${noAuth.roles.length ? ` (${noAuth.roles.join(', ')})` : ''} and is recorded so in the audit`);
     w.store.audit({ actor: noAuth.name, kind: 'api.no-auth', data: { roles: noAuth.roles, listen: `${host}:${port}` } });
   } else if (!tokens.list().length && !users.list().length) io.err(`warning: nobody can sign in yet; add someone: devops-operator api user add <name> --ws ${w.ws}`);
-  const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, flowScan: { workspace: w.ws }, log: (s) => io.err(s) });
+  // one set of runs for the loop and the API: a ticket never runs twice at once, at most --wip run side by side
+  const runs = new core.TaskRuns((k) => w.op.run(k), { wip, log: (s) => io.err(s) });
+  const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, flowScan: { workspace: w.ws }, runs, settleMs: 1000, log: (s) => io.err(s) });
   const server = new core.ApiServer({
-    store: w.store, operator: w.op, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}),
+    store: w.store, operator: w.op, runs, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}),
     health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s), ui: (p) => uiFile(p),
   });
   const ac = new AbortController();
@@ -145,7 +150,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   process.once('SIGTERM', stop);
   try {
     const a = await server.listen(port, host);
-    io.out(`devops-operator ${w.ws}: API on http://${host}:${a.port}, loop every ${everyMs / 1000}s`);
+    io.out(`devops-operator ${w.ws}: API on http://${host}:${a.port}, loop every ${everyMs / 1000}s, up to ${wip} tickets at once`);
     opts.onListen?.(a.port);
     await daemon.serve(everyMs, ac.signal);
     return 0;

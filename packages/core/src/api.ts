@@ -21,6 +21,7 @@ import type { Settings } from './settings.js';
 import type { ApiUsers } from './totp.js';
 import { dayView, fleetView, improveView } from './views.js';
 import { findingTicketDraft, flowScan } from './flowscan.js';
+import { TaskRuns } from './runs.js';
 
 // ---------------------------------------------------------------- tokens
 
@@ -77,6 +78,8 @@ export class ApiTokens {
 export interface ApiOptions {
   store: StateStore;
   operator: Operator;
+  /** Shared with the loop, so the API never starts a ticket the loop is running (and the other way round). */
+  runs?: TaskRuns;
   catalogue: Catalogue;
   workspace: string;
   tokens: ApiTokens;
@@ -122,12 +125,13 @@ export class ApiServer {
   private server?: http.Server;
   private readonly sessions = new Map<string, { who: Omit<Who, 'via'>; until: number }>();
   private readonly misses = new Map<string, number[]>();
-  private readonly runs = new Map<string, Promise<unknown>>();
+  private readonly runs: TaskRuns;
   private readonly streams = new Set<http.ServerResponse>();
   private readonly now: () => number;
 
   constructor(private readonly o: ApiOptions) {
     this.now = o.now ?? Date.now;
+    this.runs = o.runs ?? new TaskRuns((k) => o.operator.run(k), { ...(o.log ? { log: o.log } : {}) });
   }
 
   /** The catalogue in force (Settings may have changed it since start). */
@@ -139,16 +143,12 @@ export class ApiServer {
 
   /** Run a task in the background, after any run of it that is still going. */
   kick(key: string): Promise<unknown> {
-    const prev = this.runs.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(() => this.o.operator.run(key)).catch((e) => { this.o.log?.(`run ${key}: ${(e as Error).message}`); });
-    this.runs.set(key, next);
-    void next.finally(() => { if (this.runs.get(key) === next) this.runs.delete(key); });
-    return next;
+    return this.runs.kick(key);
   }
 
   /** Wait until no background run is going (tests, shutdown). */
   async idle(): Promise<void> {
-    while (this.runs.size) await Promise.all([...this.runs.values()]);
+    await this.runs.idle();
   }
 
   private who(req: http.IncomingMessage): Who | undefined {
@@ -362,8 +362,7 @@ export class ApiServer {
         // the checks run now, the step in the background
         const started = op.retry(key, who.name, str('step'), roles);
         await Promise.race([started, new Promise((r) => setTimeout(r, 50))]).catch((e) => { throw new HttpError(409, (e as Error).message); });
-        this.runs.set(key, started.catch(() => undefined));
-        void started.catch(() => undefined).finally(() => this.runs.delete(key));
+        this.runs.track(key, started);
         res.statusCode = 202;
         return { task: key, accepted: 'retry' };
       }
