@@ -110,10 +110,23 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     const ops = w.settings.list();
     say('ok', 'operators', ops.length ? ops.map((o) => `${o.name} ${o.enabled ? 'on' : 'off'}`).join(', ') : 'only devops-operator');
 
-    // workers need Docker (through the docker proxy); a dry-run does not
-    const dockerHost = env.DOCKER_HOST ?? (existsSync('/var/run/docker.sock') ? '/var/run/docker.sock' : undefined);
-    if (!dockerHost) say('warn', 'docker', 'no Docker found (DOCKER_HOST): commands cannot run in workers; a dry-run works without');
-    else say(await dockerPing(dockerHost) ? 'ok' : 'warn', 'docker', `${dockerHost}${await dockerPing(dockerHost) ? '' : ': not answering'}`);
+    // how work is done: workers through the docker-proxy, the egress proxy, the keyring bridge (what serve would use)
+    const { executionConfig } = await import('./execution.js');
+    const x = executionConfig(fl.f, env);
+    if (typeof x === 'string') say('fail', 'workers', x);
+    else {
+      if (!x.docker) say('warn', 'workers', 'none: commands run on this host with no credentials; dry-run and development only (compose.workers.yaml, or --docker)');
+      else {
+        const up = await dockerPing(x.docker);
+        say(up ? 'ok' : 'fail', 'workers', `${x.docker}${up ? `, image ${x.toolbox}, network ${x.network}` : ': Docker does not answer'}`);
+        if (!x.toolbox.includes('@sha256:')) say('warn', 'toolbox', `${x.toolbox} is not pinned by digest: pin it (DOP_TOOLBOX=…@sha256:…) so every worker runs the image you checked`);
+        if (x.network === 'none') say('warn', 'egress', 'workers on network "none" reach nothing outside: give them the internal workers network and the egress proxy');
+        else if (!x.egress) say('warn', 'egress', `workers on ${x.network} without the egress proxy: give --egress and --egress-url`);
+        else say('ok', 'egress', `proxy on ${x.egress.listen.host}:${x.egress.listen.port}, workers use ${x.egress.url}`);
+      }
+      if (existsSync(x.keyring)) say('ok', 'keyring', `bridge at ${x.keyring}`);
+      else say(x.keyringExplicit ? 'fail' : 'warn', 'keyring', `no bridge at ${x.keyring}: steps that need a credential stop (keyring/README.md)`);
+    }
 
     // what autonomy the policy gives
     const pol = w.settings.catalogue.ofKind('Policy').find((e) => e.name === 'default')?.resource?.spec as { autonomy?: string } | undefined;

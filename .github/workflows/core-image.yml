@@ -57,6 +57,28 @@ jobs:
           [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8770/api/me)" = 403 ]
       - name: Hardened
         run: docker inspect "$(docker compose ps -q core)" --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' | grep -x 'node true \[ALL\]'
+      - name: Workers (compose.workers.yaml) - a step's command runs in its own hardened container
+        env:
+          DOP_MODEL: scripted:demo/scripted-workers.json
+        run: |
+          set -euo pipefail
+          docker compose down -v
+          docker pull -q ghcr.io/aivandrago/devops-operator-toolbox:latest
+          export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+          C="docker compose -f compose.yaml -f compose.workers.yaml -f compose.no-auth.yaml"
+          $C up -d
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:8770/api/me > /dev/null && break; sleep 1; done
+          $C run -T --rm core doctor --model "$DOP_MODEL" < /dev/null | tee /tmp/doctor.txt
+          grep -q '^ok   workers' /tmp/doctor.txt
+          $C run -T --rm core task new PLAT-9 "Resize staging node group" --model "$DOP_MODEL" < /dev/null | grep -q queued
+          for i in $(seq 1 60); do
+            s=$(curl -sf http://127.0.0.1:8770/api/tasks/PLAT-9 | jq -r .task.state)
+            [ "$s" = AwaitingApproval ] && break; sleep 2
+          done
+          echo "state: $s"; [ "$s" = AwaitingApproval ]
+          curl -sf http://127.0.0.1:8770/api/tasks/PLAT-9 | jq -e '.steps[] | select(.step == "plan") | .state == "done" and (.result.text | test("exit 0"))'
+          docker inspect dop-acme-plat-9 --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.NetworkMode}}' | grep -x '10001:10001 true \[ALL\] dop-workers'
+          $C logs docker-proxy | tail -5
       - name: Size
         run: docker image inspect "${IMAGE}:latest" --format 'size {{.Size}} bytes'
       - name: Logs

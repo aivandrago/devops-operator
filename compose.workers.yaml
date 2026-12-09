@@ -1,0 +1,49 @@
+# Real work: every ticket's commands run in its own worker container, the workers' traffic goes through the egress
+# proxy in core (only the hosts its tool servers name), and core reaches Docker only through the docker-proxy.
+#
+#   DOCKER_GID=$(stat -c %g /var/run/docker.sock) docker compose -f compose.yaml -f compose.workers.yaml up -d
+#   (macOS, Docker Desktop: DOCKER_GID=0)
+#
+# Credentials need the host keyring bridge as well: add -f compose.keyring.yaml (see there).
+services:
+  core:
+    environment:
+      DOP_DOCKER: /run/dop-docker/docker.sock
+      DOP_TOOLBOX: ${DOP_TOOLBOX:-ghcr.io/aivandrago/devops-operator-toolbox:latest}
+      DOP_WORKER_NETWORK: dop-workers
+      DOP_EGRESS: 0.0.0.0:3128
+      DOP_EGRESS_URL: http://core:3128
+    volumes:
+      - dop-docker:/run/dop-docker
+    networks: [default, workers]
+    depends_on: [docker-proxy]
+
+  # the only part with the Docker socket: it creates hardened workers of the toolbox image on the workers network,
+  # and touches only containers with its workspace label; everything else is refused and logged
+  docker-proxy:
+    image: ghcr.io/aivandrago/devops-operator:latest
+    command: [
+      "docker-proxy", "--listen", "/run/dop-docker/docker.sock",
+      "--image", "${DOP_TOOLBOX:-ghcr.io/aivandrago/devops-operator-toolbox:latest}",
+      "--workspace", "${DOP_WS:-acme}",
+      "--network", "dop-workers",
+    ]
+    group_add: ["${DOCKER_GID:-0}"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - dop-docker:/run/dop-docker
+    network_mode: none
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  # internal: a worker reaches nothing but core (its egress proxy)
+  workers:
+    name: dop-workers
+    internal: true
+
+volumes:
+  dop-docker: {}

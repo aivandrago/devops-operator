@@ -353,6 +353,7 @@ export class Operator {
   /** Put a new catalogue in force (Settings changed); running steps keep what they started with. */
   reload(catalogue: Catalogue): void {
     (this.o as { catalogue: Catalogue }).catalogue = catalogue;
+    this.o.broker?.reload(catalogue);
   }
 
   /** Tasks that wait because a Source they need is off, by source. */

@@ -8,6 +8,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Io } from './commands.js';
 import { open, parse } from './task.js';
+import { EXECUTION_HELP, executionConfig } from './execution.js';
 
 export const SERVE_HELP = `devops-operator serve: run the core loop and the dashboard API
 
@@ -17,6 +18,8 @@ usage:
   serve --no-auth [--as <name>] [--roles a,b]     no sign-in: everyone on this machine acts as --as (default: local);
                                                   only on a loopback address, or in the container compose publishes
                                                   on the host's 127.0.0.1 (DOP_IN_CONTAINER=1)
+  how work is done (without --docker, commands run on this host with no credentials: dry-run and development only):
+${EXECUTION_HELP}
   api token add <name> [--roles a,b]              a personal API token (shown once); the name acts in the dashboard
   api token rm <name>
   api token ls
@@ -124,8 +127,18 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   }
   if (!loopback && process.env.DOP_IN_CONTAINER !== '1') io.err(`warning: the API listens on ${host}: put it behind TLS and keep it off the internet`);
 
-  const w = await open(fl, io);
+  const exec = executionConfig(fl.f);
+  if (typeof exec === 'string') { io.err(exec); return 2; }
+  const w = await open(fl, io, exec);
   if (!w) return 2;
+  for (const line of w.exec?.summary ?? []) io.err(line);
+  // containers left by a crash: a ticket that is not active any more has no worker
+  if (w.exec?.workers) {
+    try {
+      const gone = await w.exec.workers.reap(() => false);
+      if (gone.length) io.err(`workers: removed ${gone.length} left from before (${gone.join(', ')})`);
+    } catch (e) { io.err(`workers: Docker does not answer at ${exec.docker}: ${(e as Error).message}`); w.store.close(); w.config.close(); await w.exec.close(); return 2; }
+  }
   const core = await import('@devops-operator/core');
   const tokens = new core.ApiTokens(tokensPath(fl, w.ws));
   const users = new core.ApiUsers(usersPath(fl, w.ws));
@@ -138,7 +151,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   } else if (!tokens.list().length && !users.list().length) io.err(`warning: nobody can sign in yet; add someone: devops-operator api user add <name> --ws ${w.ws}`);
   // one set of runs for the loop and the API: a ticket never runs twice at once, at most --wip run side by side
   const runs = new core.TaskRuns((k) => w.op.run(k), { wip, log: (s) => io.err(s) });
-  const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, flowScan: { workspace: w.ws }, runs, settleMs: 1000, log: (s) => io.err(s) });
+  const daemon = new core.Daemon({ operator: w.op, store: w.store, watcher: w.watcher, flowScan: { workspace: w.ws }, runs, settleMs: 1000, ...(w.exec?.broker ? { probes: { broker: w.exec.broker } } : {}), log: (s) => io.err(s) });
   const server = new core.ApiServer({
     store: w.store, operator: w.op, runs, catalogue: w.settings.catalogue, settings: w.settings, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}),
     health: () => core.credentialHealth(w.store, w.ws), log: (s) => io.err(s), ui: (p) => uiFile(p),
@@ -158,6 +171,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
     await server.close();
+    await w.exec?.close();
     w.store.close();
     w.config.close();
   }

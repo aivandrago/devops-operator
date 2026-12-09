@@ -27,7 +27,8 @@ RUN ln -s /app/packages/cli/dist/main.js /usr/local/bin/devops-operator \
  && chmod +x /app/packages/cli/dist/main.js \
  && mkdir -p /op/data /op/agents \
  && cp -r /app/examples/agents/. /op/agents/ \
- && chown -R node:node /op
+ && mkdir -p /run/dop-docker /run/dop-keyring \
+ && chown -R node:node /op /run/dop-docker
 USER node
 WORKDIR /op
 ENV HOME=/home/node NODE_ENV=production DO_NOT_TRACK=1 DISABLE_TELEMETRY=1 DOP_IN_CONTAINER=1

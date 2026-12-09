@@ -1174,9 +1174,18 @@ dashboard is served from the same port.
     resources in `/op/agents` and the `data` volume in `/op/data`, so `docker compose run core <command>` needs no flags.
   - **Model:** `DOP_MODEL` picks it: `claude` by default (subscription through `CLAUDE_CODE_OAUTH_TOKEN`), or
     `scripted:demo/scripted-model.json` to try it without Claude.
-  - **Not yet in compose:** the keychain bridge and the worker docker proxy, so secrets and worker containers need the
-    host install for now.
+  - **Workers** (`compose.workers.yaml`, built in M7):
+    - `docker-proxy` is the only service with the Docker socket. It runs as `node` with the socket's group and has no network.
+    - The workers' internal network is `dop-workers`. Core joins it and runs the egress proxy on `:3128`.
+    - `serve` takes the same settings as flags or env (`DOP_DOCKER`, `DOP_TOOLBOX`, `DOP_WORKER_NETWORK`, `DOP_EGRESS`,
+      `DOP_EGRESS_URL`, `DOP_KEYRING`).
+    - With workers configured, a CLI command never runs commands on its own host: `task new` queues the ticket, and anything
+      else gets "commands run only in workers".
+  - **Credentials** (`compose.keyring.yaml`):
+    - the host bridge's socket folder is mounted into core, and core runs as the bridge's uid (Linux, `SO_PEERCRED`);
+    - Docker Desktop on macOS cannot reach a host socket, so there core runs from source for credentials.
   - **CI:** a CI job builds the image on every change, runs compose, and drives a task to Done through the API.
+    With `compose.workers.yaml`, it also checks that a step's command ran in its own hardened worker on `dop-workers`.
 - `devops-operator doctor` checks the install before the first run.
   - Each check is one line, ok, warn or fail, with the command that fixes it. It exits 1 when anything fails.
   - **What it checks (built in M7):**
