@@ -137,6 +137,14 @@ The operator is an AI agent system. Claude is the first and default model family
   - A task agent's only way to act is the guarded `run` tool. Its commands execute in that task's worker container.
     - The Claude credential never enters a worker.
     - Neither does anything a ticket's text could talk a shell into sending out.
+    - `run` takes an optional `dir` (a folder of the work folder, e.g. the cloned repository).
+  - Beside it, `list_files`, `read_file` and `write_file` work on the task's work folder (`/work` in its worker), so a fix
+    is made without a shell (`sed -i`) that the policy would have to allow:
+    - only with workers, never on the core host;
+    - never the credentials folder (`/work/.dop`), not even through a symlink in a checked-out repository:
+      the path is resolved inside the worker and refused when it ends there or outside `/work`;
+    - read output is redacted; every write is audited (`file.write`: step, path, size);
+    - nothing leaves the worker until a command of an allowed step (`git push`) sends it.
 - The **lead agent** (core) does triage, routing, epic coordination, Slack relevance matching and the stand-up.
 - The **task agent** gets one ticket, its playbook agent's instructions file, its toolbox (through `run`) and its
   credentials (minted into the worker for one step).

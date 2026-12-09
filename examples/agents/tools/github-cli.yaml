@@ -1,0 +1,33 @@
+# GitHub through gh and git in the task's worker. The token is the step's GitHub App installation token (gh-app):
+# one hour, only the repositories the Credential names. Patterns are argv prefixes; deny rules match anywhere after
+# the program, so options in front cannot slip past them.
+apiVersion: devops-operator/v1alpha1
+kind: ToolServer
+metadata: { name: github-cli }
+spec:
+  type: cli
+  image: devops-operator-toolbox
+  credential: gh-app
+  egress: ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"]
+  tools:
+    - { name: read,    match: "gh run view * | gh run list * | gh pr view * | gh pr list * | gh pr checks * | gh pr diff * | gh repo view * | gh issue view *", tier: R }
+    - { name: clone,   match: "git clone https://github.com/* * | gh repo clone *",                       tier: R }
+    - { name: inspect, match: "git status * | git diff * | git log * | git show * | git branch * | git rev-parse * | git ls-files *", tier: R }
+    - { name: branch,  match: "git checkout -b * | git switch -c * | git checkout * | git switch *",      tier: W0 }
+    - { name: commit,  match: "git add * | git commit -m * | git restore * | git config user.* *",         tier: W0 }
+    - { name: push,    match: "git push -u origin * | git push origin *",                                 tier: W0 }
+    - { name: pr,      match: "gh pr create * | gh pr comment *",                                         tier: W0 }
+    - { name: test,    match: "npm ci * | npm test * | npm run test * | node --test *",                   tier: W0 }   # runs the repository's own code
+    - { name: merge,   match: "gh pr merge *",                                                            tier: W1 }
+  deny:
+    - "git push --force"
+    - "git push --force-with-lease"
+    - "git push -f"
+    - "git push +*"
+    - "git push --delete"
+    - "git push --mirror"
+    - "gh api"
+    - "gh auth"
+    - "gh secret"
+    - "gh repo delete"
+    - "gh workflow"

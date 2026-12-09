@@ -6,6 +6,8 @@ spec:
   model: sonnet-exec
   instructions: prompts/ci-fixer.md
   tools:
+    - server: github-cli
+      allow: [read, clone, inspect, branch, commit, push, pr, test]               # no merge: a person merges
     - server: github-mcp
       allow: [get_*, list_*, create_branch, create_pull_request, add_comment]   # no merge: a person merges
   credentials: [gh-app]

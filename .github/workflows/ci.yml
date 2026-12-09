@@ -32,6 +32,8 @@ jobs:
           docker pull -q alpine:3.20
           docker pull -q debian:bookworm-slim
       - run: npm test
+        env:
+          DOP_DOCKER_IT: alpine:3.20   # the work-folder file tools against a real container
       - name: Validate the example resources
         run: node packages/cli/dist/main.js validate examples/agents
 
