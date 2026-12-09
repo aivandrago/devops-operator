@@ -107,7 +107,7 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         const dir = e.file.includes('/') ? e.file.slice(0, e.file.lastIndexOf('/') + 1) : '';
         const text = readRelative(dir + a.spec.instructions);
         if (text === undefined) e.errors.push(`spec.instructions: file "${dir + a.spec.instructions}" not found`);
-        else e.hash = sha256(canonicalJson(a) + '\n' + text);
+        else { e.hash = sha256(canonicalJson(a) + '\n' + text); e.instructions = text; }
         break;
       }
       case 'Playbook': {
