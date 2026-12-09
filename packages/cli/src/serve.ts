@@ -147,6 +147,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     : undefined;
   if (noAuth) {
     io.err(`warning: no sign-in: everyone on this machine acts as ${noAuth.name}${noAuth.roles.length ? ` (${noAuth.roles.join(', ')})` : ''} and is recorded so in the audit`);
+    // 127.0.0.1 is one address for every OS user of the machine: another account's programs reach it too
+    io.err('warning: other user accounts on this computer reach 127.0.0.1 too; with more than one account in use, sign in instead (api user add)');
     w.store.audit({ actor: noAuth.name, kind: 'api.no-auth', data: { roles: noAuth.roles, listen: `${host}:${port}` } });
   } else if (!tokens.list().length && !users.list().length) io.err(`warning: nobody can sign in yet; add someone: devops-operator api user add <name> --ws ${w.ws}`);
   // one set of runs for the loop and the API: a ticket never runs twice at once, at most --wip run side by side
