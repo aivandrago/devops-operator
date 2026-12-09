@@ -1006,6 +1006,28 @@ in `_shared`, which carry no credentials.
 - **Text cannot cross the line.** A ticket in workspace A that names an account or host of workspace B is refused. The broker does not know B's items for that task, and the policy engine logs the attempt.
 - **Pause a workspace** (vacation, contract ended): its intake stops, its credentials are not minted, and its data stays. "Remove" deletes its keychain items, its memory and its state after a confirmation.
 
+#### 9.1.1a Several jobs as several OS user accounts (owner question 2026-12-09)
+
+Some people keep each job in its own macOS (or Linux) user account. That works, and the isolation is stronger than
+workspaces inside one install: separate processes, files and Keychain. Each account runs its own install:
+- **Its own core and data:**
+  - one install per account, with its own data folder and its own Workspace;
+  - the source or the image can be shared, the data never.
+- **Its own keyring bridge and Keychain:**
+  - a LaunchAgent (or a systemd user unit) per account, reading that account's login Keychain;
+  - the socket sits in the account's own temp folder (mode 0700/0600), so one account's core cannot ask another account's bridge.
+- **Its own port:** 127.0.0.1 is shared by every account on the machine, so give each install its own `--listen` port, for
+  example 8770 and 8771, when both run at once (fast user switching).
+- **Sign in, never `--no-auth`:**
+  - every account's programs reach 127.0.0.1, so without sign-in the other account could approve steps;
+  - `serve --no-auth` warns about this.
+- **Its own Docker engine:**
+  - whoever can talk to a Docker engine can read every container on it, the other job's workers included;
+  - so each account runs its own engine, for example Colima (one VM per account, both at once);
+  - Docker Desktop runs for one signed-in account at a time.
+- **Its own Claude route:** the job's API key or that account's subscription token.
+- **What is lost:** the "All" board across jobs (each account sees its own), and memory and CPU are paid per account.
+
 #### 9.1.2 The keychain bridge and the credential broker
 
 Containers cannot read the OS keychain, so one small component runs **on the host**:

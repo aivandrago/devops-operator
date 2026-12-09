@@ -60,6 +60,18 @@ changes nothing. Put your own resource folder in place of `./examples/agents` in
 From source instead: Node ≥ 22.13, `npm ci && npm run build`, then
 `node packages/cli/dist/main.js serve --agents examples/agents --data ./data`.
 
+### Several jobs
+
+- **One install, several Workspaces:** the default. Each job keeps its own credentials, state, memory, policy and network.
+- **One macOS user account per job:** this works too, and isolates more. Per account you need:
+  - its own install and data;
+  - its own keyring bridge (a LaunchAgent);
+  - its own `--listen` port;
+  - sign-in, not `--no-auth`, because 127.0.0.1 is shared by every account on the machine;
+  - its own Docker engine (for example Colima), so one job cannot see the other's workers.
+
+  See SPEC §9.1.1a.
+
 ### Real work: workers, egress, credentials
 
 Without workers, the commands of a ticket's read-only steps run on the core host with no credentials. That is fine for

@@ -121,6 +121,7 @@ describe('serve --no-auth', () => {
     });
     for (let i = 0; i < 100 && !port; i++) await new Promise((r) => setTimeout(r, 20));
     expect(err.join('\n')).toContain('no sign-in: everyone on this machine acts as anna (platform-lead)');
+    expect(err.join('\n')).toContain('other user accounts on this computer reach 127.0.0.1 too');
     expect(JSON.parse((await raw(port, '/api/session')).body)).toEqual({ code: false, signIn: false });
     expect(JSON.parse((await raw(port, '/api/me')).body)).toMatchObject({ name: 'anna', roles: ['platform-lead'] });
     // DNS rebinding: a page on another name that resolves to 127.0.0.1
