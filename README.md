@@ -60,6 +60,34 @@ changes nothing. Put your own resource folder in place of `./examples/agents` in
 From source instead: Node ≥ 22.13, `npm ci && npm run build`, then
 `node packages/cli/dist/main.js serve --agents examples/agents --data ./data`.
 
+### Real work: workers, egress, credentials
+
+Without workers, the commands of a ticket's read-only steps run on the core host with no credentials. That is fine for
+a dry-run and nothing else.
+
+**Workers** (`compose.workers.yaml`):
+```sh
+DOCKER_GID=$(stat -c %g /var/run/docker.sock) \
+  docker compose -f compose.yaml -f compose.workers.yaml up -d   # Docker Desktop on macOS: DOCKER_GID=0
+```
+- Every ticket's commands run in its own container of the toolbox image. The container has no root, a read-only root
+  filesystem and no capabilities.
+- The worker is on an internal network. It reaches only core's egress proxy, which lets it through to the hosts its tool
+  servers name and to nothing else.
+- Core reaches Docker only through `docker-proxy`, the one service with the Docker socket. The proxy creates those
+  workers and refuses everything else.
+- Pin the toolbox by digest with `DOP_TOOLBOX=ghcr.io/aivandrago/devops-operator-toolbox@sha256:…`.
+- With workers configured, `task new` from the CLI only queues the ticket, and `serve` runs it.
+
+**Credentials**: add `-f compose.keyring.yaml` with `DOP_KEYRING_DIR` set to the folder of the host keyring bridge's
+socket ([keyring/README.md](keyring/README.md)).
+- On Linux, core runs as your uid (`DOP_UID=$(id -u)`), because the bridge lets in only its own user.
+- On macOS, Docker Desktop cannot reach a host socket, so run core from source when tickets need credentials. It then
+  reads the Keychain through the bridge directly:
+  `serve --docker <docker-proxy socket> --worker-network … --egress … --egress-url …`. See `serve --help`.
+
+`doctor` shows which of these are set up, and what is missing.
+
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE).

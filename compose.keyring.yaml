@@ -1,0 +1,15 @@
+# Credentials: core asks the host keyring bridge (devops-operator-keyring, keyring/README.md) for root secrets.
+#
+#   DOP_KEYRING_DIR=$XDG_RUNTIME_DIR/devops-operator \
+#   docker compose -f compose.yaml -f compose.workers.yaml -f compose.keyring.yaml up -d
+#
+# On Linux the bridge lets in only its own user (SO_PEERCRED), so core runs as your uid: DOP_UID=$(id -u).
+# On macOS with Docker Desktop a host socket cannot be reached from a container: run core from source there
+# (README, "Without Docker") when tickets need credentials.
+services:
+  core:
+    user: "${DOP_UID:-1000}"
+    environment:
+      DOP_KEYRING: /run/dop-keyring/keyring.sock
+    volumes:
+      - ${DOP_KEYRING_DIR:?set DOP_KEYRING_DIR to the folder of the keyring bridge socket}:/run/dop-keyring

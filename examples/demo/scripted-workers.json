@@ -1,0 +1,21 @@
+{
+  "triage": {
+    "summary": "resize the staging node group",
+    "playbook": "p6-terraform-change",
+    "environment": "staging",
+    "inputs": [
+      { "name": "repo", "value": "acme/infra" },
+      { "name": "environment", "value": "staging" },
+      { "name": "change", "value": "m7i.xlarge" }
+    ],
+    "questions": [],
+    "tags": ["node-pool"]
+  },
+  "agentCalls": {
+    "plan": [
+      { "tool": "run", "input": { "server": "terraform-cli", "command": "terraform fmt -check ." } }
+    ]
+  },
+  "agentText": "checked in the worker",
+  "report": { "outcome": "done", "summary": "node group resized (dry run, commands in a worker)", "links": [] }
+}

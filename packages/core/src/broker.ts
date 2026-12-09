@@ -151,6 +151,11 @@ export class Broker {
   private readonly secrets = new Map<number, string>();
   private readonly now: () => number;
 
+  /** Settings saved a new catalogue: credentials are looked up in it from now on. */
+  reload(catalogue: Catalogue): void {
+    (this.o as { catalogue: Catalogue }).catalogue = catalogue;
+  }
+
   constructor(private readonly o: BrokerOptions) {
     this.minters = new Map(o.minters.map((m) => [m.type, m]));
     this.now = o.now ?? Date.now;

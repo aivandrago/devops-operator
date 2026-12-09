@@ -8,7 +8,7 @@ import { secretIsSet } from './secret.js';
 
 interface Flags { pos: string[]; f: Record<string, string> }
 
-const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online', 'no-auth', 'scan']);
+const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online', 'no-auth', 'scan', 'queue']);
 export function parse(args: string[]): Flags {
   const pos: string[] = [];
   const f: Record<string, string> = {};
@@ -57,7 +57,11 @@ common flags:
 
 /** A canned model for demos and tests: triage and report from a JSON file; the plan fills every playbook step. */
 function scriptFrom(file: string) {
-  const j = JSON.parse(readFileSync(file, 'utf8')) as { triage: unknown; report?: unknown; agentText?: string; costUsd?: number };
+  const j = JSON.parse(readFileSync(file, 'utf8')) as {
+    triage: unknown; report?: unknown; agentText?: string; costUsd?: number;
+    /** Tool calls per plan step id, e.g. { "plan": [{ "tool": "run", "input": { "server": "terraform-cli", "command": "terraform fmt -check ." } }] }. */
+    agentCalls?: Record<string, { tool: string; input: Record<string, string> }[]>;
+  };
   return {
     structured: {
       triage: () => j.triage,
@@ -67,12 +71,16 @@ function scriptFrom(file: string) {
       }),
       report: () => j.report ?? { outcome: 'done', summary: 'finished', links: [] },
     },
-    agent: () => ({ calls: [], text: j.agentText ?? 'ok' }),
+    agent: (req: { prompt: string }) => {
+      const step = /^Plan step ([a-z0-9-]+) /.exec(req.prompt)?.[1];
+      return { calls: (step && j.agentCalls?.[step]) || [], text: j.agentText ?? 'ok' };
+    },
     costUsd: j.costUsd ?? 0,
   };
 }
 
-export async function open(flags: Flags, io: Io) {
+/** Open a workspace. `exec` builds the real execution path (serve, task run): keyring bridge, workers, egress. */
+export async function open(flags: Flags, io: Io, exec?: import('./execution.js').ExecutionConfig) {
   const agents = flags.f.agents ?? 'agents';
   if (!existsSync(agents)) { io.err(`no resource folder ${agents} (use --agents)`); return undefined; }
   const { loadCatalogue } = await import('@devops-operator/resources');
@@ -121,8 +129,21 @@ export async function open(flags: Flags, io: Io) {
     notify: (e) => { events.push(`watch ${e.watch} ${e.outcome}: ${e.what}: ${e.summary} (${e.task})`); },
     workspace: ws,
   });
-  op = new core.Operator({ store, catalogue: settings.catalogue, model, workspace: ws, watcher });
-  return { store, op, watcher, events, ws, settings, config };
+  let x: import('./execution.js').Execution | undefined;
+  if (exec) {
+    const { execution } = await import('./execution.js');
+    x = await execution(exec, { workspace: ws, store, catalogue: settings.catalogue }, io);
+    if (!x) { store.close(); config.close(); return undefined; }
+  }
+  // workers are configured for this install (compose.workers.yaml) but this command is not serve: never run on this host
+  const hostless = !x && !!process.env.DOP_DOCKER;
+  const refuse: import('@devops-operator/core').Runner = async () => ({ code: 126, signal: null, stdout: '', stderr: 'commands run only in workers: let serve run this ticket', truncated: false, timedOut: false, ms: 0 });
+  op = new core.Operator({
+    store, catalogue: settings.catalogue, model, workspace: ws, watcher,
+    ...(x?.broker ? { broker: x.broker } : {}), ...(x?.workers ? { workers: x.workers } : {}), ...(hostless ? { runner: refuse } : {}),
+  });
+  if (x) { const o = op; x.onEgressDenied = (d) => o.recordEgressDenial(d); }
+  return { store, op, watcher, events, ws, settings, config, exec: x, hostless };
 }
 
 function outcome(key: string, o: { state: string } & Record<string, unknown>): string {
@@ -202,6 +223,7 @@ export async function task(args: string[], io: Io): Promise<number> {
       case 'new': {
         const t = op.intake({ key, title: fl.pos.slice(1).join(' '), ...(fl.f.body ? { body: fl.f.body } : {}), ...(fl.f.requester ? { requester: fl.f.requester } : {}) }, 'cli');
         if (!t) { io.err(`${key} was taken before; use: devops-operator task run ${key}`); return 1; }
+        if (fl.f.queue !== undefined || w.hostless) { io.out(`${key}: queued; serve picks it up on its next tick`); return 0; }
         io.out(outcome(key, await op.run(key) as never));
         return 0;
       }
