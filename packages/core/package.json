@@ -2,6 +2,7 @@
   "name": "@devops-operator/core",
   "version": "0.1.0-dev",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Runtime of devops-operator: task lifecycle, coordinator and task agents behind a model port, gated tools, redaction, watches.",
   "main": "dist/index.js",

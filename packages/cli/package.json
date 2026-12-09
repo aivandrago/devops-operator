@@ -2,6 +2,7 @@
   "name": "@devops-operator/cli",
   "version": "0.1.0-dev",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "The devops-operator command line.",
   "bin": { "devops-operator": "dist/main.js" },

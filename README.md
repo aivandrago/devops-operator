@@ -59,3 +59,9 @@ changes nothing. Put your own resource folder in place of `./examples/agents` in
 
 From source instead: Node ≥ 22.13, `npm ci && npm run build`, then
 `node packages/cli/dist/main.js serve --agents examples/agents --data ./data`.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
+- The toolbox image bundles third-party CLIs under their own licenses: terraform is under the Business Source License 1.1, the others under open-source licenses.
+- See SPEC §4.
