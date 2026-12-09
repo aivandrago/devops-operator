@@ -1,0 +1,81 @@
+# The first real run: one workspace, one repository, one playbook (P5, red CI → fix → PR).
+# Tickets come from the CLI (`task new`); nothing here talks to Jira or Slack. Guide: docs/run-on-macos.md.
+apiVersion: devops-operator/v1alpha1
+kind: Workspace
+metadata: { name: sandbox }
+spec:
+  title: Sandbox (first real run)
+  colour: "#2f9e44"
+  keychainPrefix: devops-operator/sandbox/
+  intake: []
+  model: sonnet-exec
+  policy: sandbox
+  egress: ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"]
+  state: { dir: data/sandbox }
+---
+# assisted: every step that writes (branch, commit, push, PR) waits for your approval in the Inbox.
+# Once you trust it, "auto" lets W0 steps in "sandbox" run on their own; merge stays with a person either way.
+apiVersion: devops-operator/v1alpha1
+kind: Policy
+metadata: { name: sandbox, workspace: sandbox }
+spec:
+  autonomy: assisted
+  environments:
+    sandbox: { W0: auto, W1: approve }
+  approvers: { W1: ["platform-lead"] }
+  never: ["force-push to a default branch", "delete a repository", "change the App's own permissions"]
+  budgets: { usdPerTask: 3, usdPerDay: 10 }
+  wip: 1
+---
+# The GitHub App you created: put its App ID here. The private key is in the Keychain
+# (devops-operator secret set sandbox gh-app-key --stdin < key.pem), never in this folder.
+apiVersion: devops-operator/v1alpha1
+kind: Credential
+metadata: { name: gh-app, workspace: sandbox }
+spec:
+  type: github-app
+  appId: 1                                   # ← your App ID
+  source: { keychain: gh-app-key }
+  repositories: ["devops-operator-sandbox"]  # the token never covers more than this
+  ttl: 1h
+---
+apiVersion: devops-operator/v1alpha1
+kind: ModelConfig
+metadata: { name: opus-plan }
+spec:
+  model: claude-opus-5-5
+  route: subscription
+  thinking: adaptive
+  use: [triage, plan, review]
+---
+apiVersion: devops-operator/v1alpha1
+kind: ModelConfig
+metadata: { name: sonnet-exec }
+spec:
+  model: claude-sonnet-5-5
+  route: subscription
+  thinking: adaptive
+  use: [execute]
+---
+apiVersion: devops-operator/v1alpha1
+kind: Agent
+metadata: { name: coordinator }
+spec:
+  role: coordinator
+  model: opus-plan
+  instructions: agents/prompts/coordinator.md
+  spawns: [ci-fixer]
+  limits: { wip: 1 }
+---
+apiVersion: devops-operator/v1alpha1
+kind: Agent
+metadata: { name: ci-fixer }
+spec:
+  role: task
+  model: sonnet-exec
+  instructions: agents/prompts/ci-fixer.md
+  tools:
+    - server: github-cli
+      allow: [read, clone, inspect, branch, commit, push, pr, test]   # no merge: a person merges
+  credentials: [gh-app]
+  limits: { maxTurns: 60, budgetUsd: 2, wallClock: 1h }

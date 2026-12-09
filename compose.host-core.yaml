@@ -1,0 +1,30 @@
+# Core outside Docker (from source, e.g. on macOS so it can read the Keychain through the bridge), workers in Docker.
+#
+# Workers sit on the internal network dop-workers and reach nothing but "egress:3128". This relay carries those bytes
+# to core's egress proxy on the host; the proxy still checks every task's token and hosts.
+#
+#   docker compose -f compose.host-core.yaml up -d
+#
+# Then on the host (see docs/run-on-macos.md):
+#   devops-operator docker-proxy --listen <socket> --upstream <Docker's socket> --image <toolbox> --workspace <ws> --network dop-workers
+#   devops-operator serve --docker <socket> --toolbox <toolbox> --worker-network dop-workers \
+#     --egress 127.0.0.1:3128 --egress-url http://egress:3128 …
+#
+# Docker Desktop and OrbStack forward host.docker.internal to the Mac's 127.0.0.1. On Linux, make core's egress listen
+# on the docker bridge address instead (e.g. --egress 172.17.0.1:3128) and keep the host-gateway line below.
+name: devops-operator-host
+services:
+  egress:
+    image: ghcr.io/aivandrago/devops-operator:latest
+    command: ["egress-relay", "--listen", "0.0.0.0:3128", "--to", "host.docker.internal:${DOP_EGRESS_PORT:-3128}"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [default, workers]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  workers:
+    name: dop-workers
+    internal: true

@@ -1,0 +1,22 @@
+apiVersion: devops-operator/v1alpha1
+kind: Playbook
+metadata: { name: p5-red-ci }
+spec:
+  title: Red CI or a failing pipeline
+  match:
+    jql: 'labels in (ci, build-failure) OR summary ~ "pipeline"'
+    hints: ["red", "failing", "build failed", "pipeline", "CI", "check", "flaky", "workflow"]
+  agent: ci-fixer
+  inputs:
+    - { name: repo,   required: true }
+    - { name: run,    required: false }   # the failing run or check URL; the latest red run on the branch otherwise
+    - { name: branch, required: false }
+  steps:
+    - { id: logs,    do: "read the failing run's logs and find the first real error (not its consequences)", tier: R }
+    - { id: cause,   do: "write the root cause in the ticket: the error lines as evidence, why it fails, what changed (commit, dependency, runner, secret)", tier: W0 }
+    - { id: fix,     do: "make the smallest fix on a branch; for a flaky test, say so and fix the test, never skip it", tier: W0 }
+    - { id: pr,      do: "open the PR with the cause and the fix, link the ticket", tier: W0 }
+    - { id: checks,  do: "wait for the PR's checks (wait_for github-checks) and report green or the next error", tier: R }
+  verify: ["the PR's checks are green", "the original failure does not appear in the new run"]
+  rollback: "close the PR; nothing else was changed"
+  manualMinutes: 60   # a person by hand: find the log, read it, fix, PR, wait

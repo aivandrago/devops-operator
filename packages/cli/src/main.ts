@@ -5,6 +5,7 @@ import { HELP, audit, get, schema, validate, type Io } from './commands.js';
 import { task } from './task.js';
 import { secret } from './secret.js';
 import { dockerProxy } from './docker-proxy.js';
+import { egressRelay } from './egress-relay.js';
 import { api, serve } from './serve.js';
 import { operators } from './operators.js';
 import { config } from './config.js';
@@ -21,6 +22,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     case 'task': return task(rest, io);
     case 'secret': return secret(rest, io);
     case 'docker-proxy': return dockerProxy(rest, io);
+    case 'egress-relay': return egressRelay(rest, io);
     case 'serve': return serve(rest, io);
     case 'api': return api(rest, io);
     case 'operators': return operators(rest, io);

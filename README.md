@@ -94,9 +94,10 @@ DOCKER_GID=$(stat -c %g /var/run/docker.sock) \
 **Credentials**: add `-f compose.keyring.yaml` with `DOP_KEYRING_DIR` set to the folder of the host keyring bridge's
 socket ([keyring/README.md](keyring/README.md)).
 - On Linux, core runs as your uid (`DOP_UID=$(id -u)`), because the bridge lets in only its own user.
-- On macOS, Docker Desktop cannot reach a host socket, so run core from source when tickets need credentials. It then
-  reads the Keychain through the bridge directly:
-  `serve --docker <docker-proxy socket> --worker-network … --egress … --egress-url …`. See `serve --help`.
+- On macOS, Docker Desktop cannot reach a host socket, so core runs from source when tickets need credentials.
+  - It reads the Keychain through the bridge directly.
+  - The workers stay in Docker, and `compose.host-core.yaml` gives them their way to core's egress proxy.
+  - Step by step: [docs/run-on-macos.md](docs/run-on-macos.md).
 
 `doctor` shows which of these are set up, and what is missing.
 

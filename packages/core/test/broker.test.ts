@@ -143,6 +143,8 @@ describe('credential broker', () => {
   });
 });
 
+const PEM = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n';
+
 describe('socket keyring client', () => {
   it('speaks JSON lines to the bridge and maps its errors', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-kr-'));
@@ -152,12 +154,14 @@ describe('socket keyring client', () => {
       c.on('data', (d) => {
         const r = JSON.parse(d.toString().trim());
         seen.push(r);
-        c.write(JSON.stringify(r.item === 'ok' ? { ok: true, value: 'v-123456' } : { ok: false, error: r.item }) + '\n');
+        const value = r.item === 'ok' ? 'v-123456' : r.item === 'pem' ? `base64:${Buffer.from(PEM).toString('base64')}` : undefined;
+        c.write(JSON.stringify(value ? { ok: true, value } : { ok: false, error: r.item }) + '\n');
       });
     });
     await new Promise<void>((res) => srv.listen(path, res));
     const k = new SocketKeyring(path);
     expect(await k.get('acme', 'ok', 'PLAT-1')).toBe('v-123456');
+    expect(await k.get('acme', 'pem', 'PLAT-1')).toBe(PEM);   // macOS keeps a multi-line key as base64: on one line
     await expect(k.get('acme', 'locked', 'PLAT-1')).rejects.toMatchObject({ code: 'locked' });
     await expect(k.get('acme', 'not-allowed', 'PLAT-1')).rejects.toMatchObject({ code: 'not-allowed' });
     expect(seen[0]).toEqual({ op: 'get', workspace: 'acme', item: 'ok', task: 'PLAT-1' });
