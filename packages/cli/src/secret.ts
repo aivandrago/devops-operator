@@ -34,8 +34,9 @@ const quote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
 export const macKeychain: KeychainWriter = {
   name: 'macOS Keychain',
   async set(service, value) {
-    if (/[\r\n]/.test(value)) throw new Error('on macOS a multi-line value (a private key) must be stored base64-encoded for now');
-    const r = await tool('security', ['-i'], `add-generic-password -U -s ${quote(service)} -a devops-operator -w ${quote(value)}\n`);
+    // `security -i` reads one line: a multi-line value (a private key) is kept as "base64:…"; the broker decodes it
+    const v = /[\r\n]/.test(value) ? `base64:${Buffer.from(value, 'utf8').toString('base64')}` : value;
+    const r = await tool('security', ['-i'], `add-generic-password -U -s ${quote(service)} -a devops-operator -w ${quote(v)}\n`);
     if (r.code !== 0 || /error/i.test(r.stderr)) throw new Error(`security: ${r.stderr.trim().split('\n')[0]}`);
   },
   async remove(service) {

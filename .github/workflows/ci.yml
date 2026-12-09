@@ -34,8 +34,18 @@ jobs:
       - run: npm test
         env:
           DOP_DOCKER_IT: alpine:3.20   # the work-folder file tools against a real container
+      - name: Egress through real Docker and the network (in compose, and with core on the host behind the relay)
+        if: matrix.node == '22'
+        env:
+          DOP_EGRESS_E2E: '1'
+        run: |
+          docker pull -q curlimages/curl:8.11.1
+          docker pull -q node:22-alpine
+          npx vitest run packages/core/test/egress.test.ts packages/cli/test/egress-relay.docker.test.ts
       - name: Validate the example resources
-        run: node packages/cli/dist/main.js validate examples/agents
+        run: |
+          node packages/cli/dist/main.js validate examples/agents
+          node packages/cli/dist/main.js validate examples/sandbox
 
   keyring:
     runs-on: ubuntu-latest

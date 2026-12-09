@@ -29,6 +29,15 @@ export interface KeyringPort {
 }
 
 /** Talks to devops-operator-keyring over its unix socket, one JSON line per request. */
+/**
+ * The macOS Keychain stores one line through `security -i`, so `secret set` keeps a multi-line value (a private key)
+ * there as "base64:" and its base64. Read back, it is the original text again.
+ */
+export const B64_PREFIX = 'base64:';
+export function keychainValue(v: string): string {
+  return v.startsWith(B64_PREFIX) ? Buffer.from(v.slice(B64_PREFIX.length), 'base64').toString('utf8') : v;
+}
+
 export class SocketKeyring implements KeyringPort {
   constructor(private readonly path: string, private readonly timeoutMs = 15_000) {}
 
@@ -46,7 +55,7 @@ export class SocketKeyring implements KeyringPort {
         if (nl < 0) return;
         let r: { ok?: boolean; value?: string; error?: string };
         try { r = JSON.parse(buf.slice(0, nl)); } catch { return done(() => reject(new KeyringError('backend', 'bad answer from the keyring bridge'))); }
-        if (r.ok && typeof r.value === 'string') return done(() => resolve(r.value!));
+        if (r.ok && typeof r.value === 'string') return done(() => resolve(keychainValue(r.value!)));
         const code = (r.error ?? 'backend') as KeyringErrorCode;
         done(() => reject(new KeyringError(code, `keyring: ${workspace}/${item}: ${code}`)));
       });
