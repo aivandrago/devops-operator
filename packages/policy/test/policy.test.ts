@@ -171,3 +171,21 @@ describe('decide: autonomy, deny table, budgets', () => {
     expect(decide({ ...base, spentUsd: { task: 4.99, day: 29 } })).toMatchObject({ verdict: 'allow' });
   });
 });
+
+describe('github-cli for the CI fixer', () => {
+  const ci = (command: string) => run(cli('github-cli', command), { agent: 'ci-fixer', env: 'staging' });
+  it('reads and clones at R, changes and pushes at W0, never force-pushes, never merges', () => {
+    expect(ci('gh run view 4711 -R acme/api --log-failed')).toMatchObject({ verdict: 'allow', tier: 'R' });
+    expect(ci('git clone https://github.com/acme/api repo')).toMatchObject({ verdict: 'allow', tier: 'R' });
+    expect(ci('git diff --stat')).toMatchObject({ verdict: 'allow', tier: 'R' });
+    expect(ci('git checkout -b fix/PLAT-1-vat')).toMatchObject({ tier: 'W0' });
+    expect(ci('git commit -m "fix: VAT rounding"')).toMatchObject({ tier: 'W0' });
+    expect(ci('git push -u origin fix/PLAT-1-vat')).toMatchObject({ tier: 'W0' });
+    expect(ci('gh pr create -R acme/api --head fix/PLAT-1-vat --title t --body b')).toMatchObject({ tier: 'W0' });
+    for (const bad of ['git push --force origin main', 'git push origin +main', 'git push origin main --force-with-lease', 'git push origin --delete main', 'gh api repos/acme/api -X DELETE', 'gh auth token']) {
+      expect(ci(bad).verdict, bad).toBe('deny');
+    }
+    expect(ci('gh pr merge 12 --squash').verdict).toBe('deny');               // not in the ci-fixer's allow list
+    expect(ci('git -c core.sshCommand=evil clone https://github.com/acme/api').verdict).toBe('deny');   // options in front match nothing
+  });
+});

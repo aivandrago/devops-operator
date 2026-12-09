@@ -45,6 +45,23 @@ export interface Grant { env?: Record<string, string>; files?: Record<string, st
 export const HOME = '/work';
 export const FILES_DIR = '/work/.dop';
 
+/**
+ * A path inside the task's work folder: relative, no "..", never the credentials folder (.dop), where the minted
+ * credentials sit. The agent reads and writes its checkout, not its keys.
+ */
+/**
+ * Shell prelude for the file tools: resolve $1 with every symlink followed, and refuse what ends outside the work
+ * folder or inside the credentials folder (a checked-out repo may hold a link to ../.dop). Sets $p.
+ */
+const INSIDE = 'p=$(readlink -f -- "$1") || exit 3; case "$p" in /work/.dop|/work/.dop/*) echo "the credentials folder is not readable" >&2; exit 3;; /work|/work/*) ;; *) echo "outside the work folder" >&2; exit 3;; esac';
+
+export function workPath(rel: string): string {
+  const parts = rel.replace(/^\.\/+/, '').split('/').filter((x) => x && x !== '.');
+  if (rel.startsWith('/') || parts.includes('..')) throw new Error(`"${rel}": a path inside the work folder, relative, without ".."`);
+  if (parts[0] === '.dop') throw new Error(`"${rel}": the credentials folder is not readable`);
+  return parts.length ? `${HOME}/${parts.join('/')}` : HOME;
+}
+
 export function containerName(workspace: string, task: string): string {
   return `dop-${workspace}-${task}`.toLowerCase().replace(/[^a-z0-9_.-]/g, '-').slice(0, 120);
 }
@@ -105,8 +122,9 @@ export class WorkerPool {
   }
 
   /** Run one argv in the task's container, like runArgv on the host: capped, redacted, a timeout, no shell. */
-  async run(task: string, argv: string[], opts: { redact: Redactor; signal?: AbortSignal; grant?: Grant }): Promise<RunResult> {
+  async run(task: string, argv: string[], opts: { redact: Redactor; signal?: AbortSignal; grant?: Grant; dir?: string }): Promise<RunResult> {
     if (!argv.length) throw new Error('empty argv');
+    const workdir = opts.dir ? workPath(opts.dir) : HOME;
     const t0 = (this.o.now ?? Date.now)();
     const g = opts.grant ?? {};
     for (const s of g.secrets ?? []) opts.redact.add(s);
@@ -141,7 +159,7 @@ export class WorkerPool {
       return `${b.subarray(0, max).toString('utf8')}\n… [output cut at ${max} bytes]`;
     };
     try {
-      const r = await this.o.docker.exec(id, { argv: ['timeout', '-s', 'TERM', '-k', '10', String(secs), ...argv], env, ...(opts.signal ? { signal: opts.signal } : {}) });
+      const r = await this.o.docker.exec(id, { argv: ['timeout', '-s', 'TERM', '-k', '10', String(secs), ...argv], env, workdir, ...(opts.signal ? { signal: opts.signal } : {}) });
       return {
         code: r.code,
         signal: null,
@@ -156,6 +174,33 @@ export class WorkerPool {
       if (opts.signal?.aborted) return { code: null, signal: 'SIGTERM', stdout: '', stderr: 'stopped', truncated: false, timedOut: false, ms: (this.o.now ?? Date.now)() - t0 };
       throw e;
     }
+  }
+
+  // ---------------------------------------------------------------- the task's files (its scratch space, /work)
+  /** Read a file of the task's work folder (never its credentials folder); at most `max` bytes. */
+  async readFile(task: string, rel: string, max = 256 * 1024): Promise<{ text: string; truncated: boolean }> {
+    const id = await this.ensure(task);
+    const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', `${INSIDE}; head -c "$2" -- "$p"`, 'read', workPath(rel), String(max + 1)], user: this.o.user ?? '10001:10001' });
+    if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot read ${rel}`);
+    const b = r.stdout;
+    return { text: b.subarray(0, max).toString('utf8'), truncated: b.length > max };
+  }
+
+  /** Write a file of the task's work folder (a fix before it is committed); folders are made as needed. */
+  async writeFile(task: string, rel: string, content: string): Promise<void> {
+    if (Buffer.byteLength(content) > 1024 * 1024) throw new Error('a file is at most 1 MiB');
+    const id = await this.ensure(task);
+    const path = workPath(rel);
+    const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', `mkdir -p "$(dirname "$1")" && ${INSIDE} && cat > "$p"`, 'write', path], stdin: content, user: this.o.user ?? '10001:10001' });
+    if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot write ${rel}`);
+  }
+
+  /** The files under a folder of the work folder, two levels deep, without .git and the credentials folder. */
+  async listFiles(task: string, rel = '.'): Promise<string[]> {
+    const id = await this.ensure(task);
+    const r = await this.o.docker.exec(id, { argv: ['find', workPath(rel), '-maxdepth', '3', '(', '-name', '.git', '-o', '-name', '.dop', '-o', '-name', 'node_modules', ')', '-prune', '-o', '-print'], user: this.o.user ?? '10001:10001' });
+    if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot list ${rel}`);
+    return r.stdout.toString('utf8').split('\n').filter(Boolean).map((x) => x.slice(HOME.length + 1) || '.').slice(0, 500);
   }
 
   /** The task is over (done, failed, blocked or stopped): remove its container, and every file and process with it. */

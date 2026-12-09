@@ -16,7 +16,7 @@ import { makeRedactor, type Redactor } from './redact.js';
 import { runArgv, type RunResult } from './run.js';
 import type { Watcher } from './watches.js';
 import type { Broker } from './broker.js';
-import type { Grant, WorkerPool } from './worker.js';
+import { workPath, type Grant, type WorkerPool } from './worker.js';
 import { taskEgress } from './egress.js';
 import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
 
@@ -393,13 +393,59 @@ export class Operator {
       });
   }
 
+  /**
+   * The task's work folder in its worker: read, list and write files of the checkout, so a fix can be made without a
+   * shell. Only with workers (never on the core host); never the credentials folder; output redacted; writes audited.
+   */
+  private fileTools(task: Task, step: string): AgentTool[] {
+    const w = this.o.workers;
+    if (!w) return [];
+    const fail = (e: unknown) => ({ text: `refused: ${this.redact((e as Error).message)}`, isError: true });
+    const path = { type: 'string' as const, description: 'a path relative to your work folder, e.g. repo/src/app.js' };
+    return [
+      {
+        name: 'list_files',
+        description: 'List the files under a folder of your work folder (three levels, without .git and node_modules).',
+        schema: { type: 'object', properties: { path }, required: [], additionalProperties: false },
+        run: async (i) => { try { return { text: (await w.listFiles(task.key, i.path || '.')).join('\n') || '(empty)' }; } catch (e) { return fail(e); } },
+      },
+      {
+        name: 'read_file',
+        description: 'Read a text file of your work folder (up to 256 KiB).',
+        schema: { type: 'object', properties: { path }, required: ['path'], additionalProperties: false },
+        run: async (i) => {
+          try {
+            const r = await w.readFile(task.key, i.path!);
+            return { text: this.redact(r.text) + (r.truncated ? '\n… [cut at 256 KiB]' : '') };
+          } catch (e) { return fail(e); }
+        },
+      },
+      {
+        name: 'write_file',
+        description: 'Write a whole text file of your work folder (your change, before you commit it). Nothing leaves the worker until a command of an allowed step pushes it.',
+        schema: { type: 'object', properties: { path, content: { type: 'string', description: 'the complete new content of the file' } }, required: ['path', 'content'], additionalProperties: false },
+        run: async (i) => {
+          try {
+            await w.writeFile(task.key, i.path!, i.content ?? '');
+            this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'file.write', data: { step, path: i.path, bytes: Buffer.byteLength(i.content ?? '') } });
+            return { text: `wrote ${i.path}` };
+          } catch (e) { return fail(e); }
+        },
+      },
+    ];
+  }
+
   private runTool(task: Task, gate: Gate, guard?: StepGuard): AgentTool {
     return {
       name: 'run',
       description: 'Run one command on a tool server granted to you, without a shell. Writes need the plan step that allows them.',
       schema: {
         type: 'object',
-        properties: { server: { type: 'string', description: 'tool server name' }, command: { type: 'string', description: 'the full command' } },
+        properties: {
+          server: { type: 'string', description: 'tool server name' },
+          command: { type: 'string', description: 'the full command' },
+          dir: { type: 'string', description: 'optional: the folder to run in, relative to your work folder (e.g. the repository you cloned)' },
+        },
         required: ['server', 'command'],
         additionalProperties: false,
       },
@@ -407,6 +453,10 @@ export class Operator {
       run: async (i, signal) => {
         const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
         if (d.verdict !== 'allow' || !d.argv) return { text: `refused: ${d.reason}`, isError: true };
+        if (i.dir) {
+          if (!this.o.workers) return { text: 'refused: dir needs a worker; this install runs commands on the core host', isError: true };
+          try { workPath(i.dir); } catch (e) { return { text: `refused: ${(e as Error).message}`, isError: true }; }
+        }
         let grant: Grant | undefined;
         if (this.o.workers && guard) {
           try {
@@ -417,7 +467,7 @@ export class Operator {
           }
         }
         const res = this.o.workers
-          ? await this.o.workers.run(task.key, d.argv, { redact: this.redact, signal, ...(grant ? { grant } : {}) })
+          ? await this.o.workers.run(task.key, d.argv, { redact: this.redact, signal, ...(grant ? { grant } : {}), ...(i.dir ? { dir: i.dir } : {}) })
           : await this.runner(d.argv, { redact: this.redact, signal });
         // a failed command keeps the tail of its output (redacted) and, when the rules know it, its cause
         const excerpt = res.code !== 0 ? tail(this.redact(`${res.stderr}\n${res.stdout}`.trim()), 2000) : '';
@@ -535,7 +585,7 @@ export class Operator {
           model: this.modelOf(agentSpec),
           system: this.system(pb.agent, `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`),
           prompt: `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}${woken}`,
-          tools: [this.runTool(t, gate, guard), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...(this.o.tools?.(t) ?? [])],
+          tools: [this.runTool(t, gate, guard), ...this.fileTools(t, step.id), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...(this.o.tools?.(t) ?? [])],
           gate,
           ...(agentSpec.limits?.maxTurns ? { maxTurns: agentSpec.limits.maxTurns } : {}),
           ...(agentSpec.limits?.budgetUsd !== undefined ? { maxBudgetUsd: agentSpec.limits.budgetUsd } : {}),
