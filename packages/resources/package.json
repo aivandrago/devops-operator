@@ -2,6 +2,7 @@
   "name": "@devops-operator/resources",
   "version": "0.1.0-dev",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Declarative resources of devops-operator: schemas, YAML loader, validation and catalogue status.",
   "main": "dist/index.js",

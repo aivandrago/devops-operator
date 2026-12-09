@@ -1,0 +1,6 @@
+devops-operator
+Copyright 2026 Ivan Drago
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The toolbox container image bundles third-party command-line tools, each under its own license;
+among them terraform, under the Business Source License 1.1.
