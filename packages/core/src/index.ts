@@ -28,6 +28,7 @@ export type { EgressPort } from './worker.js';
 export { SlackReplier, type HandleResult, type ReplyMode, type SlackReplierOptions } from './slack-reply.js';
 export { AgentRelay, RELAY_PL, RELAY_SOCK } from './ssh-relay.js';
 export { ApiServer, ApiTokens, localHost, type ApiOptions } from './api.js';
+export { TaskRuns } from './runs.js';
 export { ApiUsers, totp, stepAt, base32, unbase32, type SignIn } from './totp.js';
 export { flowScan, findingTicketDraft, FLOW_THRESHOLDS, type FlowScanResult, type FlowThresholds } from './flowscan.js';
 export { dayView, fleetView, improveView, type DayView, type DayLane, type Segment, type LaneKind, type FleetView, type ImproveRow } from './views.js';

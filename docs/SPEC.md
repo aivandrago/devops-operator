@@ -55,7 +55,7 @@ docker compose
 ├── embedder        local embedding model for memory search (ONNX, no egress) — §5.6.1
 ├── connectors      Jira poller, Slack (Socket Mode), Confluence, GitHub/Bitbucket events
 ├── docker-proxy    restricted Docker API proxy: core can only create/stop worker containers
-└── worker-<KEY>    one sandbox container per active task (Claude sub-agent + CLI toolbox), short-lived
+└── worker-<KEY>    one sandbox container per active task (the CLI toolbox its agent's commands run in), short-lived
 
 host (outside docker)
 └── devops-operator-keyring   reads root secrets from the OS keychain for the credential broker (§9.1.2)
@@ -132,10 +132,18 @@ host (outside docker)
 
 The operator is an AI agent system. Claude is the first and default model family.
 
-- The runtime is the **Claude Agent SDK** (agent loop, tools, sub-agents, hooks, context compaction). It runs in core
-  for the lead agent and in each worker for the task agent.
+- The runtime is the **Claude Agent SDK** (agent loop, tools, sub-agents, hooks, context compaction).
+  - Every agent session runs in core: the lead agent's and each task agent's.
+  - A task agent's only way to act is the guarded `run` tool. Its commands execute in that task's worker container.
+    - The Claude credential never enters a worker.
+    - Neither does anything a ticket's text could talk a shell into sending out.
 - The **lead agent** (core) does triage, routing, epic coordination, Slack relevance matching and the stand-up.
-  The **task sub-agent** (worker) gets one ticket, its toolbox and its credentials.
+- The **task agent** gets one ticket, its playbook agent's instructions file, its toolbox (through `run`) and its
+  credentials (minted into the worker for one step).
+- Built for v0.1:
+  - Tickets run side by side, each in its own agent session, at most `serve --wip` at a time (default 3).
+  - The loop and the API share one set of runs, so a ticket never runs twice at once.
+  - A ticket waiting on a watch or on a human holds no slot.
 - Models are set per role and per playbook. The defaults are:
   - `claude-opus-5-5` for triage, planning, unknown tickets (P0) and incident triage;
   - `claude-sonnet-5-5` for execution steps;

@@ -273,6 +273,7 @@ function findingCard(f, tracker) {
     await api('POST', `/api/findings/${f.id}/dismiss`, {}); toast('Dismissed: quiet for 30 days unless it gets twice as bad'); refresh();
   } }, 'Dismiss');
   const create = h('button', { class: 'btn pri', 'data-ticket': f.id, onclick: async () => {
+    act.replaceChildren(h('div', { 'data-draft': '' }, h('p', { class: 'muted' }, 'Loading the draft…')));   // held from now on
     const d = await api('GET', `/api/findings/${f.id}/draft`);
     const key = h('input', { placeholder: 'PLAT-123', 'data-ticket-key': '', size: 12 });
     const send = async (body) => { const r = await api('POST', `/api/findings/${f.id}/ticket`, body); toast(`Ticket ${r.ticket}`); refresh(); };
@@ -752,8 +753,12 @@ function startEvents() {
   const mark = (on) => { evOpen = on; const d = document.getElementById('livedot'); const t = document.getElementById('livetxt'); if (d) d.classList.toggle('on', on); if (t) t.textContent = on ? 'live' : 'offline'; };
   es.onopen = () => mark(true);
   es.onerror = () => mark(false);
-  // the editor and an open ticket draft are not redrawn under the person's hands; everything else follows the audit
-  es.addEventListener('audit', () => { if (route().view === 'config' || document.querySelector('[data-draft]')) return; clearTimeout(pending); pending = setTimeout(refresh, 300); });
+  // nothing is redrawn under the person's hands: the editor, an open ticket draft, a field with text not sent yet;
+  // everything else follows the audit (their own action redraws the page when it is done)
+  const typing = () => [...document.querySelectorAll('main input:not([type=hidden]), main textarea')].some((e) => e.value !== e.defaultValue);
+  const held = () => route().view === 'config' || !!document.querySelector('[data-draft]') || typing();
+  // asked again when the timer fires: the person may have started in between
+  es.addEventListener('audit', () => { if (held()) return; clearTimeout(pending); pending = setTimeout(() => { if (!held()) refresh(); }, 300); });
 }
 function stopEvents() { if (es) es.close(); es = null; evOpen = false; }
 
