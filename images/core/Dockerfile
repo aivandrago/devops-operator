@@ -2,7 +2,7 @@
 # Build from the repository root: docker build -f images/core/Dockerfile -t dop .
 # Runs as user 1000. The working folder is /op: resources in /op/agents, state in /op/data, which are the CLI's
 # defaults, so `docker compose run core <any command>` needs no folder flags.
-FROM node:22-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 # the commit and date of the build, shown by `dop version`, /api/me and Settings → Health
 ARG DOP_VERSION=
 ARG DOP_COMMIT=unknown
@@ -18,7 +18,7 @@ RUN npm ci --no-audit --no-fund \
  && rm -rf packages/*/src packages/*/test \
  && printf '{"version":"%s","commit":"%s","date":"%s"}\n' "$DOP_VERSION" "$DOP_COMMIT" "$DOP_BUILD_DATE" > build.json
 
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 # git and the ssh client for the tools core runs itself; tini reaps child processes (Claude Code, ssh-agent). No
 # database clients: sql_query runs them in the db-runner image, a container or pod per call (images/db-runner).
 RUN apt-get update \

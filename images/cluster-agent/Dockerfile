@@ -1,6 +1,6 @@
 # The DOP Cluster Agent (SPEC §5.10.16): one static Go binary, read-only, outbound only.
 #   docker build -f images/cluster-agent/Dockerfile --build-arg VERSION=0.1.1 .
-FROM golang:1.26 AS build
+FROM golang:1.27 AS build
 ARG VERSION=0.1.1-dev
 ARG TARGETARCH=amd64
 WORKDIR /src
