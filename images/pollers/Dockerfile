@@ -2,7 +2,7 @@
 #   docker buildx build --platform linux/amd64,linux/arm64 -f images/pollers/Dockerfile --build-arg VERSION=0.1.0 -t dop-pollers .
 #   docker build -f images/pollers/Dockerfile -t dop-pollers .          (one arch, the builder's)
 # The builder runs on the build host's own platform and cross-compiles for the target: no emulation needed.
-FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 ARG VERSION=0.1.0-dev
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
