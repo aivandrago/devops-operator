@@ -35,7 +35,8 @@ describe.runIf(process.env.DOP_EGRESS_E2E === '1')('egress through the relay to 
         `import('/app/egress-relay.js').then((m) => m.startRelay({ host: '0.0.0.0', port: 3128 }, { host: 'host.docker.internal', port: ${port} })).then(() => console.log('ready'))`]);
       sh(['network', 'connect', '--alias', 'egress', `${n}-int`, `${n}-relay`]);
       for (let i = 0; i < 50 && !sh(['logs', `${n}-relay`]).includes('ready'); i++) await new Promise((r) => setTimeout(r, 200));
-      expect(await curl('https://api.github.com/zen', true)).toBe('200');
+      // any HTTP status means the proxy opened the tunnel and TLS went through to the real host; GitHub itself may answer 403 (rate limit on shared IPs)
+      expect(await curl('https://api.github.com/zen', true)).toMatch(/^[1-5]\d\d$/);
       expect(await curl('https://example.com/', true)).toMatch(/fail: .*403/);
       expect(await curl('https://api.github.com/zen', false)).toMatch(/^fail/);   // no route out without the relay
       expect(denied).toContain('example.com');

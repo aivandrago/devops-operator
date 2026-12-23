@@ -178,7 +178,8 @@ describe.runIf(process.env.DOP_EGRESS_E2E === '1' && dockerWithNet())('egress (r
         "import('/w/packages/core/dist/egress.js').then(async (m) => { const p = new m.EgressProxy({ onDenied: (d) => console.log('DENIED ' + d.host) }); p.grant({ task: 'T', workspace: 'w', hosts: ['api.github.com'] }, 'tok'); await p.listen({ port: 3128 }); console.log('ready'); })"]);
       sh(['network', 'connect', '--alias', 'egress', `${n}-int`, `${n}-proxy`]);
       for (let i = 0; i < 50 && !sh(['logs', `${n}-proxy`]).includes('ready'); i++) execFileSync('sleep', ['0.2']);
-      expect(curl('https://api.github.com/zen', true)).toBe('200');
+      // any HTTP status means the proxy opened the tunnel and TLS went through to the real host; GitHub itself may answer 403 (rate limit on shared IPs)
+      expect(curl('https://api.github.com/zen', true)).toMatch(/^[1-5]\d\d$/);
       expect(curl('https://example.com/', true)).toMatch(/fail: .*403/);
       expect(curl('https://api.github.com/zen', false)).toMatch(/^fail/); // no route out without the proxy
       expect(sh(['logs', `${n}-proxy`])).toContain('DENIED example.com');
