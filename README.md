@@ -56,6 +56,7 @@ More diagrams (a ticket's life, trust boundaries, laptop and Kubernetes): [docs/
 - [Architecture](docs/architecture.md): the parts, a ticket's life, what holds secrets, laptop and Kubernetes.
 - [Quick start](docs/quick-start.md): from the install kit to a first ticket. [Requirements](docs/requirements.md), [what data goes where](docs/data-flow.md), [uninstall](docs/uninstall.md).
 - [Install](docs/install.md): Docker on a laptop, from source, Kubernetes.
+- [On your laptop](docs/laptop.md): one `dop` binary, nothing to build; with the access you already have (Discover, solo owner).
 - [The first ticket](docs/first-ticket.md): by hand, from Jira, a red CI.
 - [Settings](docs/settings.md): connections, what is read, resources, from dry-run to assisted.
 - [Sign-in](docs/sign-in.md): people with a code, tokens, `DOP_TOKEN`, no sign-in.

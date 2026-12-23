@@ -1,0 +1,261 @@
+name: release
+
+# A tag v<version> makes a release: the images (amd64 + arm64) on ghcr.io, signed with cosign (keyless, GitHub's
+# OIDC identity), the four `dop` binaries with SHA256SUMS, a check that the Linux binary starts dop from the released
+# images with no checkout and no build, and then the GitHub release with all of it. docs/release.md
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The tag to release again, e.g. v1.4.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: The tag, the client's VERSION and the package versions agree
+        id: v
+        run: |
+          set -euo pipefail
+          v=${TAG#v}
+          client=$(sed -n "s/^export const VERSION = '\(.*\)';$/\1/p" packages/cli/src/tui/remote.ts)
+          core=$(jq -r .version packages/core/package.json)
+          echo "tag $v, client $client, core $core"
+          [ "$v" = "$client" ] && [ "$v" = "$core" ]
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless signing
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: dop
+            context: .
+            file: images/core/Dockerfile
+            description: 'DOP Operator core: the loop, the API and the dashboard'
+          - name: dop-toolbox
+            context: images/toolbox
+            file: images/toolbox/Dockerfile
+            description: 'CLIs for dop task workers (aws, gcloud, terraform, kubectl, gh, git, jq, yq)'
+    outputs:
+      dop: ${{ steps.out.outputs.dop }}
+      dop-toolbox: ${{ steps.out.outputs.dop-toolbox }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (amd64 + arm64)
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          build-args: |
+            DOP_VERSION=${{ needs.version.outputs.version }}
+            DOP_COMMIT=${{ github.sha }}
+          tags: ${{ env.REGISTRY }}/${{ matrix.name }}:${{ needs.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.title=${{ matrix.name }}
+            org.opencontainers.image.description=${{ matrix.description }}
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign (keyless)
+        env:
+          REF: ${{ env.REGISTRY }}/${{ matrix.name }}@${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$REF"
+      - id: out
+        run: echo "${{ matrix.name }}=${{ env.REGISTRY }}/${{ matrix.name }}@${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  host-helper:
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      ref: ${{ steps.out.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (amd64 + arm64), from the core and toolbox images just pushed
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/host-helper/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          build-args: |
+            CORE=${{ needs.image.outputs.dop }}
+            TOOLBOX=${{ needs.image.outputs.dop-toolbox }}
+          tags: ${{ env.REGISTRY }}/dop-host-helper:${{ needs.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.title=dop-host-helper
+            org.opencontainers.image.description=The one dop container that reads your own config files, read-only (dop local up --discover)
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign (keyless)
+        env:
+          REF: ${{ env.REGISTRY }}/dop-host-helper@${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$REF"
+      - id: out
+        run: echo "ref=${{ env.REGISTRY }}/dop-host-helper@${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build the four binaries (Bun in a container; the macOS ones carry an ad-hoc signature)
+        run: hack/build-dop-binary.sh dist
+      - name: Each binary is for its platform
+        run: |
+          set -euo pipefail
+          file dist/dop-*
+          file dist/dop-linux-x64 | grep -q 'ELF 64-bit.*x86-64'
+          file dist/dop-linux-arm64 | grep -q 'ELF 64-bit.*aarch64'
+          file dist/dop-darwin-arm64 | grep -q 'Mach-O 64-bit.*arm64'
+          file dist/dop-darwin-x64 | grep -q 'Mach-O 64-bit.*x86_64'
+          dist/dop-linux-x64 version | grep -x "dop ${{ needs.version.outputs.version }} (linux-x64)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+          retention-days: 7
+
+  smoke:
+    needs: [version, image, host-helper, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - name: The binary alone starts dop from the released images (no checkout, no Node, no build)
+        run: |
+          set -euo pipefail
+          chmod +x dist/dop-linux-x64
+          export DOP_LOCAL_DIR=$RUNNER_TEMP/dop-local
+          mkdir -p "$RUNNER_TEMP/home/.aws" && printf '[profile ci]\nregion = eu-west-1\n' > "$RUNNER_TEMP/home/.aws/config"
+          cd "$RUNNER_TEMP"
+          dist=$GITHUB_WORKSPACE/dist
+          "$dist/dop-linux-x64" local up --discover --home "$RUNNER_TEMP/home" --paths aws
+          grep -q "image: \${DOP_IMAGE:-${REGISTRY}/dop:${{ needs.version.outputs.version }}}" "$DOP_LOCAL_DIR/compose.yaml"
+          ! grep -q 'build:' "$DOP_LOCAL_DIR/compose.yaml" "$DOP_LOCAL_DIR/compose.discover.yaml"
+          curl -sf http://127.0.0.1:8770/api/session > /dev/null
+          "$dist/dop-linux-x64" local admin doctor < /dev/null | tee "$RUNNER_TEMP/doctor.txt" || true
+          "$dist/dop-linux-x64" local admin api user add ci --roles platform-lead < /dev/null | grep '^otpauth://' > /dev/null
+          "$dist/dop-linux-x64" local ps
+          "$dist/dop-linux-x64" discover --home "$RUNNER_TEMP/home" --paths aws | tee "$RUNNER_TEMP/discover.txt"
+          grep -q 'profile ci' "$RUNNER_TEMP/discover.txt"
+          "$dist/dop-linux-x64" local down -v
+      - name: Logs
+        if: failure()
+        run: DOP_LOCAL_DIR=$RUNNER_TEMP/dop-local dist/dop-linux-x64 local logs | tail -80
+
+  release:
+    needs: [version, image, host-helper, binaries, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - name: The images of this release, by digest
+        run: |
+          {
+            echo "${{ needs.image.outputs.dop }}"
+            echo "${{ needs.image.outputs.dop-toolbox }}"
+            echo "${{ needs.host-helper.outputs.ref }}"
+          } > dist/images.digests
+          cat dist/images.digests
+      - name: Release notes (this version's part of CHANGELOG.md)
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v v="$V" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {if (on) exit} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "dop $V" > notes.md
+          {
+            echo
+            echo '## Install'
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | DOP_BASE=https://github.com/${GITHUB_REPOSITORY}/releases/download DOP_VERSION=$V sh"
+            echo 'dop local up --discover'
+            echo '```'
+            echo
+            echo 'Images (amd64 + arm64, signed keyless with cosign by this workflow):'
+            echo
+            sed 's/^/- `/; s/$/`/' dist/images.digests
+          } >> notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd dist && sha256sum -c SHA256SUMS && cd ..
+          gh release create "$TAG" dist/dop-* dist/install.sh dist/SHA256SUMS dist/VERSION dist/images.digests \
+            --title "dop ${TAG#v}" --notes-file notes.md --verify-tag

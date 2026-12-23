@@ -28,7 +28,7 @@ describe('the command tree', () => {
   it('has the groups and the top-level commands of docs/cli.md', () => {
     expect(Object.keys(SERVER).sort()).toEqual(['docker-proxy', 'egress-relay', 'host-helper', 'poller', 'receiver', 'serve', 'toolbox']);
     expect(Object.keys(ADMIN).sort()).toEqual(['api', 'audit', 'backup', 'config', 'doctor', 'licence', 'mcp', 'migrate-resources', 'migrate-store', 'restore', 'schema', 'secret', 'validate']);
-    expect(Object.keys(LOCAL)).toEqual(['up']);
+    expect(Object.keys(LOCAL)).toEqual(['up', 'down', 'ps', 'logs', 'admin', 'run', 'compose', 'dir']);
     for (const c of ['login', 'logout', 'whoami', 'tui', 'contexts', 'use', 'profile', 'cluster', 'version', 'discover', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings']) expect(Object.keys(TOP)).toContain(c);
     // no name in two places
     const all = [...Object.keys(TOP), ...Object.values(GROUPS).flatMap((g) => Object.keys(g))];
@@ -88,8 +88,8 @@ describe('the command tree', () => {
 });
 
 describe('the client build (dop.ts)', () => {
-  it('refuses server, admin, local and resource commands, old forms included, with where to get the full dop', async () => {
-    for (const argv of [['server', 'serve'], ['admin', 'doctor'], ['local', 'up'], ['serve'], ['doctor'], ['backup'], ['up'], ['get', '.'], ['task', 'list'], ['api', 'user', 'ls']]) {
+  it('refuses server, admin and resource commands, old forms included, with where to get the full dop', async () => {
+    for (const argv of [['server', 'serve'], ['admin', 'doctor'], ['serve'], ['doctor'], ['backup'], ['up'], ['get', '.'], ['task', 'list'], ['api', 'user', 'ls']]) {
       const r = await client(...argv);
       expect(r.code, argv.join(' ')).toBe(2);
       expect(r.err, argv.join(' ')).toBe(CLIENT_BUILD_HINT);
@@ -97,10 +97,16 @@ describe('the client build (dop.ts)', () => {
     expect(CLIENT_BUILD_HINT).toMatch(/^this is the client build; install the full dop: https:\/\//);
   });
 
-  it('discover: only --print, names of paths only', async () => {
-    const scan = await client('discover');
-    expect(scan.code).toBe(2);
-    expect(scan.err).toContain('this is the client build');
+  it('discover: --print here, names of paths only; the scan goes to dop\'s image', async () => {
+    const { clientDiscover } = await import('../src/discover-print.js');
+    const seenScan: unknown[] = [];
+    const quiet = { out: () => {}, err: () => {} };
+    expect(clientDiscover(['--json', '--home', '/nowhere'], quiet, CLIENT_BUILD_HINT, (o) => { seenScan.push(o); return 0; })).toBe(0);
+    expect(seenScan).toEqual([{ home: '/nowhere', json: true, extra: [] }]);
+    expect(clientDiscover([], quiet, CLIENT_BUILD_HINT)).toBe(2);
+    const local = await client('local', 'nope');
+    expect(local.code).toBe(2);
+    expect(local.err).toContain('unknown command "dop local nope"');
     const home = mkdtempSync(join(tmpdir(), 'dop-client-home-'));
     const none = await client('discover', '--print', '--home', home);
     expect(none.code).toBe(0);

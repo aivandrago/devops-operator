@@ -1,8 +1,10 @@
 #!/bin/sh
-# Install `dop`, the terminal client of DOP Operator (docs/tui.md):
+# Install `dop`, one binary: dop on this machine (`dop local up`) and the terminal client of a remote dop
+# (docs/laptop.md, docs/tui.md):
 #   curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh
 # Downloads the binary for this machine, checks it against SHA256SUMS, puts it in ~/.local/bin (or $DOP_BIN_DIR).
-# Set DOP_VERSION to pick a version (default: latest).
+# Set DOP_VERSION to pick a version (default: latest). DOP_BASE=https://github.com/<owner>/<repo>/releases/download
+# takes the files from GitHub releases instead.
 #
 # Everything runs from main() on the last line: a download cut short defines nothing and runs nothing.
 set -eu
@@ -19,7 +21,11 @@ main() {
   file="dop-$os-$arch"
 
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  if [ "$VERSION" = latest ]; then VERSION=$(curl -fsSL "$BASE/latest/VERSION" | tr -d ' \r\n'); fi
+  if [ "$VERSION" = latest ]; then
+    # GitHub keeps the newest release at …/releases/latest/download/<file>
+    case "$BASE" in https://github.com/*/releases/download) latest="${BASE%/download}/latest/download/VERSION" ;; *) latest="$BASE/latest/VERSION" ;; esac
+    VERSION=$(curl -fsSL "$latest" | tr -d ' \r\n')
+  fi
   case "$VERSION" in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *) echo "dop: the version '$VERSION' is not a version (a wrong page?); nothing installed" >&2; exit 1 ;;
@@ -40,7 +46,8 @@ main() {
     *) rc="$HOME/.profile"; case "${SHELL:-}" in */zsh) rc="$HOME/.zshrc" ;; */bash) rc="$HOME/.bashrc" ;; esac
        echo "add it to your PATH:  echo 'export PATH=\"$DIR:\$PATH\"' >> $rc && . $rc" ;;
   esac
-  echo "next:  dop login https://<your dop address>"
+  echo "next:  dop local up --discover    (dop on this machine, with Docker: docs/laptop.md)"
+  echo "   or:  dop login https://<your dop address>    (the terminal app of a dop elsewhere)"
 }
 
 main "$@"

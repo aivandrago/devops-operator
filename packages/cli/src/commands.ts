@@ -186,8 +186,16 @@ looking after an install:
   dop admin api token add-mcp|rm-mcp <name>    MCP tokens with scopes (docs/mcp.md)
 
 dop on this machine:
-  dop local up [--discover] [--dry-run]    docker compose up; --discover: your config files read-only for the
-                                           host helper (docs/discover.md)
+  dop local up [--discover] [--solo-owner <name>] [--no-auth] [--dry-run]   dop with Docker Compose: outside a checkout
+                                           the released images, pulled (docs/laptop.md); inside one, built from it;
+                                           --discover: your config files read-only for the host helper (docs/discover.md)
+  dop local down [-v]                      stop it; -v also deletes its data
+  dop local ps                             its containers
+  dop local logs [-f] [<service>]          their logs
+  dop local admin <command>…               an admin command in a core container (api user add, doctor, …)
+  dop local run <command>…                 any other dop command in a core container (task new, …)
+  dop local compose <args>…                docker compose itself, with dop's files
+  dop local dir                            the folder of the release way's compose files
 
 The old flat forms (dop serve, dop doctor, …) and the old name (devops-operator) still work for two releases,
 with a one-line note on stderr.`;

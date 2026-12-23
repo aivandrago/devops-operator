@@ -8,7 +8,7 @@
  */
 import { CredStore, normUrl, type Saved } from './creds.js';
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 
 export class HttpErr extends Error {
   constructor(readonly status: number, message: string) { super(message); }

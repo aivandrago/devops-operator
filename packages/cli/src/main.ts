@@ -26,6 +26,7 @@ import { profile } from './tui/profile-cmd.js';
 import { envFromFiles } from './env-files.js';
 import { migrateResources } from './migrate-resources.js';
 import { discover, hostHelperCmd, up } from './discover-cmd.js';
+import { local } from './local-kit.js';
 import { watch } from './watch.js';
 
 async function version(rest: string[], io: Io): Promise<number> {
@@ -47,7 +48,12 @@ export const SERVER: Record<string, Cmd> = {
 export const ADMIN: Record<string, Cmd> = {
   doctor, backup, restore, 'migrate-store': migrateStore, 'migrate-resources': migrateResources, audit, secret, validate, schema, config, licence, mcp, api,
 };
-export const LOCAL: Record<string, Cmd> = { up };
+const localSub = (sub: string): Cmd => (rest, io) => local([sub, ...rest], { io });
+export const LOCAL: Record<string, Cmd> = {
+  up, down: localSub('down'), ps: localSub('ps'), logs: localSub('logs'), admin: localSub('admin'), run: localSub('run'), compose: localSub('compose'), dir: localSub('dir'),
+};
+/** The flat forms that once existed (`dop up`); the newer `dop local …` commands have none. */
+const NO_FLAT = new Set(['down', 'ps', 'logs', 'admin', 'run', 'compose', 'dir']);
 export const TOP: Record<string, Cmd> = {
   // the terminal client of a remote dop (docs/tui.md); the same commands as the small `dop` binary
   login, logout, whoami, tui, contexts, use, profile, cluster, clusters: cluster, version, discover, watch,
@@ -58,7 +64,7 @@ export const GROUPS: Record<string, Record<string, Cmd>> = { server: SERVER, adm
 
 /** The group an old flat command moved into: `dop serve` is now `dop server serve`. */
 export function groupOf(cmd: string): string | undefined {
-  return Object.entries(GROUPS).find(([, g]) => Object.hasOwn(g, cmd))?.[0];
+  return Object.entries(GROUPS).find(([name, g]) => Object.hasOwn(g, cmd) && !(name === 'local' && NO_FLAT.has(cmd)))?.[0];
 }
 
 /** The one-line note of an old form, or undefined. `legacy`: run as `devops-operator`. */

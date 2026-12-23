@@ -5,6 +5,21 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-23
+
+- **dop on a laptop with one binary, nothing to build.** `dop local up [--discover]` outside a checkout writes its own
+  compose files (`~/.local/share/dop/local`, or `DOP_LOCAL_DIR`) with the images of the binary's version and pulls
+  them: no clone, no Node, no npm, no image build. `--solo-owner <you>`, `--no-auth` and `--port` are kept for the next
+  up; a `compose.override.yaml` of yours in that folder is read last and never written. `dop local down [-v]`, `ps`,
+  `logs`, `admin <command>` and `run <command>` work on the same files (`dop local admin api user add <you>`,
+  `dop local admin doctor`, `dop local run task new …`). Inside a checkout (or with `-f`, `--source`) up builds from
+  it as before. The client binary also runs the full `dop discover` scan, in the core image, with only the files
+  `--discover` would mount, read-only, as your user, without network (docs/laptop.md).
+- **Releases from GitHub Actions.** A tag `v<version>` builds `dop`, `dop-toolbox` and `dop-host-helper` for amd64 and
+  arm64 on ghcr.io, signs them keyless with cosign, builds the four binaries with `SHA256SUMS`, starts dop from the
+  Linux binary and the pushed images as a check, and creates the GitHub release (docs/release.md). `install.sh` takes
+  `DOP_BASE=https://github.com/<owner>/<repo>/releases/download` for the files of a GitHub release.
+
 - **Images renamed; old names get no new versions.** `dop`, `dop-toolbox`, `dop-db-runner`, `dop-host-helper` (and
   `dop-cluster-agent` as before) instead of `devops-operator`, `devops-operator-toolbox`, `devops-operator-db-runner`,
   `devops-operator-host-helper`. Resources are `apiVersion: dop.hypersurgery.dev/v1alpha1` now; the old

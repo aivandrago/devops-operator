@@ -1,6 +1,6 @@
 {
   "name": "@devops-operator/core",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -13,9 +13,9 @@
   },
   "files": ["dist"],
   "dependencies": {
-    "@devops-operator/policy": "1.0.0",
-    "@devops-operator/resources": "1.0.0",
-    "@devops-operator/state": "1.0.0",
+    "@devops-operator/policy": "1.4.0",
+    "@devops-operator/resources": "1.4.0",
+    "@devops-operator/state": "1.4.0",
     "@anthropic-ai/claude-agent-sdk": "^0.3.337",
     "@anthropic-ai/sdk": ">=0.93.0",
     "@modelcontextprotocol/sdk": "^1.29.0",

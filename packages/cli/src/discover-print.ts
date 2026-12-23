@@ -17,8 +17,8 @@ export function printMounts(layout: HostLayout, o: { only?: string[]; extra: str
   return 0;
 }
 
-/** The client's `dop discover`: only --print (with --json, --paths, --add-path, --home); the scan is the full dop's. */
-export function clientDiscover(args: string[], io: PrintIo, full: string): number {
+/** The client's `dop discover`: --print here (with --json, --paths, --add-path, --home); the scan through `scan` (in dop's image). */
+export function clientDiscover(args: string[], io: PrintIo, full: string, scan?: (o: { home: string; json: boolean; only?: string[]; extra: string[] }) => number): number {
   let print = false, json = false, only: string[] | undefined;
   const extra: string[] = [];
   let home = process.env.DOP_HOST_HOME ?? homedir();
@@ -32,6 +32,9 @@ export function clientDiscover(args: string[], io: PrintIo, full: string): numbe
     else if (a === '--home') home = val() ?? home;
     else { io.err(`dop discover: unknown argument ${a}`); return 2; }
   }
-  if (!print) { io.err(`dop discover without --print scans the config files: ${full}`); return 2; }
+  if (!print) {
+    if (scan) return scan({ home, json, ...(only ? { only } : {}), extra });
+    io.err(`dop discover without --print scans the config files: ${full}`); return 2;
+  }
   return printMounts({ root: '', home }, { ...(only ? { only } : {}), extra, json }, io);
 }

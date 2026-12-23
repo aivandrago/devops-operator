@@ -8,13 +8,14 @@
  *   dop whoami [<context>] · dop logout [<context>]              who this terminal is · end its session
  *   dop profile export|import …                                  a profile as YAML, or encrypted with its secrets
  *   dop cluster add|list|remove                                  other clusters through the DOP Cluster Agent
- *   dop discover --print                                         the read-only mounts `dop local up --discover` would make
+ *   dop discover [--print]                                       what this machine is signed in to (the scan runs in dop's image)
+ *   dop local up [--discover] · down · admin … · run …           dop itself on this machine, from the released images
  *   dop watch claude|file|run|token|install                      your own coding agents, live in dop (docs/watch.md)
  *   dop version
  *
  * --context <name> (or DOP_CONTEXT) picks a context for one command. This is the client build: the full `dop` (npm
- * package, image) has the same commands and also `dop server|admin|local …` and the resource commands (docs/cli.md);
- * here those print where to get it.
+ * package, image) has the same commands and also `dop server|admin …` and the resource commands (docs/cli.md); here
+ * those print where to get it, and `dop local admin|run …` runs them in a core container.
  */
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -26,12 +27,13 @@ import { contexts, pickUrl, takeContext, use } from './tui/contexts.js';
 import { profile } from './tui/profile-cmd.js';
 import { Remote, SignInNeeded, VERSION } from './tui/remote.js';
 import { clientDiscover } from './discover-print.js';
+import { clientScan, local } from './local-kit.js';
 import { watch } from './watch.js';
 
 /** Where the full dop is: server, admin and resource commands. */
 export const FULL_DOP = 'https://hypersurgery.dev/dop/install/';
 /** Commands of the full dop only (docs/cli.md), old flat forms included. */
-const FULL_ONLY = new Set(['server', 'admin', 'local', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings', 'api',
+const FULL_ONLY = new Set(['server', 'admin', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings', 'api',
   'serve', 'poller', 'receiver', 'toolbox', 'docker-proxy', 'egress-relay', 'host-helper', 'doctor', 'backup', 'restore', 'migrate-store', 'migrate-resources',
   'audit', 'secret', 'validate', 'schema', 'config', 'licence', 'mcp', 'up']);
 export const CLIENT_BUILD_HINT = `this is the client build; install the full dop: ${FULL_DOP}`;
@@ -55,14 +57,19 @@ export const DOP_HELP = `dop ${VERSION}: the terminal app of dop
   dop profile import <profile> <file> [--identity <file>] [--yes]
         shows what would change, then proposes it: nothing counts until it is approved
 ${CLUSTER_HELP}
-  dop discover --print [--json] [--paths <ids>] [--add-path <path>]
-        the config files \`dop local up --discover\` would mount read-only (names only, no network)
+  dop discover [--print] [--json] [--paths <ids>] [--add-path <path>]
+        what this machine is signed in to, names only, no network; the scan runs in dop's
+        image with only these files, read-only. --print: the files \`dop local up --discover\`
+        would mount (no Docker needed)
+  dop local up [--discover] [--solo-owner <you>] [--no-auth]
+        dop itself on this machine with Docker: the images of this version are pulled,
+        nothing is built (dop local help: down, ps, logs, admin, run)
   dop watch claude|file|run|token|install
         your own coding agents, live in a work item's Terminal in dop: what they run and say,
         as metadata, redacted; never output, file contents or the environment (docs/watch.md)
   dop version
 
-This is the client build. Server, admin and resource commands are in the full dop: ${FULL_DOP}
+Server, admin and resource commands run in a core container: dop local admin|run <command>.
 
 --context <name> (or DOP_CONTEXT) runs one command against another context.
 Colours: DOP_THEME=light|dark, DOP_COLOR=0|16|256|24, NO_COLOR=1.`;
@@ -118,7 +125,8 @@ export async function dop(argv: string[], io: DopIo): Promise<number> {
     case 'contexts': return contexts(rest, io);
     case 'use': return use(rest, io);
     case 'profile': return profile(rest, io);
-    case 'discover': return clientDiscover(rest, io, CLIENT_BUILD_HINT);
+    case 'discover': return clientDiscover(rest, io, CLIENT_BUILD_HINT, (o) => clientScan(o, { io }));
+    case 'local': return local(rest, { io });
     case 'watch': return watch(rest, io);
     case undefined: return tui([], io);
     case 'version': case '--version': case '-v': io.out(`dop ${VERSION} (${process.platform}-${process.arch})`); return 0;

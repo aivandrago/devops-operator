@@ -49,6 +49,32 @@ kubectl -n hypersurgery-workers create secret docker-registry <secret> --docker-
 Then add `imagePullSecrets: [{ name: <secret> }]` to core and the pollers, and `DOP_PULL_SECRET=<secret>` to core
 (the workers' and db-runners' pods take the same name). Compose: `docker login <registry>` once on the host.
 
+## The binary and the GitHub release
+
+The `dop` binary (macOS arm64 and x64, Linux x64 and arm64) is all a laptop needs: `dop local up` names the images
+of its own version, `ghcr.io/aivandrago/dop:<version>` and `ghcr.io/aivandrago/dop-host-helper:<version>` (amd64 and
+arm64, anonymous pull), and pulls them. `DOP_REGISTRY=<registry/prefix>` points it at a mirror (the same image
+names), `DOP_IMAGE` / `DOP_HOST_HELPER_IMAGE` at single images, `DOP_IMAGE_TAG` at another tag.
+
+`.github/workflows/release.yml` runs on a tag `v<version>`, after it checks that the tag, the client's `VERSION`
+(`packages/cli/src/tui/remote.ts`) and the package versions agree:
+
+1. `dop` (core) and `dop-toolbox`, then `dop-host-helper` from those two, each for linux/amd64 and linux/arm64,
+   pushed to ghcr.io with SBOM and provenance, signed keyless with cosign. Check one:
+   ```sh
+   cosign verify ghcr.io/aivandrago/dop:<version> \
+     --certificate-identity-regexp '^https://github.com/aivandrago/devops-operator/.github/workflows/release.yml@refs/tags/v' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+   ```
+2. The four binaries (`hack/build-dop-binary.sh`), `install.sh`, `SHA256SUMS`, `VERSION`.
+3. A smoke run: the Linux binary alone, in an empty folder, `local up --discover` from the pushed images, the API
+   answers, a user is added, `discover` scans in the image, `local down -v`.
+4. The GitHub release with the binaries, `SHA256SUMS`, `install.sh` and `images.digests`; the notes are this
+   version's part of `CHANGELOG.md`.
+
+The same files are also served from https://registry.hypersurgery.dev/dop/releases/download/v<version>/ (and
+`latest/VERSION`), where `install.sh` looks by default.
+
 ## How we make a release
 
 1. Move the `Unreleased` part of `CHANGELOG.md` under `## [<version>] - <date>`, set the version in the

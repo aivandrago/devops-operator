@@ -1,6 +1,6 @@
 {
   "name": "@devops-operator/cli",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -9,9 +9,9 @@
   "main": "dist/main.js",
   "files": ["dist", "ui"],
   "dependencies": {
-    "@devops-operator/core": "1.0.0",
-    "@devops-operator/policy": "1.0.0",
-    "@devops-operator/resources": "1.0.0",
-    "@devops-operator/state": "1.0.0"
+    "@devops-operator/core": "1.4.0",
+    "@devops-operator/policy": "1.4.0",
+    "@devops-operator/resources": "1.4.0",
+    "@devops-operator/state": "1.4.0"
   }
 }

@@ -8,6 +8,9 @@ Three ways, from the quickest to the one for a team:
 2. [From source](#2-from-source): Node on your machine; the way to use the macOS Keychain.
 3. [Kubernetes](#3-kubernetes): core in a cluster, each ticket's commands in a pod of its own.
 
+On your own laptop, with one `dop` binary and nothing to build, with the sign-ins you already have (Discover, solo
+owner), step by step: [laptop.md](laptop.md).
+
 Whatever the way, `dop admin doctor` says what is ready and what is missing, one line per check, with the
 command that fixes it. Then go on with [the first ticket](first-ticket.md), [sign-in](sign-in.md) and
 [Settings](settings.md).

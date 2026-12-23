@@ -1,6 +1,6 @@
 {
   "name": "@devops-operator/policy",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -10,6 +10,6 @@
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
   "files": ["dist"],
   "dependencies": {
-    "@devops-operator/resources": "1.0.0"
+    "@devops-operator/resources": "1.4.0"
   }
 }
