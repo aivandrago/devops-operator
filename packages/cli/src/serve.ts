@@ -89,7 +89,7 @@ ${EXECUTION_HELP}
   source token <name> --revoke                    no token: every webhook to it is refused
   source tokens                                   which pushed sources have a token, and since when
 
-common flags: --agents <dir> --data <dir> --ws <name> --model claude | scripted:<file.json>`;
+common flags: --agents <dir> --data <dir> --ws <name> --model claude`;
 
 const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };

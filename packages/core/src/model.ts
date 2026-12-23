@@ -2,7 +2,7 @@
  * The model port (SPEC §5.1: "the model layer sits behind an adapter interface"). Core talks only to this interface.
  * - `structured`: one answer that must match a JSON Schema (triage, plan, report).
  * - `agent`: an agent loop with tools; every tool call goes through `gate` before it runs.
- * Adapters: Agent SDK (agent-sdk.ts) for real runs, ScriptedModel (testing.ts) for tests and demos.
+ * Adapters: Agent SDK (agent-sdk.ts) for real runs, ScriptedModel (testing.ts) for tests.
  */
 import type { Call, Decision } from '@devops-operator/policy';
 

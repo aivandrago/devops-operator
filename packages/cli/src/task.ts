@@ -59,9 +59,9 @@ common flags:
   --data <dir>     state folder (default ./data); the store is <data>/<workspace>/state.db
   --ws <name>      workspace (default: the only one, or the first)
   --store-key <f>  key of the credential store (connection help)
-  --model claude | scripted:<file.json>   (default claude, through the Claude Agent SDK)`;
+  --model claude   the model (default claude, through the Claude Agent SDK)`;
 
-/** A canned model for demos and tests: triage and report from a JSON file; the plan fills every playbook step. */
+/** A canned model for tests (the scripted test fixture): triage and report from a JSON file; the plan fills every playbook step. */
 function scriptFrom(file: string) {
   const j = JSON.parse(readFileSync(file, 'utf8')) as {
     triage: unknown; report?: unknown; agentText?: string; agentTextAfter?: string; costUsd?: number;
@@ -197,7 +197,7 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
   }
   else if (m === 'none') model = new core.ScriptedModel({ structured: {}, agent: () => { throw new Error('this command runs no model'); } } as never); // settings only
   else if (m.startsWith('scripted:')) model = new core.ScriptedModel(scriptFrom(m.slice(9)) as never);
-  else { io.err(`unknown --model ${m} (claude or scripted:<file.json>)`); store.close(); config.close(); return undefined; }
+  else { io.err(`unknown --model ${m} (use claude)`); store.close(); config.close(); return undefined; }
   // own models and routing (SPEC §5.1.1): every call goes through the router, which sends it to Claude or to a
   // ModelProvider by the routes in force; with no ModelProvider and no route it hands each call to Claude unchanged
   if (m !== 'none') model = new core.RoutedModel({ claude: model, catalogue: () => settings.catalogue, workspace: ws, key: (c, u) => connections.modelKey(c, u), store, log: (l) => io.err(l) });

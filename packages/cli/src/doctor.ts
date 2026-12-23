@@ -11,7 +11,7 @@ import { modelRoute, open, parse, profilesKnown } from './task.js';
 export const DOCTOR_HELP = `dop admin doctor: check the install before the first run
 
 usage:
-  doctor [--online] [--model claude|scripted:<file>]
+  doctor [--online] [--model claude]
 
 checks: Node, resources, config.db, state.db and config.db writable, the audit chain, sign-in (users, tokens,
 DOP_TOKEN, solo owner mode), the model route and its credentials, secrets, intakes, pollers (inline, or poller pods), operators, workers (Docker through the
@@ -224,7 +224,7 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     let claudeRoute: string | undefined;
     if (model.startsWith('scripted:')) {
       const file = model.slice(9);
-      say(existsSync(file) ? 'warn' : 'fail', 'model', existsSync(file) ? `scripted (${file}): a demo, no Claude` : `no such file ${file}`);
+      say(existsSync(file) ? 'warn' : 'fail', 'model', existsSync(file) ? `scripted test fixture (${file}): no Claude` : `no such file ${file}`);
     } else {
       const route = (modelRoute(w.settings.catalogue, w.ws) ?? 'subscription');
       claudeRoute = route;

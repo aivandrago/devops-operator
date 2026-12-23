@@ -168,7 +168,7 @@ line `intake it-jira (jira): connection jira` with no `fail` for Jira. `401` mea
 belong together.
 
 ```sh
-dop server serve --listen 127.0.0.1:18770 --no-auth --as tester --roles platform-lead --model scripted:examples/demo/scripted-model.json $D
+dop server serve --listen 127.0.0.1:18770 --no-auth --as tester --roles platform-lead --model scripted:packages/core/test/fixtures/scripted-model.json $D
 ```
 
 1. Within a poll, `dop task list $D` in a second terminal lists `PIT-1`: `POST /rest/api/3/search/jql`

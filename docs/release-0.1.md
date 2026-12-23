@@ -51,7 +51,7 @@ v0.1.0 is tagged when all of these pass; each is proven in its issue with the co
 2. The three images are in the private registry under `0.1.0`, signed; `cosign verify --key cosign.pub` passes for
    each digest; the install kit refers to them by digest.
 3. On a fresh k3s with no prior state: create the namespace, the pull secret and the two Secrets, `kubectl apply -k
-   kubernetes/`, core becomes Ready, `doctor` says `ready` (scripted model), sign-in works, the Inbox opens and a
+   kubernetes/`, core becomes Ready, `doctor` says `ready` (scripted test fixture), sign-in works, the Inbox opens and a
    ticket created from the dashboard reaches Done in dry-run.
 4. The same on a fresh Docker host with `docker compose up -d`.
 5. Upgrade from the previous image (0.1.0-rc.1) with data in it: after the upgrade the same users, tokens, tasks, facts and

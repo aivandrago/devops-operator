@@ -1,69 +1,56 @@
 # Quick start
 
-From the install kit to a first ticket in dry-run, on one machine with Docker. For a cluster, see
-[install.md, Kubernetes](install.md#3-kubernetes); for what is needed first, [requirements.md](requirements.md).
+From nothing to a first ticket in dry-run, on your own machine, with one `dop` binary and Claude. Nothing is built:
+the binary pulls dop's released images. Step by step, with Discover and what each step does: [laptop.md](laptop.md).
+For a server or a cluster: [install.md](install.md); what is needed first: [requirements.md](requirements.md).
 
-## 1. Check the kit
+You need Docker (OrbStack, Docker Desktop, or Docker Engine with the compose plugin) and Claude Code, signed in.
+The example user name is `alice`; use your own.
 
-Download `dop-kit-<version>.tar.gz` and its `.sha256` from https://hypersurgery.dev/dop/install/. The images are public on
-`registry.hypersurgery.dev`: no account, no login, no token.
-
-```sh
-curl -fsSLO https://hypersurgery.dev/dop/install/dop-kit-1.0.0.tar.gz
-curl -fsSLO https://hypersurgery.dev/dop/install/dop-kit-1.0.0.tar.gz.sha256
-sha256sum -c dop-kit-1.0.0.tar.gz.sha256
-tar xzf dop-kit-1.0.0.tar.gz && cd dop-kit-1.0.0
-```
-
-Every image in the kit is pinned by digest and signed; check them with `cosign verify` as in [release.md](release.md).
-
-## 2. Start it without Claude
+## 1. The binary
 
 ```sh
-export DOP_MODEL=scripted:demo/scripted-model.json        # a scripted model: no Claude, no cost
-docker compose up -d
-docker compose run -T --rm core admin doctor --model "$DOP_MODEL"
-docker compose logs core | grep -A1 'sign-in'              # the one-time token of this run
+curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh    # checks SHA256SUMS, installs to ~/.local/bin
+dop version
 ```
 
-Open http://127.0.0.1:8770 and sign in with that token. The Inbox is empty; the example resources are loaded,
-in dry-run: plans and reads only, nothing is written outside.
-
-## 3. A first ticket
+## 2. Claude
 
 ```sh
-docker compose exec core dop task new PLAT-1 "Resize staging node group"
+claude setup-token                       # prints a long-lived token of your subscription
+read -s CLAUDE_CODE_OAUTH_TOKEN          # paste the token, Enter (it is not shown)
+export CLAUDE_CODE_OAUTH_TOKEN
 ```
 
-Within a minute it is in the Inbox, waiting for approval of its W1 step. Open it: the plan, the tier, what it would
-run. Approve it; it finishes as Done, in dry-run. [first-ticket.md](first-ticket.md) walks through the same ticket.
-
-## 4. People, not a token
+## 3. Start it
 
 ```sh
-docker compose run -T --rm core admin api user add anna --roles platform-lead     # prints a code for an authenticator app
+dop local up --discover --solo-owner alice
+dop local admin api user add alice --roles platform-lead     # an otpauth:// link for your authenticator app, shown once
+dop local admin doctor                                       # one line per check, with the fix
 ```
 
-Approvals go by role: `approvers` in the Policy (`examples/agents/policy.yaml`, `W1: ["platform-lead"]`) names who
-may approve a W1 step, a connection change, and turning the kill switch off. Set it before anyone else signs in.
-More: [sign-in.md](sign-in.md).
+The first start pulls the images (a minute or two). `--solo-owner alice` lets you, the one person of this install,
+approve your own changes.
 
-## 5. Claude
+## 4. Sign in
+
+Open http://127.0.0.1:8770 and sign in with your name and the 6 digits from the authenticator. **Sources → + Add →
+Found on this machine** offers the sign-ins dop found; approve them in **Inbox → Needs you**.
+
+## 5. A first ticket
 
 ```sh
-claude setup-token                    # on a machine with Claude Code; or an Anthropic API key, Bedrock, Vertex
-export CLAUDE_CODE_OAUTH_TOKEN=<the token>
-unset DOP_MODEL && docker compose up -d
+dop local run task new TEST-1 "Check what is visible in the cluster"
 ```
 
-## 6. Behind TLS
-
-Put the dashboard behind your proxy with TLS, and have it set `X-Forwarded-Proto: https` (dop then sends HSTS).
-Do not expose port 8770 directly.
+It shows in the Inbox. Everything starts in **dry-run**: Claude triages and plans, reads what it may read, and
+changes nothing outside. A W1 step waits for your approval. [first-ticket.md](first-ticket.md) walks through a ticket.
 
 ## Then
 
-- Connect your tracker and chat: Sources → Systems → List ([settings.md](settings.md)).
 - Leave dry-run when the plans look right: `autonomy` in the Policy; that change is W1.
+- Stop it: `dop local down` (`-v` also removes its data).
+- Connect your tracker and chat: Sources → Systems → List ([settings.md](settings.md)).
 - Backups: [backup.md](backup.md). Upgrades: [upgrade.md](upgrade.md). What leaves the machine:
   [data-flow.md](data-flow.md). Removing it: [uninstall.md](uninstall.md).

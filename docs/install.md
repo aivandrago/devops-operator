@@ -2,14 +2,15 @@
 
 How the parts fit together, with diagrams of both shapes: [architecture](architecture.md).
 
-Three ways, from the quickest to the one for a team:
+The quickest, on your own laptop: one `dop` binary and Claude, nothing to build, with the sign-ins you already have
+(Discover, solo owner): [quick-start.md](quick-start.md), step by step in [laptop.md](laptop.md).
 
-1. [Docker on a laptop](#1-docker-on-a-laptop): `docker compose up`, a dry-run with the example resources.
+For a server or a team, three ways:
+
+1. [Docker on a laptop](#1-docker-on-a-laptop): `docker compose up` from the install kit, a dry-run with the example
+   resources.
 2. [From source](#2-from-source): Node on your machine; the way to use the macOS Keychain.
 3. [Kubernetes](#3-kubernetes): core in a cluster, each ticket's commands in a pod of its own.
-
-On your own laptop, with one `dop` binary and nothing to build, with the sign-ins you already have (Discover, solo
-owner), step by step: [laptop.md](laptop.md).
 
 Whatever the way, `dop admin doctor` says what is ready and what is missing, one line per check, with the
 command that fixes it. Then go on with [the first ticket](first-ticket.md), [sign-in](sign-in.md) and
@@ -26,21 +27,13 @@ tar xzf dop-kit-<version>.tar.gz && cd dop-kit-<version>    # the kit: docs/rele
                                                              # the images are public: no docker login
 ```
 
-**Without Claude** (a scripted model, to look around):
-
-```sh
-export DOP_MODEL=scripted:demo/scripted-model.json
-docker compose up -d
-docker compose run -T --rm core admin api user add <you> --roles platform-lead   # prints an otpauth:// link once
-docker compose run -T --rm core admin doctor --model "$DOP_MODEL"
-```
-
-**With Claude** through your subscription:
+Claude through your subscription:
 
 ```sh
 claude setup-token                       # prints a long-lived token for this machine
 export CLAUDE_CODE_OAUTH_TOKEN=<the token>
 docker compose up -d
+docker compose run -T --rm core admin api user add <you> --roles platform-lead   # prints an otpauth:// link once
 docker compose run -T --rm core admin doctor
 ```
 
@@ -56,8 +49,8 @@ What `compose.yaml` sets up:
 - `./examples/agents` is the resource folder, imported into `config.db` on the first start. Put your own folder in
   its place.
 
-Verified on a fresh Debian host with Docker 26 and compose 2.26 from the kit alone: `up`, `doctor` ready with the
-scripted model, a ticket to "waits for approval", backup and restore. Docker inside an LXC or Incus container: the
+Verified on a fresh Debian host with Docker 26 and compose 2.26 from the kit alone: `up`, `doctor` ready, a ticket to
+"waits for approval", backup and restore. Docker inside an LXC or Incus container: the
 nested AppArmor profile stops core from starting any program (`spawn … EACCES`); give core
 `security_opt: ["apparmor=unconfined"]` in a `compose.override.yaml` there, or use a VM.
 

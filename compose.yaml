@@ -4,8 +4,8 @@
 #   docker compose run --rm core task new PLAT-7 "Resize staging node group"
 #   docker compose run --rm core admin config ls
 #
-# Model: Claude through your subscription (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`), or without Claude:
-#   DOP_MODEL=scripted:demo/scripted-model.json docker compose up -d
+# Model: Claude through your subscription (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`), or an Anthropic API key,
+# Bedrock or Vertex stored in Sources (docs/settings.md).
 # The example resources are in dry-run: nothing outside changes. Put your own folder in place of ./examples/agents.
 services:
   core:
@@ -28,7 +28,6 @@ services:
       - data:/op/data                       # state.db, config.db, sign-in files
       - key:/op/key                         # the key of the stored connections: never in one backup with data
       - ./examples/agents:/op/agents:ro     # resources (imported into config.db on the first start)
-      - ./examples/demo:/op/demo:ro
     read_only: true
     tmpfs:
       - /tmp

@@ -2906,7 +2906,7 @@ scope, model, steps with tiers, verification and rollback. Teams add their own.
 | P11 | Dependency / base-image update | PRs per repo |
 | P0 | Unknown ticket | questions + proposed plan, never acts without approval |
 
-**Built (M7, #29)** (`examples/agents/playbooks`). Each one has an end-to-end test with a scripted model and fake
+**Built (M7, #29)** (`examples/agents/playbooks`). Each one has an end-to-end test with the scripted test fixture and fake
 GitHub/Gitea APIs (`packages/core/test/playbooks.test.ts`): in dry-run from intake to Done, with every W1 step stopping
 for approval, and with autonomy `auto` against the fake API, asserting the comments, the pull requests, the approval
 stops and the audit rows.
@@ -4049,8 +4049,8 @@ production[] }` (`?subjects=1` adds every place with its environment and where i
   - **Container:** user `node`, a read-only root (tmpfs for /tmp and HOME), no capabilities, no new privileges.
   - **Port and folders:** the port is published on the host's 127.0.0.1 only. The working folder is `/op`, with
     resources in `/op/agents` and the `data` volume in `/op/data`, so `docker compose run core <command>` needs no flags.
-  - **Model:** `DOP_MODEL` picks it: `claude` by default (subscription through `CLAUDE_CODE_OAUTH_TOKEN`), or
-    `scripted:demo/scripted-model.json` to try it without Claude.
+  - **Model:** Claude, through the subscription (`CLAUDE_CODE_OAUTH_TOKEN`) or an API route (a `ModelConfig`). The CI
+    image check runs it with the scripted test fixture (`packages/core/test/fixtures/scripted-model.json`).
   - **Workers** (`compose.workers.yaml`, built in M7):
     - `docker-proxy` is the only service with the Docker socket. It runs as `node` with the socket's group and has no network.
     - The workers' internal network is `dop-workers`. Core joins it and runs the egress proxy on `:3128`.

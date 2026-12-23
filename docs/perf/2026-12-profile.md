@@ -10,7 +10,7 @@ fixed; every number below comes from the harness in `bench/core-profile/` and ca
   key was not copied, so stored credentials do not open: nothing can sign in anywhere.
 - **Isolation**: core in a container with `--network none` (loopback only), the same limits as the live pod (1 CPU,
   768 MiB), low CPU weight on a shared build host (so absolute numbers are pessimistic; before and after ran under the
-  same conditions). Model `scripted:` (no model call). `DOP_CLOUD_POLLER=off`. `DOP_POLLERS=external` with three fake
+  same conditions). Model: the scripted test fixture `scripted:` (no model call). `DOP_CLOUD_POLLER=off`. `DOP_POLLERS=external` with three fake
   poller pods that only send heartbeats (`pods.mjs`), so core runs no poller itself, as on the cluster.
 - **Traffic** (`load.mjs`): 5 requests a second for 5 minutes, a weighted mix of the dashboard's calls with the weights
   of 36 hours of the live access log (`/api/profiles` 110, `/api/fleet` 34, `/api/inbox` 34, `/api/pollers` 26, …), plus

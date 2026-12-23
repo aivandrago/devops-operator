@@ -1,5 +1,5 @@
 /**
- * ScriptedModel: a ModelPort without a model, for tests and `--model scripted` demos.
+ * ScriptedModel: a ModelPort without a model, for tests (`--model scripted:<file>` is a test fixture, not a user option).
  * Structured answers come from a function per role; agent runs replay a list of tool calls through the real
  * gate and tools, so the policy path is exercised exactly as with Claude.
  */

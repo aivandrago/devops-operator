@@ -54,7 +54,7 @@ More diagrams (a ticket's life, trust boundaries, laptop and Kubernetes): [docs/
 ## Docs
 
 - [Architecture](docs/architecture.md): the parts, a ticket's life, what holds secrets, laptop and Kubernetes.
-- [Quick start](docs/quick-start.md): from the install kit to a first ticket. [Requirements](docs/requirements.md), [what data goes where](docs/data-flow.md), [uninstall](docs/uninstall.md).
+- [Quick start](docs/quick-start.md): the `dop` binary and Claude, to a first ticket. [Requirements](docs/requirements.md), [what data goes where](docs/data-flow.md), [uninstall](docs/uninstall.md).
 - [Install](docs/install.md): Docker on a laptop, from source, Kubernetes.
 - [On your laptop](docs/laptop.md): one `dop` binary, nothing to build; with the access you already have (Discover, solo owner).
 - [The first ticket](docs/first-ticket.md): by hand, from Jira, a red CI.
@@ -81,28 +81,38 @@ One command, `dop`: the client commands at the top, `dop server …` for dop's o
 install, `dop local up` on this machine; the old `devops-operator` name works for two more releases
 ([docs/cli.md](docs/cli.md)).
 
-## Quick start (Docker)
+## Quick start
 
-Docker Desktop, OrbStack or Docker Engine with compose. The images are public on `registry.hypersurgery.dev`
-(anonymous pull, signed with cosign, pinned by digest in the install kit: [docs/release.md](docs/release.md)).
-The kit, its checksum and the public key: https://hypersurgery.dev/dop/install/.
+One `dop` binary (macOS, Linux) and Docker (OrbStack, Docker Desktop or Docker Engine with compose). Nothing is
+built: the binary pulls dop's released images, public on `registry.hypersurgery.dev` (anonymous pull, signed with
+cosign: [docs/release.md](docs/release.md)). Claude runs through your subscription.
 
 ```sh
-curl -fsSLO https://hypersurgery.dev/dop/install/dop-kit-1.0.0.tar.gz
-curl -fsSLO https://hypersurgery.dev/dop/install/dop-kit-1.0.0.tar.gz.sha256
-sha256sum -c dop-kit-1.0.0.tar.gz.sha256
-tar xzf dop-kit-1.0.0.tar.gz && cd dop-kit-1.0.0
-
-# without Claude: a scripted model and the example resources, all in dry-run
-export DOP_MODEL=scripted:demo/scripted-model.json
-docker compose up -d
-docker compose run -T --rm core admin api user add <you> --roles platform-lead   # an otpauth:// link for your authenticator app, shown once
-docker compose run -T --rm core admin doctor --model "$DOP_MODEL"   # is it ready? one line per check
-docker compose run -T --rm core task new PLAT-7 "Resize staging node group" --model "$DOP_MODEL"
+curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh
+claude setup-token                                   # a long-lived token of your subscription
+export CLAUDE_CODE_OAUTH_TOKEN=<the token>
+dop local up --discover --solo-owner <you>
+dop local admin api user add <you> --roles platform-lead   # an otpauth:// link for your authenticator app, shown once
+dop local admin doctor                                      # is it ready? one line per check
+dop local run task new TEST-1 "Check what is visible in the cluster"
 ```
 
-Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Approve the `apply` step in the Inbox,
-and the task runs to Done. Sources, Fleet, Knowledge and Settings show the rest.
+Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Everything starts in dry-run: Claude
+triages and plans, and changes nothing. Step by step: [docs/quick-start.md](docs/quick-start.md) and
+[docs/laptop.md](docs/laptop.md).
+
+### Docker compose from the install kit
+
+For a server: the kit, its checksum and the public key are on https://hypersurgery.dev/dop/install/
+([docs/install.md](docs/install.md)).
+
+```sh
+tar xzf dop-kit-<version>.tar.gz && cd dop-kit-<version>
+export CLAUDE_CODE_OAUTH_TOKEN=<the token>          # from `claude setup-token`
+docker compose up -d
+docker compose run -T --rm core admin api user add <you> --roles platform-lead
+docker compose run -T --rm core admin doctor
+```
 
 Or sign in with a token from the environment: `DOP_TOKEN=$(openssl rand -base64 48) docker compose up -d`, with
 `DOP_TOKEN_NAME` and `DOP_TOKEN_ROLES` (for example `platform-lead`) for who it is. Without it, and with nobody set up,
@@ -115,9 +125,8 @@ Without any sign-in, for one person on their own machine:
 - It answers only to a localhost address, and writes need the dashboard's own header, so a web page cannot drive it.
 - Outside Docker: `serve --no-auth --as <you> --roles platform-lead`, on 127.0.0.1 only.
 
-With Claude through your subscription: run `claude setup-token`, then `export CLAUDE_CODE_OAUTH_TOKEN=…` and
-`docker compose up -d` without `DOP_MODEL`. The example resources stay in dry-run, so Claude triages and plans but
-changes nothing. Put your own resource folder in place of `./examples/agents` in `compose.yaml`.
+The example resources are in dry-run, so Claude triages and plans but changes nothing. Put your own resource folder
+in place of `./examples/agents` in `compose.yaml`.
 
 - **Several jobs or clients:** add a `Workspace` per job to the resource folder and start `serve --ws all`: the bar at the top
   switches between them, with its own colour, tickets, people and credentials. With workers, run one `serve` per job.
