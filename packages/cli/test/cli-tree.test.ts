@@ -141,12 +141,14 @@ describe('the binaries', () => {
   it('dop is the full CLI, devops-operator its old name', () => {
     expect(pkg.bin).toEqual({ dop: 'dist/main.js', 'devops-operator': 'dist/devops-operator.js' });
   });
+  // Node 22 warns on stderr that node:sqlite is experimental (Node 24 no longer does): not ours, so it is kept out
+  const node = ['--disable-warning=ExperimentalWarning'];
   it.runIf(existsSync(join(dist, 'devops-operator.js')))('devops-operator runs the same commands with the note', () => {
-    const r = spawnSync(process.execPath, [join(dist, 'devops-operator.js'), 'version'], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [...node, join(dist, 'devops-operator.js'), 'version'], { encoding: 'utf8' });
     expect(r.status).toBe(0);
     expect(r.stdout).toMatch(/^dop \d/);
     expect(r.stderr.trim()).toBe('note: `devops-operator` is now `dop`; the old name works for two more releases (docs/cli.md)');
-    const n = spawnSync(process.execPath, [join(dist, 'main.js'), 'version'], { encoding: 'utf8' });
+    const n = spawnSync(process.execPath, [...node, join(dist, 'main.js'), 'version'], { encoding: 'utf8' });
     expect(n.status).toBe(0);
     expect(n.stderr).toBe('');
   });

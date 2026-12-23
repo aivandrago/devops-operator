@@ -124,6 +124,22 @@ export function parseCanvas(v: string | undefined): (ws: string, aliases?: strin
   return (ws, aliases = []) => names.includes(ws) || aliases.some((a) => names.includes(a));
 }
 
+/**
+ * The IPv4 gateways of the default routes in /proc/net/route. In the core container, a connection to the port Docker
+ * publishes on the host's 127.0.0.1 arrives from there, so `--no-auth` counts it as this machine.
+ */
+export function defaultGateways(route: string): string[] {
+  const out: string[] = [];
+  for (const l of route.split('\n').slice(1)) {
+    const [, dest, gw, flags] = l.trim().split(/\s+/);
+    // the default route (destination 0), through a gateway (flag RTF_GATEWAY = 2); the address is little-endian hex
+    if (dest !== '00000000' || !gw || !/^[0-9A-Fa-f]{8}$/.test(gw) || !(parseInt(flags ?? '0', 16) & 2)) continue;
+    const ip = [3, 2, 1, 0].map((i) => parseInt(gw.slice(i * 2, i * 2 + 2), 16)).join('.');
+    if (ip !== '0.0.0.0' && !out.includes(ip)) out.push(ip);
+  }
+  return out;
+}
+
 /** The dashboard's files, from the package's ui folder only. */
 export function uiFile(path: string, dir = UI_DIR): { type: string; body: Buffer } | undefined {
   let name: string;
@@ -483,8 +499,13 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   let canvasIn: (ws: string, aliases?: string[]) => boolean;
   try { canvasIn = parseCanvas(process.env.DOP_CANVAS); } catch (e) { io.err((e as Error).message); return 2; }
   const { loadCatalogue } = await import('@devops-operator/resources');
+  // in the core container (compose, not Kubernetes) the host's 127.0.0.1 port arrives from the default gateway
+  let peers: string[] = [];
+  if (fl.f['no-auth'] !== undefined && process.env.DOP_IN_CONTAINER === '1' && !process.env.KUBERNETES_SERVICE_HOST) {
+    try { peers = defaultGateways(readFileSync('/proc/net/route', 'utf8')); } catch { /* not Linux: loopback only */ }
+  }
   const noAuth = fl.f['no-auth'] !== undefined
-    ? { name: fl.f.as || 'local', roles: fl.f.roles ? fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean) : [] }
+    ? { name: fl.f.as || 'local', roles: fl.f.roles ? fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean) : [], ...(peers.length ? { peers } : {}) }
     : undefined;
   if (noAuth) {
     io.err(`warning: no sign-in: everyone on this machine acts as ${noAuth.name}${noAuth.roles.length ? ` (${noAuth.roles.join(', ')})` : ''} and is recorded so in the audit`);

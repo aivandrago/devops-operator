@@ -3376,6 +3376,8 @@ dashboard is served from the same port.
     - Every request acts as that name, and the audit records that the API runs without sign-in.
     - It starts only on a loopback address, or in the core container (`DOP_IN_CONTAINER=1`), whose port compose
       publishes on the host's 127.0.0.1.
+    - It answers only to connections from a loopback socket, and in the core container (not in Kubernetes) from the
+      gateway of its default route, where that published port arrives from.
     - It answers only to a Host of localhost, 127.0.0.1 or [::1], which stops DNS rebinding.
     - Writes still need the `X-DOP` header, which stops cross-site forms.
     - Tokens keep working alongside it.

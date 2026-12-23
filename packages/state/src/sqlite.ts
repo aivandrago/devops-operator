@@ -395,6 +395,9 @@ type Row = Record<string, SQLInputValue>;
 const v = (x: unknown): SQLInputValue => (x === undefined ? null : (x as SQLInputValue));
 const json = (x: unknown): string | null => (x === undefined ? null : canonicalJson(x));
 const parse = (s: unknown): unknown => (typeof s === 'string' ? JSON.parse(s) : undefined);
+// work_items.once is `<workspace>\0<asker>\0<key>`: read as bytes too, since some Node versions (22) stop a text value at the NUL
+const WORK_COLS = '*, CAST(once AS BLOB) AS once_bytes';
+const onceText = (r: Row): string => (r.once_bytes instanceof Uint8Array ? Buffer.from(r.once_bytes).toString('utf8') : String(r.once));
 
 export class SqliteStateStore implements StateStore {
   readonly db: DatabaseSync;
@@ -1400,7 +1403,7 @@ export class SqliteStateStore implements StateStore {
       createdBy: String(r.created_by), created: Number(r.created), updated: Number(r.updated),
     };
     for (const [k, c] of [['kind', 'kind'], ['repo', 'repo'], ['product', 'product'], ['progress', 'progress'], ['key', 'once']] as const) {
-      if (r[c] !== null && r[c] !== undefined) (w as unknown as Record<string, unknown>)[k] = k === 'key' ? String(r[c]).split('\0').slice(2).join('\0') : String(r[c]);
+      if (r[c] !== null && r[c] !== undefined) (w as unknown as Record<string, unknown>)[k] = k === 'key' ? onceText(r).split('\0').slice(2).join('\0') : String(r[c]);
     }
     for (const k of ['parent', 'decision', 'finished'] as const) if (r[k] !== null && r[k] !== undefined) w[k] = Number(r[k]);
     return w;
@@ -1411,7 +1414,7 @@ export class SqliteStateStore implements StateStore {
   addWork(d: WorkInput): { item: WorkItem; created: boolean } {
     return this.tx(() => {
       if (d.key) {
-        const prev = this.get('SELECT * FROM work_items WHERE once = ?', this.workOnce(d.workspace, d.createdBy, d.key));
+        const prev = this.get(`SELECT ${WORK_COLS} FROM work_items WHERE once = ?`, this.workOnce(d.workspace, d.createdBy, d.key));
         if (prev) return { item: this.toWork(prev), created: false };
       }
       const now = this.now();
@@ -1422,17 +1425,17 @@ export class SqliteStateStore implements StateStore {
       JSON.stringify(d.links), d.status, d.progress ?? null, d.decision ?? null, d.createdBy, now, at, WORK_FINISHED.includes(d.status) ? now : null);
       const id = Number(r.lastInsertRowid);
       this.run('INSERT INTO work_events (item, at, by, status, progress, links) VALUES (?, ?, ?, ?, ?, ?)', id, now, d.createdBy, d.status, d.progress ?? null, d.links.length ? JSON.stringify(d.links) : null);
-      return { item: this.toWork(this.get('SELECT * FROM work_items WHERE id = ?', id)!), created: true };
+      return { item: this.toWork(this.get(`SELECT ${WORK_COLS} FROM work_items WHERE id = ?`, id)!), created: true };
     });
   }
 
   getWork(id: number): WorkItem | undefined {
-    const r = this.get('SELECT * FROM work_items WHERE id = ?', id);
+    const r = this.get(`SELECT ${WORK_COLS} FROM work_items WHERE id = ?`, id);
     return r ? this.toWork(r) : undefined;
   }
 
   findWork(workspace: string, createdBy: string, key: string): WorkItem | undefined {
-    const r = this.get('SELECT * FROM work_items WHERE once = ?', this.workOnce(workspace, createdBy, key));
+    const r = this.get(`SELECT ${WORK_COLS} FROM work_items WHERE once = ?`, this.workOnce(workspace, createdBy, key));
     return r ? this.toWork(r) : undefined;
   }
 
@@ -1462,7 +1465,7 @@ export class SqliteStateStore implements StateStore {
     if (filter.since !== undefined) { where.push('updated > ?'); p.push(filter.since); }
     if (filter.createdBy) { where.push('created_by = ?'); p.push(filter.createdBy); }
     p.push(Math.max(1, Math.min(filter.limit ?? 200, 1000)));
-    return this.all(`SELECT * FROM work_items WHERE ${where.join(' AND ')} ORDER BY updated DESC, id DESC LIMIT ?`, ...p).map((r) => this.toWork(r));
+    return this.all(`SELECT ${WORK_COLS} FROM work_items WHERE ${where.join(' AND ')} ORDER BY updated DESC, id DESC LIMIT ?`, ...p).map((r) => this.toWork(r));
   }
 
   workHistory(id: number, limit = 200): WorkEvent[] {

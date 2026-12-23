@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
-import { serve } from '../src/serve.js';
+import { defaultGateways, serve } from '../src/serve.js';
 import { localHost, stepAt, totp } from '@devops-operator/core';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -154,6 +154,20 @@ function raw(port: number, path: string, o: { method?: string; host?: string; he
 }
 
 describe('serve --no-auth', () => {
+  it('in the core container, the default gateway counts as this machine (the host\'s published port arrives from it)', () => {
+    const route = [
+      'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT',
+      'eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0',
+      'eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0',
+      'eth1\t000014AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0',
+    ].join('\n');
+    expect(defaultGateways(route)).toEqual(['172.18.0.1']);
+    // no default route, or one without a gateway: loopback only
+    expect(defaultGateways(route.split('\n').filter((l) => !l.includes('010012AC')).join('\n'))).toEqual([]);
+    expect(defaultGateways('Iface\tDestination\tGateway\tFlags\neth0\t00000000\t00000000\t0001')).toEqual([]);
+    expect(defaultGateways('')).toEqual([]);
+  });
+
   it('acts as one local name, answers only to localhost, writes still need X-DOP', async () => {
     expect(['localhost:8770', '127.0.0.1', '[::1]:9', 'LOCALHOST'].map(localHost)).toEqual([true, true, true, true]);
     expect(['evil.example', '127.0.0.1.evil.example:8770', '', undefined].map((h) => localHost(h))).toEqual([false, false, false, false]);

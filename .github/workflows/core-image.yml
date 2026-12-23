@@ -60,12 +60,18 @@ jobs:
       - name: Workers (compose.workers.yaml) - a step's command runs in its own hardened container
         env:
           DOP_MODEL: scripted:demo/scripted-workers.json
+          DOP_TOOLBOX: ghcr.io/${{ github.repository_owner }}/dop-toolbox:latest   # compose.workers.yaml names a private registry
         run: |
           set -euo pipefail
           docker compose down -v
-          docker pull -q ghcr.io/aivandrago/dop-toolbox:latest
+          docker pull -q "$DOP_TOOLBOX"
           export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
-          C="docker compose -f compose.yaml -f compose.workers.yaml -f compose.no-auth.yaml"
+          # the example agents name keychain credentials, and without the host keyring bridge (compose.keyring.yaml) a
+          # step that needs them blocks before any worker starts: here the agent runs without them
+          A="$RUNNER_TEMP/agents"; cp -r examples/agents "$A"
+          sed -i '/^  credentials:/d' "$A/agents/terraform-specialist.yaml"
+          printf 'services:\n  core:\n    volumes:\n      - %s:/op/agents:ro\n' "$A" > "$RUNNER_TEMP/agents.yaml"
+          C="docker compose -f compose.yaml -f compose.workers.yaml -f compose.no-auth.yaml -f $RUNNER_TEMP/agents.yaml"
           $C up -d
           for i in $(seq 1 40); do curl -sf http://127.0.0.1:8770/api/me > /dev/null && break; sleep 1; done
           $C run -T --rm core admin doctor --model "$DOP_MODEL" < /dev/null | tee /tmp/doctor.txt
@@ -80,7 +86,7 @@ jobs:
           docker inspect dop-acme-plat-9 --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.NetworkMode}}' | grep -x '10001:10001 true \[ALL\] dop-workers'
           $C logs docker-proxy | tail -5
       - name: Size
-        run: docker image inspect "${IMAGE}:latest" --format 'size {{.Size}} bytes'
+        run: docker image inspect "$(docker compose config --images core)" --format 'size {{.Size}} bytes'   # the image compose built
       - name: Logs
         if: always()
         run: docker compose logs core | tail -40

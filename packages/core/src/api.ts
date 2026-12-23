@@ -212,8 +212,10 @@ export interface ApiOptions {
   /**
    * No sign-in: every request from this machine acts as this name (`serve --no-auth`). Only requests whose Host is
    * localhost answer, so a web page cannot reach it by DNS rebinding, and writes still need the X-DOP header.
+   * `peers`: socket addresses that count as this machine besides loopback (in the core container: the gateway of its
+   * default route, which is where the host's 127.0.0.1 port arrives from).
    */
-  noAuth?: { name: string; roles: string[] };
+  noAuth?: { name: string; roles: string[]; peers?: string[] };
   chat?: ChatService;
   /** Issues made from the chat (Gitea, Jira, Linear), through the outbox. */
   chatIssues?: ChatIssues;
@@ -581,7 +583,8 @@ export class ApiServer {
     if (this.o.noAuth) {
       if (!localHost(req.headers.host)) throw new HttpError(403, 'without sign-in the API answers only to http://localhost or http://127.0.0.1');
       // the Host header is the caller's word; the socket is not (a worker on a shared network could send any Host)
-      if (!/^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress ?? '')) throw new HttpError(403, 'without sign-in the API answers only to connections from this machine');
+      const peer = (req.socket.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.)/, '');
+      if (!/^(127\.|::1$)/.test(peer) && !this.o.noAuth.peers?.includes(peer)) throw new HttpError(403, 'without sign-in the API answers only to connections from this machine');
       return { name: this.o.noAuth.name, roles: this.o.noAuth.roles, via: 'cookie' };
     }
     const sid = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];

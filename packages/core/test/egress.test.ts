@@ -163,7 +163,8 @@ function dockerWithNet(): boolean {
 describe.runIf(process.env.DOP_EGRESS_E2E === '1' && dockerWithNet())('egress (real Docker, real network)', () => {
   it('a worker on the internal network reaches only its hosts, and only through the proxy', () => {
     const n = `dop-e2e-${process.pid}`;
-    const dist = join(import.meta.dirname, '../dist');
+    // the whole checkout, read-only: egress.js imports other modules of core, and they need node_modules (zod)
+    const root = join(import.meta.dirname, '../../..');
     const sh = (args: string[]) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     const curl = (url: string, proxy: boolean) => {
       try {
@@ -173,8 +174,8 @@ describe.runIf(process.env.DOP_EGRESS_E2E === '1' && dockerWithNet())('egress (r
     };
     try {
       sh(['network', 'create', '--internal', `${n}-int`]);
-      sh(['run', '-d', '--name', `${n}-proxy`, '-v', `${dist}:/app:ro`, 'node:22-alpine', 'node', '-e',
-        "import('/app/egress.js').then(async (m) => { const p = new m.EgressProxy({ onDenied: (d) => console.log('DENIED ' + d.host) }); p.grant({ task: 'T', workspace: 'w', hosts: ['api.github.com'] }, 'tok'); await p.listen({ port: 3128 }); console.log('ready'); })"]);
+      sh(['run', '-d', '--name', `${n}-proxy`, '-v', `${root}:/w:ro`, 'node:22-alpine', 'node', '-e',
+        "import('/w/packages/core/dist/egress.js').then(async (m) => { const p = new m.EgressProxy({ onDenied: (d) => console.log('DENIED ' + d.host) }); p.grant({ task: 'T', workspace: 'w', hosts: ['api.github.com'] }, 'tok'); await p.listen({ port: 3128 }); console.log('ready'); })"]);
       sh(['network', 'connect', '--alias', 'egress', `${n}-int`, `${n}-proxy`]);
       for (let i = 0; i < 50 && !sh(['logs', `${n}-proxy`]).includes('ready'); i++) execFileSync('sleep', ['0.2']);
       expect(curl('https://api.github.com/zen', true)).toBe('200');

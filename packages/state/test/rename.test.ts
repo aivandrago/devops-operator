@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ConfigStore, ConnectionStore, openWorkspaceState, renameInConfigDb, renameInStateDb } from '../src/index.js';
 
+// read as bytes: some Node versions (22) stop a text value at the NUL
+const onceOf = (db: DatabaseSync) => Buffer.from((db.prepare('SELECT CAST(once AS BLOB) AS once FROM decisions').get() as { once: Uint8Array }).once).toString('utf8');
+
 describe('renaming a profile in its databases', () => {
   it('moves workspace columns, keys and pins; leaves the audit; runs again without change; undoes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-rn-st-'));
@@ -24,7 +27,7 @@ describe('renaming a profile in its databases', () => {
     // the environment and a repository that share the old name keep it
     expect(t).toMatchObject({ workspace: 'hs', env: 'sandbox', key: 'acme/dop-sandbox#1' });
     expect(JSON.parse(t.pins!)).toEqual({ 'Agent/hs/a': 'h', 'Agent/_shared/b': 'h2' });
-    expect(db.prepare('SELECT once FROM decisions').get()).toEqual({ once: 'hs\0bot\0k' });
+    expect(onceOf(db)).toBe('hs\0bot\0k');
     expect(db.prepare('SELECT key FROM deny').all()).toEqual([{ key: 'workspace:hs' }]);
     expect(String((db.prepare("SELECT data FROM audit WHERE kind = 'x'").get() as { data: string }).data)).toContain('"sandbox"');
     db.close();
@@ -34,7 +37,7 @@ describe('renaming a profile in its databases', () => {
     renameInStateDb(path, 'hs', 'sandbox');
     const db2 = new DatabaseSync(path);
     expect(db2.prepare('SELECT workspace FROM tasks').get()).toEqual({ workspace: 'sandbox' });
-    expect(db2.prepare('SELECT once FROM decisions').get()).toEqual({ once: 'sandbox\0bot\0k' });
+    expect(onceOf(db2)).toBe('sandbox\0bot\0k');
     db2.close();
   });
 
