@@ -1,0 +1,24 @@
+# An own model on vLLM, OpenAI-compatible (docs/own-model.md): compose.own-model.yaml --profile vllm, or
+# kubernetes/own-model/vllm.yaml. The same shape works for llama.cpp server, LM Studio, TGI, LiteLLM and other
+# OpenAI-compatible gateways: type openai, url = the base that has /chat/completions under it.
+#
+# The key: Sources → Systems → List → Own model endpoint, name vllm-key (the value of VLLM_API_KEY).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Credential
+metadata: { name: vllm-key, workspace: acme }
+spec:
+  type: model-api                       # source defaults to the connection of the same name
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ModelProvider
+metadata: { name: gpu, workspace: acme }
+spec:
+  type: openai
+  url: http://vllm:8000/v1              # Kubernetes: http://vllm.hypersurgery.svc:8000/v1
+  credential: vllm-key
+  models:
+    - name: qwen2.5-7b-instruct         # vLLM --served-model-name
+      contextTokens: 32768
+      tools: true                       # started with --enable-auto-tool-choice --tool-call-parser hermes
+  gpuUsdPerHour: 0.80                   # Spend counts each call's share of the GPU hour; 0 or unset: $0
+  timeout: 180s

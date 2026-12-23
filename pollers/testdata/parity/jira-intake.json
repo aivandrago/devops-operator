@@ -1,0 +1,585 @@
+{
+ "name": "jira-intake",
+ "about": "a Jira intake: two pages by nextPageToken, ADF to text, comments with the changed-issues search refused (400) and an issue gone; a 401 and an HTML answer",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "intakes"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:jira:platform",
+     "source": "jira:platform",
+     "intake": "platform",
+     "spec": {
+      "type": "jira",
+      "site": "https://acme.atlassian.net",
+      "jql": "project = PLAT AND labels = dop",
+      "connection": "jira"
+     },
+     "auth": "ops@example.com:AT\u0041TT3xFfGF0Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9",
+     "everyMs": 60000,
+     "comments": {
+      "firstLook": [
+       "PLAT-1"
+      ],
+      "known": [
+       "PLAT-2",
+       "PLAT-3",
+       "bad key"
+      ],
+      "since": 1797933000000,
+      "at": 1797933600000
+     }
+    },
+    {
+     "id": "intake:jira:refused",
+     "source": "jira:refused",
+     "intake": "platform",
+     "spec": {
+      "type": "jira",
+      "site": "https://refused.atlassian.net",
+      "jql": "project = PLAT AND labels = dop",
+      "connection": "jira"
+     },
+     "auth": "ops@example.com:AT\u0041TT3xFfGF0Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:jira:html",
+     "source": "jira:html",
+     "intake": "platform",
+     "spec": {
+      "type": "jira",
+      "site": "https://html.atlassian.net",
+      "jql": "project = PLAT AND labels = dop",
+      "connection": "jira"
+     },
+     "auth": "ops@example.com:AT\u0041TT3xFfGF0Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9Zk9",
+     "everyMs": 60000
+    }
+   ],
+   "sources": [],
+   "checks": []
+  }
+ ],
+ "services": [
+  {
+   "method": "POST",
+   "url": "https://acme.atlassian.net/rest/api/3/search/jql",
+   "status": 200,
+   "json": {
+    "issues": [
+     {
+      "id": "PLAT-1",
+      "key": "PLAT-1",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/PLAT-1",
+      "fields": {
+       "summary": "PLAT-1 the pipeline is red",
+       "description": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "Build 812 failed."
+           },
+           {
+            "type": "hardBreak"
+           },
+           {
+            "type": "mention",
+            "attrs": {
+             "id": "x",
+             "text": "@Anna"
+            }
+           }
+          ]
+         },
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "See the log."
+           },
+           {
+            "type": "hardBreak"
+           },
+           {
+            "type": "mention",
+            "attrs": {
+             "id": "x",
+             "text": "@Anna"
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "reporter": {
+        "accountId": "5b10ac8d82e05b22cc7d4ef5",
+        "displayName": "Anna"
+       },
+       "status": {
+        "name": "To Do",
+        "statusCategory": {
+         "key": "new"
+        }
+       },
+       "updated": "2026-12-22T09:30:00.000+0000",
+       "labels": [
+        "dop"
+       ]
+      }
+     },
+     {
+      "id": "PLAT-2",
+      "key": "PLAT-2",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/PLAT-2",
+      "fields": {
+       "summary": "PLAT-2 the pipeline is red",
+       "description": null,
+       "reporter": {
+        "accountId": "5b10ac8d82e05b22cc7d4ef5",
+        "displayName": "Anna"
+       },
+       "status": {
+        "name": "To Do",
+        "statusCategory": {
+         "key": "new"
+        }
+       },
+       "updated": "2026-12-22T09:30:00.000+0000",
+       "labels": [
+        "dop"
+       ]
+      }
+     }
+    ],
+    "nextPageToken": "tok-2",
+    "isLast": false
+   },
+   "match": "\"project = PLAT AND labels = dop\"",
+   "times": 1
+  },
+  {
+   "method": "POST",
+   "url": "https://acme.atlassian.net/rest/api/3/search/jql",
+   "status": 200,
+   "json": {
+    "issues": [
+     {
+      "id": "PLAT-3",
+      "key": "PLAT-3",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/PLAT-3",
+      "fields": {
+       "summary": "PLAT-3 the pipeline is red",
+       "description": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "Build 812 failed."
+           },
+           {
+            "type": "hardBreak"
+           },
+           {
+            "type": "mention",
+            "attrs": {
+             "id": "x",
+             "text": "@Anna"
+            }
+           }
+          ]
+         },
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "See the log."
+           },
+           {
+            "type": "hardBreak"
+           },
+           {
+            "type": "mention",
+            "attrs": {
+             "id": "x",
+             "text": "@Anna"
+            }
+           }
+          ]
+         }
+        ]
+       },
+       "status": {
+        "name": "To Do",
+        "statusCategory": {
+         "key": "new"
+        }
+       },
+       "updated": "2026-12-22T09:30:00.000+0000",
+       "labels": [
+        "dop"
+       ]
+      }
+     }
+    ],
+    "isLast": true
+   },
+   "match": "\"tok-2\""
+  },
+  {
+   "method": "GET",
+   "url": "https://acme.atlassian.net/rest/api/3/issue/PLAT-1/comment?orderBy=-created&maxResults=50&expand=properties",
+   "status": 200,
+   "json": {
+    "comments": [
+     {
+      "id": "101",
+      "author": {
+       "accountId": "acc-1",
+       "displayName": "Boris"
+      },
+      "body": {
+       "type": "doc",
+       "version": 1,
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "first"
+          },
+          {
+           "type": "hardBreak"
+          },
+          {
+           "type": "mention",
+           "attrs": {
+            "id": "x",
+            "text": "@Anna"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "created": "2026-12-22T08:00:00.000+0000",
+      "updated": "2026-12-22T08:00:00.000+0000"
+     },
+     {
+      "id": "102",
+      "author": {
+       "accountId": "acc-1",
+       "displayName": "Boris"
+      },
+      "body": {
+       "type": "doc",
+       "version": 1,
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "ours"
+          },
+          {
+           "type": "hardBreak"
+          },
+          {
+           "type": "mention",
+           "attrs": {
+            "id": "x",
+            "text": "@Anna"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "created": "2026-12-22T08:10:00.000+0000",
+      "updated": "2026-12-22T08:10:00.000+0000",
+      "properties": [
+       {
+        "key": "devops-operator",
+        "value": {
+         "once": "x"
+        }
+       }
+      ]
+     },
+     {
+      "id": "103",
+      "author": {
+       "accountId": "acc-1",
+       "displayName": "Boris"
+      },
+      "body": {
+       "type": "doc",
+       "version": 1,
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "edited"
+          },
+          {
+           "type": "hardBreak"
+          },
+          {
+           "type": "mention",
+           "attrs": {
+            "id": "x",
+            "text": "@Anna"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "created": "2026-12-22T08:20:00.000+0000",
+      "updated": "2026-12-22T09:55:00.000+0000"
+     }
+    ],
+    "total": 3
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://acme.atlassian.net/rest/api/3/search/jql",
+   "status": 400,
+   "json": {
+    "errorMessages": [
+     "An issue with key 'PLAT-3' does not exist for field 'key'."
+    ]
+   },
+   "match": "updated >="
+  },
+  {
+   "method": "GET",
+   "url": "https://acme.atlassian.net/rest/api/3/issue/PLAT-2/comment?orderBy=-created&maxResults=50&expand=properties",
+   "status": 200,
+   "json": {
+    "comments": [
+     {
+      "id": "201",
+      "author": {
+       "accountId": "acc-1",
+       "displayName": "Boris"
+      },
+      "body": {
+       "type": "doc",
+       "version": 1,
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "new answer"
+          },
+          {
+           "type": "hardBreak"
+          },
+          {
+           "type": "mention",
+           "attrs": {
+            "id": "x",
+            "text": "@Anna"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "created": "2026-12-22T09:58:00.000Z",
+      "updated": "2026-12-22T09:58:00.000Z"
+     },
+     {
+      "id": "202",
+      "author": {
+       "accountId": "acc-1",
+       "displayName": "Boris"
+      },
+      "body": {
+       "type": "doc",
+       "version": 1,
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "old"
+          },
+          {
+           "type": "hardBreak"
+          },
+          {
+           "type": "mention",
+           "attrs": {
+            "id": "x",
+            "text": "@Anna"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "created": "2026-12-21T09:58:00.000Z",
+      "updated": "2026-12-21T09:58:00.000Z"
+     }
+    ]
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://acme.atlassian.net/rest/api/3/issue/PLAT-3/comment?orderBy=-created&maxResults=50&expand=properties",
+   "status": 404,
+   "json": {
+    "errorMessages": [
+     "Issue does not exist"
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://refused.atlassian.net/rest/api/3/search/jql",
+   "status": 401,
+   "json": {
+    "errorMessages": [
+     "You are not authorized"
+    ],
+    "errors": {
+     "jql": "bad"
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://html.atlassian.net/rest/api/3/search/jql",
+   "status": 200,
+   "text": "<html><body>Atlassian maintenance in progress</body></html>"
+  }
+ ],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:jira:platform",
+      "kind": "tickets",
+      "tickets": [
+       {
+        "key": "PLAT-1",
+        "title": "PLAT-1 the pipeline is red",
+        "body": "Build 812 failed.\n@Anna\nSee the log.\n@Anna",
+        "requester": "5b10ac8d82e05b22cc7d4ef5"
+       },
+       {
+        "key": "PLAT-2",
+        "title": "PLAT-2 the pipeline is red",
+        "requester": "5b10ac8d82e05b22cc7d4ef5"
+       },
+       {
+        "key": "PLAT-3",
+        "title": "PLAT-3 the pipeline is red",
+        "body": "Build 812 failed.\n@Anna\nSee the log.\n@Anna"
+       }
+      ]
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:jira:platform",
+      "kind": "comments",
+      "comments": [
+       {
+        "key": "PLAT-1",
+        "id": "101",
+        "author": "Boris",
+        "text": "first\n@Anna",
+        "at": 1797926400000
+       },
+       {
+        "key": "PLAT-1",
+        "id": "103",
+        "author": "Boris",
+        "text": "edited\n@Anna",
+        "at": 1797927600000,
+        "edited": 1797933300000
+       },
+       {
+        "key": "PLAT-2",
+        "id": "201",
+        "author": "Boris",
+        "text": "new answer\n@Anna",
+        "at": 1797933480000
+       }
+      ],
+      "plan": {
+       "firstLook": [
+        "PLAT-1"
+       ],
+       "at": 1797933600000
+      }
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:jira:refused",
+      "kind": "error",
+      "error": "Jira POST /rest/api/3/search/jql: 401 You are not authorized; bad"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:jira:html",
+      "kind": "error",
+      "error": "Unexpected token '<', \"<html><bod\"... is not valid JSON"
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:jira:platform",
+     "intake:jira:refused",
+     "intake:jira:html"
+    ]
+   }
+  ],
+  "calls": [
+   "POST https://acme.atlassian.net/rest/api/3/search/jql auth=Basic",
+   "POST https://acme.atlassian.net/rest/api/3/search/jql auth=Basic",
+   "GET https://acme.atlassian.net/rest/api/3/issue/PLAT-1/comment?orderBy=-created&maxResults=50&expand=properties auth=Basic",
+   "POST https://acme.atlassian.net/rest/api/3/search/jql auth=Basic",
+   "GET https://acme.atlassian.net/rest/api/3/issue/PLAT-2/comment?orderBy=-created&maxResults=50&expand=properties auth=Basic",
+   "GET https://acme.atlassian.net/rest/api/3/issue/PLAT-3/comment?orderBy=-created&maxResults=50&expand=properties auth=Basic",
+   "POST https://refused.atlassian.net/rest/api/3/search/jql auth=Basic",
+   "POST https://html.atlassian.net/rest/api/3/search/jql auth=Basic"
+  ],
+  "log": [
+   "assignment: intake:jira:html,intake:jira:platform,intake:jira:refused"
+  ]
+ }
+}

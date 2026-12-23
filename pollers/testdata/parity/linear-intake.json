@@ -1,0 +1,308 @@
+{
+ "name": "linear-intake",
+ "about": "a Linear intake: two pages, comments of several teams, a revoked key, an intake that selects nothing",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "intakes"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:linear:ops",
+     "source": "linear:ops",
+     "intake": "ops",
+     "spec": {
+      "type": "linear",
+      "teams": [
+       "OPS"
+      ],
+      "labels": [
+       "dop"
+      ],
+      "project": "OPS",
+      "connection": "linear"
+     },
+     "auth": " lin\u005fapi_QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ ",
+     "everyMs": 60000,
+     "comments": {
+      "firstLook": [
+       "OPS-1"
+      ],
+      "known": [
+       "OPS-2",
+       "ENG-7"
+      ],
+      "since": 1797933000000,
+      "at": 1797933600000
+     }
+    },
+    {
+     "id": "intake:linear:refused",
+     "source": "linear:refused",
+     "intake": "refused",
+     "spec": {
+      "type": "linear",
+      "labels": [
+       "dop"
+      ],
+      "assignee": "me"
+     },
+     "auth": "oauth-token-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:linear:none",
+     "source": "linear:none",
+     "intake": "none",
+     "spec": {
+      "type": "linear"
+     },
+     "auth": "lin\u005fapi_QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+     "everyMs": 60000
+    }
+   ],
+   "sources": [],
+   "checks": []
+  }
+ ],
+ "services": [
+  {
+   "method": "POST",
+   "url": "https://api.linear.app/graphql",
+   "status": 400,
+   "json": {
+    "errors": [
+     {
+      "message": "Authentication required",
+      "extensions": {
+       "code": "AUTHENTICATION_ERROR",
+       "userPresentableMessage": "Your key was revoked"
+      }
+     }
+    ]
+   },
+   "match": "\"isMe\""
+  },
+  {
+   "method": "POST",
+   "url": "https://api.linear.app/graphql",
+   "status": 200,
+   "json": {
+    "data": {
+     "issues": {
+      "nodes": [
+       {
+        "identifier": "OPS-1",
+        "title": "OPS-1: renew the TLS cert",
+        "description": "It expires on Friday.",
+        "creator": {
+         "email": "anna@example.com",
+         "name": "Anna"
+        }
+       },
+       {
+        "identifier": "OPS-2",
+        "title": "OPS-2: renew the TLS cert",
+        "description": null,
+        "creator": {
+         "name": "Anna"
+        }
+       }
+      ],
+      "pageInfo": {
+       "hasNextPage": true,
+       "endCursor": "c2"
+      }
+     }
+    }
+   },
+   "match": "\"first\":50,\"after\":null"
+  },
+  {
+   "method": "POST",
+   "url": "https://api.linear.app/graphql",
+   "status": 200,
+   "json": {
+    "data": {
+     "issues": {
+      "nodes": [
+       {
+        "identifier": "OPS-3",
+        "title": "OPS-3: renew the TLS cert",
+        "description": "It expires on Friday.",
+        "creator": null
+       }
+      ],
+      "pageInfo": {
+       "hasNextPage": false,
+       "endCursor": "c3"
+      }
+     }
+    }
+   },
+   "match": "\"after\":\"c2\""
+  },
+  {
+   "method": "POST",
+   "url": "https://api.linear.app/graphql",
+   "status": 200,
+   "json": {
+    "data": {
+     "comments": {
+      "nodes": [
+       {
+        "id": "c-1",
+        "body": " yes ",
+        "createdAt": "2026-12-22T09:55:00.000Z",
+        "editedAt": null,
+        "issue": {
+         "identifier": "OPS-1"
+        },
+        "user": {
+         "name": "Boris"
+        },
+        "externalUser": null,
+        "botActor": null
+       },
+       {
+        "id": "c-2",
+        "body": "from Slack",
+        "createdAt": "2026-12-22T09:50:00.000Z",
+        "editedAt": "2026-12-22T09:59:00.000Z",
+        "issue": {
+         "identifier": "OPS-2"
+        },
+        "user": null,
+        "externalUser": {
+         "name": "Slack user"
+        },
+        "botActor": null
+       },
+       {
+        "id": "c-3",
+        "body": "orphan",
+        "createdAt": "2026-12-22T09:40:00.000Z",
+        "issue": null
+       }
+      ],
+      "pageInfo": {
+       "hasNextPage": false,
+       "endCursor": null
+      }
+     }
+    }
+   },
+   "match": "query Said"
+  }
+ ],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:linear:ops",
+      "kind": "tickets",
+      "tickets": [
+       {
+        "key": "OPS-1",
+        "title": "OPS-1: renew the TLS cert",
+        "body": "It expires on Friday.",
+        "requester": "anna@example.com"
+       },
+       {
+        "key": "OPS-2",
+        "title": "OPS-2: renew the TLS cert",
+        "requester": "Anna"
+       },
+       {
+        "key": "OPS-3",
+        "title": "OPS-3: renew the TLS cert",
+        "body": "It expires on Friday."
+       }
+      ]
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:linear:ops",
+      "kind": "comments",
+      "comments": [
+       {
+        "key": "OPS-2",
+        "id": "c-2",
+        "author": "Slack user",
+        "text": "from Slack",
+        "at": 1797933000000,
+        "edited": 1797933540000
+       },
+       {
+        "key": "OPS-1",
+        "id": "c-1",
+        "author": "Boris",
+        "text": "yes",
+        "at": 1797933300000
+       },
+       {
+        "key": "OPS-2",
+        "id": "c-2",
+        "author": "Slack user",
+        "text": "from Slack",
+        "at": 1797933000000,
+        "edited": 1797933540000
+       },
+       {
+        "key": "OPS-1",
+        "id": "c-1",
+        "author": "Boris",
+        "text": "yes",
+        "at": 1797933300000
+       }
+      ],
+      "plan": {
+       "firstLook": [
+        "OPS-1"
+       ],
+       "at": 1797933600000
+      }
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:linear:refused",
+      "kind": "error",
+      "error": "Linear: 400 Your key was revoked"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:linear:none",
+      "kind": "error",
+      "error": "a linear intake needs teams, labels or assignee"
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:linear:ops",
+     "intake:linear:refused",
+     "intake:linear:none"
+    ]
+   }
+  ],
+  "calls": [
+   "POST https://api.linear.app/graphql auth=key",
+   "POST https://api.linear.app/graphql auth=key",
+   "POST https://api.linear.app/graphql auth=key",
+   "POST https://api.linear.app/graphql auth=key",
+   "POST https://api.linear.app/graphql auth=Bearer"
+  ],
+  "log": [
+   "assignment: intake:linear:none,intake:linear:ops,intake:linear:refused"
+  ]
+ }
+}

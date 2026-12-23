@@ -1,0 +1,62 @@
+# Terraform state of one repository in a Secret of core's own cluster (backend "kubernetes"), for workers that hold a
+# Credential `type: kubeconfig`, `cluster: in-cluster`, `kubeServiceAccount: hypersurgery-workers/dop-tfstate`.
+# Not part of kubernetes/: apply it on its own once, with a kubeconfig that may change RBAC:
+#   kubectl apply -f kubernetes/terraform-state/terraform-state.yaml
+# Names: Terraform calls the Secret tfstate-<workspace>-<secret_suffix> and the Lease lock-<that>; here workspace
+# "default" and secret_suffix "dop-sandbox". Change all of them together.
+#
+# The Secret and the Lease are made here, so the ServiceAccount needs no "create" on Secrets: create cannot be limited
+# by name, and a Secret of type service-account-token made by it would hold a token that never expires.
+# Terraform lists Secrets by label (workspaces, the state itself): "list" cannot be limited by name either, so keep no
+# other Secret in this namespace (the workers' namespace has none), or use a namespace of its own for state.
+# A state larger than about 1 MB is split into tfstate-…-part-1, …: add those names when that happens.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dop-tfstate, namespace: hypersurgery-workers }
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tfstate-default-dop-sandbox
+  namespace: hypersurgery-workers
+  # the labels Terraform looks for; it writes the state into data.tfstate itself
+  labels: { tfstate: "true", tfstateSecretSuffix: dop-sandbox, tfstateWorkspace: default, app.kubernetes.io/managed-by: terraform }
+  annotations: { encoding: gzip }
+type: Opaque
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: lock-tfstate-default-dop-sandbox
+  namespace: hypersurgery-workers
+  labels: { tfstate: "true", tfstateSecretSuffix: dop-sandbox, tfstateWorkspace: default, app.kubernetes.io/managed-by: terraform }
+spec: {}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: dop-tfstate, namespace: hypersurgery-workers }
+rules:
+  - { apiGroups: [""], resources: [secrets], verbs: [list] }
+  - { apiGroups: [""], resources: [secrets], verbs: [get, update], resourceNames: [tfstate-default-dop-sandbox] }
+  - { apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, update], resourceNames: [lock-tfstate-default-dop-sandbox] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: dop-tfstate, namespace: hypersurgery-workers }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: dop-tfstate }
+subjects: [{ kind: ServiceAccount, name: dop-tfstate, namespace: hypersurgery-workers }]
+---
+# core (hypersurgery/dop-core) may mint short tokens of dop-tfstate and nothing else
+# (the same as: dop kube token-manifest hypersurgery-workers/dop-tfstate)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: dop-mint-tokens, namespace: hypersurgery-workers }
+rules:
+  - { apiGroups: [""], resources: [serviceaccounts/token], verbs: [create], resourceNames: [dop-tfstate] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: dop-mint-tokens, namespace: hypersurgery-workers }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: dop-mint-tokens }
+subjects: [{ kind: ServiceAccount, name: dop-core, namespace: hypersurgery }]

@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # a publish on main always finishes
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/devops-operator-toolbox
+  IMAGE: ghcr.io/${{ github.repository_owner }}/dop-toolbox
 
 jobs:
   build:
@@ -27,11 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build (amd64; every download is checked against its pinned sha256)
-        run: docker build -t devops-operator-toolbox:ci images/toolbox
+        run: docker build -t dop-toolbox:ci images/toolbox
       - name: Smoke test as a hardened worker
-        run: images/toolbox/smoke.sh devops-operator-toolbox:ci
+        run: images/toolbox/smoke.sh dop-toolbox:ci
       - name: Size
-        run: docker image inspect devops-operator-toolbox:ci --format 'size {{.Size}} bytes'
+        run: docker image inspect dop-toolbox:ci --format 'size {{.Size}} bytes'
 
   publish:
     needs: build
@@ -71,8 +71,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.title=devops-operator-toolbox
-            org.opencontainers.image.description=CLIs for devops-operator task workers (aws, gcloud, terraform, kubectl, gh, git, jq, yq)
+            org.opencontainers.image.title=dop-toolbox
+            org.opencontainers.image.description=CLIs for dop task workers (aws, gcloud, terraform, kubectl, gh, git, jq, yq)
       - uses: sigstore/cosign-installer@v3
       - name: Sign (keyless)
         env:

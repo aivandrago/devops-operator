@@ -81,4 +81,29 @@ describe('overview pages', () => {
     ]);
     expect(improveView(w.store, { workspace: 'acme', cat: w.cat, days: 90, now: w.now }).rows[0]!.perMonth).toBe(2);
   });
+
+  it('Improve: the tag cloud has the themes of the window and the findings, with their group and state', () => {
+    const w = world();
+    for (let i = 0; i < 4; i++) { w.store.upsertTask({ key: `V-${i}`, workspace: 'acme', title: 'v', state: 'Done' }); w.store.tagTask(`V-${i}`, 'vpn issues'); }
+    w.store.upsertTask({ key: 'O-1', workspace: 'acme', title: 'o', state: 'Done' });
+    w.store.tagTask('O-1', 'other');
+    // a free tag of the workspace that fits no topic: shown, under other
+    w.store.upsertTask({ key: 'F-1', workspace: 'acme', title: 'f', state: 'Done' });
+    w.store.tagTask('F-1', 'frobnicate widgets');
+    const theme = w.store.upsertFinding({ workspace: 'acme', kind: 'theme', key: 'theme:vpn issues', title: 't', figure: 4, data: { tag: 'vpn issues' }, proposal: 'p', hours: null }).finding;
+    w.store.ticketFinding(theme.id, 'PLAT-3');
+    const gap = w.store.upsertFinding({ workspace: 'acme', kind: 'source', key: 'source:alert-prom-staging:gap', title: '3 alert rules may never warn anybody', figure: 3, data: { source: 'alert-prom-staging' }, proposal: 'p', hours: null }).finding;
+    w.store.dismissFinding(gap.id, 'anna');
+    w.store.upsertFinding({ workspace: 'acme', kind: 'bottleneck', key: 'approval-wait', title: 'Approvals wait 3 h', figure: 3, data: { tasks: ['V-1', 'V-2'] }, proposal: 'p', hours: 2 });
+    const c = improveView(w.store, { workspace: 'acme', cat: w.cat, days: 30, now: w.now }).cloud;
+    expect(c).toEqual(expect.arrayContaining([
+      { key: 'theme:vpn issues', label: 'vpn issues', group: 'theme', count: 4, finding: { id: theme.id, status: 'ticketed', ticket: 'PLAT-3' }, topic: 'network' },
+      { key: 'theme:frobnicate widgets', label: 'frobnicate widgets', group: 'theme', count: 1, topic: 'other', free: true },
+      { key: 'approval-wait', label: 'approvals wait', group: 'bottleneck', count: 2, finding: { id: expect.any(Number), status: 'open' }, topic: 'management' },
+      { key: 'source:alert-prom-staging:gap', label: '3 alert rules may never warn anybody', group: 'alert', count: 3, finding: { id: gap.id, status: 'dismissed' }, topic: 'incident' },
+    ]));
+    expect(c).toHaveLength(4);
+    // the same vocabulary as the chat's tags
+    expect(improveView(w.store, { workspace: 'acme', cat: w.cat, days: 30, now: w.now }).topics.map((t) => t.slug)).toContain('network');
+  });
 });

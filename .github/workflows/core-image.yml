@@ -36,11 +36,11 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8770/api/session > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8770/ > /dev/null
       - name: doctor is green in the container
-        run: docker compose run -T --rm core doctor --model "$DOP_MODEL" < /dev/null
+        run: docker compose run -T --rm core admin doctor --model "$DOP_MODEL" < /dev/null
       - name: A task runs to Done through the API
         run: |
           set -euo pipefail
-          TOKEN=$(docker compose run -T --rm core api token add ci --roles platform-lead < /dev/null 2> /dev/null | head -1)
+          TOKEN=$(docker compose run -T --rm core admin api token add ci --roles platform-lead < /dev/null 2> /dev/null | head -1)
           docker compose run -T --rm core task new PLAT-7 "Resize staging node group" --model "$DOP_MODEL" < /dev/null
           curl -sf -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8770/api/tasks/PLAT-7/approve
           for i in $(seq 1 30); do
@@ -63,12 +63,12 @@ jobs:
         run: |
           set -euo pipefail
           docker compose down -v
-          docker pull -q ghcr.io/aivandrago/devops-operator-toolbox:latest
+          docker pull -q ghcr.io/aivandrago/dop-toolbox:latest
           export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
           C="docker compose -f compose.yaml -f compose.workers.yaml -f compose.no-auth.yaml"
           $C up -d
           for i in $(seq 1 40); do curl -sf http://127.0.0.1:8770/api/me > /dev/null && break; sleep 1; done
-          $C run -T --rm core doctor --model "$DOP_MODEL" < /dev/null | tee /tmp/doctor.txt
+          $C run -T --rm core admin doctor --model "$DOP_MODEL" < /dev/null | tee /tmp/doctor.txt
           grep -q '^ok   workers' /tmp/doctor.txt
           $C run -T --rm core task new PLAT-9 "Resize staging node group" --model "$DOP_MODEL" < /dev/null | grep -q queued
           for i in $(seq 1 60); do

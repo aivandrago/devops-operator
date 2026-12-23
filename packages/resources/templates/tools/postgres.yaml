@@ -1,0 +1,19 @@
+# A PostgreSQL database core queries for the agent (sql_query): reads at once in a read-only transaction, changes only
+# as proposals a person approves (W1), then run by core once, with a row bound. The login stays in core.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: postgres
+  credential: "${{ credential }}"
+  egress: ["${{ host }}"]
+  db:
+    host: "${{ host }}"
+    port: "${{ port }}"
+    database: "${{ database }}"
+    tls: "${{ tls }}"
+    environment: "${{ environment }}"
+    production: "${{ production }}"
+  tools:
+    - { name: read, tier: R }
+    - { _if: "${{ writes }}", name: write, tier: W1 }

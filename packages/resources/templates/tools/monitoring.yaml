@@ -1,0 +1,14 @@
+# The team's own monitoring, read-only: PromQL (Prometheus, Thanos, VictoriaMetrics, Mimir, or Grafana's Prometheus
+# datasource), LogQL (Loki) and Grafana dashboards and annotations. Core makes the calls with the stored monitoring
+# connections (Sources → Systems → List); agents get numbers and lines, never a password, token or key.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: monitoring
+  tools:
+    - { name: query,       tier: R }
+    - { name: range,       tier: R }
+    - { name: logs,        tier: R }
+    - { name: dashboards,  tier: R }
+    - { name: annotations, tier: R }

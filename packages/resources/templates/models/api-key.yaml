@@ -1,0 +1,10 @@
+# Claude through an Anthropic API key from an environment variable of core, with a daily budget.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ModelConfig
+metadata: { name: "${{ name }}" }
+spec:
+  model: "${{ model }}"
+  route: api
+  apiKeyRef: { env: "${{ env }}" }
+  thinking: adaptive
+  budget: { usdPerDay: "${{ usdPerDay }}" }

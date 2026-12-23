@@ -6,13 +6,13 @@
 <meta name="robots" content="noindex, nofollow">
 <title>DevOps Operator dashboard (demo) — Hypersurgery</title>
 <meta name="description" content="Live demo of the DevOps Operator dashboard on made-up data: one inbox of everything that needs you from all our operators, the day per operator, the fleet and its watches, and proposals from recurring work.">
-<link rel="canonical" href="https://hypersurgery.dev/devops-operator/dashboard/">
+<link rel="canonical" href="https://hypersurgery.dev/dop/dashboard/">
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-/* devops-operator · desk
+/* dop · desk
    IDEA   one desk for the person: what needs me (all operators), what the fleet is doing, what keeps coming back
    LAYOUT top bar with modes; Inbox = fleet rail + decision queue + context pane; Day = swimlanes; Improve = proposals; Fleet = operators + watches
    TYPE   Geist + Geist Mono; neutral paper ground, ink primary buttons, colour only for meaning */
@@ -534,7 +534,7 @@ textarea:focus,input:focus{outline:2px solid var(--focus);outline-offset:-1px}
 <div class="spot" id="spot" aria-hidden="true"></div>
 <header class="top">
   <div class="top-in">
-    <a class="brand" href="#" aria-label="devops-operator, inbox" data-mode="inbox"><i></i><span>devops-operator</span></a>
+    <a class="brand" href="#" aria-label="dop, inbox" data-mode="inbox"><i></i><span>dop</span></a>
     <nav class="modes" aria-label="Views">
       <button data-mode="inbox" aria-current="page" aria-label="Inbox"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 9.5l1.8-6h8.4l1.8 6v3.5H2z"/><path d="M2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg><span class="ml">Inbox</span><span class="cnt" id="cntTop">0</span></button>
       <button data-mode="day" aria-label="Day"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 4h7M5 8h9M2 12h5"/></svg><span class="ml">Day</span></button>
@@ -610,7 +610,7 @@ textarea:focus,input:focus{outline:2px solid var(--focus);outline-offset:-1px}
         <div class="sec" style="margin-top:26px"><h2>Watches</h2><span class="ln"></span><span class="s">waiting is done by code, not by the model</span></div>
         <div class="wt-wrap" style="overflow-x:auto"><table class="wt-t" id="wtt"></table></div>
         <div class="inside">
-          <div class="sec"><h2>Inside devops-operator</h2><span class="ln"></span></div>
+          <div class="sec"><h2>Inside dop</h2><span class="ln"></span></div>
           <div class="tabs fbar" id="itabs" role="tablist"></div>
           <div id="ibody"></div>
         </div>
@@ -695,7 +695,7 @@ const INST={acme:["devops","skt","subnet","alert"],globex:["devops","subnet"]};
 const WHERE={skt:{acme:"cluster prod-eu"},subnet:{acme:"AWS org acme · eu-central-1",globex:"GCP org globex · europe-west4"},alert:{acme:"Prometheus prod-eu"},devops:{acme:"Jira PLAT, OPS · Slack #platform, #payments",globex:"Jira GLX · Bitbucket · Tue + Thu"}};
 const ob=(o,lg)=>`<span class="ob${lg?" lg":""}" style="--c:${OPS[o].c}" title="${OPS[o].n}" aria-hidden="true">${OPS[o].m}</span>`;
 
-/* ---------------- tasks (DevOps Operator) ---------------- */
+/* ---------------- tasks (DOP Operator) ---------------- */
 const T=[
  {k:"PLAT-101",title:"Upgrade stage cluster to EKS 1.31",pb:"P6",tier:"W0",env:"stage",cost:1.12,agent:"terraform-specialist",
   plan:[["done","Read release notes, check deprecated APIs (pluto)"],["done","PR infra#812: cluster_version 1.31 (stage)"],["now","terraform apply via Atlantis on stage"],["","Upgrade managed node groups, drain one by one"],["","Verify: pods Ready, smoke tests, error rate"]],
@@ -1363,16 +1363,16 @@ function paneFind(i,item){const it=TOILX[ws][i];if(!it){sel=null;return paneCont
   b+=`<div class="prop"><p class="lbl">Proposal</p><p>${esc(it.fix)}</p><p class="sv">Saves about <b>${it.save} h</b> of people's time a month (estimate).</p></div>`;
   b+=`<p class="note">A proposal becomes a ticket only when you create it. Nothing here changes the other operators' objects.</p>`;
   return{h,b,f:findActs(i,it)};}
-const CREDCMD="devops-operator creds add globex/gcp-staging --from gcloud";
+const CREDCMD="dop connection set globex/gcp-staging --from gcloud";
 function paneFix(i){const ok=fixed.globex;
   const h=`${ob("devops")}<span class="key">globex / gcp-staging</span><span class="grow"></span><span class="pill ${ok?"ok":"bad"}">${ok?"Ready":"Invalid"}</span>`;
   const b=`<p class="small" style="margin:0 0 4px">Fix a credential</p><h2 class="pt">The gcp-staging credential is invalid</h2><p class="why">The keychain item <span class="mono">gcloud-refresh-token</span> is missing on this machine, so every Globex task on gcp-staging would stop at the credential broker. Globex works on Thursday.</p>
-    <section class="nf ${ok?"":"you"}"><p class="lbl">Next for you</p><p>${ok?"Nothing: the credential is back.":"Run this once on the machine where devops-operator runs, sign in to Google when the browser opens, then mark it fixed."}</p>${ok?"":`<pre class="code" style="margin-top:10px;white-space:pre-wrap">${esc(CREDCMD)}</pre>`}<p class="me"><b>Next for me:</b> check the credential at once, then mint a 30-minute token for each of Thursday's tasks; the token never reaches the model.</p></section>
+    <section class="nf ${ok?"":"you"}"><p class="lbl">Next for you</p><p>${ok?"Nothing: the credential is back.":"Run this once on the machine where dop runs, sign in to Google when the browser opens, then mark it fixed."}</p>${ok?"":`<pre class="code" style="margin-top:10px;white-space:pre-wrap">${esc(CREDCMD)}</pre>`}<p class="me"><b>Next for me:</b> check the credential at once, then mint a 30-minute token for each of Thursday's tasks; the token never reaches the model.</p></section>
     <dl class="kv"><dt>Kind</dt><dd>GCP service account impersonation</dd><dt>Stored in</dt><dd>the OS keychain, through the keychain bridge</dd><dt>Used by</dt><dd>GLX-229, GLX-225</dd></dl>`;
   return{h,b,f:ok?`<span class="made">Fixed</span>`:i?footFor(i,"Nothing is sent anywhere; this only re-checks the keychain"):""};}
 function paneOp(o){const h0=opHealth(o),inst=INST[ws].includes(o);
   const h=`${ob(o)}<span style="font-weight:600">${OPS[o].n}</span><span class="grow"></span><span class="pill ${h0[0]==="good"?"ok":h0[0]==="warn"?"you":h0[0]==="bad"?"bad":"wt"}">${h0[1]}</span>`;
-  if(!inst)return{h,b:`<p class="why">${OPS[o].n} is not installed in the ${ws==="acme"?"ACME":"Globex"} profile. When it is, devops-operator reads its objects through a read-only watch and puts what needs a person in your inbox.</p>`};
+  if(!inst)return{h,b:`<p class="why">${OPS[o].n} is not installed in the ${ws==="acme"?"ACME":"Globex"} profile. When it is, dop reads its objects through a read-only watch and puts what needs a person in your inbox.</p>`};
   const its=ITEMS.filter(i=>i.op===o),W=watches().filter(x=>x.op===o);
   let b=`<p class="small" style="margin:0 0 4px">${esc(WHERE[o][ws]||"")}</p><h2 class="pt">${o==="devops"?"Works your tickets":o==="skt"?"Tunes kernels with proof":o==="subnet"?"Watches IP capacity":"Grades alert rules"}</h2>
     <dl class="kv" style="margin-bottom:14px"><dt>Now</dt><dd data-lv="now:${o}">${esc(opNow(o))}</dd><dt>Health</dt><dd>${esc(h0[1])}</dd>${o!=="devops"?`<dt>How I read it</dt><dd>${esc(FLEETX[ws][o].feed)} · 0 tokens</dd><dt>Changes</dt><dd>${o==="skt"?"only approved, rolloutApproved or abort, after your click":"none: findings become tickets for the owning team"}</dd>`:`<dt>Spend</dt><dd>$${spent().toFixed(2)} of $${BUDGET} today</dd>`}</dl>`;
@@ -1488,7 +1488,7 @@ function renderInside(){
 
 /* ---------------- render all + live tick ---------------- */
 function counts(){const n=ITEMS.length;["#cntTop","#cntTab"].forEach(s=>{const e=$(s);e.textContent=n;e.classList.toggle("z",!n);});
-  document.title=`${n?"("+n+") ":""}devops-operator · ${mode}`;}
+  document.title=`${n?"("+n+") ":""}dop · ${mode}`;}
 function focusKey(){const a=document.activeElement;if(!a||a===document.body||!a.dataset||a.closest("#pane"))return null;
   if(a.dataset.item)return `[data-item="${a.dataset.item}"]`;if(a.dataset.do)return `[data-do="${a.dataset.do}"][data-id="${a.dataset.id}"]`;
   if(a.dataset.sel)return `#main [data-sel="${a.dataset.sel}"]`;if(a.dataset.of)return `[data-of="${a.dataset.of}"]`;return null;}
@@ -1621,7 +1621,7 @@ ${it.fix}
 Estimated saving
 About ${it.save} h of people's time a month.
 
-Created by devops-operator from the recurring-work scan. This ticket changes nothing by itself.`;
+Created by dop from the recurring-work scan. This ticket changes nothing by itself.`;
   $("#tlinks").innerHTML=(it.links.map(k=>`<a href="${tJira(k)}" target="_blank" rel="noopener">${k}</a>`).join("")+(op?`<a href="${OPS[op].url}" target="_blank" rel="noopener">${OPS[op].s}${it.obj?": "+esc(it.obj.split(" · ")[0]):""}</a>`:""))||"<span>none</span>";
   const lab=it.g==="T"?["recurring-work",it.kl.toLowerCase().replace(/ /g,"-")]:it.g==="B"?["bottleneck"]:it.g==="S"?["kernel-skt"]:it.g==="N"?["subnets",it.kl.toLowerCase().replace(/ /g,"-")]:["alerts",it.kl.toLowerCase().replace(/ /g,"-")];
   $("#tlabels").innerHTML=lab.map(l=>`<span>${l}</span>`).join("");

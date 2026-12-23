@@ -1,4 +1,6 @@
-apiVersion: devops-operator/v1alpha1
+# An MCP server over stdio. It runs as a process in the task's worker, never in core, with the step's grant: the
+# agent's minted credentials (gh-app must be in the Agent's credentials) and egress only to the hosts below.
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ToolServer
 metadata: { name: github-mcp }
 spec:
@@ -14,3 +16,18 @@ spec:
     - { name: add_comment,          tier: W0 }
     - { name: merge_pull_request,   tier: W1 }
   deny: ["delete_repository", "update_branch_protection"]
+
+# A server of your own over HTTP inside the cluster, with a static token from a stored connection:
+#
+# apiVersion: dop.hypersurgery.dev/v1alpha1
+# kind: ToolServer
+# metadata: { name: inventory-mcp, workspace: acme }
+# spec:
+#   type: mcp-http
+#   url: http://inventory-mcp.platform.svc:8080/mcp   # a credential needs https, or a service of the own cluster
+#   credential: inventory-token                       # github-token, linear-token, gitea-token, atlassian-token or jenkins-token
+#   tools:
+#     - { name: "get_*",   tier: R }
+#     - { name: reserve,   tier: W0 }
+#     - { name: release,   tier: W1 }                 # a person approves
+#   deny: ["delete_*"]                                # X: never offered

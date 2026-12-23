@@ -1,0 +1,3277 @@
+{
+ "name": "gitea-intakes",
+ "about": "two Gitea intakes: two pages, a pull request and an unlabelled issue skipped, first-look and since comments, a 5xx retried",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "intakes"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:dop-devops-operator",
+     "source": "gitea:dop-devops-operator",
+     "intake": "dop-devops-operator",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/devops-operator",
+      "labels": [
+       "dop",
+       "ops"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000,
+     "comments": {
+      "firstLook": [
+       "acme/devops-operator#1",
+       "acme/devops-operator#2",
+       "other/repo#1"
+      ],
+      "known": [
+       "acme/devops-operator#4",
+       "ACME/devops-operator#6",
+       "acme/devops-operator#7"
+      ],
+      "since": 1797933000000,
+      "at": 1797933600000
+     }
+    },
+    {
+     "id": "intake:gitea:dop-site",
+     "source": "gitea:dop-site",
+     "intake": "dop-site",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/site",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 120000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 120000,
+     "comments": {
+      "firstLook": [],
+      "known": [
+       "acme/site#3"
+      ],
+      "since": 1797930000000,
+      "at": 1797933600000
+     }
+    }
+   ],
+   "sources": [],
+   "checks": []
+  }
+ ],
+ "services": [
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues?type=issues&state=open&labels=dop%2Cops&limit=50&page=1",
+   "status": 200,
+   "json": [
+    {
+     "id": 1001,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/1",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/1",
+     "number": 1,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 1: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 6,
+     "created_at": "2026-12-21T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1002,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/2",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/2",
+     "number": 2,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 2: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-12-20T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1003,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/3",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/3",
+     "number": 3,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 3: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 9,
+     "created_at": "2026-12-19T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1004,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/4",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/4",
+     "number": 4,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 4: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 0,
+     "created_at": "2026-12-18T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1005,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/5",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/5",
+     "number": 5,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 5: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 7,
+     "created_at": "2026-12-17T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": {
+      "merged": false,
+      "merged_at": null,
+      "draft": false,
+      "html_url": ""
+     },
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1006,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/6",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/6",
+     "number": 6,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 6: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 1,
+     "created_at": "2026-12-16T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1007,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/7",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/7",
+     "number": 7,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 7: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "wontfix",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 5,
+     "created_at": "2026-12-15T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1008,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/8",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/8",
+     "number": 8,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 8: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 9,
+     "created_at": "2026-12-14T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1009,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/9",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/9",
+     "number": 9,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 9: Deploy failed",
+     "body": "",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "DOP",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 1,
+     "created_at": "2026-12-13T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1010,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/10",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/10",
+     "number": 10,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 10: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-12-12T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1011,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/11",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/11",
+     "number": 11,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 11: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 6,
+     "created_at": "2026-12-11T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1012,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/12",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/12",
+     "number": 12,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 12: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 9,
+     "created_at": "2026-12-10T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1013,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/13",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/13",
+     "number": 13,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 13: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 1,
+     "created_at": "2026-12-09T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1014,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/14",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/14",
+     "number": 14,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 14: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 1,
+     "created_at": "2026-12-08T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1015,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/15",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/15",
+     "number": 15,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 15: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 9,
+     "created_at": "2026-12-07T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1016,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/16",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/16",
+     "number": 16,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 16: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-12-06T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1017,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/17",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/17",
+     "number": 17,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 17: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 7,
+     "created_at": "2026-12-05T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1018,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/18",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/18",
+     "number": 18,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 18: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 4,
+     "created_at": "2026-12-04T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1019,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/19",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/19",
+     "number": 19,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 19: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 3,
+     "created_at": "2026-12-03T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1020,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/20",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/20",
+     "number": 20,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 20: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-12-02T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1021,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/21",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/21",
+     "number": 21,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 21: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 7,
+     "created_at": "2026-12-01T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1022,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/22",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/22",
+     "number": 22,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 22: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 1,
+     "created_at": "2026-11-30T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1023,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/23",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/23",
+     "number": 23,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 23: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 5,
+     "created_at": "2026-11-29T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1024,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/24",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/24",
+     "number": 24,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 24: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 6,
+     "created_at": "2026-11-28T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1025,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/25",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/25",
+     "number": 25,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 25: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-11-27T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1026,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/26",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/26",
+     "number": 26,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 26: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 5,
+     "created_at": "2026-11-26T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1027,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/27",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/27",
+     "number": 27,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 27: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 1,
+     "created_at": "2026-11-25T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1028,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/28",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/28",
+     "number": 28,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 28: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 7,
+     "created_at": "2026-11-24T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1029,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/29",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/29",
+     "number": 29,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 29: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 4,
+     "created_at": "2026-11-23T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1030,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/30",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/30",
+     "number": 30,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 30: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 6,
+     "created_at": "2026-11-22T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1031,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/31",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/31",
+     "number": 31,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 31: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 7,
+     "created_at": "2026-11-21T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1032,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/32",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/32",
+     "number": 32,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 32: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 9,
+     "created_at": "2026-11-20T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1033,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/33",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/33",
+     "number": 33,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 33: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 0,
+     "created_at": "2026-11-19T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1034,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/34",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/34",
+     "number": 34,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 34: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 2,
+     "created_at": "2026-11-18T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1035,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/35",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/35",
+     "number": 35,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 35: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 6,
+     "created_at": "2026-11-17T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1036,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/36",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/36",
+     "number": 36,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 36: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 2,
+     "created_at": "2026-11-16T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1037,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/37",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/37",
+     "number": 37,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 37: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-11-15T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1038,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/38",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/38",
+     "number": 38,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 38: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 6,
+     "created_at": "2026-11-14T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1039,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/39",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/39",
+     "number": 39,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 39: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 5,
+     "created_at": "2026-11-13T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1040,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/40",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/40",
+     "number": 40,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 40: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 2,
+     "created_at": "2026-11-12T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1041,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/41",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/41",
+     "number": 41,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 41: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 2,
+     "created_at": "2026-11-11T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1042,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/42",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/42",
+     "number": 42,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 42: Disk 91% on node-2",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 0,
+     "created_at": "2026-11-10T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1043,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/43",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/43",
+     "number": 43,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 43: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 4,
+     "created_at": "2026-11-09T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1044,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/44",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/44",
+     "number": 44,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 44: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 2,
+     "created_at": "2026-11-08T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1045,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/45",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/45",
+     "number": 45,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 45: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 9,
+     "created_at": "2026-11-07T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1046,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/46",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/46",
+     "number": 46,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 46: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-11-06T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1047,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/47",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/47",
+     "number": 47,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 47: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-11-05T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1048,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/48",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/48",
+     "number": 48,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 48: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "ops",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      },
+      {
+       "id": 2,
+       "name": "later",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 6,
+     "created_at": "2026-11-04T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1049,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/49",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/49",
+     "number": 49,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 49: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 7,
+     "created_at": "2026-11-03T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1050,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/50",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/50",
+     "number": 50,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 50: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 3,
+     "created_at": "2026-11-02T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues?type=issues&state=open&labels=dop%2Cops&limit=50&page=2",
+   "status": 200,
+   "json": [
+    {
+     "id": 1051,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/51",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/51",
+     "number": 51,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 51: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 8,
+     "created_at": "2026-11-01T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1052,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/52",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/52",
+     "number": 52,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 52: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 9,
+     "created_at": "2026-10-31T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    },
+    {
+     "id": 1053,
+     "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/53",
+     "html_url": "https://git.example.com/acme/devops-operator/issues/53",
+     "number": 53,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 53: Deploy failed",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 3,
+     "created_at": "2026-10-30T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "devops-operator",
+      "owner": "acme",
+      "full_name": "acme/devops-operator"
+     },
+     "pin_order": 0
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/1/comments",
+   "status": 200,
+   "json": [
+    {
+     "id": 11,
+     "html_url": "https://git.example.com/acme/devops-operator/issues/1#issuecomment-11",
+     "pull_request_url": "",
+     "issue_url": "https://git.example.com/acme/devops-operator/issues/1",
+     "user": {
+      "id": 4,
+      "login": "boris"
+     },
+     "original_author": "",
+     "original_author_id": 0,
+     "body": "Looks like the lock again.",
+     "assets": [],
+     "created_at": "2026-12-22T08:00:00+00:00",
+     "updated_at": "2026-12-22T08:00:00+00:00"
+    },
+    {
+     "id": 12,
+     "html_url": "https://git.example.com/acme/devops-operator/issues/1#issuecomment-12",
+     "pull_request_url": "",
+     "issue_url": "https://git.example.com/acme/devops-operator/issues/1",
+     "user": {
+      "id": 4,
+      "login": "dop-bot"
+     },
+     "original_author": "",
+     "original_author_id": 0,
+     "body": "On it.\n\n<!-- devops-operator once=task-1-q1 -->",
+     "assets": [],
+     "created_at": "2026-12-22T08:03:20+00:00",
+     "updated_at": "2026-12-22T08:03:20+00:00"
+    },
+    {
+     "id": 13,
+     "html_url": "https://git.example.com/acme/devops-operator/issues/1#issuecomment-13",
+     "pull_request_url": "",
+     "issue_url": "https://git.example.com/acme/devops-operator/issues/1",
+     "user": {
+      "id": 4,
+      "login": "boris"
+     },
+     "original_author": "",
+     "original_author_id": 0,
+     "body": "  Edited later  ",
+     "assets": [],
+     "created_at": "2026-12-22T08:20:00+00:00",
+     "updated_at": "2026-12-22T09:43:20+00:00"
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/2/comments",
+   "status": 404,
+   "json": {
+    "message": "issue does not exist"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/devops-operator/issues/comments?since=2026-12-22T09%3A50%3A00.000Z&limit=50&page=1",
+   "status": 200,
+   "json": [
+    {
+     "id": 21,
+     "html_url": "https://git.example.com/acme/devops-operator/issues/4#issuecomment-21",
+     "pull_request_url": "",
+     "issue_url": "https://git.example.com/acme/devops-operator/issues/4",
+     "user": {
+      "id": 4,
+      "login": "boris"
+     },
+     "original_author": "",
+     "original_author_id": 0,
+     "body": "Approved, go ahead",
+     "assets": [],
+     "created_at": "2026-12-22T09:55:00+00:00",
+     "updated_at": "2026-12-22T09:55:00+00:00"
+    },
+    {
+     "id": 22,
+     "html_url": "https://git.example.com/acme/devops-operator/issues/99#issuecomment-22",
+     "pull_request_url": "",
+     "issue_url": "https://git.example.com/acme/devops-operator/issues/99",
+     "user": {
+      "id": 4,
+      "login": "boris"
+     },
+     "original_author": "",
+     "original_author_id": 0,
+     "body": "on an issue core does not ask about",
+     "assets": [],
+     "created_at": "2026-12-22T09:56:40+00:00",
+     "updated_at": "2026-12-22T09:56:40+00:00"
+    },
+    {
+     "id": 23,
+     "html_url": "https://git.example.com/acme/devops-operator/issues/6#issuecomment-23",
+     "pull_request_url": "",
+     "issue_url": "https://git.example.com/acme/devops-operator/issues/6",
+     "user": {
+      "id": 4,
+      "login": "boris"
+     },
+     "original_author": "",
+     "original_author_id": 0,
+     "body": "old one, edited before the cursor",
+     "assets": [],
+     "created_at": "2026-12-22T09:45:00+00:00",
+     "updated_at": "2026-12-22T09:48:20+00:00"
+    },
+    {
+     "id": 24,
+     "html_url": "https://git.example.com/acme/devops-operator/issues/6#issuecomment-24",
+     "pull_request_url": "",
+     "issue_url": "https://git.example.com/acme/devops-operator/issues/6",
+     "user": {
+      "id": 4,
+      "login": "boris"
+     },
+     "original_author": "",
+     "original_author_id": 0,
+     "body": "Second answer",
+     "assets": [],
+     "created_at": "2026-12-22T09:58:20+00:00",
+     "updated_at": "2026-12-22T09:58:20+00:00"
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/site/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 500,
+   "text": "<html>busy</html>",
+   "times": 1
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/site/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 200,
+   "json": [
+    {
+     "id": 1003,
+     "url": "https://git.example.com/api/v1/repos/acme/site/issues/3",
+     "html_url": "https://git.example.com/acme/site/issues/3",
+     "number": 3,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 3: Bump the provider",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 4,
+     "created_at": "2026-12-19T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "site",
+      "owner": "acme",
+      "full_name": "acme/site"
+     },
+     "pin_order": 0
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/site/issues/comments?since=2026-12-22T09%3A00%3A00.000Z&limit=50&page=1",
+   "status": 200,
+   "json": []
+  }
+ ],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:dop-devops-operator",
+      "kind": "tickets",
+      "tickets": [
+       {
+        "key": "acme/devops-operator#1",
+        "title": "Issue 1: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#2",
+        "title": "Issue 2: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#3",
+        "title": "Issue 3: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#4",
+        "title": "Issue 4: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#6",
+        "title": "Issue 6: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#8",
+        "title": "Issue 8: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#9",
+        "title": "Issue 9: Deploy failed",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#10",
+        "title": "Issue 10: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#11",
+        "title": "Issue 11: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#12",
+        "title": "Issue 12: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#13",
+        "title": "Issue 13: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#14",
+        "title": "Issue 14: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#15",
+        "title": "Issue 15: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#16",
+        "title": "Issue 16: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#17",
+        "title": "Issue 17: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#18",
+        "title": "Issue 18: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#19",
+        "title": "Issue 19: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#20",
+        "title": "Issue 20: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#21",
+        "title": "Issue 21: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#22",
+        "title": "Issue 22: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#23",
+        "title": "Issue 23: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#24",
+        "title": "Issue 24: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#25",
+        "title": "Issue 25: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#26",
+        "title": "Issue 26: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#27",
+        "title": "Issue 27: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#28",
+        "title": "Issue 28: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#29",
+        "title": "Issue 29: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#30",
+        "title": "Issue 30: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#31",
+        "title": "Issue 31: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#32",
+        "title": "Issue 32: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#33",
+        "title": "Issue 33: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#34",
+        "title": "Issue 34: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#35",
+        "title": "Issue 35: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#36",
+        "title": "Issue 36: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#37",
+        "title": "Issue 37: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#38",
+        "title": "Issue 38: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#39",
+        "title": "Issue 39: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#40",
+        "title": "Issue 40: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#41",
+        "title": "Issue 41: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#42",
+        "title": "Issue 42: Disk 91% on node-2",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#43",
+        "title": "Issue 43: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#44",
+        "title": "Issue 44: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#45",
+        "title": "Issue 45: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#46",
+        "title": "Issue 46: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#47",
+        "title": "Issue 47: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#48",
+        "title": "Issue 48: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#49",
+        "title": "Issue 49: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#50",
+        "title": "Issue 50: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#51",
+        "title": "Issue 51: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#52",
+        "title": "Issue 52: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       },
+       {
+        "key": "acme/devops-operator#53",
+        "title": "Issue 53: Deploy failed",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       }
+      ]
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:dop-devops-operator",
+      "kind": "comments",
+      "comments": [
+       {
+        "key": "acme/devops-operator#1",
+        "id": "11",
+        "author": "boris",
+        "text": "Looks like the lock again.",
+        "at": 1797926400000
+       },
+       {
+        "key": "acme/devops-operator#1",
+        "id": "13",
+        "author": "boris",
+        "text": "Edited later",
+        "at": 1797927600000,
+        "edited": 1797932600000
+       },
+       {
+        "key": "acme/devops-operator#4",
+        "id": "21",
+        "author": "boris",
+        "text": "Approved, go ahead",
+        "at": 1797933300000
+       },
+       {
+        "key": "ACME/devops-operator#6",
+        "id": "24",
+        "author": "boris",
+        "text": "Second answer",
+        "at": 1797933500000
+       }
+      ],
+      "plan": {
+       "firstLook": [
+        "acme/devops-operator#1",
+        "acme/devops-operator#2",
+        "other/repo#1"
+       ],
+       "at": 1797933600000
+      }
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:dop-site",
+      "kind": "tickets",
+      "tickets": [
+       {
+        "key": "acme/site#3",
+        "title": "Issue 3: Bump the provider",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       }
+      ]
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:dop-site",
+      "kind": "comments",
+      "comments": [],
+      "plan": {
+       "firstLook": [],
+       "at": 1797933600000
+      }
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:gitea:dop-devops-operator",
+     "intake:gitea:dop-site"
+    ]
+   }
+  ],
+  "calls": [
+   "GET https://git.example.com/api/v1/repos/acme/devops-operator/issues?type=issues&state=open&labels=dop%2Cops&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/devops-operator/issues?type=issues&state=open&labels=dop%2Cops&limit=50&page=2 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/devops-operator/issues/1/comments auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/devops-operator/issues/2/comments auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/devops-operator/issues/comments?since=2026-12-22T09%3A50%3A00.000Z&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/site/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/site/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/site/issues/comments?since=2026-12-22T09%3A00%3A00.000Z&limit=50&page=1 auth=token"
+  ],
+  "log": [
+   "assignment: intake:gitea:dop-devops-operator,intake:gitea:dop-site"
+  ]
+ }
+}

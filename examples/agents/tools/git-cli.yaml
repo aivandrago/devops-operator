@@ -1,0 +1,34 @@
+# Plain git over HTTPS for any other host (GitLab, Gitea, your own). Replace git.example.com with your host, and name
+# a Credential of type git-https in the agent. Pull requests of such a host need its own tool; a pushed branch does not.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: git-cli }
+spec:
+  type: cli
+  image: dop-toolbox
+  egress: ["git.example.com"]
+  tools:
+    - { name: clone,   match: "git clone https://git.example.com/* * | git ls-remote https://git.example.com/* *", tier: R }
+    - { name: inspect, match: "git status * | git diff * | git log * | git show * | git branch * | git rev-parse * | git ls-files *", tier: R }
+    - { name: branch,  match: "git checkout -b * | git switch -c * | git checkout * | git switch *",       tier: W0 }
+    - { name: commit,  match: "git add * | git commit -m * | git restore * | git config user.* *",         tier: W0 }
+    - { name: push,    match: "git push -u origin * | git push origin *",                                  tier: W0 }
+  deny:
+    - "git push --force"
+    - "git push --force-with-lease"
+    - "git push -f"
+    - "git push +*"
+    - "git push --delete"
+    - "git push --mirror"
+    # options that make git run a program or write a file: R must stay a read (security review 0.1, M1)
+    - "git -c"
+    - "git --config*"
+    - "git --config-env*"
+    - "git --upload-pack*"
+    - "git --receive-pack*"
+    - "git clone -u"
+    - "git ls-remote -u"
+    - "git --template*"
+    - "git --ext-diff"
+    - "git --output*"
+    - "git --exec*"

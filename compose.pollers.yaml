@@ -1,0 +1,81 @@
+# Core's pollers in containers of their own, one per group, the same way as in Kubernetes (kubernetes/pollers/):
+#
+#   docker compose -f compose.yaml -f compose.pollers.yaml up -d --build
+#
+#   pollers-intakes   Jira, Linear and Gitea tickets and their comments
+#   pollers-sources   Alertmanagers core asks (the operators in a cluster need Kubernetes: see kubernetes/pollers/)
+#   pollers-checks    the looks of the waits (CI checks, ticket status, HTTP, DNS); core keeps their state
+#   receiver          the Alertmanager webhook on its own port (127.0.0.1:8772), apart from the dashboard
+#
+# With compose.workers.yaml as well, add compose.pollers-proxy.yaml to send the pollers' traffic through core's egress
+# proxy only (DOP_POLLER_EGRESS=proxy).
+#
+# Core stays the only one with the database and makes every decision; it runs a group itself while no container of
+# it beats. Core makes one token per container in the pollers volume at its first start (nothing to set up); each
+# container reads its own file. Works the same on macOS (Docker Desktop) and Linux: no host network, no host paths.
+# Without this file (compose.yaml alone) core runs every poller itself, as before.
+services:
+  core:
+    environment:
+      DOP_POLLERS: external
+      DOP_INTERNAL_LISTEN: 0.0.0.0:8771          # the internal API: reached on the compose network only, never published
+      DOP_POLLER_TOKENS_DIR: /op/pollers
+    volumes:
+      - pollers:/op/pollers
+
+  pollers-intakes:
+    image: registry.example.com/dop/dop:latest
+    command: ["server", "poller", "--core", "http://core:8771", "--group", "intakes", "--pod", "pollers-intakes", "--token-file", "/op/pollers/intakes"]
+    volumes:
+      - pollers:/op/pollers:ro
+    depends_on:
+      core: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  pollers-sources:
+    image: registry.example.com/dop/dop:latest
+    command: ["server", "poller", "--core", "http://core:8771", "--group", "sources", "--pod", "pollers-sources", "--token-file", "/op/pollers/sources"]
+    volumes:
+      - pollers:/op/pollers:ro
+    depends_on:
+      core: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  pollers-checks:
+    image: registry.example.com/dop/dop:latest
+    command: ["server", "poller", "--core", "http://core:8771", "--group", "checks", "--pod", "pollers-checks", "--token-file", "/op/pollers/checks"]
+    volumes:
+      - pollers:/op/pollers:ro
+    depends_on:
+      core: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  receiver:
+    image: registry.example.com/dop/dop:latest
+    command: ["server", "receiver", "--core", "http://core:8771", "--listen", "0.0.0.0:8772", "--token-file", "/op/pollers/receiver"]
+    ports:
+      - "127.0.0.1:8772:8772"   # Alertmanager webhooks: http://127.0.0.1:8772/api/sources/<name>/alertmanager
+    volumes:
+      - pollers:/op/pollers:ro
+    depends_on:
+      core: { condition: service_healthy }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  # the tokens core makes for the containers above (0600, uid 1000); not in a backup of data
+  pollers: {}

@@ -62,6 +62,16 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.claimStep('k', 'w2', 1000)).toMatchObject({ won: false, state: 'done' });
     });
 
+    it('a plan step reopens on request (plan again), with a new fence; a running claim does not', () => {
+      const { s } = fresh();
+      const a = s.claimStep('k', 'w1', 1000);
+      expect(s.reopenPlanStep('k')).toBe(false);
+      s.completeStep('k', 'w1', a.fence, true);
+      expect(s.reopenStep('k')).toBe(false);
+      expect(s.reopenPlanStep('k')).toBe(true);
+      expect(s.claimStep('k', 'w2', 1000)).toMatchObject({ won: true, owner: 'w2' });
+    });
+
     it('renew keeps the lease alive', () => {
       const { s, clock } = fresh();
       const a = s.claimStep('k', 'w1', 1000);
@@ -131,12 +141,32 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.getApproval('PLAT-1', 'apply', 2)).toBeUndefined();
     });
 
+    it('a withdrawn approval no longer counts; the step is approved anew', () => {
+      const { s } = fresh();
+      withTask(s);
+      s.addPlan('PLAT-1', [{ id: 'apply', do: 'apply', tier: 'W1' }]);
+      s.approve({ task: 'PLAT-1', step: 'apply', planVersion: 1, decision: 'approved', by: 'lead' });
+      expect(s.withdrawApproval('PLAT-1', 'apply', 1)).toBe(true);
+      expect(s.getApproval('PLAT-1', 'apply', 1)).toBeUndefined();
+      expect(s.withdrawApproval('PLAT-1', 'apply', 1)).toBe(false);
+      expect(s.approve({ task: 'PLAT-1', step: 'apply', planVersion: 1, decision: 'approved', by: 'other' }).by).toBe('other');
+    });
+
     it('four eyes: the requester cannot approve their own step', () => {
       const { s } = fresh();
       withTask(s, 'PLAT-2', 'alice');
       s.addPlan('PLAT-2', [{ id: 'apply', do: 'apply', tier: 'W1' }]);
       expect(() => s.approve({ task: 'PLAT-2', step: 'apply', planVersion: 1, decision: 'approved', by: 'alice', fourEyes: true })).toThrow(/four eyes/);
       expect(s.approve({ task: 'PLAT-2', step: 'apply', planVersion: 1, decision: 'approved', by: 'bob', fourEyes: true }).by).toBe('bob');
+    });
+
+    it('solo owner: the requester approves their own four-eyes step only with self, and only their own', () => {
+      const { s } = fresh();
+      withTask(s, 'PLAT-3', 'alice');
+      s.addPlan('PLAT-3', [{ id: 'apply', do: 'apply', tier: 'W1' }]);
+      expect(() => s.approve({ task: 'PLAT-3', step: 'apply', planVersion: 1, decision: 'approved', by: 'alice', fourEyes: true })).toThrow(/four eyes/);
+      expect(() => s.approve({ task: 'PLAT-3', step: 'apply', planVersion: 1, decision: 'approved', by: 'bob', fourEyes: true, self: true })).toThrow(/requested by alice/);
+      expect(s.approve({ task: 'PLAT-3', step: 'apply', planVersion: 1, decision: 'approved', by: 'alice', fourEyes: true, self: true }).by).toBe('alice');
     });
 
     it('an X step or an unknown step cannot be approved', () => {
@@ -233,6 +263,62 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.closeAsk(a.ask.id, 'ticket', 'PLAT-12')).toMatchObject({ status: 'ticket', ticket: 'PLAT-12' });
       expect(s.closeAsk(a.ask.id, 'not-ours')).toBeUndefined();
       expect(s.listAsks({ status: 'open' }).map((x) => x.workspace)).toEqual(['globex']);
+    });
+
+    it('poller counters add up per UTC day and keep the last run', () => {
+      const { s, clock } = fresh();
+      const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+      s.addPollerRun({ component: 'intake:jira:x', ok: true, read: 5, byCode: 4, byModel: 1 });
+      s.addPollerRun({ component: 'intake:jira:x', ok: false, error: 'Jira answered 503' });
+      expect(s.pollerStats(day(clock.t))).toEqual([{ component: 'intake:jira:x', today: { runs: 2, errors: 1, read: 5, byCode: 4, byModel: 1 }, last: { at: clock.t, ok: false, read: 0, error: 'Jira answered 503' } }]);
+      // a push source adds items without a run
+      s.addPollerRun({ component: 'intake:jira:x', ok: true, read: 2, byCode: 2, count: false });
+      expect(s.pollerStats(day(clock.t))[0]!.today).toMatchObject({ runs: 2, read: 7, byCode: 6 });
+      // the next day: zeros for today, the last run stays
+      clock.t += DAY;
+      expect(s.pollerStats(day(clock.t))).toEqual([{ component: 'intake:jira:x', today: { runs: 0, errors: 0, read: 0, byCode: 0, byModel: 0 }, last: { at: clock.t - DAY, ok: true, read: 2 } }]);
+      clock.t += 91 * DAY;
+      s.sweep();
+      expect(s.pollerStats(day(clock.t))).toEqual([]);
+    });
+
+    it('poller counters per hour (7 days) and the last 50 runs of each component', () => {
+      const { s, clock } = fresh();
+      const HOUR = 3_600_000;
+      const start = clock.t;
+      s.addPollerRun({ component: 'watch:http', ok: true, read: 1, byCode: 1, ms: 12.4 });
+      s.addPollerRun({ component: 'watch:http', ok: true, byModel: 1, count: false });
+      s.addPollerRun({ component: 'intake:gitea:x', ok: false, error: 'Gitea answered 502' });
+      clock.t += HOUR;
+      s.addPollerRun({ component: 'watch:http', ok: true, read: 1, byCode: 1 });
+      const hours = s.pollerSeries({ from: start, step: 'hour' });
+      const h0 = start - (start % HOUR);
+      expect(hours).toEqual([
+        { component: 'intake:gitea:x', at: h0, runs: 1, errors: 1, read: 0, byCode: 0, byModel: 0 },
+        { component: 'watch:http', at: h0, runs: 1, errors: 0, read: 1, byCode: 1, byModel: 1 },
+        { component: 'watch:http', at: h0 + HOUR, runs: 1, errors: 0, read: 1, byCode: 1, byModel: 0 },
+      ]);
+      expect(s.pollerSeries({ from: start, step: 'hour', component: 'watch:http' }).map((x) => x.runs)).toEqual([1, 1]);
+      expect(s.pollerSeries({ from: start, step: 'day', component: 'watch:http' })).toHaveLength(1);
+      // newest first; the pushed ending is in the ring but not a run
+      const runs = s.pollerRuns('watch:http');
+      expect(runs.map((r) => [r.run, r.byCode, r.byModel])).toEqual([[true, 1, 0], [false, 0, 1], [true, 1, 0]]);
+      expect(runs[2]).toMatchObject({ ms: 12, ok: true, read: 1 });
+      expect(runs[0]!.ms).toBeUndefined();
+      expect(s.pollerRuns('intake:gitea:x')[0]).toMatchObject({ ok: false, error: 'Gitea answered 502' });
+      // a ring of 50
+      for (let i = 0; i < 60; i++) s.addPollerRun({ component: 'watch:http', ok: true, read: i });
+      const ring = s.pollerRuns('watch:http');
+      expect(ring).toHaveLength(50);
+      expect(ring[0]!.read).toBe(59);
+      expect(ring[49]!.read).toBe(10);
+      expect(s.pollerRuns('intake:gitea:x')).toHaveLength(1);
+      // hours older than 7 days go; days stay 90; the runs of a component without hours go with them
+      clock.t += 8 * DAY;
+      s.sweep();
+      expect(s.pollerSeries({ from: start, step: 'hour' })).toEqual([]);
+      expect(s.pollerSeries({ from: start, step: 'day' }).length).toBeGreaterThan(0);
+      expect(s.pollerRuns('watch:http')).toEqual([]);
     });
 
     it('checkpoints and sweep of expired rows', () => {

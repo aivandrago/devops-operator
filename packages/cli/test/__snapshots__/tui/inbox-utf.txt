@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com ● live
+ 1 Inbox 4  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge
+ 4 need you →                     Spend █████████▏░░   1 failing █████░░░░░░░▓▓   Jobs ████████░░░░
+
+ Needs your decision
+ ● high     #12 Make the staging cluster private  · mcp:helper · 25m
+ ● medium   #14 First team for the pilot  · boris · 3h
+ Approvals
+ ◆ PLAT-7 / apply  W1 · production  Resize the production node group  · boris · four eyes · 5m
+ ◆ PLAT-9 / rollout  W2 · staging  Restart the ingress pods  · boris · 12m
+ Decided in the last day
+ ✓ #11 Rotate the ingress certificates  · Tonight by anna
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ↑↓ move · Enter open · 1-8 screens · i numbers · / search · ! stop all · ? help · q quit

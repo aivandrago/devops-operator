@@ -1,5 +1,5 @@
 # Workspace: one job (employer or client). Everything else belongs to exactly one workspace (SPEC §9.1).
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Workspace
 metadata: { name: acme }
 spec:
@@ -10,9 +10,11 @@ spec:
   model: sonnet-exec                          # default ModelConfig route for its agents
   policy: default
   egress: ["*.amazonaws.com", "github.com", "api.github.com", "registry.terraform.io", "releases.hashicorp.com", "acme.atlassian.net", "slack.com", "*.acme.internal"]
-  state: { dir: data/acme }                   # state.db + memory.db (SQLite, SPEC §5.7)
+  state: { dir: data/acme }                   # state.db with the knowledge (SQLite, SPEC §5.6, §5.7)
+  # themes: [access request, red ci, flaky tests, secret rotation, vpn issues, other]
+  #                                           # the theme vocabulary of recurring work (SPEC §5.11); without it a default list
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Workspace
 metadata: { name: globex }
 spec:

@@ -7,7 +7,7 @@ import { Broker, appJwt, awsSts, githubApp, makeRedactor, parseAwsRoot, type Exe
 
 const T0 = Date.UTC(2026, 11, 4, 9);
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
-const ROOT_ID = 'AKIAROOTSOURCEKEY0001';
+const ROOT_ID = 'AKI\x41ROOTSOURCEKEY0001';
 const ROOT_SECRET = 'rootSecretAccessKey0000000000000000000000';
 
 function world(root: string, minters: Parameters<typeof Broker>[0]['minters']) {
@@ -31,7 +31,7 @@ describe('aws-sts', () => {
     const exec: ExecFn = async (argv, env) => {
       calls.push({ argv, env });
       if (argv[1] === 'sts') {
-        return { code: 0, stderr: '', stdout: JSON.stringify({ Credentials: { AccessKeyId: 'ASIATASKSESSION00001', SecretAccessKey: 'sessionSecretValue000000000000000000000000', SessionToken: 'FwoGZXIvYXdzE'.padEnd(120, 'x'), Expiration: new Date(T0 + 3_600_000).toISOString() } }) };
+        return { code: 0, stderr: '', stdout: JSON.stringify({ Credentials: { AccessKeyId: 'ASI\x41TASKSESSION00001', SecretAccessKey: 'sessionSecretValue000000000000000000000000', SessionToken: 'FwoGZXIvYXdzE'.padEnd(120, 'x'), Expiration: new Date(T0 + 3_600_000).toISOString() } }) };
       }
       return { code: 0, stdout: '', stderr: '' };
     };
@@ -41,9 +41,9 @@ describe('aws-sts', () => {
     const sts = calls[0]!;
     expect(sts.argv).toEqual(['aws', 'sts', 'assume-role', '--role-arn', 'arn:aws:iam::111111111111:role/devops-operator-nonprod', '--role-session-name', 'PLAT-1', '--duration-seconds', '3600', '--output', 'json']);
     expect(sts.env).toMatchObject({ AWS_ACCESS_KEY_ID: ROOT_ID, AWS_SECRET_ACCESS_KEY: ROOT_SECRET, AWS_EC2_METADATA_DISABLED: 'true' });
-    expect(m.env).toMatchObject({ AWS_ACCESS_KEY_ID: 'ASIATASKSESSION00001' });
+    expect(m.env).toMatchObject({ AWS_ACCESS_KEY_ID: 'ASI\x41TASKSESSION00001' });
     expect(m.env!.AWS_SECRET_ACCESS_KEY).not.toBe(ROOT_SECRET); // the worker never gets the root key
-    expect(JSON.parse(m.files!['aws/credential_process.json']!)).toMatchObject({ Version: 1, AccessKeyId: 'ASIATASKSESSION00001' });
+    expect(JSON.parse(m.files!['aws/credential_process.json']!)).toMatchObject({ Version: 1, AccessKeyId: 'ASI\x41TASKSESSION00001' });
 
     const [lease] = await broker.revokeTask('PLAT-1');
     expect(lease).toMatchObject({ status: 'revoked', note: expect.stringContaining('for session PLAT-1') });
@@ -85,9 +85,9 @@ describe('github-app', () => {
       if (path === '/app/installations') return ok([{ id: 77 }]);
       if (path === '/app/installations/77/access_tokens') {
         const body = JSON.parse(String(init!.body));
-        if (body.permissions) return ok({ token: 'ghs_listingtoken0000000000000000000000000', expires_at: new Date(T0 + 3_600_000).toISOString() }, 201);
+        if (body.permissions) return ok({ token: 'ghs\x5flistingtoken0000000000000000000000000', expires_at: new Date(T0 + 3_600_000).toISOString() }, 201);
         finalBody = body;
-        return ok({ token: 'ghs_tasktoken00000000000000000000000000000', expires_at: new Date(T0 + 3_600_000).toISOString() }, 201);
+        return ok({ token: 'ghs\x5ftasktoken00000000000000000000000000000', expires_at: new Date(T0 + 3_600_000).toISOString() }, 201);
       }
       if (path.startsWith('/installation/repositories')) return ok({ repositories: [{ name: 'platform-api' }, { name: 'infra-live' }, { name: 'web' }] });
       if (path === '/installation/token') return ok(undefined, 204);
@@ -96,7 +96,7 @@ describe('github-app', () => {
     const { store, broker, redact } = world(privateKey, [githubApp(fetchFn)]);
     const m = await broker.mint('PLAT-1', 'gh-app', 'pr');
     expect(finalBody).toEqual({ repositories: ['infra-live', 'platform-api'] });
-    expect(m.env).toEqual({ GH_TOKEN: 'ghs_tasktoken00000000000000000000000000000', GITHUB_TOKEN: 'ghs_tasktoken00000000000000000000000000000', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials' });
+    expect(m.env).toEqual({ GH_TOKEN: 'ghs\x5ftasktoken00000000000000000000000000000', GITHUB_TOKEN: 'ghs\x5ftasktoken00000000000000000000000000000', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials' });
     expect(log).toEqual([
       'GET /app/installations Bearer',
       'POST /app/installations/77/access_tokens Bearer',

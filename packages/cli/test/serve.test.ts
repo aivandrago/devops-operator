@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,65 @@ async function cli(...argv: string[]) {
   const code = await run(argv, { out: (s) => out.push(s), err: (s) => err.push(s) });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
+
+describe('sign-in by environment', () => {
+  const ENV = ['DOP_TOKEN', 'DOP_TOKEN_NAME', 'DOP_TOKEN_ROLES'];
+  async function up(env: Record<string, string>, data = join(mkdtempSync(join(tmpdir(), 'dop-env-')), 'data')) {
+    for (const k of ENV) delete process.env[k];
+    Object.assign(process.env, env);
+    const ac = new AbortController();
+    const err: string[] = [];
+    let port = 0;
+    let done!: Promise<number>;
+    await new Promise<void>((r) => { done = serve(['--listen', '127.0.0.1:0', '--every', '1s', '--agents', EXAMPLES, '--data', data, '--ws', 'acme', '--model', 'none'], { out: () => undefined, err: (s) => err.push(s) }, { signal: ac.signal, onListen: (p) => { port = p; r(); } }); void done.then(() => r()); });
+    const inherited = process.env.DOP_TOKEN;
+    for (const k of ENV) delete process.env[k];
+    const url = `http://127.0.0.1:${port}`;
+    const me = async (t: string) => { const r = await fetch(`${url}/api/me`, { headers: { Authorization: `Bearer ${t}` } }); return r.ok ? r.json() : r.status; };
+    const signIn = (token: string, h: Record<string, string> = {}) => fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...h }, body: JSON.stringify({ token }) });
+    return { port, err: err.join('\n'), inherited, data, me, signIn, url, stop: async () => { ac.abort(); return done; }, done };
+  }
+
+  it('DOP_TOKEN signs in under its name and roles, is never printed or stored, and is not inherited by commands', async () => {
+    const token = 'a'.repeat(20) + 'B'.repeat(20);
+    const s = await up({ DOP_TOKEN: token, DOP_TOKEN_NAME: 'dana', DOP_TOKEN_ROLES: 'platform-lead, sre' });
+    expect(await s.me(token)).toEqual({ name: 'dana', roles: ['platform-lead', 'sre'], workspace: 'acme', build: expect.objectContaining({ version: expect.any(String) }), licence: { mode: 'off' }, solo: { on: false, owner: null, you: false }, approvals: { twoPerson: true, from: 'default', you: false, stepUp: false }, ui: { canvas: false }, prefs: false });
+    expect(await s.me(`${token}x`)).toBe(401);
+    expect((await fetch(`${s.url}/api/tasks`)).status).toBe(401);
+    expect(s.err).toContain('the token in DOP_TOKEN, as dana');
+    expect(s.err).not.toContain(token);
+    expect(s.inherited).toBeUndefined();
+
+    // strangers' wrong tries lock out guessing, not the owner; behind TLS the cookie is Secure
+    for (let i = 0; i < 21; i++) await s.signIn('wrong');
+    expect((await s.signIn('wrong')).status).toBe(429);
+    const ok = await s.signIn(token, { 'X-Forwarded-Proto': 'https' });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('set-cookie')).toMatch(/HttpOnly; SameSite=Strict; .*; Secure$/);
+    await s.stop();
+    for (const f of readdirSync(join(s.data, 'acme'))) expect(readFileSync(join(s.data, 'acme', f)).includes(token), f).toBe(false);
+  }, 20_000);
+
+  it('without DOP_TOKEN and without anyone set up, each start makes a long token and prints it once', async () => {
+    const a = await up({});
+    const t1 = /\n {2}(dop_\S{43})\n/.exec(a.err)![1]!;
+    expect(await a.me(t1)).toMatchObject({ name: 'admin' });
+    await a.stop();
+    const b = await up({}, a.data);
+    const t2 = /\n {2}(dop_\S{43})\n/.exec(b.err)![1]!;
+    expect(t2).not.toBe(t1);
+    expect(await b.me(t1)).toBe(401);
+    await b.stop();
+  }, 20_000);
+
+  it('a short token is refused, and the server does not start', async () => {
+    const s = await up({ DOP_TOKEN: 'hunter2' });
+    expect(s.port).toBe(0);
+    expect(await s.done).toBe(2);
+    expect(s.err).toContain('32 to 512');
+    expect(s.err).not.toContain('hunter2');
+  }, 20_000);
+});
 
 describe('serve + api tokens', () => {
   it('a token, the API over a running loop, approve to Done, clean stop', async () => {
@@ -124,6 +183,9 @@ describe('serve --no-auth', () => {
     expect(err.join('\n')).toContain('other user accounts on this computer reach 127.0.0.1 too');
     expect(JSON.parse((await raw(port, '/api/session')).body)).toEqual({ code: false, signIn: false });
     expect(JSON.parse((await raw(port, '/api/me')).body)).toMatchObject({ name: 'anna', roles: ['platform-lead'] });
+    // a broken escape in the path is an answer, never the end of core
+    for (const bad of ['/%ff', '/%', '/w/acme/%ff', '/index%ff.html']) expect((await raw(port, bad)).status).toBeLessThan(500);
+    expect((await raw(port, '/api/session')).status).toBe(200);
     // DNS rebinding: a page on another name that resolves to 127.0.0.1
     expect((await raw(port, '/api/me', { host: 'evil.example:8770' })).status).toBe(403);
     // a cross-site form cannot set X-DOP
@@ -138,4 +200,133 @@ describe('serve --no-auth', () => {
     ac.abort();
     expect(await done).toBe(0);
   }, 30_000);
+});
+
+describe('machine tokens', () => {
+  it('only for an skt source with machines: true, shown once, stored hashed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dop-mtok-'));
+    cpSync(EXAMPLES, join(dir, 'agents'), { recursive: true });
+    writeFileSync(join(dir, 'agents', 'servers.yaml'), '---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: servers, workspace: acme }\nspec: { type: skt, machines: true }\n');
+    const common = ['--agents', join(dir, 'agents'), '--data', join(dir, 'data'), '--ws', 'acme'];
+    const ok = await cli('api', 'machine', 'add', 'servers', 'web-1', ...common);
+    expect(ok.code).toBe(0);
+    const token = ok.out.split('\n')[0]!;
+    expect(token).toMatch(/^dop_/);
+    expect(ok.out).toContain('/w/acme/api/skt/report');
+    expect(readFileSync(join(dir, 'data', 'acme', 'machine-tokens.json'), 'utf8')).not.toContain(token);
+    expect((await cli('api', 'machine', 'ls', ...common)).out).toContain('servers.web-1');
+    expect((await cli('api', 'machine', 'add', 'skt-staging', 'web-1', ...common)).err).toContain('no skt source "skt-staging" with machines: true');
+    expect((await cli('api', 'machine', 'rm', 'servers', 'web-1', ...common)).code).toBe(0);
+  });
+});
+
+describe('source tokens (pushed Alertmanager)', () => {
+  it('made once, rotated, revoked from the CLI; serve takes the token on the webhook path and nowhere else', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dop-stok-'));
+    cpSync(EXAMPLES, join(dir, 'agents'), { recursive: true });
+    writeFileSync(join(dir, 'agents', 'infra-alerts.yaml'), '---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: infra-alerts, workspace: acme }\nspec: { type: alertmanager, alertmanager: { receive: true } }\n');
+    const common = ['--agents', join(dir, 'agents'), '--data', join(dir, 'data'), '--ws', 'acme'];
+    const made = await cli('source', 'token', 'infra-alerts', ...common);
+    expect(made.code).toBe(0);
+    const first = made.out.split('\n')[0]!;
+    expect(first).toMatch(/^dopam_/);
+    expect(made.out).toContain('/api/sources/infra-alerts/alertmanager');
+    expect(made.out).toContain('credentials_file: /etc/alertmanager/devops-operator.token');
+    expect(readFileSync(join(dir, 'data', 'acme', 'source-tokens.json'), 'utf8')).not.toContain(first);
+    // it is not printed again: only its hash is kept
+    const again = await cli('source', 'token', 'infra-alerts', ...common);
+    expect(again).toMatchObject({ code: 1, err: expect.stringContaining('--rotate') });
+    expect(again.out + again.err).not.toContain(first);
+    const rotated = await cli('source', 'token', 'infra-alerts', '--rotate', ...common);
+    const token = rotated.out.split('\n')[0]!;
+    expect(token).not.toBe(first);
+    expect((await cli('source', 'tokens', ...common)).out).toContain('infra-alerts');
+    expect((await cli('source', 'token', 'skt-staging', ...common)).err).toContain('no alertmanager source "skt-staging" with receive: true');
+
+    const ac = new AbortController();
+    let port = 0;
+    const done = serve(['--listen', '127.0.0.1:0', '--every', '30s', ...common, '--model', 'none'], { out: () => undefined, err: () => undefined }, { signal: ac.signal, onListen: (p) => { port = p; } });
+    for (let i = 0; i < 100 && !port; i++) await new Promise((r) => setTimeout(r, 20));
+    const hook = (t: string, path = '/api/sources/infra-alerts/alertmanager') => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ version: '4', status: 'firing', receiver: 'devops-operator', alerts: [] }) });
+    expect((await hook(first)).status).toBe(401);                                 // rotated away
+    expect((await hook(token)).status).toBe(200);
+    expect((await hook(token, '/w/acme/api/sources/infra-alerts/alertmanager')).status).toBe(200);
+    expect((await fetch(`http://127.0.0.1:${port}/api/me`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(401);
+    expect((await cli('source', 'token', 'infra-alerts', '--revoke', ...common)).code).toBe(0);
+    expect((await hook(token)).status).toBe(401);
+    ac.abort();
+    expect(await done).toBe(0);
+  }, 30_000);
+});
+
+describe('pollers in their own processes (DOP_POLLERS=external)', () => {
+  it('core makes one token per group, serves the internal API on its own port, and a poller process beats with its own token only', async () => {
+    const { statSync } = await import('node:fs');
+    const { poller } = await import('../src/pollers.js');
+    const root = mkdtempSync(join(tmpdir(), 'dop-pollers-cli-'));
+    const dir = join(root, 'pollers');
+    const keep = { DOP_POLLERS: process.env.DOP_POLLERS, DOP_POLLER_TOKENS_DIR: process.env.DOP_POLLER_TOKENS_DIR };
+    Object.assign(process.env, { DOP_POLLERS: 'external', DOP_POLLER_TOKENS_DIR: dir, DOP_TOKEN: 'k'.repeat(40) });
+    const ac = new AbortController();
+    const out: string[] = [];
+    const err: string[] = [];
+    let port = 0;
+    const done = serve(['--listen', '127.0.0.1:0', '--internal-listen', '127.0.0.1:0', '--every', '1s', '--agents', EXAMPLES, '--data', join(root, 'data'), '--ws', 'acme', '--model', 'none'],
+      { out: (s) => out.push(s), err: (s) => err.push(s) }, { signal: ac.signal, onListen: (p) => { port = p; } });
+    try {
+      for (let i = 0; i < 100 && !out.some((l) => l.startsWith('internal API')); i++) await new Promise((r) => setTimeout(r, 50));
+      const inner = /http:\/\/127\.0\.0\.1:(\d+)/.exec(out.find((l) => l.startsWith('internal API'))!)![0];
+      for (const f of ['intakes', 'sources', 'receiver']) expect(statSync(join(dir, f)).mode & 0o777, f).toBe(0o600);
+      expect(err.join('\n')).not.toContain(readFileSync(join(dir, 'intakes'), 'utf8').trim());
+      // the dashboard's port refuses the internal API; the sources token may not run intakes
+      const beat = (url: string, file: string, groups: string[]) => fetch(`${url}/api/internal/pollers/beat`, { method: 'POST', headers: { Authorization: `Bearer ${readFileSync(join(dir, file), 'utf8').trim()}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ pod: 'x', groups }) });
+      expect((await beat(`http://127.0.0.1:${port}`, 'intakes', ['intakes'])).status).toBe(404);
+      expect((await beat(inner, 'sources', ['intakes'])).status).toBe(403);
+      expect((await beat(inner, 'receiver', ['intakes'])).status).toBe(403);
+      const perr: string[] = [];
+      expect(await poller(['--core', inner, '--token-file', join(dir, 'sources'), '--group', 'intakes', '--pod', 'wrong-0'], { out: () => undefined, err: (s) => perr.push(s) })).toBe(1);
+      expect(perr.join('\n')).toMatch(/403/);
+      // the intakes process beats; the Pollers page shows it
+      const pac = new AbortController();
+      const running = poller(['--core', inner, '--token-file', join(dir, 'intakes'), '--group', 'intakes', '--pod', 'pollers-intakes'], { out: () => undefined, err: () => undefined }, { signal: pac.signal });
+      let pods: { pod: string; groups: string[] }[] = [];
+      for (let i = 0; i < 100 && !pods.length; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        const v = await (await fetch(`http://127.0.0.1:${port}/api/pollers`, { headers: { Authorization: `Bearer ${'k'.repeat(40)}` } })).json() as { placement: { mode: string; pods: typeof pods } };
+        expect(v.placement.mode).toBe('external');
+        pods = v.placement.pods;
+      }
+      expect(pods).toEqual([expect.objectContaining({ pod: 'pollers-intakes', groups: ['intakes'] })]);
+      pac.abort();
+      expect(await running).toBe(0);
+    } finally {
+      ac.abort();
+      await done;
+      for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      delete process.env.DOP_TOKEN;
+    }
+  }, 30_000);
+
+  it('poller and receiver refuse bad arguments', async () => {
+    expect((await cli('poller', '--core', 'http://core:8771', '--group', 'probes', '--token-file', '/nonexistent')).err).toMatch(/credential checks stay in core/);
+    expect((await cli('poller', '--core', 'nope')).code).toBe(2);
+    expect((await cli('poller', '--core', 'http://core:8771', '--token-file', '/nonexistent')).err).toMatch(/no token file/);
+    expect((await cli('receiver', '--core', 'http://core:8771')).err).toMatch(/--token-file/);
+  });
+
+  it('api token add-poller makes a scoped token, shown once; ls lists it', async () => {
+    const data = join(mkdtempSync(join(tmpdir(), 'dop-addp-')), 'data');
+    const a = await cli('api', 'token', 'add-poller', 'edge', '--receiver', '--no-pollers', '--agents', EXAMPLES, '--data', data);
+    expect(a.code).toBe(0);
+    expect(a.out).toMatch(/^doppl_\S{32}/);
+    expect(a.out).toContain('(receiver)');
+    const b = await cli('api', 'token', 'add-poller', 'pods', '--groups', 'sources', '--agents', EXAMPLES, '--data', data);
+    expect(b.out).toContain('(pollers, group:sources)');
+    expect((await cli('api', 'token', 'add-poller', 'x', '--groups', 'probes', '--agents', EXAMPLES, '--data', data)).code).toBe(2);
+    const ls = await cli('api', 'token', 'ls', '--agents', EXAMPLES, '--data', data);
+    expect(ls.out).toContain('poller tokens:');
+    expect(ls.out).toContain('edge (receiver)');
+    expect(ls.out).not.toContain(a.out.split('\n')[0]!);
+    expect((await cli('api', 'token', 'rm-poller', 'edge', '--agents', EXAMPLES, '--data', data)).code).toBe(0);
+  });
 });

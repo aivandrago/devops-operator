@@ -1,0 +1,62 @@
+{
+ "name": "kube-none",
+ "about": "an operator source given to a pod without a service account token",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "sources"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [],
+   "sources": [
+    {
+     "id": "source:subnet-cluster",
+     "source": "subnet-cluster",
+     "everyMs": 300000,
+     "mark": "m",
+     "kube": {
+      "title": "Subnet Operator",
+      "group": "network.hypersurgery.dev",
+      "version": "v1",
+      "plurals": [
+       "networkscopes",
+       "networks"
+      ],
+      "optional": []
+     }
+    }
+   ],
+   "checks": []
+  }
+ ],
+ "services": [],
+ "dns": {},
+ "kube": false,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:subnet-cluster",
+      "kind": "error",
+      "error": "this poller pod does not run in a Kubernetes cluster, or has no service account token"
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "source:subnet-cluster"
+    ]
+   }
+  ],
+  "calls": [],
+  "log": [
+   "assignment: source:subnet-cluster"
+  ]
+ }
+}

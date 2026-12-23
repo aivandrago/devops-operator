@@ -1,7 +1,7 @@
 import { createServer, connect, type Server } from 'node:net';
 import type { Io } from './commands.js';
 
-export const EGRESS_RELAY_HELP = `devops-operator egress-relay --listen <host:port> --to <host:port>
+export const EGRESS_RELAY_HELP = `dop server egress-relay --listen <host:port> --to <host:port>
 
 Forwards TCP from the workers' internal network to core's egress proxy when core runs outside Docker (from source on
 macOS, say). It sits on both networks and carries bytes only to that one address: the workers still reach nothing but

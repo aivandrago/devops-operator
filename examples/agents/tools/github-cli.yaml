@@ -1,12 +1,12 @@
 # GitHub through gh and git in the task's worker. The token is the step's GitHub App installation token (gh-app):
 # one hour, only the repositories the Credential names. Patterns are argv prefixes; deny rules match anywhere after
 # the program, so options in front cannot slip past them.
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ToolServer
 metadata: { name: github-cli }
 spec:
   type: cli
-  image: devops-operator-toolbox
+  image: dop-toolbox
   credential: gh-app
   egress: ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"]
   tools:
@@ -26,6 +26,18 @@ spec:
     - "git push +*"
     - "git push --delete"
     - "git push --mirror"
+    # options that make git run a program or write a file: R must stay a read (security review 0.1, M1)
+    - "git -c"
+    - "git --config*"
+    - "git --config-env*"
+    - "git --upload-pack*"
+    - "git --receive-pack*"
+    - "git clone -u"
+    - "git ls-remote -u"
+    - "git --template*"
+    - "git --ext-diff"
+    - "git --output*"
+    - "git --exec*"
     - "gh api"
     - "gh auth"
     - "gh secret"

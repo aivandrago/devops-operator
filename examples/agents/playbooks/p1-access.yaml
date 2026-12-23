@@ -1,4 +1,4 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Playbook
 metadata: { name: p1-access }
 spec:
@@ -11,13 +11,17 @@ spec:
     - { name: who,     required: true }
     - { name: what,    required: true }   # e.g. aws role ReadOnly in acme-staging, github team platform
     - { name: environment, required: true, oneOf: [dev, staging, prod] }
-    - { name: expires, required: false }  # 30d when not given; never "forever" without a reason in the ticket
+    - { name: expires, required: false }  # 30d when not given; at most a year, never "forever"
   steps:
-    - { id: check,  do: "check the request: the person exists, the role is the narrowest that does the job, who must approve", tier: R }
-    - { id: branch, do: "add the grant with its expiry in the IaC repo (or the group change file) on a branch", tier: W0 }
-    - { id: pr,     do: "open the PR with who, what, why and until when; link the ticket", tier: W0 }
+    - { id: check,  do: "check the request: the person exists, the role is the narrowest that does the job, who must approve, which IaC file holds such grants", tier: R }
+    # core makes the branch and opens the PR from the staged files
+    - id: grant
+      do: "add the grant with its expiry in the IaC repository (or the group change file) and open the PR with who, what, why and until when; link the ticket"
+      tier: W0
+      output: { kind: pull-request, host: github, credential: gh-app }
     - { id: apply,  do: "apply the reviewed grant", tier: W1, runBy: core, credential: from-environment }
-    - { id: expiry, do: "set a watch for the expiry that opens the PR removing the grant and tells the requester a week before", tier: W0 }
-  verify: ["the person has exactly the requested access", "the expiry watch exists"]
+    # core keeps the expiry: a note to the requester a week before, a removal ticket when it ends
+    - { id: expiry, do: "record when the grant ends and how it is removed", tier: W0, output: { kind: access-expiry } }
+  verify: ["the person has exactly the requested access", "the expiry is recorded"]
   rollback: "revert the PR and apply; the grant is gone"
   manualMinutes: 30

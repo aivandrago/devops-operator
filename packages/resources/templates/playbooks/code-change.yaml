@@ -1,0 +1,33 @@
+# A change asked for in an issue (a small feature, a fix, a doc): plan it in the issue, make it in the sandbox
+# worker's checkout, propose it as a pull request. A person reviews and merges; core never merges or deploys.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Code change from an issue
+  match:
+    labels: [dop, feature, bug, docs]
+    hints: ["add", "fix", "change", "implement", "rename", "refactor", "docs", "typo", "feature", "bug"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: repo,   required: true, about: "owner/name: the repository the issue belongs to" }
+    - { name: change, required: true, about: "what the issue asks for, in one or two sentences" }
+    - { name: ref,    required: false, about: "the branch to start from; the default branch otherwise" }
+  steps:
+    - id: read
+      do: "read the checkout (repo/) and the issue; find the files the change touches (find_in_files, then read_file from_line for a large file), the tests that cover them and the project's own rules (README, CONTRIBUTING, docs)"
+      tier: R
+      checkout: { host: gitea, credential: "${{ codeCredential }}", repo: "{{repo}}", ref: "{{ref}}" }
+    - { id: plan, do: "write the plan in the issue: what changes in which files, what stays as it is, how it is tested, what is left out; ask in the issue if the request is unclear", tier: W0, output: { kind: comment } }
+    - { id: change, do: "make the change in repo/ with edit_file (one passage) or write_file (a whole file), the smallest that does what the issue asks; add or update the tests and the docs it needs", tier: R }
+    - id: pr
+      do: "stage every changed file (stage_file) and open the pull request: what and why, the issue key (Closes #n), how it was checked, what a reviewer should look at"
+      tier: W0
+      output: { kind: pull-request, host: gitea, credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: report, do: "write in the issue: the pull request's link and what is left for a person (review, merge, deploy)", tier: W0, output: { kind: comment } }
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [repo, owner, tests]
+  preflight: read-only
+  verify: ["the pull request exists, names the issue and changes only what the plan said"]
+  rollback: "close the pull request and delete its branch; nothing else was changed"
+  manualMinutes: 90

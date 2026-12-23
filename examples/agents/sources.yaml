@@ -1,23 +1,72 @@
 # Operators that feed findings into Recurring work (SPEC §5.11.2). Each one is read-only and can be switched off per
-# workspace in Settings → Operators (or `devops-operator operators off <name>`); turning on a connection that was never on is W1.
-apiVersion: devops-operator/v1alpha1
+# workspace in Settings → Operators (or `dop operators off <name>`); turning on a connection that was never on is W1.
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Source
 metadata: { name: skt-staging, workspace: acme }
 spec:
   type: skt                      # SKT Operator: kernel symptoms per node pool, canary approvals passed on to SKT
   clusters: [eks-staging]
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Source
 metadata: { name: subnet-aws-org, workspace: acme }
 spec:
   type: subnet                   # Subnet Operator: cloud network inventory
   clusters: [eks-staging]
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Source
 metadata: { name: alert-prom-staging, workspace: acme }
 spec:
   type: alert                    # Alert Operator: alert rules graded from Prometheus' own history
   endpoint: https://alert-operator.staging.acme.example
   enabled: false                 # not wanted yet: nothing is read until a person turns it on
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Source
+metadata: { name: finops-cost, workspace: acme }
+spec:
+  type: finops                   # FinOps Operator: what each cluster costs (CostReports); never model spend
+  inCluster: true
+  clusters: [eks-staging]        # other clusters by their DOP Cluster Agent name (Fleet -> Clusters)
+  enabled: false
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Source
+metadata: { name: ward-security, workspace: acme }
+spec:
+  type: ward                     # Ward Operator: the security score and its findings by rank; new ones in the Inbox
+  inCluster: true
+  enabled: false
+# A Prometheus Alertmanager (not an operator of ours): core reads its firing alerts over the API v2 every minute and shows
+# them in Fleet (a row, a card, a point per host on the map) and in Improve (one finding per alert, ready for a ticket).
+# Read-only: it never silences or acknowledges. Make the connection first (Sources → Systems → List → Alertmanager), then:
+#
+# apiVersion: dop.hypersurgery.dev/v1alpha1
+# kind: Credential
+# metadata: { name: alertmanager, workspace: acme }
+# spec:
+#   type: alertmanager-auth        # held by core only: no agent and no worker ever gets it
+#   source: { store: alertmanager } # the connection: address, and a user and password or a bearer token
+# ---
+# apiVersion: dop.hypersurgery.dev/v1alpha1
+# kind: Source
+# metadata: { name: prom-prod, workspace: acme }
+# spec:
+#   type: alertmanager
+#   credential: alertmanager       # or, when it needs no sign-in, instead of credential: alertmanager: { url: http://alertmanager.monitoring.svc:9093 }
+#   alertmanager:
+#     pollEvery: 60s               # the default; at least 15s
+#     match: { severity: "warning|critical" }   # optional: label = regular expression of the whole value
+#     exclude: [{ alertname: Watchdog }]         # optional: an alert that matches every label of one entry is left out
+#
+# When devops-operator cannot reach the Alertmanager, the Alertmanager pushes its webhook instead (docs/settings.md):
+#
+# apiVersion: dop.hypersurgery.dev/v1alpha1
+# kind: Source
+# metadata: { name: infra-alerts, workspace: acme }
+# spec:
+#   type: alertmanager
+#   alertmanager:
+#     receive: true                # POST https://<dashboard>/api/sources/infra-alerts/alertmanager; token: dop source token infra-alerts
+#     staleAfter: 3h               # the default: no push for longer is shown amber; about 3 x repeat_interval

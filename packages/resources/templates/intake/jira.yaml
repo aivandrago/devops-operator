@@ -1,0 +1,10 @@
+# Jira tickets that match a JQL query become tickets of devops-operator.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Intake
+metadata: { name: "${{ name }}" }
+spec:
+  type: jira
+  site: "${{ site }}"
+  jql: "${{ jql }}"
+  credential: "${{ credential }}"
+  coordinator: "${{ coordinator }}"

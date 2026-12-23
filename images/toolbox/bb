@@ -1,0 +1,72 @@
+#!/bin/bash
+# bb: the few Bitbucket Cloud calls a task needs, with the step's own credential.
+# The credential is a curl config that core puts in the worker ($DOP_FILES/bitbucket/curlrc): never an argument,
+# never printed. Only https://api.bitbucket.org is called.
+set -euo pipefail
+
+api="https://api.bitbucket.org/2.0"
+die() { echo "bb: $*" >&2; exit 2; }
+usage() {
+  cat <<'U'
+bb repo view <workspace/repo>
+bb pr list   <workspace/repo>
+bb pr view   <workspace/repo> <id>
+bb pr diff   <workspace/repo> <id>
+bb pr create <workspace/repo> --source <branch> --dest <branch> --title <text> [--body <text>]
+bb pr comment <workspace/repo> <id> --body <text>
+bb pipeline list <workspace/repo>
+bb pipeline view <workspace/repo> <number>
+bb pipeline log  <workspace/repo> <number>      the log of every failed step
+U
+}
+
+rc="${DOP_FILES:-}/bitbucket/curlrc"
+# -q: no ~/.curlrc, which the task could write. Redirects only by -L below, without the credential for another host.
+call() { curl -q --silent --show-error --fail-with-body --max-time 60 --proto '=https' --config "$rc" -H 'Accept: application/json' "$@"; }
+
+[ $# -ge 2 ] || { usage; [ $# -eq 0 ] || [ "${1:-}" = help ] || exit 2; exit 0; }
+what="$1 $2"; shift 2
+repo="${1:-}"; [ $# -gt 0 ] && shift
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$repo" != *..* ]] || die "the repository is workspace/repo"
+[ -r "$rc" ] || die "this step has no Bitbucket credential"
+r="$api/repositories/$repo"
+
+id=""
+case "$what" in "pr view"|"pr diff"|"pr comment"|"pipeline view"|"pipeline log")
+  id="${1:-}"; [[ "$id" =~ ^[0-9]+$ ]] || die "a number is needed"; shift ;;
+esac
+source="" dest="" title="" body=""
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || die "$1 needs a value"
+  case "$1" in
+    --source) source="$2" ;; --dest) dest="$2" ;; --title) title="$2" ;; --body) body="$2" ;;
+    *) die "unknown option $1" ;;
+  esac
+  shift 2
+done
+
+case "$what" in
+  "repo view") call "$r" | jq '{full_name, description, is_private, main: .mainbranch.name}' ;;
+  "pr list") call "$r/pullrequests?state=OPEN&pagelen=50" | jq -r '.values[] | "#\(.id) \(.source.branch.name) -> \(.destination.branch.name)  \(.title)"' ;;
+  "pr view") call "$r/pullrequests/$id" | jq '{id, title, state, author: .author.display_name, source: .source.branch.name, destination: .destination.branch.name, description, link: .links.html.href}' ;;
+  "pr diff") call -L "$r/pullrequests/$id/diff" ;;
+  "pr create")
+    [ -n "$source" ] && [ -n "$dest" ] && [ -n "$title" ] || die "--source, --dest and --title are needed"
+    jq -n --arg t "$title" --arg b "$body" --arg s "$source" --arg d "$dest" \
+      '{title: $t, description: $b, source: {branch: {name: $s}}, destination: {branch: {name: $d}}}' \
+      | call -X POST -H 'Content-Type: application/json' --data-binary @- "$r/pullrequests" | jq -r '"#\(.id) \(.links.html.href)"' ;;
+  "pr comment")
+    [ -n "$body" ] || die "--body is needed"
+    jq -n --arg b "$body" '{content: {raw: $b}}' | call -X POST -H 'Content-Type: application/json' --data-binary @- "$r/pullrequests/$id/comments" | jq -r '"comment \(.id)"' ;;
+  "pipeline list") call "$r/pipelines/?sort=-created_on&pagelen=20" | jq -r '.values[] | "#\(.build_number) \(.state.result.name // .state.name) \(.target.ref_name // "") \(.created_on)"' ;;
+  "pipeline view") call "$r/pipelines/$id" | jq '{number: .build_number, state: .state.name, result: .state.result.name, branch: .target.ref_name, commit: .target.commit.hash}' ;;
+  "pipeline log")
+    steps=$(call "$r/pipelines/$id/steps/?pagelen=100" | jq -r '.values[] | select(.state.result.name == "FAILED" or .state.result.name == "ERROR") | .uuid')
+    [ -n "$steps" ] || { echo "no failed step"; exit 0; }
+    while read -r s; do
+      u=$(jq -rn --arg s "$s" '$s | @uri')
+      echo "== step $s"
+      call -L "$r/pipelines/$id/steps/$u/log" | tail -n 300
+    done <<< "$steps" ;;
+  *) usage >&2; exit 2 ;;
+esac

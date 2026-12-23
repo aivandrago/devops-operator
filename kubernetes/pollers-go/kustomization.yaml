@@ -1,0 +1,14 @@
+# The poller pods on the Go binary (image dop-pollers, SPEC §11.1.1 "Pollers in Go"): the same three Deployments,
+# tokens, service accounts and NetworkPolicies as kubernetes/pollers/, only the image of each role changes.
+#   kubectl apply -k kubernetes/pollers-go/
+# Per role (DOP_POLLERS_IMPL=go|ts per role): drop a role's patch below to keep it on the Node image. Roll back a
+# role: apply kubernetes/pollers/ again (or remove its patch); core does not notice which one runs, apart from the
+# version a pod reports ("go-<version>" on the Pollers page). The Node pollers stay in the core image for one release.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../pollers
+patches:
+  - path: go-intakes.yaml
+  - path: go-sources.yaml
+  - path: go-checks.yaml

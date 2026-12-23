@@ -1,0 +1,80 @@
+# Ollama next to dop in Kubernetes (docs/own-model.md): CPU by default, a GPU when the node has one.
+#
+#   kubectl apply -f kubernetes/own-model/ollama.yaml
+#   kubectl -n hypersurgery wait --for=condition=complete job/ollama-pull --timeout=30m
+#
+# Then add a ModelProvider with url http://ollama.hypersurgery.svc:11434 (examples/own-model/ollama.yaml). Only dop's
+# core (app: dop-core) and the pull job reach it; it reaches nothing but the model registry (the pull).
+# Change the model: edit OWN_MODEL in the Job, delete the old Job, apply again.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: ollama-models, namespace: hypersurgery }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 30Gi } }     # a 7B model at 4 bits is ~5 GB; 32B ~20 GB
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ollama, namespace: hypersurgery, labels: { app: ollama } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }                    # one pod holds the volume
+  selector: { matchLabels: { app: ollama } }
+  template:
+    metadata: { labels: { app: ollama } }
+    spec:
+      securityContext: { seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: ollama
+          image: ollama/ollama:0.40.25
+          ports: [{ name: http, containerPort: 11434 }]
+          env:
+            - { name: OLLAMA_KEEP_ALIVE, value: 30m }
+            - { name: OLLAMA_NUM_PARALLEL, value: "2" }
+            - { name: OLLAMA_CONTEXT_LENGTH, value: "8192" }
+          volumeMounts: [{ name: models, mountPath: /root/.ollama }]
+          resources:
+            requests: { cpu: "2", memory: 8Gi }
+            limits: { memory: 16Gi }              # a GPU: add nvidia.com/gpu: 1 here (and a matching node)
+          readinessProbe: { httpGet: { path: /, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /, port: http }, periodSeconds: 30, failureThreshold: 5 }
+          securityContext: { allowPrivilegeEscalation: false }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: ollama-models }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: ollama, namespace: hypersurgery }
+spec:
+  selector: { app: ollama }
+  ports: [{ name: http, port: 11434, targetPort: http }]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: { name: ollama-pull, namespace: hypersurgery }
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata: { labels: { app: ollama-pull } }
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: pull
+          image: ollama/ollama:0.40.25
+          env:
+            - { name: OLLAMA_HOST, value: "http://ollama:11434" }
+            - { name: OWN_MODEL, value: "qwen2.5:7b-instruct" }
+          command: ["sh", "-c", "until ollama list >/dev/null 2>&1; do sleep 5; done; ollama pull \"$OWN_MODEL\""]
+---
+# only dop's core and the pull job talk to the model
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: ollama-from-dop, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: ollama } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: dop-core } } }, { podSelector: { matchLabels: { app: ollama-pull } } }]
+      ports: [{ protocol: TCP, port: 11434 }]

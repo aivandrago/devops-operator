@@ -1,4 +1,4 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Playbook
 metadata: { name: p3-new-repo }
 spec:
@@ -8,14 +8,15 @@ spec:
     hints: ["new repo", "new repository", "create a repo", "pipeline from template", "bootstrap"]
   agent: task-default
   inputs:
-    - { name: name,     required: true }
-    - { name: template, required: true }
+    - { name: name,     required: true }   # owner/name, e.g. acme/platform-billing
+    - { name: template, required: true }   # owner/name of the template repository
     - { name: team,     required: true }
   steps:
-    - { id: check,      do: "check the name is free and follows the naming rules, and the template exists", tier: R }
-    - { id: create,     do: "create the repository from the template, owned by the team", tier: W1 }
-    - { id: protection, do: "set branch protection on the default branch: reviews, required checks, no force push", tier: W1 }
-    - { id: pipeline,   do: "open a PR that adds the CI pipeline from the template", tier: W0 }
+    - { id: check,      do: "check the name is free and follows the naming rules, the template exists, and which checks its pipeline reports", tier: R }
+    # core writes each of these after approval; the agent only drafts them
+    - { id: create,     do: "create the repository from the template, owned by the team", tier: W1, output: { kind: repository, host: github, credential: gh-app, repo: "{{name}}" } }
+    - { id: protection, do: "protect the default branch: reviews, the template's required checks, no force push, no deletion", tier: W1, output: { kind: branch-protection, host: github, credential: gh-app, repo: "{{name}}" } }
+    - { id: pipeline,   do: "add the CI pipeline file from the template as a PR", tier: W1, output: { kind: pull-request, host: github, credential: gh-app, repo: "{{name}}" } }
     - { id: secrets,    do: "wire the pipeline's secrets from the secret store (names only in the ticket)", tier: W1, runBy: core, credential: from-environment }
   verify: ["the first pipeline run is green", "branch protection is on"]
   rollback: "archive the repository"

@@ -1,0 +1,60 @@
+#!/bin/bash
+# dop-db-run: runs one database client for devops-operator core (SPEC §5.10.13), in a short-lived db-runner container
+# or pod. Nothing comes in argv or the environment: core writes everything on stdin, one value per line, base64:
+#
+#   dop-db-run 1
+#   <timeout seconds>
+#   <byte cap of stdout>
+#   <number of files>    then per file: <name>, <content>      (CA, client certificate and key)
+#   <number of env>      then per variable: <NAME=value>       (PG*, PSQL_HISTORY, MYSQL_PWD only)
+#   <number of args>     then per argument: <arg>              (the first: psql, mysql or sqlite3)
+#   ...the rest of stdin is the client's own (the SQL for mysql)
+#
+# The password lives only in this process's environment and its client's; the files only in /tmp/dop (the runner's
+# own tmpfs, mode 700), removed when the client ends. Exit codes: the client's, 124 when it took too long, 125 when the
+# input was wrong.
+set -uo pipefail
+umask 077
+die() { printf 'dop-db-run: %s\n' "$1" >&2; exit 125; }
+line() { IFS= read -r REPLY || die 'the input ended early'; }
+num() { line; [[ $REPLY =~ ^[0-9]{1,9}$ ]] || die "a number was expected"; }
+# decode a base64 line; the x keeps trailing new lines that $( ) would drop
+dec() { local v; v=$(printf %s "$1" | base64 -d 2>/dev/null && printf x) || die 'bad base64'; DEC=${v%x}; }
+
+line; [ "$REPLY" = 'dop-db-run 1' ] || die 'unknown input (not dop-db-run 1)'
+num; secs=$REPLY
+num; max=$REPLY
+dir=${DOP_DB_RUN_DIR:-/tmp/dop}   # core names files there; tests move it
+rm -rf "$dir"; mkdir -m 700 "$dir" || die "cannot make $dir"
+trap 'rm -rf "$dir"' EXIT
+export HOME="$dir" PSQL_HISTORY=/dev/null LANG=C.UTF-8
+
+num; n=$REPLY
+for ((i = 0; i < n; i++)); do
+  line; name=$REPLY
+  [[ $name =~ ^[A-Za-z0-9_.-]{1,40}$ && $name != .* ]] || die 'bad file name'
+  line; printf %s "$REPLY" | base64 -d > "$dir/$name" 2>/dev/null || die 'bad base64'
+done
+
+num; n=$REPLY
+for ((i = 0; i < n; i++)); do
+  line; dec "$REPLY"
+  [[ $DEC =~ ^(PG[A-Z_]+|PSQL_HISTORY|MYSQL_PWD)= ]] || die "only PG*, PSQL_HISTORY and MYSQL_PWD may be set, not ${DEC%%=*}"
+  export "$DEC"
+done
+
+num; n=$REPLY
+(( n >= 1 )) || die 'no client'
+args=()
+for ((i = 0; i < n; i++)); do line; dec "$REPLY"; args+=("$DEC"); done
+case "${args[0]}" in
+  psql) args[0]=/usr/lib/postgresql/15/bin/psql ;;
+  mysql) args[0]=/usr/bin/mariadb ;;
+  sqlite3) args[0]=/usr/bin/sqlite3 ;;
+  *) die "not a database client: ${args[0]}" ;;
+esac
+
+# the client gets the rest of stdin; stdout is cut at the cap (core cuts again), stderr at 64 KiB
+timeout -k 2 "$secs" "${args[@]}" 2> >(head -c 65536 >&2) | head -c "$max"
+# 141: the client stopped at the cap (SIGPIPE); core sees the cut output and says so
+exit "${PIPESTATUS[0]}"

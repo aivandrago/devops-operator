@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com ● live
+ 1 Inbox 4  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge
+  Feeds ████████████▒▒▒▒░░░░░░░░░░░░▓▓▓▓
+ Tickets and chats (3)
+ ▸ ● jira-platform flowing   ▁▁▁▁▁▂▃▅▆█▇▅█▆▅▄▃▂▂▁▁▁▃▄  last look 3m ago · 14 tickets today
+ ▸ ● slack-ops     flowing   ▂▁▁▁▁▁▃▅▇█▇▆██▆▅▄▃▂▂▂▁▃▄  last event 1m ago · 52 messages today
+ ▸ ● gitea-infra   never on  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁  not read yet
+ Operators and alerts (5)
+ ▾ ● alert-prod    failing   ▄▃▁▁▅▇▄▃▁▁▆█▅▄▃▁▁▄▅▃▁▁▁▁  HTTP 401 from the Alertmanager API: the toke…
+            ╭──────────────────────────────────────────────────────────────────────────╮
+            │ Stop everything in this workspace?                                       │
+            │                                                                          │
+            │ No command runs and no credential is minted until someone turns it off.  │
+            │ Running steps stop now. Everything else stays: tasks, approvals,         │
+            │ settings.                                                                │
+            │                                                                          │
+            │ Reason (needed, kept in the history)                                     │
+            │ ›                                                                        │
+            │                                                                          │
+            │ Stop everything stays off until "Reason" has text · Esc cancel           │
+            ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+ Enter fold · o turn off · ↑↓ move · 1-8 screens · i numbers · / search · ! stop all · ? help · q q…

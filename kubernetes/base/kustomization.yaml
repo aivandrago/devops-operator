@@ -1,0 +1,11 @@
+# the base of kubernetes/ and its overlays: kubectl apply -k kubernetes/   (create the namespace and the two Secrets first: see core.yaml)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - core.yaml
+  - workers.yaml
+# every object and pod is dop's (docs/cli.md); the selectors keep their own labels
+labels:
+  - pairs: { app.kubernetes.io/name: dop, app.kubernetes.io/part-of: dop }
+    includeSelectors: false
+    includeTemplates: true

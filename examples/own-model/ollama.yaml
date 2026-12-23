@@ -1,0 +1,39 @@
+# An own model on Ollama (docs/own-model.md): compose.own-model.yaml --profile ollama, or kubernetes/own-model/ollama.yaml.
+# Ollama has no sign-in: no Credential. Put it next to the profile's other resources, or paste it in
+# Settings → Agents & models → + New model server (a second person approves a new server).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ModelProvider
+metadata: { name: local, workspace: acme }
+spec:
+  type: ollama
+  url: http://ollama:11434                # Kubernetes: http://ollama.hypersurgery.svc:11434
+  location: local                         # in your network: allowed under local only
+  models:
+    - name: qwen2.5:7b-instruct           # learn, wording, review, summaries: no tools
+      contextTokens: 16384
+    - name: qwen2.5:32b-instruct          # needs ~24 GB of (V)RAM; calls tools well enough for read-only steps
+      contextTokens: 32768
+      tools: true
+  # gpuUsdPerHour: 1.20                   # what the machine costs an hour, if you want Spend to show it
+---
+# Which model does what: add spec.models to the Workspace (or the Policy, which wins). Example for the acme Workspace:
+#
+#   models:
+#     localOnly: false                    # true: no prompt ever goes to Claude or another model outside your network
+#     routes:
+#       learn:        [local/qwen2.5:7b-instruct, claude-haiku-5-5]    # first that answers is used
+#       wording:      [local/qwen2.5:7b-instruct, claude-haiku-5-5]
+#       review:       [local/qwen2.5:7b-instruct]
+#       slack-sort:   [local/qwen2.5:7b-instruct]
+#       triage:       [claude-opus-5-5]
+#       execute:      [claude-sonnet-5-5]
+#       "agent:cluster-chat": [local/qwen2.5:32b-instruct, claude-sonnet-5-5]
+#
+# Or name the model in a ModelConfig (spec.model: local/qwen2.5:7b-instruct, spec.fallback: [claude-haiku-5-5]) and give
+# it to an Agent, or set spec.context.learning.model of the Workspace to local/qwen2.5:7b-instruct.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ModelConfig
+metadata: { name: local-small, workspace: acme }
+spec:
+  model: local/qwen2.5:7b-instruct
+  fallback: [claude-haiku-5-5]

@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com ● live
+ 1 Inbox 4  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge
+  Feeds ████████████▒▒▒▒░░░░░░░░░░░░▓▓▓▓
+ Tickets and chats (3)
+ ▸ ● jira-platform flowing   ▁▁▁▁▁▂▃▅▆█▇▅█▆▅▄▃▂▂▁▁▁▃▄  last look 3m ago · 14 tickets today
+ ▸ ● slack-ops     flowing   ▂▁▁▁▁▁▃▅▇█▇▆██▆▅▄▃▂▂▂▁▃▄  last event 1m ago · 52 messages today
+ ▸ ● gitea-infra   never on  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁  not read yet
+ Operators and alerts (5)
+ ▾ ● alert-prod    failing   ▄▃▁▁▅▇▄▃▁▁▆█▅▄▃▁▁▄▅▃▁▁▁▁  HTTP 401 from the Alertmanager API: the toke…
+       alertmanager source · alerts of production
+       last look 2m ago · 9 alerts today · 24 h: 36 read, 4 errors
+       switched on by boris 2d ago: production alerts in the Inbox
+       Waiting for it: PLAT-9
+       o turn off (asks why; it goes to the audit)
+ ▸ ● subnet        silent    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁  not read yet · 0 events today
+ ▸ ● skt           flowing   ▅▁▅▁▅▁▅▁▅█▅▁▅▁▅▁▅▁▅▁▅▅▁▅  last look 4m ago · 6 events today
+ ▸ ● scout         paused    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁  last event 3d ago · 0 events today
+ ▾ ● alert-staging never on  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁  proposal #21 waits for approval
+       alertmanager source
+       not read yet
+       Proposal #21 by boris: alerts of staging too · approve it on 6 Proposals
+
+
+
+
+
+
+
+
+ Enter fold · o turn off · ↑↓ move · 1-8 screens · i numbers · / search · ! stop all · ? help · q q…

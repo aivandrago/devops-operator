@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SqliteStateStore } from '@devops-operator/state';
-import { Daemon } from '../src/index.js';
+import { Daemon, autoOutbox } from '../src/index.js';
 
 describe('a diagnosis in the Slack thread carries the Retry button', () => {
   it('posts the fix with a dop.retry button for the step', async () => {
@@ -12,7 +12,7 @@ describe('a diagnosis in the Slack thread carries the Retry button', () => {
       reply: async (_c: unknown, _k: string, text: string, blocks?: unknown[]) => { sent.push({ text, ...(blocks ? { blocks } : {}) }); return 'posted' as const; },
       askApproval: async () => 'posted' as const,
     };
-    const d = new Daemon({ operator: {} as never, store, slack: { threads: threads as never } });
+    const d = new Daemon({ operator: {} as never, store, outbox: autoOutbox(store), slack: { threads: threads as never } });
     await d.flush();
     expect(sent).toHaveLength(1);
     expect(sent[0]!.text).toContain('Run aws sso login.');

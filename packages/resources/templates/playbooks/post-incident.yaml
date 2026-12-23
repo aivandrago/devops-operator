@@ -1,0 +1,21 @@
+# After an incident: the draft of the post-incident report in the ticket. A person edits and publishes it.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Post-incident report draft
+  match:
+    labels: [postmortem, post-incident]
+    hints: ["postmortem", "post-mortem", "post-incident", "incident report", "RCA", "retro"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: incident, required: true, about: "the incident ticket or channel" }
+    - { name: window,   required: false, about: "when it started and ended, if known" }
+  steps:
+    - { id: timeline, do: "build the timeline in UTC from alerts, deploys, events and the incident's messages; mark what is confirmed", tier: R }
+    - { id: cause, do: "find the root cause and the contributing factors with evidence; say what is still unknown", tier: R }
+    - { id: draft, do: "write the report draft in the ticket: summary, impact (who, how long, how badly), timeline, root cause, what went well, what did not, actions with owners left as 'owner?'. Blameless: systems and decisions, not people", tier: W0, output: { kind: comment } }
+  verify: ["a person reviewed the draft and owners are set for every action"]
+  rollback: "nothing was changed by this playbook"
+  manualMinutes: 120

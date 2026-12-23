@@ -5,6 +5,8 @@
  */
 import type { AgentRequest, AgentResult, ModelPort, Role, StructuredRequest, StructuredResult } from './model.js';
 import { checkToolInput } from './model.js';
+import { DEFAULT_STYLE, Outbox } from './outbox.js';
+import type { StateStore } from '@devops-operator/state';
 
 export interface ScriptedCall {
   tool: string;
@@ -14,7 +16,16 @@ export interface ScriptedCall {
 export interface Script {
   structured?: Partial<Record<Role, (req: StructuredRequest) => unknown>>;
   /** Tool calls a task agent makes for a given prompt (matched by substring), then its final text. */
-  agent?: (req: AgentRequest) => { calls: ScriptedCall[]; text: string };
+  agent?: (req: AgentRequest) => {
+    calls: ScriptedCall[];
+    text: string;
+    /**
+     * How the agent reports the step when it was offered step_result and its calls do not report it: done (the default),
+     * blocked or failed with `reason`, or none (it reports nothing).
+     */
+    outcome?: 'done' | 'blocked' | 'failed' | 'none';
+    reason?: string;
+  };
   costUsd?: number;
 }
 
@@ -32,22 +43,36 @@ export class ScriptedModel implements ModelPort {
 
   async agent(req: AgentRequest): Promise<AgentResult> {
     this.log.push({ kind: 'agent', role: req.role, model: req.model, prompt: req.prompt });
-    const plan = this.script.agent?.(req) ?? { calls: [], text: 'nothing to do' };
+    const given = this.script.agent?.(req) ?? { calls: [], text: 'nothing to do' };
+    // like a model that follows its instructions: the step's outcome is reported last, unless the script says otherwise
+    const reports = req.tools.some((t) => t.name === 'step_result') && given.outcome !== 'none' && !given.calls.some((c) => c.tool === 'step_result');
+    const plan = reports ? { ...given, calls: [...given.calls, { tool: 'step_result', input: { outcome: given.outcome ?? 'done', reason: (given.reason || given.text || 'done').slice(0, 500) } }] } : given;
     const denied: AgentResult['denied'] = [];
+    const deny = (tool: string, reason: string) => { denied.push({ tool, reason }); req.onEvent?.({ kind: 'denied', tool, reason }); };
     const outputs: string[] = [];
+    if (plan.text) req.onEvent?.({ kind: 'text', text: plan.text });
     for (const c of plan.calls) {
       if (req.signal?.aborted) break; // like the SDK: an aborted run takes no more tool calls
       const tool = req.tools.find((t) => t.name === c.tool);
-      if (!tool) { denied.push({ tool: c.tool, reason: 'not offered' }); continue; }
+      if (!tool) { deny(c.tool, 'not offered'); continue; }
       const checked = checkToolInput(tool, c.input);
-      if (!checked.ok) { denied.push({ tool: c.tool, reason: checked.error }); continue; }
+      if (!checked.ok) { deny(c.tool, checked.error); continue; }
       const call = tool.toCall?.(checked.value);
       if (call) {
         const d = req.gate(call);
-        if (d.verdict !== 'allow') { denied.push({ tool: c.tool, reason: d.reason }); continue; }
+        if (d.verdict !== 'allow') { deny(c.tool, d.reason); continue; }
       }
-      outputs.push((await tool.run(checked.value, req.signal ?? new AbortController().signal)).text);
+      const out = (await tool.run(checked.value, req.signal ?? new AbortController().signal)).text;
+      if (c.tool !== 'step_result') outputs.push(out);
     }
-    return { ok: true, text: [plan.text, ...outputs].join('\n'), usage: { costUsd: this.script.costUsd ?? 0.01, model: req.model }, denied, turns: plan.calls.length + 1 };
+    return { ok: true, text: [plan.text, ...outputs].join('\n'), usage: { costUsd: this.script.costUsd ?? 0.01, model: req.model }, denied, turns: given.calls.length + 1 };
   }
+}
+
+/**
+ * An outbox that lets every kind go out by itself, approval notices too: for tests of the loop that are about something
+ * else than the outbox (the default outbox keeps every message for a person's Send).
+ */
+export function autoOutbox(store: StateStore): Outbox {
+  return new Outbox({ store, policy: () => ({ auto: ['question', 'approval', 'status-note', 'root-cause', 'summary', 'new-ticket'], notifyApprovals: 'auto', style: DEFAULT_STYLE }) });
 }

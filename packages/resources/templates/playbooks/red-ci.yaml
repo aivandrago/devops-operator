@@ -1,0 +1,28 @@
+# A red pipeline: find the first real error, say the cause in the ticket, propose the fix as a pull request.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Red CI or a failing pipeline
+  match:
+    labels: [ci, build-failure]
+    hints: ["red", "failing", "build failed", "pipeline", "CI", "check", "flaky", "workflow"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: repo,   required: true, about: "owner/name" }
+    - { name: run,    required: false, about: "the failing run; the latest red run on the branch otherwise" }
+    - { name: branch, required: false }
+  steps:
+    - id: logs
+      do: "read the failing run's logs and find the first real error (not its consequences); compare with the last green run"
+      tier: R
+      checkout: { host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}", ref: "{{branch}}" }
+    - { id: cause, do: "write the root cause in the ticket: the error lines as evidence, why it fails, what changed, and the fix you will make", tier: W0, output: { kind: comment } }
+    - id: fix
+      do: "make the smallest fix (for a flaky test, fix the test, never skip it) and stage it for the pull request with the cause and the ticket key"
+      tier: W0
+      output: { kind: pull-request, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: checks, do: "wait for the pull request's checks and report green or the next error", tier: R }
+  verify: ["the pull request's checks are green", "the original failure does not appear in the new run"]
+  rollback: "close the pull request and delete its branch; nothing else was changed"
+  manualMinutes: 60

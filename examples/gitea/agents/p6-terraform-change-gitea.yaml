@@ -1,0 +1,110 @@
+# P6 on Gitea: a Terraform change from the ticket to a pull request with the plan in it.
+# An add-on to a catalogue that already has the workspace (acme here), its policy and the models (examples/agents):
+# copy this folder next to it and change `workspace`, the credential's `repositories` and the egress to yours.
+# The workspace's egress must include registry.terraform.io and releases.hashicorp.com (terraform init in the worker).
+#
+# The token of the Gitea connection stays in core: core downloads the repository (step `checkout`) and writes the
+# pull request (step output); the worker gets the files, never the token.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Credential
+metadata: { name: gitea-sandbox, workspace: acme }
+spec:
+  type: gitea-token
+  source: { store: gitea-sandbox }          # Sources → Systems → List → Gitea: the address and a token with read + write on the repository
+  repositories: ["acme/dop-sandbox"]        # core reads and writes nothing else with it
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: gitea-sandbox, workspace: acme }
+spec:
+  type: gitea                               # core reads Gitea for the agent; read only
+  credential: gitea-sandbox
+  tools:
+    - { name: file,    tier: R }
+    - { name: commits, tier: R }
+    - { name: pulls,   tier: R }
+    - { name: pull,    tier: R }
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: terraform-repo, workspace: acme }
+spec:
+  type: cli
+  image: dop-toolbox
+  workdir: repo                             # commands run in /work/repo, the step checkout, unless the agent gives dir
+  egress: ["registry.terraform.io", "releases.hashicorp.com"]
+  tools:
+    - { name: init,     match: "terraform init -backend=false *", tier: R }   # providers only: no backend, no state
+    - { name: fmt,      match: "terraform fmt *",      tier: R }
+    - { name: validate, match: "terraform validate *", tier: R }
+    - { name: plan,     match: "terraform plan *",     tier: R }
+    - { name: show,     match: "terraform show *",     tier: R }
+  deny: ["terraform apply *", "terraform destroy *", "terraform state *", "terraform import *", "terraform force-unlock *"]
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Agent
+metadata: { name: terraform-gitea, workspace: acme, labels: { team: platform } }
+spec:
+  role: task
+  model: sonnet-exec
+  instructions: prompts/terraform-gitea.md
+  tools:
+    - { server: gitea-sandbox,  allow: [file, commits, pulls, pull] }
+    - { server: terraform-repo, allow: [init, fmt, validate, plan, show] }   # no apply: core applies after a person approves
+  limits: { maxTurns: 60, budgetUsd: 3, wallClock: 1h }
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: p6-terraform-change-gitea, workspace: acme }
+spec:
+  title: Terraform change on Gitea (bump, variable, resize)
+  match:
+    hints: ["terraform", "bump", "provider version", "module version", "resize", "variable"]
+  agent: terraform-gitea
+  inputs:
+    - { name: repo,   required: true }      # owner/name on Gitea
+    - { name: change, required: true }      # what to change, in words
+    - { name: ref,    required: false }     # a branch, tag or commit; the default branch when the ticket gives none
+  steps:
+    # core downloads the repository with its token into /work/repo before the agent runs; it stays for the next steps
+    - id: checkout
+      do: "read the checkout and find where the change goes (versions, variables, modules)"
+      tier: R
+      checkout: { host: gitea, credential: gitea-sandbox, repo: "{{repo}}", ref: "{{ref}}" }
+    # R: it changes only the worker's copy; nothing leaves the worker until core opens the pull request
+    - { id: change, do: "make the change in repo/ with write_file, only the files it needs, then terraform fmt", tier: R }
+    - { id: plan,   do: "terraform init -backend=false, terraform validate and terraform plan in repo/; write the plan summary (add, change, destroy and the resources)", tier: R }
+    # core makes the branch, commits the staged files and opens the PR; nobody merges but a person
+    - id: pr
+      do: "stage the changed files (stage_file without content) and open the pull request with the change, the ticket key and the plan summary in its body"
+      tier: W0
+      output: { kind: pull-request, host: gitea, credential: gitea-sandbox, repo: "{{repo}}" }
+    # core itself checks out the pull request's branch and plans it into a plan file; it records the file's sha256 and
+    # the commit. That is the plan the person approves in the next step. No model call, no tool for the agent.
+    - id: plan-pr
+      do: "core plans the pull request's branch and saves the plan"
+      tier: R
+      runBy: core
+      credential: from-environment          # or a Credential for the state backend: minted for each command, revoked after it
+      checkout: { host: gitea, credential: gitea-sandbox, repo: "{{repo}}", pullRequest: true }
+      run:
+        server: terraform-repo               # its egress and its workdir (/work/repo); its deny list is for the agent
+        commands: ["terraform init -input=false -no-color", "terraform plan -input=false -no-color -out=tfplan"]
+        planFile: repo/tfplan
+        timeout: 15m
+    # after approval core applies exactly that plan file: it refuses when the file's sha256 or the checkout's commit
+    # differs from what was approved. Then it plans again: exit 0 = no changes left.
+    - id: apply
+      do: "core applies the approved plan"
+      tier: W1
+      runBy: core
+      credential: from-environment
+      run:
+        server: terraform-repo
+        commands: ["terraform apply -input=false -no-color tfplan"]
+        plan: plan-pr
+        verify: ["terraform plan -input=false -no-color -detailed-exitcode"]
+        timeout: 30m
+  verify: ["terraform plan shows no changes after apply"]
+  rollback: "close the pull request and delete its branch; after an apply, revert the PR and apply the previous code (W1)"
+  manualMinutes: 60

@@ -1,0 +1,20 @@
+# GitLab (gitlab.com or your own) through git and glab in the task's worker, with a git-https credential. The default
+# toolbox image has git but no glab: set an image with glab for merge requests and pipelines.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: "${{ image }}"
+  credential: "${{ credential }}"
+  egress: ["${{ host }}"]
+  tools:
+    - { name: read,    match: "glab mr view * | glab mr list * | glab mr diff * | glab ci view * | glab ci list * | glab ci trace * | glab repo view *", tier: R }
+    - { name: clone,   match: "git clone https://${{ host }}/* *",                                      tier: R }
+    - { name: inspect, match: "git status * | git diff * | git log * | git show * | git branch * | git rev-parse * | git ls-files *", tier: R }
+    - { name: branch,  match: "git checkout -b * | git switch -c * | git checkout * | git switch *",     tier: W0 }
+    - { name: commit,  match: "git add * | git commit -m * | git restore * | git config user.* *",        tier: W0 }
+    - { name: push,    match: "git push -u origin * | git push origin *",                                tier: W0 }
+    - { name: mr,      match: "glab mr create * | glab mr note *",                                       tier: W0 }
+    - { name: merge,   match: "glab mr merge *",                                                         tier: W1 }
+  deny: ["git push --force", "git push --force-with-lease", "git push -f", "git push +*", "git push --delete", "git push --mirror", "glab api", "glab auth", "glab variable", "glab repo delete"]

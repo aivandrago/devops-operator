@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com * live
+ 1 Inbox 5  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge 2
+ Quick answers                                       2 of 2  [#######.......]  under a minute left
+
+ Conflict | worded by dop | 85% sure
+ Which is current: CI runs on runner ci-old or on ci-new?
+   | F3: CI runs on runner ci-old.
+   | F4: CI runs on runner ci-new since the move.
+
+   1   ci-new (after the move)   Recommended
+       Why: Task globex/billing#25 moved CI to ci-new an hour ago.
+   2   ci-old (as before)
+   3   Both are in use
+   4   Not sure - skip     5   Edit in the web~
+
+ Sources: F4 from task globex/billing#25
+
+ v Dropped | sent in N s | u undo
+
+
+
+
+
+
+
+
+
+
+
+ 1-5 answer | s skip | e edit in the web | u undo | < > screens | Esc Inbox | ? help | q quit

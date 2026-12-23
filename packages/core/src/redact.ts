@@ -8,6 +8,7 @@ const PATTERNS: { name: string; re: RegExp }[] = [
   { name: 'aws-secret', re: /(aws_secret_access_key|AWS_SECRET_ACCESS_KEY|SecretAccessKey)(["'\s:=]+)[A-Za-z0-9/+=]{40}/g },
   { name: 'aws-session', re: /(aws_session_token|AWS_SESSION_TOKEN|SessionToken)(["'\s:=]+)[A-Za-z0-9/+=]{100,}/g },
   { name: 'github-token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/g },
+  { name: 'gitlab-token', re: /\bglpat-[A-Za-z0-9_-]{20,}\b/g },
   { name: 'anthropic-key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g },
   { name: 'slack-token', re: /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g },
   { name: 'atlassian-token', re: /\bATATT[A-Za-z0-9_\-=]{20,}\b/g },
@@ -48,4 +49,15 @@ export function makeRedactor(known: string[] = []): Redactor {
   };
   r.add(...known);
   return r;
+}
+
+/** The names of the well-known secret shapes a text holds (discover's secret scan): nothing of the value itself. */
+export function secretKinds(text: string): string[] {
+  const out: string[] = [];
+  for (const p of PATTERNS) {
+    p.re.lastIndex = 0;
+    if (p.re.test(text)) out.push(p.name);
+    p.re.lastIndex = 0;
+  }
+  return out;
 }

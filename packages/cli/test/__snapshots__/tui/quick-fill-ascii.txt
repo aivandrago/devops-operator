@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com * live
+ 1 Inbox 5  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge 2
+ Quick answers                                       1 of 2  [..............]  under a minute left
+
+ One item
+ Incidents are announced in [to fill: the channel]. - can you fill in the blank?
+   | org:globex
+
+   1   Not true for us - drop it
+   2   Fill it in (in the web)~   Recommended     3   Not sure - skip
+       Why: Only a person knows this part.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 1-3 answer | s skip | e edit in the web | u undo | < > screens | Esc Inbox | ? help | q quit

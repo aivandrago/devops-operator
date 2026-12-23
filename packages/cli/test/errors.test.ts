@@ -16,6 +16,6 @@ describe('task show --errors', () => {
     expect(text).toContain('$ terraform plan   (exit 254, 2026-12-05 10:00:00)');
     expect(text).toContain('    Token has expired and refresh failed');
     expect(text).toContain('pypi.org:443');
-    expect(text).toContain('after the fix: devops-operator task retry PLAT-21 --by <you>');
+    expect(text).toContain('after the fix: dop task retry PLAT-21 --by <you>');
   });
 });

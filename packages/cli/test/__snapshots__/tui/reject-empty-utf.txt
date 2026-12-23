@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com ● live
+ 1 Inbox 4  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge
+Approve PLAT-7 / apply
+W1 · production   waits 5m
+
+task          PLAT-7  Resize the production node group
+step          apply
+asked by      boris
+four eyes     yes: the one who asked does not approve
+
+            ╭──────────────────────────────────────────────────────────────────────────╮
+            │ Reject PLAT-7 / apply                                                    │
+            │                                                                          │
+            │ Resize the production node group                                         │
+            │                                                                          │
+            │ Why (needed: a reject needs a comment)                                   │
+            │ ›                                                                        │
+            │                                                                          │
+            │ Reject stays off until "Why" has text · Esc cancel                       │
+            ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+ a approve · x reject · l task and log · ↑↓ scroll · Esc back · ! stop all · q quit

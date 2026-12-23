@@ -1,0 +1,18 @@
+# The cluster devops-operator itself runs in, read-only: no Secrets, no ConfigMaps, environment values hidden.
+# Its rights: dop operators access cluster | kubectl apply -f -
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: cluster }
+spec:
+  type: kubernetes
+  tools:
+    - { name: list, tier: R }
+    - { name: get, tier: R }
+    - { name: logs, tier: R }
+    - { name: events, tier: R }
+  # Approved changes (restart, scale, roll back) in these namespaces only; SPEC §5.10.11.
+  # Their rights: dop operators access changes --namespaces shop-staging,shop | kubectl apply -f -
+  # changes:
+  #   namespaces:
+  #     - { namespace: shop-staging, environment: staging, production: false }
+  #     - { namespace: shop, environment: prod }

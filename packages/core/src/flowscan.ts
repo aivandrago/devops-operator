@@ -4,6 +4,7 @@
  * one stays quiet for 30 days unless its figure doubles (the store does that part).
  */
 import { createHash } from 'node:crypto';
+import type { Catalogue } from '@devops-operator/resources';
 import type { AuditRow, Finding, FindingInput, StateStore } from '@devops-operator/state';
 
 const H = 3_600_000;
@@ -21,10 +22,12 @@ export interface FlowThresholds {
   /** A theme up by more than this share against the previous window (and at least `themeMin` tasks). */
   themeRise: number;
   themeMin: number;
+  /** A theme with at least this many tasks in the window is recurring work, rising or not. */
+  recurringMin: number;
 }
 
 export const FLOW_THRESHOLDS: FlowThresholds = {
-  approvalWaitHours: 2, approverShare: 0.5, blockerRepeats: 3, reworkCount: 3, themeRise: 0.5, themeMin: 3,
+  approvalWaitHours: 2, approverShare: 0.5, blockerRepeats: 3, reworkCount: 3, themeRise: 0.5, themeMin: 3, recurringMin: 5,
 };
 
 export interface FlowScanResult {
@@ -57,7 +60,11 @@ const blockerShape = (s: string) => s.toLowerCase().replace(/[0-9a-f]{7,}/g, '#'
 const short = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 
 /** Scan the last `days` (default 30) of a workspace's state and store the findings. */
-export function flowScan(store: StateStore, o: { workspace: string; days?: number; now?: number; thresholds?: Partial<FlowThresholds> }): FlowScanResult {
+export function flowScan(store: StateStore, o: {
+  workspace: string; days?: number; now?: number; thresholds?: Partial<FlowThresholds>;
+  /** A playbook's minutes by hand (its `manualMinutes`), for the hours a theme takes. */
+  manualMinutes?: (playbook: string) => number | undefined;
+}): FlowScanResult {
   const now = o.now ?? Date.now();
   const days = o.days ?? 30;
   const since = now - days * DAY;
@@ -134,30 +141,68 @@ export function flowScan(store: StateStore, o: { workspace: string; days?: numbe
       hours: null,
     });
   }
-  const cur = new Map(store.tagCounts(now - since).map((x) => [x.tag, x.tasks]));
-  const both = new Map(store.tagCounts(now - (since - days * DAY)).map((x) => [x.tag, x.tasks]));
-  for (const [tag, n] of cur) {
-    const prev = (both.get(tag) ?? n) - n;
-    if (n < t.themeMin || n <= prev * (1 + t.themeRise)) continue;
+  // themes (SPEC §5.11): a tag that keeps coming back, or rises against the window before
+  const tasksByKey = new Map(store.listTasks({ workspace: o.workspace }).map((x) => [x.key, x]));
+  const cur = new Map<string, Set<string>>();
+  const before = new Map<string, Set<string>>();
+  for (const x of store.taskTags(since - days * DAY)) {
+    if (!ours.has(x.task) || x.at > now) continue;
+    const m = x.at >= since ? cur : before;
+    m.set(x.tag, (m.get(x.tag) ?? new Set<string>()).add(x.task));
+  }
+  for (const [tag, set] of cur) {
+    if (tag === 'other') continue;
+    const n = set.size;
+    const prev = before.get(tag)?.size ?? 0;
+    const rising = n >= t.themeMin && n > prev * (1 + t.themeRise);
+    const recurring = n >= t.recurringMin;
+    if (!rising && !recurring) continue;
+    const keys = [...set];
+    const pbs = new Map<string, number>();
+    let minutes = 0;
+    let timed = 0;
+    for (const k of keys) {
+      const pb = tasksByKey.get(k)?.playbook;
+      if (!pb) continue;
+      pbs.set(pb, (pbs.get(pb) ?? 0) + 1);
+      const m = o.manualMinutes?.(pb);
+      if (m !== undefined) { minutes += m; timed++; }
+    }
+    const top = [...pbs].sort((a, b) => b[1] - a[1])[0];
     const rise = prev ? (n - prev) / prev : null;
+    const what = recurring ? `came back ${n}× in ${days} days` : `${n} tasks`;
     found.push({
       workspace: o.workspace, kind: 'theme', key: `theme:${tag}`, figure: n,
-      title: `Theme "${tag}": ${n} tasks${rise === null ? ', new' : `, up ${Math.round(rise * 100)}%`}`,
-      data: { tag, tasks: n, previous: prev },
-      proposal: `Look at the "${tag}" tickets together: automate them (self-service or a scheduled playbook), change the process behind them, or fix the root cause.`,
-      hours: null,
+      title: `Theme "${tag}" ${what}${rising ? (rise === null ? ', new' : `, up ${Math.round(rise * 100)}%`) : ''}`,
+      data: { tag, count: n, previous: prev, ...(top ? { playbook: top[0] } : {}), tasks: keys.slice(0, 20) },
+      proposal: themeProposal(tag, n, top && top[1] * 2 > n ? top[0] : undefined),
+      hours: timed ? r1(perMonth(minutes / 60)) : null,
     });
+  }
+
+  const results = found.map((f) => store.upsertFinding(f));
+  // a finding of the scan whose cause is gone is closed; a dismissed or ticketed one stays (and Source findings are
+  // the source reader's)
+  const live = new Set(found.map((f) => f.key));
+  for (const f of store.listFindings({ workspace: o.workspace, status: 'open' })) {
+    if ((f.kind === 'bottleneck' || f.kind === 'theme') && !live.has(f.key)) store.closeFinding(f.id);
   }
 
   return {
     days, at: now,
-    findings: found.map((f) => store.upsertFinding(f)),
+    findings: results,
     figures: {
       approvals: waits.length, medianWaitHours: medianWait === null ? null : r1(medianWait),
       topApprover: top ? { name: top[0], share: Math.round(topShare * 100) / 100 } : null,
       blocked: [...blockers.values()].reduce((s, b) => s + b.tasks.size, 0), reopened: reopened.size,
     },
   };
+}
+
+/** The fixed proposal of a theme (SPEC §5.11: automate, change the process, or fix the root cause). */
+function themeProposal(tag: string, n: number, playbook?: string): string {
+  if (playbook) return `Automate "${tag}": ${n} tickets ran playbook ${playbook}. Offer it as self-service (a form or a Slack command that starts it with the inputs filled), or run it on a schedule, so nobody has to ask.`;
+  return `Look at the ${n} "${tag}" tickets together: automate them (self-service or a scheduled playbook), change the process behind them (routing, ownership, a limit), or fix the root cause they share.`;
 }
 
 /** The draft a "Create ticket" files, after the human confirms it (W0). */
@@ -167,7 +212,7 @@ export function findingTicketDraft(f: Finding): { summary: string; description: 
   return {
     summary: `[devops-operator] ${f.title}`.slice(0, 250),
     description: [
-      `Found by the flow scan (seen in ${f.seen} scan(s) since ${new Date(f.first).toISOString().slice(0, 10)}).`,
+      `${f.kind === 'alert' ? `An alert of the Alertmanager connected as ${String(f.data.source)}${f.data.state === 'resolved' ? `, resolved ${String(f.data.resolvedAt ?? '')}` : ', firing'}` : f.kind === 'source' ? `Reported by the operator connected as ${String(f.data.source)}` : 'Found by the flow scan'} (seen in ${f.seen} scan(s) since ${new Date(f.first).toISOString().slice(0, 10)}).`,
       '',
       'Figures:',
       ...figures,
@@ -177,4 +222,12 @@ export function findingTicketDraft(f: Finding): { summary: string; description: 
       `Proposal: ${f.proposal}`,
     ].join('\n'),
   };
+}
+
+/** A ticket key a person may record for a finding: PLAT-12, owner/repo#12, or an https link. */
+export const TICKET_KEY = /^[A-Za-z][A-Za-z0-9_]*-\d+$|^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$|^https:\/\/\S+$/;
+
+/** A playbook's minutes by hand, from its `manualMinutes` in the catalogue in force. */
+export function playbookMinutes(cat: () => Catalogue): (playbook: string) => number | undefined {
+  return (pb) => (cat().ofKind('Playbook').find((e) => e.name === pb)?.resource?.spec as { manualMinutes?: number } | undefined)?.manualMinutes;
 }

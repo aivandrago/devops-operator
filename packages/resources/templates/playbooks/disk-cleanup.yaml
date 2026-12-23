@@ -1,0 +1,25 @@
+# A disk on a server is full or filling up: find what grows with read-only commands, propose named deletions or a
+# rotation, each one a card a person approves in the task chat (W1), then measure again. Nothing is deleted without a person.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Clean up a full disk on a server
+  match:
+    labels: [disk, linux]
+    hints: ["disk full", "no space left", "filesystem full", "disk usage", "inode"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: host, required: true, about: "the host name in the ssh tool server, e.g. web-1" }
+  steps:
+    - { id: find, do: "on {{host}}: df -h and df -i, then du -sh of /var/log, /var/lib/docker, /tmp and the biggest folders under them, journalctl --disk-usage, docker system df; list what grows, biggest first", tier: R }
+    - { id: propose, do: "propose the deletions or rotations, each as one exact command with the space it frees and its risk (journalctl --vacuum-size, apt-get clean, removing named old files); nothing runs here", tier: R }
+    - { id: clean, do: "on {{host}}, one proposed command at a time with ssh_run: each is a card a person approves in the task chat; then measure before the next", tier: W1 }
+    - { id: verify, do: "on {{host}}: df -h again; say how much was freed and how long until full at the current rate", tier: R }
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [access, change-window]
+  preflight: read-only
+  verify: ["the filesystem has at least 20 % free"]
+  rollback: "deleted files are gone: only files a person approved by name are deleted"
+  manualMinutes: 30

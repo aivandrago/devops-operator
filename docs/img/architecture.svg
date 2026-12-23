@@ -1,0 +1,290 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1350" height="940" viewBox="0 0 1350 940" role="img" aria-labelledby="t d" font-family="system-ui,-apple-system,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,sans-serif">
+<title id="t">DOP Operator architecture</title>
+<desc id="d">dop core runs on your machine or in your cluster: dashboard, API and MCP server, the coordinator and one Claude task agent per ticket, the policy engine, approvals and the outbox, the credential broker and the encrypted connection store, the knowledge tree and the state files. Each ticket's commands run in a short-lived worker that reaches the network only through core's egress proxy. Pollers read trackers and sources; operators and the cluster agent are read only. Outside are the Claude API, trackers, chat, git hosts, clouds, the optional Hyperhands link and the public image registry.</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4F5866"/></marker>
+<marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3D5A80"/></marker>
+</defs>
+<rect width="1350" height="940" fill="#E4E7EA"/>
+<text x="20" y="36" font-size="20" font-weight="700" fill="#252B33" text-anchor="start">DOP Operator: how it fits together</text>
+<text x="20" y="58" font-size="13" font-weight="400" fill="#4F5866" text-anchor="start">One core you run yourself. Claude plans and works each ticket; code decides what may run; a person approves what matters.</text>
+<path d="M20,76 H1330 V636 H1120 V212 H20 Z" fill="#EDEFF1" stroke="#7A8594" stroke-width="1.5" stroke-dasharray="6 5" stroke-linejoin="round"/>
+<text x="34" y="98" font-size="14" font-weight="700" fill="#7A8594" text-anchor="start">Outside</text>
+<text x="34" y="115" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">services dop talks to,</text>
+<text x="34" y="130" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">only the ones you connect</text>
+<rect x="228" y="100" width="222" height="92" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="228" y="108" width="4" height="76" rx="2" fill="#7A8594"/>
+<text x="240" y="120" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Trackers</text>
+<text x="240" y="137" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Jira · Linear · Gitea issues</text>
+<text x="240" y="152" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">tickets in, comments out</text>
+<rect x="468" y="100" width="170" height="92" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="468" y="108" width="4" height="76" rx="2" fill="#7A8594"/>
+<text x="480" y="120" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Chat</text>
+<text x="480" y="137" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Slack (Socket Mode,</text>
+<text x="480" y="152" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">no inbound webhook)</text>
+<rect x="656" y="100" width="204" height="92" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="656" y="108" width="4" height="76" rx="2" fill="#3D5A80"/>
+<text x="668" y="120" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Claude</text>
+<text x="668" y="137" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Anthropic API or subscription,</text>
+<text x="668" y="152" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">or Bedrock / Vertex AI</text>
+<text x="668" y="167" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">in your account</text>
+<rect x="872" y="100" width="140" height="92" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="872" y="108" width="4" height="76" rx="2" fill="#7A8594"/>
+<text x="884" y="120" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Hyperhands</text>
+<text x="884" y="137" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">optional service link,</text>
+<text x="884" y="152" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">off by default</text>
+<rect x="1136" y="100" width="180" height="92" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="1136" y="108" width="4" height="76" rx="2" fill="#7A8594"/>
+<text x="1148" y="120" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Public image registry</text>
+<text x="1148" y="137" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">signed images,</text>
+<text x="1148" y="152" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">anonymous pull</text>
+<rect x="1136" y="262" width="180" height="92" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="1136" y="270" width="4" height="76" rx="2" fill="#7A8594"/>
+<text x="1148" y="282" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Clouds</text>
+<text x="1148" y="299" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">AWS · Google Cloud:</text>
+<text x="1148" y="314" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">reads by core (OIDC),</text>
+<text x="1148" y="329" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">CLIs in workers</text>
+<rect x="1136" y="380" width="180" height="92" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="1136" y="388" width="4" height="76" rx="2" fill="#7A8594"/>
+<text x="1148" y="400" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Git hosts</text>
+<text x="1148" y="417" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">GitHub, Bitbucket, Gitea</text>
+<text x="1148" y="432" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">branches, PRs, CI status</text>
+<rect x="1136" y="498" width="180" height="118" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="1136" y="506" width="4" height="102" rx="2" fill="#7A8594"/>
+<text x="1148" y="518" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Your servers, APIs</text>
+<text x="1148" y="535" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">SSH · PostgreSQL · MySQL,</text>
+<text x="1148" y="550" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Kubernetes, package</text>
+<text x="1148" y="565" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">hosts: only those the</text>
+<text x="1148" y="580" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">tool servers name</text>
+<rect x="20" y="250" width="172" height="380" rx="14" fill="#EDEFF1" stroke="#A0700F" stroke-width="1.5"/>
+<text x="34" y="272" font-size="14" font-weight="700" fill="#A0700F" text-anchor="start">People</text>
+<rect x="32" y="284" width="148" height="46" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="32" y="292" width="4" height="30" rx="2" fill="#A0700F"/>
+<text x="44" y="304" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Dashboard</text>
+<text x="44" y="321" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">in a browser</text>
+<rect x="32" y="340" width="148" height="62" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="32" y="348" width="4" height="46" rx="2" fill="#A0700F"/>
+<text x="44" y="360" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Terminal app</text>
+<text x="44" y="377" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">dop tui, signed in</text>
+<text x="44" y="392" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">as a person</text>
+<rect x="32" y="412" width="148" height="50" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="32" y="420" width="4" height="34" rx="2" fill="#A0700F"/>
+<text x="44" y="432" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">MCP clients</text>
+<text x="44" y="449" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Claude Code: read, ask</text>
+<rect x="32" y="498" width="148" height="116" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="32" y="506" width="4" height="100" rx="2" fill="#A0700F"/>
+<text x="44" y="518" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Sign-in</text>
+<text x="44" y="535" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">one-time codes,</text>
+<text x="44" y="550" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">tokens, devices;</text>
+<text x="44" y="565" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">every action has</text>
+<text x="44" y="580" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">a name in the audit</text>
+<text x="44" y="595" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start"></text>
+<rect x="206" y="230" width="826" height="698" rx="14" fill="#E4E7EA" stroke="#3D5A80" stroke-width="1.5"/>
+<text x="220" y="252" font-size="14" font-weight="700" fill="#3D5A80" text-anchor="start">Your machine / cluster</text>
+<rect x="222" y="262" width="250" height="196" rx="14" fill="#EDEFF1" stroke="#4E8266" stroke-width="1.5"/>
+<text x="236" y="284" font-size="14" font-weight="700" fill="#4E8266" text-anchor="start">Pollers &amp; receiver</text>
+<text x="236" y="301" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">plain code, $0; own pods or inline</text>
+<rect x="234" y="312" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="319" width="4" height="14" rx="2" fill="#4E8266"/>
+<text x="246" y="330.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">intakes</tspan><tspan fill="#4F5866" font-size="12">  Jira, Linear, Gitea</tspan></text>
+<rect x="234" y="347" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="354" width="4" height="14" rx="2" fill="#4E8266"/>
+<text x="246" y="365.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">sources</tspan><tspan fill="#4F5866" font-size="12">  alerts, operators</tspan></text>
+<rect x="234" y="382" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="389" width="4" height="14" rx="2" fill="#4E8266"/>
+<text x="246" y="400.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">checks</tspan><tspan fill="#4F5866" font-size="12">  CI, ticket, HTTP, DNS</tspan></text>
+<rect x="234" y="417" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="424" width="4" height="14" rx="2" fill="#4E8266"/>
+<text x="246" y="435.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">receiver</tspan><tspan fill="#4F5866" font-size="12">  Alertmanager webhook</tspan></text>
+<rect x="222" y="486" width="250" height="128" rx="14" fill="#EDEFF1" stroke="#A0700F" stroke-width="1.5"/>
+<text x="236" y="508" font-size="14" font-weight="700" fill="#A0700F" text-anchor="start">On the host (optional)</text>
+<text x="236" y="525" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">runs as your user</text>
+<rect x="234" y="536" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="543" width="4" height="14" rx="2" fill="#A0700F"/>
+<text x="246" y="554.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">keyring bridge</tspan><tspan fill="#4F5866" font-size="12">  OS keychain</tspan></text>
+<rect x="234" y="571" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="578" width="4" height="14" rx="2" fill="#A0700F"/>
+<text x="246" y="589.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">host helper</tspan><tspan fill="#4F5866" font-size="12">  discover, names only</tspan></text>
+<rect x="222" y="632" width="250" height="280" rx="14" fill="#EDEFF1" stroke="#3F7A78" stroke-width="1.5"/>
+<text x="236" y="654" font-size="14" font-weight="700" fill="#3F7A78" text-anchor="start">Read-only sources</text>
+<text x="236" y="671" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">listed, never written</text>
+<rect x="234" y="680" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="687" width="4" height="14" rx="2" fill="#3F7A78"/>
+<text x="246" y="698.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">Ward</tspan><tspan fill="#4F5866" font-size="12">  security findings</tspan></text>
+<rect x="234" y="712" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="719" width="4" height="14" rx="2" fill="#3F7A78"/>
+<text x="246" y="730.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">FinOps</tspan><tspan fill="#4F5866" font-size="12">  cloud cost</tspan></text>
+<rect x="234" y="744" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="751" width="4" height="14" rx="2" fill="#3F7A78"/>
+<text x="246" y="762.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">SKT</tspan><tspan fill="#4F5866" font-size="12">  kernel limits</tspan></text>
+<rect x="234" y="776" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="783" width="4" height="14" rx="2" fill="#3F7A78"/>
+<text x="246" y="794.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">Subnet · Alert</tspan><tspan fill="#4F5866" font-size="12">  networks, rules</tspan></text>
+<rect x="234" y="808" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="815" width="4" height="14" rx="2" fill="#3F7A78"/>
+<text x="246" y="826.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">Alertmanager</tspan><tspan fill="#4F5866" font-size="12">  firing alerts</tspan></text>
+<rect x="234" y="840" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="847" width="4" height="14" rx="2" fill="#3F7A78"/>
+<text x="246" y="858.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">own cluster</tspan><tspan fill="#4F5866" font-size="12">  Kubernetes API</tspan></text>
+<rect x="234" y="872" width="226" height="28" rx="7" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="234" y="879" width="4" height="14" rx="2" fill="#3F7A78"/>
+<text x="246" y="890.5" font-size="12.5" fill="#252B33"><tspan font-weight="600">Cluster Agent</tspan><tspan fill="#4F5866" font-size="12">  other clusters</tspan></text>
+<rect x="530" y="262" width="488" height="452" rx="14" fill="#EDEFF1" stroke="#5F69A8" stroke-width="1.5"/>
+<text x="544" y="284" font-size="14" font-weight="700" fill="#5F69A8" text-anchor="start">dop core</text>
+<text x="544" y="301" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">one process, the only writer of its state</text>
+<rect x="544" y="312" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="544" y="320" width="4" height="54" rx="2" fill="#5F69A8"/>
+<text x="556" y="332" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Dashboard · API</text>
+<text x="556" y="349" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">MCP server, chat,</text>
+<text x="556" y="364" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Inbox, Fleet</text>
+<rect x="706" y="312" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="706" y="320" width="4" height="54" rx="2" fill="#5F69A8"/>
+<text x="718" y="332" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Coordinator</text>
+<text x="718" y="349" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">lead agent: triage,</text>
+<text x="718" y="364" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">routing, epics</text>
+<rect x="868" y="312" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="868" y="320" width="4" height="54" rx="2" fill="#3D5A80"/>
+<text x="880" y="332" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Task agents</text>
+<text x="880" y="349" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Claude Agent SDK,</text>
+<text x="880" y="364" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">one per ticket</text>
+<rect x="544" y="392" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="544" y="400" width="4" height="54" rx="2" fill="#B5503F"/>
+<text x="556" y="412" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Policy engine</text>
+<text x="556" y="429" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">code, not a model:</text>
+<text x="556" y="444" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">R · W0 · W1 · X</text>
+<rect x="706" y="392" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="706" y="400" width="4" height="54" rx="2" fill="#A0700F"/>
+<text x="718" y="412" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Approvals</text>
+<text x="718" y="429" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">W1 waits for a</text>
+<text x="718" y="444" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">person (four eyes)</text>
+<rect x="868" y="392" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="868" y="400" width="4" height="54" rx="2" fill="#5F69A8"/>
+<text x="880" y="412" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Cloud identity</text>
+<text x="880" y="429" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">own OIDC issuer,</text>
+<text x="880" y="444" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">read-only, 15 min</text>
+<rect x="544" y="472" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="544" y="480" width="4" height="54" rx="2" fill="#5F69A8"/>
+<text x="556" y="492" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Credential broker</text>
+<text x="556" y="509" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">mints per step,</text>
+<text x="556" y="524" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">redacts output</text>
+<rect x="706" y="472" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="706" y="480" width="4" height="54" rx="2" fill="#A0700F"/>
+<text x="718" y="492" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Outbox</text>
+<text x="718" y="509" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">nothing is posted</text>
+<text x="718" y="524" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">before Send</text>
+<rect x="868" y="472" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="868" y="480" width="4" height="54" rx="2" fill="#3F7A78"/>
+<text x="880" y="492" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Egress proxy</text>
+<text x="880" y="509" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">per-task allow-list,</text>
+<text x="880" y="524" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">port 443 only</text>
+<rect x="544" y="552" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="544" y="560" width="4" height="54" rx="2" fill="#5F69A8"/>
+<text x="556" y="572" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Connection store</text>
+<text x="556" y="589" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">AES-256-GCM,</text>
+<text x="556" y="604" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">key in own volume</text>
+<rect x="706" y="552" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="706" y="560" width="4" height="54" rx="2" fill="#4E8266"/>
+<text x="718" y="572" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Knowledge tree</text>
+<text x="718" y="589" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">facts, docs, review,</text>
+<text x="718" y="604" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">2nd opinion, arbiter</text>
+<rect x="868" y="552" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="868" y="560" width="4" height="54" rx="2" fill="#5F69A8"/>
+<text x="880" y="572" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Server &amp; DB tools</text>
+<text x="880" y="589" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">ssh and SQL run by</text>
+<text x="880" y="604" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">core, approved</text>
+<rect x="544" y="632" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="544" y="640" width="4" height="54" rx="2" fill="#7A8594"/>
+<text x="556" y="652" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">State files</text>
+<text x="556" y="669" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">state.db, config.db,</text>
+<text x="556" y="684" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">hash-chained audit</text>
+<rect x="706" y="632" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="706" y="640" width="4" height="54" rx="2" fill="#4E8266"/>
+<text x="718" y="652" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Watches · scans</text>
+<text x="718" y="669" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">waiting costs no</text>
+<text x="718" y="684" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">tokens</text>
+<rect x="868" y="632" width="146" height="70" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="868" y="640" width="4" height="54" rx="2" fill="#7A8594"/>
+<text x="880" y="652" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">Hyperhands link</text>
+<text x="880" y="669" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">outbound, signed,</text>
+<text x="880" y="684" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">consent per scope</text>
+<rect x="530" y="744" width="488" height="168" rx="14" fill="#EDEFF1" stroke="#3F7A78" stroke-width="1.5"/>
+<text x="544" y="766" font-size="14" font-weight="700" fill="#3F7A78" text-anchor="start">Workers</text>
+<rect x="544" y="792" width="152" height="106" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="544" y="800" width="4" height="90" rx="2" fill="#3F7A78"/>
+<text x="556" y="812" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">docker-proxy</text>
+<text x="556" y="829" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">or the exec API on</text>
+<text x="556" y="844" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">Kubernetes: creates</text>
+<text x="556" y="859" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">hardened workers,</text>
+<text x="556" y="874" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">refuses the rest</text>
+<rect x="708" y="792" width="150" height="106" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="708" y="800" width="4" height="90" rx="2" fill="#3F7A78"/>
+<text x="720" y="812" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">worker PLAT-101</text>
+<text x="720" y="829" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">toolbox image: git,</text>
+<text x="720" y="844" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">kubectl, terraform,</text>
+<text x="720" y="859" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">aws, gcloud, gh</text>
+<text x="720" y="874" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start"></text>
+<rect x="870" y="792" width="138" height="106" rx="8" fill="#F6F7F8" stroke="#C2C8D0"/>
+<rect x="870" y="800" width="4" height="90" rx="2" fill="#3F7A78"/>
+<text x="882" y="812" font-size="13" font-weight="600" fill="#252B33" text-anchor="start">worker OPS-415</text>
+<text x="882" y="829" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">no root, read-only,</text>
+<text x="882" y="844" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">no capabilities;</text>
+<text x="882" y="859" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">credentials for</text>
+<text x="882" y="874" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">one step only</text>
+<path d="M400,194 V260" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="406" y="250" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">poll</text>
+<path d="M552,262 V222 H430 V194" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="478" y="252" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">comments</text>
+<path d="M590,194 V260" fill="none" stroke="#4F5866" stroke-width="1.6" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="596" y="248" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">events, replies</text>
+<path d="M763,194 V260" fill="none" stroke="#3D5A80" stroke-width="1.6" marker-start="url(#ap)" marker-end="url(#ap)"/>
+<text x="769" y="248" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">prompts, redacted</text>
+<path d="M942,194 V260" fill="none" stroke="#4F5866" stroke-width="1.6" stroke-dasharray="5 4" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="948" y="248" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">opt-in</text>
+<path d="M1136,170 H1024 V228" fill="none" stroke="#4F5866" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<text x="1018" y="224" font-size="12" font-weight="500" fill="#4F5866" text-anchor="end">image pull</text>
+<path d="M1018,306 H1134" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="1048" y="300" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">OIDC, read</text>
+<path d="M1018,512 H1040 V426 H1134" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1040,512 V556 H1134" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="1048" y="500" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">via egress</text>
+<text x="1048" y="514" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">proxy only</text>
+<path d="M1018,600 H1134" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="1048" y="594" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">ssh, SQL</text>
+<path d="M472,360 H528" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="482" y="354" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">push</text>
+<path d="M192,472 H528" fill="none" stroke="#4F5866" stroke-width="1.6" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="330" y="467" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">sign in, approve, chat</text>
+<path d="M472,560 H528" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="480" y="535" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">secrets,</text>
+<text x="480" y="549" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">names</text>
+<path d="M472,690 H528" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="484" y="684" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">read</text>
+<path d="M620,714 V790" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="626" y="770" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">create</text>
+<path d="M783,714 V790" fill="none" stroke="#4F5866" stroke-width="1.6" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="789" y="764" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">exec: commands,</text>
+<text x="789" y="778" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">step credentials</text>
+<path d="M938,790 V714" fill="none" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="944" y="770" font-size="12" font-weight="500" fill="#4F5866" text-anchor="start">egress</text>
+<rect x="1100" y="656" width="230" height="256" rx="14" fill="#EDEFF1" stroke="#C2C8D0"/>
+<text x="1114" y="680" font-size="14" font-weight="700" fill="#252B33" text-anchor="start">How to read it</text>
+<path d="M1116,700 H1156" stroke="#4F5866" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="1166" y="704" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">data flow</text>
+<path d="M1116,722 H1156" stroke="#4F5866" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<text x="1166" y="726" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">optional or install only</text>
+<rect x="1116" y="742" width="30" height="18" rx="5" fill="#4E8266"/>
+<text x="1131" y="755" font-size="11.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">R</text>
+<text x="1154" y="755" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">read: runs at once</text>
+<rect x="1116" y="766" width="30" height="18" rx="5" fill="#3F7A78"/>
+<text x="1131" y="779" font-size="11.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">W0</text>
+<text x="1154" y="779" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">reversible: by policy</text>
+<rect x="1116" y="790" width="30" height="18" rx="5" fill="#A0700F"/>
+<text x="1131" y="803" font-size="11.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">W1</text>
+<text x="1154" y="803" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">prod, access: a person</text>
+<rect x="1116" y="814" width="30" height="18" rx="5" fill="#B5503F"/>
+<text x="1131" y="827" font-size="11.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">X</text>
+<text x="1154" y="827" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">never: blocked in code</text>
+<text x="1114" y="860" font-size="12" font-weight="600" fill="#252B33" text-anchor="start">Never leaves: secrets, keys,</text>
+<text x="1114" y="876" font-size="12" font-weight="600" fill="#252B33" text-anchor="start">the audit, the knowledge.</text>
+<text x="1114" y="896" font-size="12" font-weight="400" fill="#4F5866" text-anchor="start">No telemetry, no call home.</text>
+</svg>

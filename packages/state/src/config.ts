@@ -8,6 +8,14 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson, sha256 } from './hash.js';
 import { StateError } from './store.js';
+import { newerSchema } from './sqlite.js';
+
+/**
+ * The schema version of config.db, kept in its meta table under `schema`. Raise it with every change of the tables
+ * that an older build could not read correctly; an older build then refuses the file instead of misreading it.
+ *   1: versions (+ file, solo), meta, connections (0.1.0)
+ */
+export const CONFIG_SCHEMA = 1;
 
 export type ConfigStatus = 'running' | 'proposed' | 'rejected' | 'superseded';
 
@@ -31,6 +39,8 @@ export interface ConfigVersion {
   comment?: string;
   /** The folder file the resource came from: relative paths in it (an agent's instructions) resolve from there. */
   file?: string;
+  /** Approved by its own author in solo owner mode (the profile has one person). */
+  solo?: boolean;
 }
 
 export interface ConfigInput {
@@ -68,6 +78,7 @@ function toVersion(r: Row): ConfigVersion {
     ...(r.decided_at !== null && r.decided_at !== undefined ? { decidedAt: Number(r.decided_at) } : {}),
     ...(r.comment !== null && r.comment !== undefined ? { comment: String(r.comment) } : {}),
     ...(r.file !== null && r.file !== undefined ? { file: String(r.file) } : {}),
+    ...(Number(r.solo) === 1 ? { solo: true } : {}),
   };
 }
 
@@ -79,11 +90,20 @@ export class ConfigStore {
     this.now = opts.now ?? Date.now;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
+    // a newer file is refused before anything is written to it, the journal mode and the tables included
+    const hasMeta = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined;
+    const schema = hasMeta ? Number(this.meta('schema') ?? 0) : 0;
+    if (schema > CONFIG_SCHEMA) {
+      this.db.close();
+      throw new StateError(newerSchema(path, 'config', schema, CONFIG_SCHEMA), 'invalid');
+    }
+    if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec(SCHEMA);
     const cols = (this.db.prepare('PRAGMA table_info(versions)').all() as Row[]).map((c) => String(c.name));
     if (!cols.includes('file')) this.db.exec('ALTER TABLE versions ADD COLUMN file TEXT');
+    if (!cols.includes('solo')) this.db.exec('ALTER TABLE versions ADD COLUMN solo INTEGER');
+    if (schema < CONFIG_SCHEMA) this.setMeta('schema', String(CONFIG_SCHEMA));
   }
 
   /** A setting of the store itself, e.g. when the folder was imported. */
@@ -149,6 +169,28 @@ export class ConfigStore {
     return r ? toVersion(r) : undefined;
   }
 
+  /**
+   * Rewrite the apiVersion of every stored version (running, proposed, superseded, rejected) from one of `from` to
+   * `to`, with its hash; nothing else of a version changes. Idempotent: a second run finds nothing. `dryRun` only
+   * counts. Before it writes, the file is copied with VACUUM INTO to `backup` (if given), so the copy is consistent.
+   * The rename to dop (docs/cli.md); dop reads both, so this is tidiness, and `from`/`to` swapped undoes it.
+   */
+  rewriteApiVersion(from: readonly string[], to: string, o: { dryRun?: boolean; backup?: string } = {}): { versions: number; rewritten: number; backup?: string } {
+    const rows = this.db.prepare('SELECT id, doc FROM versions ORDER BY id').all() as Row[];
+    const hits: { id: number; doc: Record<string, unknown> }[] = [];
+    for (const r of rows) {
+      const doc = JSON.parse(String(r.doc)) as Record<string, unknown>;
+      if (typeof doc.apiVersion === 'string' && from.includes(doc.apiVersion)) hits.push({ id: Number(r.id), doc: { ...doc, apiVersion: to } });
+    }
+    if (o.dryRun || !hits.length) return { versions: rows.length, rewritten: hits.length };
+    if (o.backup) this.db.prepare('VACUUM INTO ?').run(o.backup);
+    this.tx(() => {
+      const up = this.db.prepare('UPDATE versions SET doc = ?, hash = ? WHERE id = ?');
+      for (const h of hits) up.run(JSON.stringify(h.doc), sha256(canonicalJson(h.doc)), h.id);
+    });
+    return { versions: rows.length, rewritten: hits.length, ...(o.backup ? { backup: o.backup } : {}) };
+  }
+
   history(kind: string, workspace: string | undefined, name: string): ConfigVersion[] {
     return (this.db.prepare('SELECT * FROM versions WHERE kind = ? AND workspace = ? AND name = ? ORDER BY version').all(kind, workspace ?? '', name) as Row[]).map(toVersion);
   }
@@ -171,7 +213,7 @@ export class ConfigStore {
     return this.tx(() => {
       const ws = i.workspace ?? '';
       const open = this.db.prepare("SELECT id FROM versions WHERE kind = ? AND workspace = ? AND name = ? AND status = 'proposed'").get(i.kind, ws, i.name) as Row | undefined;
-      if (open) throw new StateError(`${i.kind} ${i.name} already has a proposal waiting (#${open.id})`, 'conflict');
+      if (open) throw new StateError(`${i.kind} ${i.name} already has a proposal waiting (#${open.id})`, 'conflict', { pending: Number(open.id) });
       const base = this.current(i.kind, ws, i.name)?.version ?? 0;
       const v = this.nextVersion(i.kind, ws, i.name);
       const file = i.file ?? this.current(i.kind, ws, i.name)?.file ?? null;
@@ -183,20 +225,22 @@ export class ConfigStore {
 
   /**
    * Decide a proposal. Approving makes it the version in force, but only if nothing changed since it was proposed
-   * ("version changed, reload"); the author can never approve their own proposal.
+   * ("version changed, reload"); the author never approves their own proposal, except with `self` (solo owner mode,
+   * checked by the caller: the profile has one person and they confirmed it). Such a version is marked solo.
    */
-  decide(id: number, by: string, decision: 'approved' | 'rejected', comment?: string): ConfigVersion {
+  decide(id: number, by: string, decision: 'approved' | 'rejected', comment?: string, opts: { self?: boolean } = {}): ConfigVersion {
     return this.tx(() => {
       const p = this.get(id);
       if (!p || p.status !== 'proposed') throw new StateError(`no proposal #${id} waits`, 'not-found');
       if (decision === 'approved') {
-        if (p.by === by) throw new StateError(`${by} proposed #${id}: a second person approves it`, 'forbidden');
+        if (p.by === by && !opts.self) throw new StateError(`${by} proposed #${id}: a second person approves it`, 'forbidden');
+        if (opts.self && p.by !== by) throw new StateError(`#${id} was proposed by ${p.by}, not ${by}: approve it the usual way`, 'invalid');
         const cur = this.current(p.kind, p.workspace, p.name)?.version ?? 0;
         if (cur !== p.base) throw new StateError(`${p.kind} ${p.name} changed since #${id} was proposed (v${p.base} → v${cur}): propose again`, 'conflict');
         this.db.prepare("UPDATE versions SET status = 'superseded' WHERE kind = ? AND workspace = ? AND name = ? AND status = 'running'").run(p.kind, p.workspace, p.name);
       }
-      this.db.prepare('UPDATE versions SET status = ?, decided_by = ?, decided_at = ?, comment = ? WHERE id = ?')
-        .run(decision === 'approved' ? 'running' : 'rejected', by, this.now(), comment ?? null, id);
+      this.db.prepare('UPDATE versions SET status = ?, decided_by = ?, decided_at = ?, comment = ?, solo = ? WHERE id = ?')
+        .run(decision === 'approved' ? 'running' : 'rejected', by, this.now(), comment ?? null, decision === 'approved' && opts.self ? 1 : null, id);
       return this.get(id)!;
     });
   }

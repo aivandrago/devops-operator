@@ -1,0 +1,183 @@
+/**
+ * What core writes to a Git host from a step's draft (SPEC §8, step outputs): a pull request from a new branch, a
+ * repository from a template, branch protection. Core holds the token; the agent only drafts. GitHub and Gitea, over
+ * their REST APIs. Nothing here merges, force-pushes, deletes or writes to an existing branch other than the one it made.
+ */
+
+export type VcsFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface PullRequestDraft {
+  repo: string;
+  base: string;
+  branch: string;
+  title: string;
+  body: string;
+  files: { path: string; content: string }[];
+}
+export interface RepositoryDraft { repo: string; template: string; team?: string; private: boolean; description?: string }
+export interface ProtectionDraft { repo: string; branch: string; checks: string[]; approvals: number }
+
+export interface VcsWriter {
+  readonly host: 'github' | 'gitea';
+  /** `ownBranch`: the branch was made by an earlier try of this same step, so finding it is not an error. */
+  openPullRequest(d: PullRequestDraft, o: { ownBranch: boolean; onBranch?: () => void; signal?: AbortSignal }): Promise<{ url: string; number: number; branchCreated: boolean }>;
+  createRepository(d: RepositoryDraft, signal?: AbortSignal): Promise<{ url: string }>;
+  protectBranch(d: ProtectionDraft, signal?: AbortSignal): Promise<{ url: string }>;
+}
+
+export class VcsError extends Error {
+  constructor(message: string, readonly status?: number) { super(message); this.name = 'VcsError'; }
+}
+
+type J = Record<string, any>;
+const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
+const enc = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+const ownerOf = (repo: string) => repo.split('/')[0]!;
+const nameOf = (repo: string) => repo.split('/')[1]!;
+
+/** One JSON request; a redirect is refused (it would carry the token, or a renamed repository, somewhere else). */
+function client(base: string, headers: Record<string, string>, f: VcsFetch, host: string) {
+  return async (method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<{ status: number; json: J | J[] | undefined }> => {
+    let r: Response;
+    try {
+      r = await f(`${base}${path}`, {
+        method, redirect: 'manual',
+        headers: { ...headers, Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+      });
+    } catch { throw new VcsError(`${host} does not answer`); }
+    if (r.status >= 300 && r.status < 400) throw new VcsError(`${host} answered with a redirect: the repository was renamed, or the address is wrong`, r.status);
+    const text = await r.text();
+    let json: J | J[] | undefined;
+    try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
+    return { status: r.status, json };
+  };
+}
+
+function fail(host: string, what: string, status: number, json: unknown): never {
+  const msg = String((json as J | undefined)?.message ?? '').slice(0, 300);
+  if (status === 401) throw new VcsError(`${host} refused the token (${what})`, status);
+  if (status === 403) throw new VcsError(`${host} does not allow this (${what}): the token has no write right for it${msg ? `: ${msg}` : ''}`, status);
+  if (status === 404) throw new VcsError(`${what}: not found (or the token may not see it)`, status);
+  throw new VcsError(`${what}: ${host} answered ${status}${msg ? `: ${msg}` : ''}`, status);
+}
+
+export function githubWriter(o: { token: string; api?: string; fetch?: VcsFetch }): VcsWriter {
+  const api = (o.api ?? 'https://api.github.com').replace(/\/+$/, '');
+  const req = client(api, { Authorization: `Bearer ${o.token}`, 'X-GitHub-Api-Version': '2022-11-28' }, o.fetch ?? ((u, i) => fetch(u, i)), 'GitHub');
+  return {
+    host: 'github',
+    async openPullRequest(d, { ownBranch, onBranch, signal }) {
+      const at = `/repos/${d.repo}`;
+      const base = await req('GET', `${at}/git/ref/heads/${enc(d.base)}`, undefined, signal);
+      if (base.status !== 200) fail('GitHub', `branch ${d.base} of ${d.repo}`, base.status, base.json);
+      const sha = String((base.json as J).object?.sha ?? '');
+      const made = await req('POST', `${at}/git/refs`, { ref: `refs/heads/${d.branch}`, sha }, signal);
+      const branchCreated = made.status === 201;
+      if (branchCreated) onBranch?.();
+      if (!branchCreated) {
+        if (made.status !== 422 || !ownBranch) {
+          if (made.status === 422) throw new VcsError(`the branch ${d.branch} already exists in ${d.repo}: core writes only to a branch it made`, 422);
+          fail('GitHub', `new branch ${d.branch}`, made.status, made.json);
+        }
+      }
+      for (const f of d.files) {
+        const old = await req('GET', `${at}/contents/${enc(f.path)}?ref=${encodeURIComponent(d.branch)}`, undefined, signal);
+        if (old.status !== 200 && old.status !== 404) fail('GitHub', `file ${f.path}`, old.status, old.json);
+        const prev = old.status === 200 ? (old.json as J) : undefined;
+        if (prev && Array.isArray(prev)) throw new VcsError(`${f.path} is a folder in ${d.repo}`);
+        if (prev && prev.content !== undefined && Buffer.from(String(prev.content), 'base64').toString('utf8') === f.content) continue;
+        const put = await req('PUT', `${at}/contents/${enc(f.path)}`, { message: `${d.title}\n\n${f.path}`, content: b64(f.content), branch: d.branch, ...(prev?.sha ? { sha: prev.sha } : {}) }, signal);
+        if (put.status !== 200 && put.status !== 201) fail('GitHub', `writing ${f.path}`, put.status, put.json);
+      }
+      const open = await req('GET', `${at}/pulls?state=open&head=${encodeURIComponent(`${ownerOf(d.repo)}:${d.branch}`)}`, undefined, signal);
+      const had = Array.isArray(open.json) ? open.json[0] : undefined;
+      if (had) return { url: String(had.html_url), number: Number(had.number), branchCreated };
+      const pr = await req('POST', `${at}/pulls`, { title: d.title, head: d.branch, base: d.base, body: d.body }, signal);
+      if (pr.status !== 201) fail('GitHub', `pull request ${d.branch} → ${d.base}`, pr.status, pr.json);
+      return { url: String((pr.json as J).html_url), number: Number((pr.json as J).number), branchCreated };
+    },
+    async createRepository(d, signal) {
+      const r = await req('POST', `/repos/${d.template}/generate`, { owner: ownerOf(d.repo), name: nameOf(d.repo), private: d.private, include_all_branches: false, ...(d.description ? { description: d.description } : {}) }, signal);
+      if (r.status === 422) throw new VcsError(`${d.repo} could not be made: the name is taken, or ${d.template} is not a template repository`, 422);
+      if (r.status !== 201) fail('GitHub', `repository ${d.repo} from ${d.template}`, r.status, r.json);
+      if (d.team) {
+        const t = await req('PUT', `/orgs/${ownerOf(d.repo)}/teams/${encodeURIComponent(d.team)}/repos/${d.repo}`, { permission: 'maintain' }, signal);
+        if (t.status !== 204 && t.status !== 200) fail('GitHub', `team ${d.team} on ${d.repo}`, t.status, t.json);
+      }
+      return { url: String((r.json as J).html_url) };
+    },
+    async protectBranch(d, signal) {
+      const r = await req('PUT', `/repos/${d.repo}/branches/${enc(d.branch)}/protection`, {
+        required_status_checks: d.checks.length ? { strict: true, contexts: d.checks } : null,
+        enforce_admins: true,
+        required_pull_request_reviews: { required_approving_review_count: d.approvals, dismiss_stale_reviews: true },
+        restrictions: null,
+        allow_force_pushes: false,
+        allow_deletions: false,
+      }, signal);
+      if (r.status !== 200) fail('GitHub', `protection of ${d.branch} in ${d.repo}`, r.status, r.json);
+      return { url: String((r.json as J).url ?? `${api}/repos/${d.repo}/branches/${d.branch}/protection`) };
+    },
+  };
+}
+
+export function giteaWriter(o: { url: string; token: string; fetch?: VcsFetch }): VcsWriter {
+  const site = o.url.replace(/\/+$/, '');
+  const req = client(`${site}/api/v1`, { Authorization: `token ${o.token}` }, o.fetch ?? ((u, i) => fetch(u, i)), 'Gitea');
+  return {
+    host: 'gitea',
+    async openPullRequest(d, { ownBranch, onBranch, signal }) {
+      const at = `/repos/${d.repo}`;
+      const made = await req('POST', `${at}/branches`, { new_branch_name: d.branch, old_branch_name: d.base }, signal);
+      const branchCreated = made.status === 201;
+      if (branchCreated) onBranch?.();
+      if (!branchCreated) {
+        if (made.status === 409 && !ownBranch) throw new VcsError(`the branch ${d.branch} already exists in ${d.repo}: core writes only to a branch it made`, 409);
+        if (made.status !== 409) fail('Gitea', `new branch ${d.branch} from ${d.base}`, made.status, made.json);
+      }
+      for (const f of d.files) {
+        const old = await req('GET', `${at}/contents/${enc(f.path)}?ref=${encodeURIComponent(d.branch)}`, undefined, signal);
+        if (old.status !== 200 && old.status !== 404) fail('Gitea', `file ${f.path}`, old.status, old.json);
+        const prev = old.status === 200 ? (old.json as J) : undefined;
+        if (prev && Array.isArray(prev)) throw new VcsError(`${f.path} is a folder in ${d.repo}`);
+        if (prev && prev.content != null && Buffer.from(String(prev.content), 'base64').toString('utf8') === f.content) continue;
+        const body = { message: `${d.title}\n\n${f.path}`, content: b64(f.content), branch: d.branch, ...(prev?.sha ? { sha: prev.sha } : {}) };
+        const w = await req(prev ? 'PUT' : 'POST', `${at}/contents/${enc(f.path)}`, body, signal);
+        if (w.status !== 200 && w.status !== 201) fail('Gitea', `writing ${f.path}`, w.status, w.json);
+      }
+      const open = await req('GET', `${at}/pulls?state=open&limit=50`, undefined, signal);
+      const had = Array.isArray(open.json) ? open.json.find((p) => p.head?.ref === d.branch && p.base?.ref === d.base) : undefined;
+      if (had) return { url: String(had.html_url), number: Number(had.number), branchCreated };
+      const pr = await req('POST', `${at}/pulls`, { head: d.branch, base: d.base, title: d.title, body: d.body }, signal);
+      if (pr.status !== 201) fail('Gitea', `pull request ${d.branch} → ${d.base}`, pr.status, pr.json);
+      return { url: String((pr.json as J).html_url), number: Number((pr.json as J).number), branchCreated };
+    },
+    async createRepository(d, signal) {
+      const r = await req('POST', `/repos/${d.template}/generate`, { owner: ownerOf(d.repo), name: nameOf(d.repo), private: d.private, git_content: true, labels: true, topics: true, git_hooks: false, webhooks: false, ...(d.description ? { description: d.description } : {}) }, signal);
+      if (r.status === 409) throw new VcsError(`${d.repo} already exists`, 409);
+      if (r.status !== 201) fail('Gitea', `repository ${d.repo} from ${d.template}`, r.status, r.json);
+      if (d.team) {
+        const s = await req('GET', `/orgs/${ownerOf(d.repo)}/teams/search?q=${encodeURIComponent(d.team)}`, undefined, signal);
+        if (s.status !== 200) fail('Gitea', `team ${d.team}`, s.status, s.json);
+        const team = ((s.json as J)?.data as J[] | undefined)?.find((t) => String(t.name).toLowerCase() === d.team!.toLowerCase());
+        if (!team) throw new VcsError(`there is no team ${d.team} in ${ownerOf(d.repo)}`);
+        const t = await req('PUT', `/teams/${team.id}/repos/${d.repo}`, undefined, signal);
+        if (t.status !== 204 && t.status !== 200) fail('Gitea', `team ${d.team} on ${d.repo}`, t.status, t.json);
+      }
+      return { url: String((r.json as J).html_url) };
+    },
+    async protectBranch(d, signal) {
+      const rule = { enable_push: false, enable_force_push: false, required_approvals: d.approvals, block_on_rejected_reviews: true, dismiss_stale_approvals: true, enable_status_check: d.checks.length > 0, status_check_contexts: d.checks };
+      let r = await req('POST', `/repos/${d.repo}/branch_protections`, { rule_name: d.branch, branch_name: d.branch, ...rule }, signal);
+      if (r.status === 403 || r.status === 409 || r.status === 422) {
+        // a rule for this branch exists already: make it say the same
+        const p = await req('PATCH', `/repos/${d.repo}/branch_protections/${enc(d.branch)}`, rule, signal);
+        if (p.status === 200) r = p;
+      }
+      if (r.status !== 201 && r.status !== 200) fail('Gitea', `protection of ${d.branch} in ${d.repo}`, r.status, r.json);
+      return { url: `${site}/${d.repo}/settings/branches` };
+    },
+  };
+}

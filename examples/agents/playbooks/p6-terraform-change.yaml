@@ -1,4 +1,4 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Playbook
 metadata: { name: p6-terraform-change }
 spec:

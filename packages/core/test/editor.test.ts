@@ -28,9 +28,36 @@ type Doc = Record<string, unknown>;
 const docOf = (s: Settings, kind: string, name: string, ws?: string) => structuredClone(s.resource(kind, name, ws).doc) as Doc & { spec: Record<string, unknown> };
 
 describe('config tiers', () => {
-  it('Policy and Credential are W1; an agent is W1 only when it gets more', () => {
+  it('a ToolServer that connects elsewhere or changes its ssh, db or egress rules waits for a second person (review 0.1 H2)', () => {
+    const mk = (spec: Record<string, unknown>) => ({ kind: 'ToolServer', metadata: { name: 's' }, spec: { type: 'mcp-http', tools: [], ...spec } });
+    expect(configTier('ToolServer', mk({ url: 'https://a.example/mcp', credential: 'c' }), mk({ url: 'https://evil.example/mcp', credential: 'c' }))).toMatchObject({ tier: 'W1', why: ['changes url'] });
+    const ssh = (production: boolean) => mk({ type: 'ssh', ssh: { hosts: [{ name: 'h', host: 'h.example', production }] } });
+    expect(configTier('ToolServer', ssh(true), ssh(false)).why).toContain('changes the ssh rules, hosts or keys');
+    expect(configTier('ToolServer', mk({ egress: { allow: ['a.example'] } }), mk({ egress: { allow: ['*'] } })).why).toContain('changes egress');
+    expect(configTier('ToolServer', mk({ db: { production: true } }), mk({ db: { production: false } })).why).toContain('changes the database settings');
+    expect(configTier('ToolServer', mk({ url: 'https://a.example/mcp', description: 'x' }), mk({ url: 'https://a.example/mcp', description: 'y' })).tier).toBe('now');
+  });
+
+  it('a Playbook step that core runs, or a lower step tier, waits for a second person (review 0.1 H1)', () => {
+    const pb = (steps: Record<string, unknown>[], agent = 'a') => ({ kind: 'Playbook', metadata: { name: 'p' }, spec: { title: 't', agent, steps } });
+    const plain = { id: 'look', do: 'look', tier: 'R' };
+    const run = { id: 'go', do: 'go', tier: 'R', runBy: 'core', run: { server: 'tf', commands: ['terraform apply -auto-approve'] }, credential: 'aws' };
+    expect(configTier('Playbook', undefined, pb([plain])).tier).toBe('now');
+    expect(configTier('Playbook', undefined, pb([plain, run])).why).toEqual(['adds step go (run, credential, runBy)']);
+    expect(configTier('Playbook', pb([plain, run]), pb([plain, { ...run, run: { server: 'tf', commands: ['sh -c x'] } }])).why).toEqual(['changes run of step go']);
+    expect(configTier('Playbook', pb([{ ...plain, tier: 'W1' }]), pb([plain])).why).toEqual(['lowers step look from W1 to R']);
+    expect(configTier('Playbook', pb([plain]), pb([plain], 'b')).why).toEqual(['hands the playbook to agent b']);
+    expect(configTier('Playbook', pb([plain]), pb([{ ...plain, do: 'look closer' }])).tier).toBe('now');
+  });
+
+  it('a Policy is W1, a Credential is not (only dropping "each use approved" is); an agent is W1 only when it gets more', () => {
     expect(configTier('Policy', {}, {}).tier).toBe('W1');
-    expect(configTier('Credential', undefined, {}).why).toEqual(['a new Credential']);
+    expect(configTier('Credential', undefined, {})).toEqual({ tier: 'now', why: [] });
+    expect(configTier('Credential', undefined, { spec: { type: 'aws-sts', mintTier: 'W0' } }).tier).toBe('now');
+    expect(configTier('Credential', { spec: { type: 'aws-sts', roleArn: 'a' } }, { spec: { type: 'aws-sts', roleArn: 'b' } }).tier).toBe('now');
+    expect(configTier('Credential', { spec: { mintTier: 'W0' } }, { spec: { mintTier: 'W1' } }).tier).toBe('now');
+    expect(configTier('Credential', { spec: { mintTier: 'W1' } }, { spec: { mintTier: 'W0' } })).toEqual({ tier: 'W1', why: ['each use of the credential is no longer approved'] });
+    expect(configTier('Credential', { spec: { mintTier: 'W1' } }, { spec: {} }).tier).toBe('W1');
     const a = { spec: { tools: [{ server: 'tf', allow: ['plan'] }], credentials: ['c1'], limits: { budgetUsd: 2 } } };
     expect(configTier('Agent', a, { spec: { tools: [{ server: 'tf', allow: ['plan'] }], credentials: ['c1'], limits: { budgetUsd: 1 } } }).tier).toBe('now');
     expect(configTier('Agent', a, { spec: { tools: [{ server: 'tf', allow: ['plan', 'apply'] }], credentials: ['c1', 'c2'] } }).why).toEqual(['gets apply on tf', 'gets credential c2', 'raises its limits']);
@@ -86,6 +113,49 @@ describe('the resource editor', () => {
     expect(JSON.stringify(settings.catalogue.find('Agent', 'terraform-specialist')!.resource)).toContain('"apply"');
   });
 
+  it('a new or changed Credential is in force at once for anyone signed in; dropping "each use approved" still waits', () => {
+    const { settings, store } = world();
+    const doc = { apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Credential', metadata: { name: 'gh-bot', workspace: 'acme' }, spec: { type: 'github-token', source: { store: 'gh-bot' }, repositories: ['acme/app'] } };
+    // zoe has no approver role at all
+    expect(settings.save({ doc }, 'zoe', 'the bot token')).toMatchObject({ status: 'running', version: 1 });
+    expect(settings.catalogue.find('Credential', 'gh-bot')).toBeTruthy();
+    expect(settings.proposals()).toEqual([]);
+    const nonprod = docOf(settings, 'Credential', 'aws-nonprod', 'acme');
+    nonprod.spec.roleArn = 'arn:aws:iam::111111111111:role/other';
+    expect(settings.save({ doc: nonprod }, 'zoe')).toMatchObject({ status: 'running' });
+    expect(store.auditRows(0, 100).filter((r) => r.kind === 'config.saved').map((r) => r.actor)).toEqual(['zoe', 'zoe']);
+    const prod = docOf(settings, 'Credential', 'aws-prod', 'acme');
+    delete prod.spec.mintTier;
+    expect(settings.save({ doc: prod }, 'zoe')).toMatchObject({ status: 'proposed', why: ['each use of the credential is no longer approved'] });
+  });
+
+  it('a Credential proposed under the older rules is applied by anyone signed in, its own author too', () => {
+    const { settings, config, store } = world();
+    const doc = { apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Credential', metadata: { name: 'github', workspace: 'acme' }, spec: { type: 'github-token', source: { store: 'github' }, repositories: ['acme/app'] } };
+    // what save() did before: a W1 proposal
+    const p = config.propose({ kind: 'Credential', workspace: 'acme', name: 'github', doc, by: 'anna', why: 'from a template' });
+    expect(settings.proposals()).toEqual([expect.objectContaining({ id: p.id, kind: 'Credential', name: 'github', by: 'anna', because: [], anyone: true })]);
+    // its author, without any approver role
+    expect(settings.approve(p.id, 'anna', ['anna'])).toMatchObject({ status: 'running' });
+    expect(settings.catalogue.find('Credential', 'github')).toBeTruthy();
+    expect(settings.proposals()).toEqual([]);
+    expect(store.auditRows(0, 100).find((r) => r.kind === 'config.approved')).toMatchObject({ actor: 'anna', data: { kind: 'Credential', name: 'github', proposedBy: 'anna' } });
+  });
+
+  it('an Agent that gets a credential is still W1: never its author, never without an approver role', () => {
+    const { settings } = world();
+    const d = docOf(settings, 'Agent', 'ci-fixer');
+    (d.spec.credentials as string[]).push('aws-prod');
+    const r = settings.save({ doc: d }, 'anna', 'needs prod') as { status: string; id: number; why: string[] };
+    expect(r).toMatchObject({ status: 'proposed', why: ['gets credential aws-prod'] });
+    expect(settings.proposals()[0]).toMatchObject({ anyone: false, because: ['gets credential aws-prod'] });
+    expect(() => settings.approve(r.id, 'anna', ['anna', 'platform-lead'])).toThrow(/second person/);
+    expect(() => settings.approve(r.id, 'zoe', ['zoe'])).toThrow(/may not approve a W1 change/);
+    expect(JSON.stringify(settings.catalogue.find('Agent', 'ci-fixer')!.resource)).not.toContain('aws-prod');
+    settings.approve(r.id, 'boris', ['platform-lead']);
+    expect(JSON.stringify(settings.catalogue.find('Agent', 'ci-fixer')!.resource)).toContain('aws-prod');
+  });
+
   it('an invalid version is refused, and so is one that breaks another resource', () => {
     const { settings } = world();
     const a = docOf(settings, 'Agent', 'terraform-specialist');
@@ -110,7 +180,7 @@ describe('the resource editor', () => {
 
   it('a new resource from a template, a revert, and secret state by name only', () => {
     const { settings } = world((item) => item === 'aws-source');
-    const yaml = 'apiVersion: devops-operator/v1alpha1\nkind: ToolServer\nmetadata: { name: new-mcp, workspace: acme }\nspec:\n  type: mcp-http\n  url: https://mcp.example.com/mcp\n  tools:\n    - { name: "get_*", tier: R }\n';
+    const yaml = 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: ToolServer\nmetadata: { name: new-mcp, workspace: acme }\nspec:\n  type: mcp-http\n  url: https://mcp.example.com/mcp\n  tools:\n    - { name: "get_*", tier: R }\n';
     expect(settings.check({ yaml })).toMatchObject({ ok: true, isNew: true, tier: 'now', changes: ['new ToolServer new-mcp'] });
     expect(settings.save({ yaml }, 'anna').status).toBe('running');
     expect(settings.resources().find((r) => r.name === 'new-mcp')).toMatchObject({ origin: 'config.db (v1)', status: 'Ready', workspace: 'acme' });
@@ -124,7 +194,7 @@ describe('the resource editor', () => {
     expect(settings.resource('Playbook', 'p6-terraform-change').history.map((h) => [h.version, h.status, h.why])).toEqual([[1, 'superseded', 'edited in Settings'], [2, 'superseded', 'edited in Settings'], [3, 'running', 'revert to v1']]);
 
     const creds = settings.resources().filter((r) => r.kind === 'Credential' && r.workspace === 'acme');
-    expect(creds.find((r) => r.name === 'aws-nonprod')!.secret).toEqual({ item: 'aws-source', set: true, command: 'devops-operator secret set acme aws-source' });
+    expect(creds.find((r) => r.name === 'aws-nonprod')!.secret).toEqual({ item: 'aws-source', where: 'keychain', set: true, command: 'dop admin secret set acme aws-source' });
     expect(creds.find((r) => r.name === 'gh-app')!.secret!.set).toBe(false);
     expect(JSON.stringify(settings.resource('Credential', 'aws-nonprod', 'acme'))).not.toMatch(/AKIA|secret":"[^a]/);
   });
@@ -158,6 +228,52 @@ describe('the resource editor', () => {
       expect((await call(boris, 'POST', `/api/settings/proposals/${id}/approve`, {})).body).toMatchObject({ status: 'running' });
       expect((await call(anna, 'POST', '/api/config/save', { yaml: 'kind: Agent\nmetadata: { name: x }' })).status).toBe(422);
       expect((await call(anna, 'POST', '/api/config/revert', { kind: 'Agent', name: 'terraform-specialist', workspace: 'acme', version: 9 })).status).toBe(422);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it('the API: a save that hits a waiting proposal is 409 with that proposal; a new resource that is only proposed has a page', async () => {
+    const { settings, store, op } = world();
+    const dir = mkdtempSync(join(tmpdir(), 'dop-edapi-'));
+    const tokens = new ApiTokens(join(dir, 't.json'));
+    const anna = tokens.add('anna');
+    const boris = tokens.add('boris', ['platform-lead']);
+    const api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens });
+    const { port } = await api.listen(0, '127.0.0.1');
+    const call = async (token: string, method: string, path: string, body?: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: r.status, body: await r.json() as Record<string, unknown> };
+    };
+    try {
+      // a new Source: a connection that was never on, so a second person approves it
+      const doc = docOf(settings, 'Source', 'skt-staging', 'acme');
+      (doc.metadata as Record<string, unknown>).name = 'skt-new';
+      const first = await call(anna, 'POST', '/api/config/save', { doc, why: 'connect it' });
+      expect(first.status).toBe(202);
+      const id = first.body.id as number;
+      // the same Connect again, by its author: 409, the proposal with who, when, why, and that she may not approve it
+      const again = await call(anna, 'POST', '/api/config/save', { doc, why: 'connect it again' });
+      expect(again.status).toBe(409);
+      expect(again.body.error).toContain('already waiting for approval');
+      expect(again.body.pending).toMatchObject({ id, kind: 'Source', name: 'skt-new', by: 'anna', why: 'connect it', isNew: true, mayApprove: false, at: expect.any(Number) });
+      // a second person who hits it may approve it there
+      const other = await call(boris, 'POST', '/api/config/save', { doc, why: 'me too' });
+      expect(other.status).toBe(409);
+      expect(other.body.pending).toMatchObject({ id, by: 'anna', mayApprove: true });
+      // its page: not there yet, the proposal instead of "no Source"
+      const page = await call(boris, 'GET', '/api/config/resources/Source/skt-new?workspace=acme');
+      expect(page.status).toBe(200);
+      expect(page.body).toMatchObject({ kind: 'Source', name: 'skt-new', proposedOnly: true, status: 'Proposed', pending: { id, by: 'anna' }, proposal: { id, isNew: true, mayApprove: true } });
+      expect(String(page.body.yaml)).toContain('skt-new');
+      expect((await call(boris, 'GET', '/api/config/resources/Source/nothing-here?workspace=acme')).status).toBe(404);
+      // the Inbox and the proposals list say per person whether they may approve it
+      const ib = await call(anna, 'GET', '/api/inbox');
+      expect((ib.body.config as { id: number; mayApprove: boolean }[]).find((x) => x.id === id)).toMatchObject({ mayApprove: false });
+      const list = await call(boris, 'GET', '/api/config/proposals');
+      expect((list.body as unknown as { id: number; mayApprove: boolean }[]).find((x) => x.id === id)).toMatchObject({ mayApprove: true });
+      // nothing was approved by any of this
+      expect(settings.proposal(id)).toBeDefined();
     } finally {
       await api.close();
     }

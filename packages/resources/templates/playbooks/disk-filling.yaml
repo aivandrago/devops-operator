@@ -1,0 +1,21 @@
+# A volume or node disk fills up (an alert): measure how fast, find what grows and propose what to do. No writes.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: A disk is filling up
+  match:
+    labels: [disk, storage]
+    hints: ["disk full", "disk filling", "no space left", "volume full", "KubePersistentVolumeFillingUp", "NodeFilesystemSpaceFillingUp", "PVC"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: target, required: true, about: "the node, PVC or volume of the alert" }
+  steps:
+    - { id: measure, do: "read the usage and its growth over 6 h and 7 d (kubelet_volume_stats_* or node_filesystem_*); forecast when it is full", tier: R }
+    - { id: cause, do: "find what grows: the workload that writes, logs without rotation, a backlog, temporary files, images; quote the evidence", tier: R }
+    - { id: findings, do: "write the findings in the ticket: how full, how fast, when full, what grows, with the queries you used", tier: W0, output: { kind: comment } }
+    - { id: options, do: "propose the options with risk and effort: expand the volume (a pull request), retention or rotation, cleanup of a named path, more nodes; say which you recommend", tier: W0, output: { kind: comment } }
+  verify: ["the forecast in the ticket is more than 7 days after the chosen option is done"]
+  rollback: "nothing was changed by this playbook"
+  manualMinutes: 30

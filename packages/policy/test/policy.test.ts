@@ -187,5 +187,8 @@ describe('github-cli for the CI fixer', () => {
     }
     expect(ci('gh pr merge 12 --squash').verdict).toBe('deny');               // not in the ci-fixer's allow list
     expect(ci('git -c core.sshCommand=evil clone https://github.com/acme/api').verdict).toBe('deny');   // options in front match nothing
+    // options that run a program or write a file never pass, wherever they stand (security review 0.1, M1)
+    for (const c of ['git clone https://github.com/acme/api d --config core.fsmonitor=x', 'git clone -u /tmp/x https://github.com/acme/api', 'git log --output=/tmp/x', 'git diff --ext-diff'])
+      expect(ci(c), c).toMatchObject({ verdict: 'deny', tier: 'X' });
   });
 });

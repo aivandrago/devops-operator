@@ -6,13 +6,15 @@
 import { allowSelects, globMatch, type Agent, type Policy, type Tier, type ToolServer } from '@devops-operator/resources';
 import { ShellSyntaxError, splitCommand } from './argv.js';
 import { builtinX, matchesDeny, matchesPrefix } from './match.js';
+import { decideSsh } from './ssh.js';
 
 export type Verdict = 'allow' | 'ask' | 'deny';
 export type Autonomy = 'dry-run' | 'assisted' | 'auto';
 
 export type Call =
   | { server: string; kind: 'cli'; command: string }
-  | { server: string; kind: 'mcp'; tool: string };
+  | { server: string; kind: 'mcp'; tool: string }
+  | { server: string; kind: 'ssh'; host: string; argv: string[] };
 
 export interface DecideInput {
   policy: Policy['spec'];
@@ -26,6 +28,12 @@ export interface DecideInput {
   denyKeys?: string[];
   isDenied?: (keys: string[]) => { key: string; reason: string } | undefined;
   spentUsd?: { task?: number; day?: number };
+  /** The agent's name, for the messages a person reads. */
+  agentName?: string;
+  /** ssh: the two-person rule in force (false: one person approves production, typing the host name). Unset: on. */
+  twoPerson?: boolean;
+  /** ssh: has a person approved a command under this "ask once per task" permission rule here already? */
+  granted?: (rule: string) => boolean;
 }
 
 export interface Decision {
@@ -41,6 +49,17 @@ export interface Decision {
   fourEyes?: boolean;
   /** In dry-run, what the verdict would have been. */
   wouldBe?: Verdict;
+  /** ssh: the host (by name), the account, the address and whether it is production. */
+  host?: string;
+  user?: string;
+  address?: string;
+  production?: boolean;
+  /** ssh: the pattern the command matched. */
+  rule?: string;
+  /** ssh: the permission rule of the Policy that decided it (permissions.ts), and what it did. */
+  permission?: { id: string; effect: 'deny' | 'ask' | 'auto' | 'once'; command: string };
+  /** ssh, two-person rule off: a production host; the one approver types this host name to confirm. */
+  confirm?: string;
 }
 
 const STRICTEST = { W0: 'approve', W1: 'approve', fourEyes: true } as const;
@@ -72,13 +91,16 @@ export function decideTier(policy: Policy['spec'], tier: Tier, env?: string): Om
 
 export function decide(input: DecideInput): Decision {
   const { call, agent, servers, policy } = input;
+  if (call.kind === 'ssh') return decideSsh({ ...input, call });
   const deny = (reason: string, extra: Partial<Decision> = {}): Decision => ({ verdict: 'deny', reason, server: call.server, ...extra });
 
   // 1. the agent must hold this tool server at all
+  if (!call.server) return deny(`the ${call.kind} call names no tool server`);
   const grant = agent.tools?.find((t) => t.server === call.server);
   if (!grant) return deny(`tool server "${call.server}" is not granted to this agent`);
   const server = servers[call.server];
   if (!server) return deny(`tool server "${call.server}" is not loaded`);
+  if (server.type === 'ssh') return deny(`"${call.server}" is an ssh server; only ssh_run calls go to it`);
   const isCli = server.type === 'cli';
   if (isCli !== (call.kind === 'cli')) return deny(`"${call.server}" is a ${server.type} server; a ${call.kind} call cannot go to it`);
 

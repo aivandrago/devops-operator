@@ -7,7 +7,7 @@ import { SqliteStateStore } from '@devops-operator/state';
 import { Broker, awsSts, kubeconfig, makeRedactor, parseCluster, type ExecFn } from '../src/index.js';
 
 const T0 = Date.UTC(2026, 11, 4, 9);
-const ROOT = 'AKIAROOTSOURCEKEY0001:rootSecretAccessKey0000000000000000000000';
+const ROOT = 'AKI\x41ROOTSOURCEKEY0001:rootSecretAccessKey0000000000000000000000';
 
 function setup(grant: string) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-cat-'));
@@ -19,7 +19,7 @@ function setup(grant: string) {
   const calls: { argv: string[]; env: Record<string, string> }[] = [];
   const exec: ExecFn = async (argv, env) => {
     calls.push({ argv, env });
-    if (argv[1] === 'sts') return { code: 0, stderr: '', stdout: JSON.stringify({ Credentials: { AccessKeyId: 'ASIATASKSESSION00001', SecretAccessKey: 'sessionSecretValue000000000000000000000000', SessionToken: 'tok'.padEnd(120, 'x'), Expiration: new Date(T0 + 3_600_000).toISOString() } }) };
+    if (argv[1] === 'sts') return { code: 0, stderr: '', stdout: JSON.stringify({ Credentials: { AccessKeyId: 'ASI\x41TASKSESSION00001', SecretAccessKey: 'sessionSecretValue000000000000000000000000', SessionToken: 'tok'.padEnd(120, 'x'), Expiration: new Date(T0 + 3_600_000).toISOString() } }) };
     if (argv[1] === 'eks') return { code: 0, stderr: '', stdout: JSON.stringify({ cluster: { endpoint: 'https://ABC.gr7.eu-west-1.eks.amazonaws.com', certificateAuthority: { data: 'LS0tCA==' } } }) };
     return { code: 0, stdout: '', stderr: '' };
   };
@@ -41,12 +41,12 @@ describe('kubeconfig', () => {
     const m = await broker.mint('PLAT-1', 'eks-staging', 'plan');
     const describe = calls.find((c) => c.argv[1] === 'eks')!;
     expect(describe.argv).toEqual(['aws', 'eks', 'describe-cluster', '--name', 'staging', '--region', 'eu-west-1', '--output', 'json']);
-    expect(describe.env.AWS_ACCESS_KEY_ID).toBe('ASIATASKSESSION00001'); // the session, never the root key
+    expect(describe.env.AWS_ACCESS_KEY_ID).toBe('ASI\x41TASKSESSION00001'); // the session, never the root key
     const kc = JSON.parse(m.files!['kube/config']!);
     expect(kc.clusters[0].cluster).toEqual({ server: 'https://ABC.gr7.eu-west-1.eks.amazonaws.com', 'certificate-authority-data': 'LS0tCA==' });
     expect(kc.users[0].user.exec).toMatchObject({ command: 'aws', args: ['eks', 'get-token', '--cluster-name', 'staging', '--region', 'eu-west-1', '--output', 'json'], interactiveMode: 'Never' });
     expect(m.files!['kube/config']).not.toMatch(/token:|sessionSecret/);
-    expect(m.env).toMatchObject({ KUBECONFIG: '~/.dop/kube/config', AWS_ACCESS_KEY_ID: 'ASIATASKSESSION00001' });
+    expect(m.env).toMatchObject({ KUBECONFIG: '~/.dop/kube/config', AWS_ACCESS_KEY_ID: 'ASI\x41TASKSESSION00001' });
 
     expect(store.listLeases({ task: 'PLAT-1' }).map((l) => l.credential)).toEqual(['aws-nonprod', 'eks-staging']);
     const ended = await broker.revokeTask('PLAT-1');

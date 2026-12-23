@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com ● live
+ 1 Inbox 5  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge 3
+ Quick answers                                       3 of 5  ██████▍░░░░░░░░░  under a minute left
+
+ One item · 92% sure
+ “CI jobs time out after 30 minutes.” — is that right for service:billing?
+
+   1   Yes, keep it   Recommended
+       Why: Learned from task globex/billing#25, 92% sure.
+   2   No, drop it
+   3   Not sure — skip     4   Edit in the web…
+
+ Sources: task globex/billing#25
+
+ Edit in the web: https://dop.example.com/#knowledge/review/details/F8
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ Undone: nothing was changed

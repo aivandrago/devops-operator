@@ -2,15 +2,17 @@
  * Slack intake (SPEC §7.1): channels the bot is in, team group mentions (@devops, @sre, @devopsteam), DMs and mentions
  * of the bot. Each message is routed once (`seen` slack:<channel>:<ts>), in this order:
  *   1. it concerns an open task (its thread, or the ticket key in the text): live context, or `stop` in the thread;
- *   2. the classifier matches it to an open task: "maybe related", nothing happens until a person confirms;
- *   3. a watched group is mentioned, it is a DM or a bot mention, or the classifier calls it an ask in a watched channel:
- *      an inbox item "Asked in Slack, no ticket yet", one per thread;
+ *   2. a watched group is mentioned, it is a DM or a bot mention: an inbox item "Asked in Slack, no ticket yet", one per
+ *      thread;
+ *   3. plain code looks for a question, a request, a problem or the words of an open task (slack-filter.ts); only what
+ *      it lets through is judged by the model: an ask (an inbox item), "maybe related" to a task, or nothing;
  *   4. anything else is ignored.
- * Steps 1 and 3 by mention need no model. The operator only listens through its own bot; it never reads as a person.
+ * Steps 1 and 2 never need a model. The operator only listens through its own bot; it never reads as a person.
  */
 import type { Ask, StateStore } from '@devops-operator/state';
 import type { Intake } from '@devops-operator/resources';
 import type { SlackWeb } from './slack.js';
+import { sift, type Verdict } from './slack-filter.js';
 import { isStopReply } from './slack.js';
 
 export interface SlackMessage {
@@ -25,11 +27,11 @@ export interface SlackMessage {
 }
 
 export interface SlackClassifier {
-  /** Is this message about one of these open tasks? */
-  match?(text: string, tasks: { key: string; title: string }[]): Promise<{ task: string; score: number } | undefined>;
-  /** Is this a question or request for the team? */
-  isAsk?(text: string): Promise<boolean>;
+  judge(text: string, related: { key: string; title: string }[]): Promise<Verdict>;
 }
+
+/** Messages of watched channels since the last look: all, and those the model read. */
+export interface SlackCounts { messages: number; byModel: number }
 
 export type Route =
   | { kind: 'ignored'; why: string }
@@ -37,7 +39,7 @@ export type Route =
   | { kind: 'context'; task: string; by: 'thread' | 'key' }
   | { kind: 'stop'; task: string; by: string }
   | { kind: 'maybe'; task: string; score: number }
-  | { kind: 'ask'; ask: Ask; created: boolean; why: 'group' | 'dm' | 'bot-mention' | 'classifier' };
+  | { kind: 'ask'; ask: Ask; created: boolean; why: 'group' | 'dm' | 'bot-mention' | 'classifier' | 'unsorted' };
 
 export interface SlackIntakeOptions {
   web: SlackWeb;
@@ -49,7 +51,8 @@ export interface SlackIntakeOptions {
   taskOfThread?: (ts: string) => string | undefined;
   /** Open tasks, for ticket keys in text and the classifier. */
   openTasks: () => { key: string; title: string }[];
-  classifier?: SlackClassifier;
+  /** Without it only mentions, DMs and ticket keys count. */
+  judge?: SlackClassifier;
   threshold?: number;
   /** Settings → Operators: while this returns false nothing is read (the Intake is off). */
   enabled?: () => boolean;
@@ -60,7 +63,15 @@ export interface WatchedChannel { id: string; name: string }
 export class SlackIntake {
   private channels = new Map<string, string>();
   private groups = new Map<string, string>(); // subteam id -> handle (watched ones only)
+  private counts: SlackCounts = { messages: 0, byModel: 0 };
   constructor(private readonly o: SlackIntakeOptions) {}
+
+  /** The counts since the last call, or nothing when no message came. */
+  takeCounts(): SlackCounts | undefined {
+    const c = this.counts;
+    this.counts = { messages: 0, byModel: 0 };
+    return c.messages ? c : undefined;
+  }
 
   /** Resolve channels and group handles. Run on start and every hour. */
   async refresh(): Promise<{ channels: WatchedChannel[]; groups: string[]; missingGroups: string[] }> {
@@ -105,6 +116,7 @@ export class SlackIntake {
     const dm = m.channel_type === 'im';
     if (!dm && !this.channels.has(m.channel)) return { kind: 'ignored', why: 'not a watched channel' };
     if (!this.o.store.markSeen('slack', `${m.channel}:${m.ts}`)) return { kind: 'duplicate' };
+    this.counts.messages++;
 
     // 1. an open task: its thread, or its key in the text
     const thread = m.thread_ts ?? m.ts;
@@ -118,15 +130,23 @@ export class SlackIntake {
       return { kind: 'context', task, by: viaThread ? 'thread' : 'key' };
     }
 
-    // 2. maybe related, for a person to confirm
-    const matched = this.o.classifier?.match && open.length ? await this.o.classifier.match(text, open) : undefined;
-    if (matched && matched.score >= (this.o.threshold ?? 0.8) && open.some((t) => t.key === matched.task)) return { kind: 'maybe', task: matched.task, score: matched.score };
-
-    // 3. an ask for the team
+    // 2. the team is asked by name
     const groups = [...text.matchAll(/<!subteam\^([^|>]+)(?:\|[^>]*)?>/g)].map((x) => this.groups.get(x[1]!)).filter((h): h is string => !!h);
-    const botMention = text.includes(`<@${this.o.botUserId}>`);
-    const why = groups.length ? 'group' : dm ? 'dm' : botMention ? 'bot-mention' : this.o.classifier?.isAsk && (await this.o.classifier.isAsk(text)) ? 'classifier' : undefined;
-    if (!why) return { kind: 'ignored', why: 'not for the team' };
+    let why: Extract<Route, { kind: 'ask' }>['why'] | undefined = groups.length ? 'group' : dm ? 'dm' : text.includes(`<@${this.o.botUserId}>`) ? 'bot-mention' : undefined;
+
+    // 3. code first, then the model for what is left
+    if (!why) {
+      const mode = this.o.spec.sort ?? 'words';
+      if (!this.o.judge || mode === 'mentions') return { kind: 'ignored', why: 'nobody of the team is mentioned' };
+      const s = sift(text, { open, inThread: !!m.thread_ts && m.thread_ts !== m.ts, ...(this.o.spec.keywords ? { keywords: this.o.spec.keywords } : {}) });
+      if (s.to === 'drop') return { kind: 'ignored', why: s.why };
+      this.counts.byModel++;
+      const v = await this.o.judge.judge(text, s.related);
+      if (v.kind === 'none') return { kind: 'ignored', why: 'not for the team' };
+      if (v.kind === 'task' && v.score >= (this.o.threshold ?? 0.8)) return { kind: 'maybe', task: v.task, score: v.score };
+      // not sure which ticket, or not judged at all: a person looks, so that it does not get lost
+      why = v.kind === 'unsorted' ? 'unsorted' : 'classifier';
+    }
     const link = await this.o.web.call<{ permalink: string }>('chat.getPermalink', { channel: m.channel, message_ts: m.ts }).then((r) => r.permalink, () => undefined);
     const { ask, created } = this.o.store.addAsk({
       workspace: this.o.workspace, channel: m.channel, thread, ts: m.ts, user: m.user, groups: [...new Set(groups)], text: text.slice(0, 4000), ...(link ? { link } : {}),

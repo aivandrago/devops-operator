@@ -1,0 +1,9 @@
+# Firing alerts of a Prometheus Alertmanager become items in the Inbox; read-only. The Watchdog alert is left out.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Source
+metadata: { name: "${{ name }}" }
+spec:
+  type: alertmanager
+  credential: "${{ credential }}"
+  alertmanager:
+    exclude: [{ alertname: Watchdog }, { alertname: InfoInhibitor }]

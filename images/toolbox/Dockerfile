@@ -1,6 +1,6 @@
-# devops-operator-toolbox: the CLIs a task's commands run with, in the task's worker container (SPEC §4).
+# dop-toolbox: the CLIs a task's commands run with, in the task's worker container (SPEC §4).
 # Every download is pinned by version and sha256, for amd64 and arm64. Runs as user 10001 with a read-only root;
-# HOME (/work) and /tmp are tmpfs mounts made by core. Build: docker build -t devops-operator-toolbox images/toolbox
+# HOME (/work) and /tmp are tmpfs mounts made by core. Build: docker build -t dop-toolbox images/toolbox
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG TARGETARCH
@@ -23,11 +23,18 @@ ARG GCLOUD_VERSION=594.0.1
 ARG GCLOUD_SHA256_amd64=8fc798fd0638428551f80277a568112d08afcf9cafd967d1cf39ae0918df2a1d
 ARG GCLOUD_SHA256_arm64=ab9d36381e5e1de6efb4969ffa71d5c9b4765b7d4a534542dcb0360c062fbbe6
 
+# sqlite3 (SPEC §5.10.13): sql_query reads a sqlite file of the task's checkout here, in its worker. psql and the
+# MariaDB client are not here: they run in the db-runner image (images/db-runner). Pinned to the exact Debian version:
+# a security update of bookworm replaces it, and then the build fails until it is moved on. Check with
+#   docker run --rm debian:bookworm-slim bash -c 'apt-get update -qq; apt-cache policy sqlite3'
+ARG SQLITE3_VERSION=3.40.1-2+deb12u2
+
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# distribution packages: git, jq, ssh client, coreutils `timeout` (core wraps every command in it)
+# distribution packages: git, jq, ssh client, coreutils `timeout` (core wraps every command in it); sqlite3
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git jq openssh-client unzip less \
+      "sqlite3=${SQLITE3_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 
 # fetch URL FILE SHA256: download and verify, or fail the build
@@ -68,6 +75,10 @@ RUN ga=$([ "$TARGETARCH" = amd64 ] && echo x86_64 || echo arm); \
     find /opt/google-cloud-sdk -name '__pycache__' -prune -exec rm -rf {} +; \
     ln -s /opt/google-cloud-sdk/bin/gcloud /opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin /usr/local/bin/
 
+# no COPY --chmod: the classic builder (hosts without BuildKit; give --build-arg TARGETARCH=amd64 there) builds it too
+COPY bb /usr/local/bin/bb
+RUN chmod 0755 /usr/local/bin/bb
+
 RUN useradd --uid 10001 --user-group --no-create-home --home-dir /work --shell /usr/sbin/nologin dop
 
 ENV HOME=/work \
@@ -80,8 +91,8 @@ ENV HOME=/work \
     CHECKPOINT_DISABLE=1 \
     TF_IN_AUTOMATION=1
 
-LABEL org.opencontainers.image.title="devops-operator-toolbox" \
-      org.opencontainers.image.description="CLIs for devops-operator worker containers: aws, gcloud, kubectl, terraform, gh, git, jq, yq" \
+LABEL org.opencontainers.image.title="dop-toolbox" \
+      org.opencontainers.image.description="CLIs for devops-operator worker containers: aws, gcloud, kubectl, terraform, gh, git, bb (Bitbucket), jq, yq, sqlite3" \
       org.opencontainers.image.source="https://github.com/aivandrago/devops-operator"
 
 USER 10001:10001

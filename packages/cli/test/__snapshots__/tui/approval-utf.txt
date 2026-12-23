@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com ● live
+ 1 Inbox 4  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge
+Approve PLAT-7 / apply
+W1 · production   waits 5m
+
+task          PLAT-7  Resize the production node group
+step          apply
+asked by      boris
+four eyes     yes: the one who asked does not approve
+
+What it does
+  terraform apply in acme/infra: the node group of production gets larger instances.
+
+Change: update aws_eks_node_group.main
+  scaling_config { desired_size = 3 }
+- instance_types = ["m7i.large"]
++ instance_types = ["m7i.xlarge"]
+
+
+
+
+
+
+
+
+
+
+
+
+ a approve · x reject · l task and log · ↑↓ scroll · Esc back · ! stop all · q quit

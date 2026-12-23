@@ -1,0 +1,54 @@
+{
+ "name": "gitea-bad-repo",
+ "about": "an intake whose repository is not owner/name: the TypeScript throws before it polls, so the whole round fails",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "intakes"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:bad",
+     "source": "gitea:bad",
+     "intake": "bad",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/../x",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000
+    }
+   ],
+   "sources": [],
+   "checks": []
+  }
+ ],
+ "services": [],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [],
+    "errors": [],
+    "ran": [],
+    "error": "a gitea repository is owner/name, not acme/../x"
+   }
+  ],
+  "calls": [],
+  "log": [
+   "assignment: intake:gitea:bad"
+  ]
+ }
+}

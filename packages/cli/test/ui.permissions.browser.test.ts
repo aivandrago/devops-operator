@@ -1,0 +1,329 @@
+/**
+ * Approve where you are, and permission rules, in a real browser (SPEC §5.10.12, §5.10.17, §5.17): the one person of a
+ * profile with the two-person rule off approves a production command card in the chat (typing the host name), "yes"
+ * in the chat brings the card back instead of approving, "Allow always…" proposes a rule that the same person approves
+ * on the spot, a dashboard session opened with a token steps up with the person's code from the Inbox row, Settings →
+ * Permissions lists, tests and removes rules, and /permissions in the chat links there. A scripted model, a fake
+ * OpenSSH, sample hosts only. DOP_SHOTS=<dir> writes the previews (1440 and 390, dusk).
+ * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>.
+ */
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ApiServer, ApiTokens, ApiUsers, ChatService, Operator, ScriptedModel, Settings, generateSshKey, stepAt, totp, type SshRunner } from '@devops-operator/core';
+import { loadCatalogue } from '@devops-operator/resources';
+import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { uiFile } from '../src/serve.js';
+
+const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
+const PW = process.env.DOP_PLAYWRIGHT;
+const SHOTS = process.env.DOP_SHOTS;
+type Page = import('playwright-core').Page;
+
+const HOSTKEY = generateSshKey('db-1').publicKey.split(' ').slice(0, 2).join(' ');
+const OPS1 = ['du', '-xh', '--max-depth=1', '/var', '/home', '/opt'];
+const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+
+function world(o: { permissions?: string } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dop-ui-perm-'));
+  cpSync(EXAMPLES, dir, { recursive: true });
+  writeFileSync(join(dir, 'ssh.yaml'), `apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Credential
+metadata: { name: ssh-ops, workspace: acme }
+spec: { type: ssh-key, heldBy: core, source: { store: ssh-ops } }
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: servers, workspace: acme }
+spec:
+  type: ssh
+  credential: ssh-ops
+  tools: [{ name: run, tier: W1 }]
+  ssh:
+    hosts:
+      - { name: web-1, address: 192.0.2.10, user: dop, environment: staging, hostKeys: ["${HOSTKEY}"] }
+      - { name: db-1, address: 192.0.2.20, user: dop, environment: sandbox, production: true, hostKeys: ["${HOSTKEY}"] }
+`);
+  writeFileSync(join(dir, 'agents/cluster-chat.yaml'), readFileSync(join(dir, 'agents/cluster-chat.yaml'), 'utf8').replace('metadata: { name: cluster-chat }', 'metadata: { name: cluster-chat, workspace: acme }').replace('  limits:', '    - { server: servers, allow: [run] }\n  limits:'));
+  writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('spec:\n  environments:\n    dev:', `spec:\n  autonomy: assisted\n${o.permissions ?? ''}  environments:\n    sandbox: { W0: approve, W1: approve }\n    dev:`));
+  const store = new SqliteStateStore(':memory:');
+  const config = new ConfigStore(':memory:');
+  const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
+  expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
+  let n = 0;
+  const model = new ScriptedModel({ structured: {}, agent: () => (n++ === 0
+    ? { calls: [{ tool: 'ssh_run', input: { host: 'db-1', argv: JSON.stringify(OPS1), why: 'find the biggest folders on the full disk' } }], text: 'The disk of db-1 is 96% full. I propose `du` to find the biggest folders; it waits for your approval.' }
+    : { calls: [], text: '/var/lib/docker takes 41G: the images of old builds.' }) });
+  const runs: string[] = [];
+  const runner: SshRunner = {
+    async run(r) { runs.push(r.argv.join(' ')); const out = '41G\t/var/lib/docker\n3.1G\t/var/log\n'; r.onOutput?.('stdout', out); return { code: 0, stdout: out, stderr: '', timedOut: false, truncated: false, ms: 3 }; },
+    async keyscan() { return ''; },
+  };
+  const key = generateSshKey().privateKey;
+  const chat = new ChatService({ store, workspace: 'acme', catalogue: () => settings.catalogue, model, ssh: { runner, key: () => key }, twoPerson: false });
+  const tokens = new ApiTokens(join(dir, 'tokens.json'));
+  const users = new ApiUsers(join(dir, 'users.json'));
+  const seed = users.add('lee', ['platform-lead']).secret;
+  // the owner's dashboard token has the same name: a token is never a person
+  const token = tokens.add('lee', ['platform-lead']);
+  const op = new Operator({ store, catalogue: settings.catalogue, model, workspace: 'acme', owner: 't' });
+  const api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, users, chat, twoPerson: false, ui: (p: string) => uiFile(p) } as ConstructorParameters<typeof ApiServer>[0]);
+  return { api, chat, store, runs, token, code: () => totp(seed, stepAt(Date.now())) };
+}
+
+async function shot(page: Page, name: string, widths = [1440, 390], focus?: string): Promise<void> {
+  if (!SHOTS) return;
+  const vp = page.viewportSize()!;
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await page.waitForTimeout(300);
+    if (focus?.includes('[data-chatpanel]')) {
+      const t = page.locator('[data-chat-sheet]');
+      if (await page.locator('[data-chatpanel].open').count() === 0 && await t.isVisible().catch(() => false)) { await t.click(); await page.waitForTimeout(300); }
+    }
+    if (focus) await page.locator(focus).last().evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    else await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(100);
+    await page.screenshot({ path: join(SHOTS, `${name}-${width}-dusk.png`), fullPage: width === 390 && !focus });
+  }
+  await page.setViewportSize(vp);
+  await page.waitForTimeout(150);
+}
+
+async function open(url: string, o: { code?: string; token?: string }, pw: typeof import('playwright-core'), b: import('playwright-core').Browser, errors: string[]): Promise<Page> {
+  void pw;
+  const page = await (await b.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })).newPage();
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${url}/`);
+  await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
+  await page.goto(`${url}/`);
+  if (o.code) {
+    await page.waitForSelector('[data-login=code].pri');
+    await page.fill('input[aria-label="Name"]', 'lee');
+    await page.fill('input[aria-label="Code"]', o.code);
+  } else {
+    await page.click('[data-login=token]');
+    await page.fill('input[aria-label="API token"]', o.token!);
+  }
+  await page.click('button:has-text("Sign in")');
+  await page.waitForSelector('[data-profile-switcher] .psw-btn', { state: 'attached' });
+  return page;
+}
+
+const ask = async (page: Page, text: string) => {
+  await page.waitForSelector('[data-chatpanel] #chatbox');
+  await page.fill('[data-chatpanel] #chatbox', text);
+  await page.press('[data-chatpanel] #chatbox', 'Enter');
+};
+
+describe.runIf(!!PW)('approve where you are, and permission rules', () => {
+  it('the one person approves a production command in the chat; "yes" is not an approval; Allow always proposes a rule they approve there', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world();
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    try {
+      const page = await open(url, { code: w.code() }, pw, b, errors);
+      await page.goto(`${url}/#inbox`);
+      await ask(page, 'the disk of db-1 is full, what takes the space?');
+      const card = '[data-chatpanel] [data-sshcard]';
+      await page.waitForSelector(`${card} [data-sshapprove]`, { timeout: 15_000 });
+      expect(await page.getAttribute(card, 'data-may')).toBe('yes');
+      expect(await page.textContent(`${card} [data-ssh-rule]`)).toBe('Two-person rule is off: one person approves. db-1 is production: type db-1 to confirm.');
+      expect(await page.textContent(`${card} [data-sshargv]`)).toBe(OPS1.join(' '));
+      expect(await page.locator(`${card} [data-sshreject]`).count()).toBe(1);
+      expect(await page.locator(`${card} [data-allow-always]`).count()).toBe(1);
+      await shot(page, 'chat-card', [1440, 390], '[data-chatpanel] [data-sshcard]');
+
+      // words: core shows the card again and says why; nothing ran
+      await ask(page, 'да');
+      await page.waitForFunction(() => document.querySelectorAll('[data-chatpanel] [data-sshcard]').length === 2, undefined, { timeout: 10_000 });
+      expect(await page.textContent('[data-chatpanel]')).toContain('Words in the chat do not approve a command');
+      expect(w.runs).toEqual([]);
+
+      // Allow always…: the prefix, this host, run at once (it only reads) → a Policy proposal approved right here
+      const last = page.locator(card).last();
+      await last.locator('[data-aa-open]').click();
+      await last.locator('input[data-aa=match][value=prefix]').check();
+      expect(await last.locator('input[data-aa=run][value=auto]').isChecked()).toBe(true);
+      await shot(page, 'chat-allow-always', [1440, 390], '[data-chatpanel] [data-allow-always][open]');
+      await last.locator('[data-aa-propose]').click();
+      await page.waitForSelector('[data-chatpanel] [data-aa-done]');
+      expect(await page.textContent('[data-chatpanel] [data-aa-done]')).toContain('du -xh *');
+      await page.waitForSelector('[data-chatpanel] [data-aa-out] [data-proposal-approve]');
+      await shot(page, 'chat-allow-proposed', [1440, 390], '[data-chatpanel] [data-aa-out]');
+      await page.click('[data-chatpanel] [data-aa-out] [data-proposal-approve]');
+      await page.waitForFunction(() => /is in force/.test(document.body.textContent ?? ''), undefined, { timeout: 10_000 });
+
+      // the card itself: Approve, then the host name, then it runs
+      await page.locator(card).first().locator('[data-sshapprove]').click();
+      await page.waitForSelector('[data-chatpanel] [data-prod-confirm=db-1]');
+      expect(await page.isDisabled('[data-chatpanel] [data-prod-ok=db-1]')).toBe(true);
+      await page.fill('[data-chatpanel] [data-prod-confirm=db-1]', 'db-');
+      expect(await page.isDisabled('[data-chatpanel] [data-prod-ok=db-1]')).toBe(true);
+      // the chat draws its cards anew on every event: the box stays open with the name typed so far
+      await page.evaluate(() => (0, eval)('chatDraw()'));
+      expect(await page.inputValue('[data-chatpanel] [data-prod-confirm=db-1]')).toBe('db-');
+      expect(await page.locator('[data-chatpanel] [data-prod-confirm]').count()).toBe(1);
+      await page.fill('[data-chatpanel] [data-prod-confirm=db-1]', 'db-1');
+      await shot(page, 'chat-confirm-host', [1440, 390], '[data-chatpanel] [data-prod-confirm=db-1]');
+      await page.click('[data-chatpanel] [data-prod-ok=db-1]');
+      await page.waitForSelector('[data-chatpanel] [data-sshstate=approved]', { timeout: 10_000 });
+      expect(w.runs).toEqual([OPS1.join(' ')]);
+      expect(w.store.auditOf(['ssh.decided']).at(-1)!.data).toMatchObject({ confirmed: 'db-1', twoPerson: false });
+
+      // /permissions in the chat: core lists the rule, with a link to Settings → Permissions
+      await ask(page, '/permissions');
+      await page.waitForSelector('[data-chatpanel] [data-open-permissions]', { timeout: 10_000 });
+      expect(await page.textContent('[data-chatpanel]')).toContain('allow, runs at once: du -xh * on db-1 as dop (du-xh)');
+      await page.click('[data-chatpanel] [data-open-permissions]');
+      await page.waitForSelector('[data-perm-rule=du-xh]');
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+
+  it('a dashboard session opened with a token: the Inbox row says why and steps up with the person\'s code, then the host name', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world();
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    try {
+      w.chat.ask('lee', 'the disk of db-1 is full');
+      await w.chat.idle();
+      const page = await open(url, { token: w.token }, pw, b, errors);
+      await page.goto(`${url}/#inbox/needs`);
+      const row = '[data-key^="ssh:"]';
+      await page.waitForSelector(`${row} .nact [data-sshapprove]`, { timeout: 15_000 });
+      await page.click(`${row} .nact [data-sshapprove]`);
+      await page.waitForSelector(`${row} [data-stepup] [data-stepup-code]`);
+      expect(await page.textContent(`${row} [data-ssh-why]`)).toContain('tokens never approve as a person');
+      await shot(page, 'inbox-step-up', [1440, 390], `${row} [data-stepup]`);
+      await page.fill(`${row} [data-stepup-code]`, w.code());
+      await page.click(`${row} [data-stepup-go]`);
+      await page.waitForSelector(`${row} [data-prod-confirm=db-1]`, { timeout: 10_000 });
+      await page.fill(`${row} [data-prod-confirm=db-1]`, 'db-1');
+      await page.click(`${row} [data-prod-ok=db-1]`);
+      await page.waitForFunction(() => !document.querySelector('[data-key^="ssh:"]'), undefined, { timeout: 10_000 });
+      await w.chat.idle();
+      expect(w.runs).toEqual([OPS1.join(' ')]);
+      expect(w.store.auditOf(['ssh.decided']).at(-1)).toMatchObject({ actor: 'lee', data: { confirmed: 'db-1', twoPerson: false } });
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+
+  it('Settings → Permissions: rules by allow, ask and deny with their use; test a command; remove is a proposal', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world({ permissions: [
+      '  permissions:',
+      `    - { id: du-xh, effect: allow, run: auto, command: "du -xh *", hosts: [db-1], user: dop, by: lee, at: "${daysAgo(0.1)}", note: "folder sizes" }`,
+      `    - { id: journal-disk, effect: allow, run: auto, command: "journalctl --disk-usage", by: lee, at: "${daysAgo(1)}", expires: "${daysAgo(-80)}" }`,
+      `    - { id: restart, effect: allow, run: once, command: "systemctl restart *", env: staging, by: lee, at: "${daysAgo(2)}" }`,
+      `    - { id: apt, effect: ask, command: "apt-get *", by: lee, at: "${daysAgo(2)}" }`,
+      '    - { id: never-dd, effect: deny, command: "dd ...", note: "raw disk writes" }',
+      '',
+    ].join('\n') });
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    try {
+      w.store.audit({ actor: 'chat', kind: 'ssh.ran', data: { workspace: 'acme', server: 'servers', host: 'db-1', argv: OPS1, permission: 'du-xh', code: 0 } });
+      const page = await open(url, { code: w.code() }, pw, b, errors);
+      await page.goto(`${url}/#settings/permissions`);
+      await page.waitForSelector('[data-perm-group=auto] [data-perm-rule=du-xh]');
+      expect(await page.locator('[data-perm-group=auto] [data-perm-rule]').count()).toBe(2);
+      expect(await page.locator('[data-perm-group=once] [data-perm-rule]').count()).toBe(1);
+      expect(await page.locator('[data-perm-group=ask] [data-perm-rule]').count()).toBe(1);
+      expect(await page.locator('[data-perm-group=deny] [data-perm-rule]').count()).toBe(1);
+      expect(await page.getAttribute('[data-perm-rule=du-xh] [data-perm-policy]', 'data-perm-policy')).toBe('default');
+      expect(await page.locator('[data-perm-rule=journal-disk] [data-perm-expires]').count()).toBe(1);
+      expect(await page.getAttribute('[data-perm-policy-link]', 'href')).toBe('#config/Policy/default/shared');
+      // search and group by where
+      await page.fill('[data-perm-search]', 'restart');
+      await page.waitForFunction(() => document.querySelectorAll('[data-perm-rule]').length === 1);
+      await page.fill('[data-perm-search]', '');
+      await page.selectOption('[data-perm-by]', 'where');
+      await page.waitForSelector('[data-perm-group="hosts db-1"] [data-perm-rule=du-xh]');
+      expect(await page.locator('[data-perm-group="all hosts"] [data-perm-rule]').count()).toBe(3);
+      await page.selectOption('[data-perm-by]', 'kind');
+      await page.waitForSelector('[data-perm-group=auto]');
+      expect(await page.getAttribute('[data-perm-rule=du-xh] [data-perm-hits]', 'data-perm-hits')).toBe('1');
+      expect(await page.textContent('[data-perm-rule=restart]')).toContain('asks once per task');
+      await page.selectOption('[data-perm-test-host]', 'servers/db-1');
+      await page.fill('[data-perm-test-cmd]', OPS1.join(' '));
+      await page.click('[data-perm-test]');
+      await page.waitForSelector('[data-perm-test-result=run]');
+      expect(await page.textContent('[data-perm-test-result]')).toContain('by rule du-xh');
+      await shot(page, 'settings-permissions');
+      await page.fill('[data-perm-test-cmd]', 'dd if=/dev/zero of=/tmp/x');
+      await page.click('[data-perm-test]');
+      await page.waitForSelector('[data-perm-test-result=denied]');
+      await page.fill('[data-perm-test-cmd]', 'du -xh / ; reboot');
+      await page.click('[data-perm-test]');
+      await page.waitForSelector('[data-perm-test-result=denied]');
+      // remove: a Policy proposal, shown at the top to approve
+      await page.click('[data-perm-remove=apt]');
+      await page.waitForSelector('[data-perm-pending] [data-proposal-approve]', { timeout: 10_000 });
+      await shot(page, 'settings-permissions-pending', [1440]);
+      await shot(page, 'settings-permissions-tester', [1440], '[data-perm-tester]');
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+
+  it('the Policy page has the rules as a table: unused badges, an expiry, and a clean-up proposed as one change', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world({ permissions: [
+      '  permissions:',
+      `    - { id: st-nginx, effect: allow, run: auto, match: exact, command: "systemctl status nginx", hosts: [db-1], by: lee, at: "${daysAgo(12)}" }`,
+      `    - { id: st-php, effect: allow, run: auto, match: exact, command: "systemctl status php-fpm", hosts: [db-1], by: lee, at: "${daysAgo(11)}" }`,
+      `    - { id: st-redis, effect: allow, run: auto, match: exact, command: "systemctl status redis", hosts: [db-1], by: lee, at: "${daysAgo(9)}" }`,
+      `    - { id: df-h, effect: allow, run: auto, command: "df *", by: lee, at: "${daysAgo(90)}" }`,
+      `    - { id: df-h-var, effect: allow, run: auto, match: exact, command: "df -h /var", hosts: [web-1], by: lee, at: "${daysAgo(3)}" }`,
+      `    - { id: free, effect: allow, run: auto, command: "free *", by: lee, at: "${daysAgo(40)}", expires: "${daysAgo(-50)}" }`,
+      `    - { id: restart, effect: allow, run: once, command: "systemctl restart *", env: staging, by: lee, at: "${daysAgo(2)}" }`,
+      '    - { id: never-dd, effect: deny, command: "dd ...", note: "raw disk writes" }',
+      '',
+    ].join('\n') });
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    try {
+      w.store.audit({ actor: 'chat', kind: 'ssh.ran', data: { workspace: 'acme', server: 'servers', host: 'db-1', argv: ['systemctl', 'status', 'nginx'], permission: 'st-nginx', code: 0 } });
+      const page = await open(url, { code: w.code() }, pw, b, errors);
+      await page.goto(`${url}/#config/Policy/default/shared`);
+      await page.click('[data-tab=permissions]');
+      await page.waitForSelector('[data-policy-permissions=default] [data-perm-rule=st-nginx]');
+      expect(await page.locator('[data-perm-rule=df-h] [data-perm-unused]').count()).toBe(1);
+      expect(await page.locator('[data-perm-rule=free] [data-perm-unused]').count()).toBe(1);
+      expect(await page.locator('[data-perm-rule=st-nginx] [data-perm-unused]').count()).toBe(0);
+      expect(await page.locator('[data-perm-rule=never-dd] [data-perm-unused]').count()).toBe(0);
+      expect(await page.locator('[data-perm-rule=free] [data-perm-expires]').count()).toBe(1);
+      expect(await page.locator('.savebar').count()).toBe(0);
+      // the suggestions: merge the three status rules; df -h /var is covered by df *; df * unused for 90 days
+      const kinds = await page.locator('[data-cleanup]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-cleanup-kind')}:${e.getAttribute('data-cleanup')}`));
+      expect(kinds.sort()).toEqual(['covered:covered:df-h-var', 'merge:merge:st-nginx,st-php,st-redis', 'unused:unused:df-h']);
+      expect(await page.textContent('[data-cleanup="merge:st-nginx,st-php,st-redis"]')).toContain('systemctl status *');
+      await shot(page, 'policy-permissions-cleanup', [1440, 390], '[data-perm-cleanup]');
+      // keep df *: untick its removal (df -h /var then stays covered by it); propose the rest as one change
+      await page.uncheck('[data-cleanup-pick="unused:df-h"]');
+      await page.click('[data-cleanup-go]');
+      await page.waitForSelector('[data-perm-pending] [data-proposal-approve]', { timeout: 10_000 });
+      expect(await page.getAttribute('[data-tab=permissions]', 'class')).toContain('on');
+      await shot(page, 'policy-permissions-cleanup-proposed', [1440], '[data-perm-pending]');
+      await page.click('[data-perm-pending] [data-proposal-approve]');
+      await page.waitForFunction(() => !document.querySelector('[data-perm-rule=st-php]') && !!document.querySelector('[data-perm-rule=systemctl-status]'), undefined, { timeout: 10_000 });
+      expect(await page.locator('[data-perm-rule=df-h-var]').count()).toBe(0);
+      expect(await page.locator('[data-perm-rule=df-h]').count()).toBe(1);
+      expect(await page.locator('[data-cleanup]').evaluateAll((els) => els.map((e) => e.getAttribute('data-cleanup')))).toEqual(['unused:df-h']);
+      expect(w.store.auditOf(['config.proposed']).at(-1)!.data).toMatchObject({ why: expect.stringContaining('clean up permission rules') });
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+});

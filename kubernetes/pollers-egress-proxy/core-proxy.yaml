@@ -1,0 +1,11 @@
+# core hands each poller pod a sign-in for its egress proxy with every heartbeat
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-core, namespace: hypersurgery }
+spec:
+  template:
+    spec:
+      containers:
+        - name: core
+          env:
+            - { name: DOP_POLLER_EGRESS, value: proxy }

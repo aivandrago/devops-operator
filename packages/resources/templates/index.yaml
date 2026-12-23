@@ -1,0 +1,1380 @@
+# The template catalogue of devops-operator (docs/settings.md, "Templates and starter packs").
+# Each template is one resource file with ${{ input }} places; this index says what it is, what it asks for and what
+# it needs. `needs` names other resources it uses: when the workspace has none of that name, the dashboard offers to
+# add it from the named template. A pack is a list of templates with their inputs, added together.
+# No secrets here: a Credential names the stored connection (Sources → Systems → List) that holds one.
+
+x-inputs:
+  - &name { name: name, label: Name, type: name, hint: "Lower case letters, digits and dashes." }
+  - &model { name: model, label: Model, type: ref, ref: ModelConfig, optional: true, hint: "Empty: the workspace's default model." }
+  - &connection { name: connection, label: Connection, type: name, hint: "The stored connection with the secret (Sources → Systems → List). The secret never goes into a resource." }
+
+templates:
+  # ------------------------------------------------------------------ tools: connect a system
+  - id: tools-cluster-read
+    kind: ToolServer
+    file: tools/cluster-read.yaml
+    title: This cluster (read-only)
+    description: List, get, logs and events of the cluster devops-operator runs in. No Secrets, no writes.
+    tags: [kubernetes, read-only, built-in]
+    inputs:
+      - { <<: *name, default: cluster }
+  - id: tools-cluster-changes
+    kind: ToolServer
+    file: tools/cluster-changes.yaml
+    title: This cluster (approved changes)
+    description: Lets core restart, scale or roll back workloads of one namespace as approved plan steps (W1).
+    tags: [kubernetes, changes, W1]
+    inputs:
+      - { <<: *name, default: cluster-changes }
+      - { name: namespace, label: Namespace, type: name, default: shop, hint: "The only namespace where changes may happen." }
+      - { name: environment, label: Environment, type: select, default: staging, options: [[dev, dev], [staging, staging], [prod, prod]], hint: "The Policy environment whose rules apply here." }
+      - { name: maxReplicas, label: At most replicas, type: number, default: 20 }
+  - id: tools-kubectl-read
+    kind: ToolServer
+    file: tools/kubectl-read.yaml
+    title: kubectl (read-only)
+    description: kubectl get, describe, logs, events and top against an EKS or GKE cluster. Secrets, exec and port-forward are refused.
+    tags: [kubernetes, kubectl, read-only]
+    inputs:
+      - { <<: *name, default: kubectl }
+      - { name: credential, label: Cluster credential, type: ref, ref: Credential, default: eks, hint: "A kubeconfig Credential (eks:… or gke:…)." }
+      - { name: hosts, label: Hosts it may reach, type: list, default: ["*.eks.amazonaws.com"], hint: "The cluster's API address, e.g. *.eks.amazonaws.com or container.googleapis.com." }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-kubeconfig-eks }
+  - id: tools-kubectl-write
+    kind: ToolServer
+    file: tools/kubectl-write.yaml
+    title: kubectl (changes, each approved)
+    description: Restart, scale, roll back, apply and label, every command W1. Delete, drain and exec are refused.
+    tags: [kubernetes, kubectl, W1]
+    inputs:
+      - { <<: *name, default: kubectl-write }
+      - { name: credential, label: Cluster credential, type: ref, ref: Credential, default: eks, hint: "A kubeconfig Credential." }
+      - { name: hosts, label: Hosts it may reach, type: list, default: ["*.eks.amazonaws.com"] }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-kubeconfig-eks }
+  - id: tools-helm
+    kind: ToolServer
+    file: tools/helm.yaml
+    title: Helm
+    description: Helm list, status, history, diff and template at R; upgrade and rollback at W1. Never uninstall.
+    tags: [kubernetes, helm, gitops]
+    inputs:
+      - { <<: *name, default: helm }
+      - { name: image, label: Container image, default: dop-toolbox, hint: "The default toolbox has no helm: name an image with helm and kubectl." }
+      - { name: credential, label: Cluster credential, type: ref, ref: Credential, optional: true, default: eks, hint: "A kubeconfig Credential." }
+      - { name: hosts, label: Hosts it may reach, type: list, default: ["*.eks.amazonaws.com"] }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-kubeconfig-eks }
+  - id: tools-argocd
+    kind: ToolServer
+    file: tools/argocd.yaml
+    title: Argo CD
+    description: argocd app list, get, diff and history at R; sync and rollback at W1. Never delete, prune or force.
+    tags: [kubernetes, argocd, gitops]
+    inputs:
+      - { <<: *name, default: argocd }
+      - { name: image, label: Container image, default: dop-toolbox, hint: "The default toolbox has no argocd: name an image with argocd and its sign-in." }
+      - { name: server, label: Argo CD host, default: argocd.example.com, hint: "Host name only, e.g. argocd.example.com." }
+  - id: tools-terraform
+    kind: ToolServer
+    file: tools/terraform.yaml
+    title: Terraform
+    description: init, fmt, validate, plan and show in the step's checkout. Apply is never a tool; core applies approved plans.
+    tags: [terraform, iac]
+    inputs:
+      - { <<: *name, default: terraform }
+      - { name: hosts, label: Provider APIs, type: list, default: ["*.amazonaws.com"], hint: "Hosts the providers reach while planning, e.g. *.amazonaws.com or *.googleapis.com." }
+  - id: tools-aws
+    kind: ToolServer
+    file: tools/aws.yaml
+    title: AWS CLI
+    description: describe, list, get, logs and Cost Explorer at R; any other call W1. Secret values and organisation calls are refused.
+    tags: [aws, cloud]
+    inputs:
+      - { <<: *name, default: aws-cli }
+  - id: tools-gcloud
+    kind: ToolServer
+    file: tools/gcloud.yaml
+    title: Google Cloud CLI
+    description: describe, list, logs and billing at R; any other call W1. Secret values and project deletes are refused.
+    tags: [gcp, cloud]
+    inputs:
+      - { <<: *name, default: gcloud }
+  - id: tools-az
+    kind: ToolServer
+    file: tools/az.yaml
+    title: Azure CLI
+    description: show, list, monitor queries and cost at R; any other call W1. Needs an image with az.
+    tags: [azure, cloud]
+    inputs:
+      - { <<: *name, default: az }
+      - { name: image, label: Container image, default: dop-toolbox, hint: "The default toolbox has no az: name an image that has it." }
+  - id: tools-github-cli
+    kind: ToolServer
+    file: tools/github-cli.yaml
+    title: GitHub (gh and git)
+    description: Read runs, pull requests and code; branch, commit, push and open pull requests at W0; merge at W1.
+    tags: [github, git, ci]
+    inputs:
+      - { <<: *name, default: github-cli }
+      - { name: credential, label: GitHub credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-github-token }
+  - id: tools-github-mcp
+    kind: ToolServer
+    file: tools/github-mcp.yaml
+    title: GitHub MCP server
+    description: GitHub's own MCP server in the worker; get, list and search at R, branches and pull requests at W0.
+    tags: [github, mcp]
+    inputs:
+      - { <<: *name, default: github-mcp }
+      - { name: credential, label: GitHub credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-github-token }
+  - id: tools-gitea
+    kind: ToolServer
+    file: tools/gitea.yaml
+    title: Gitea (read)
+    description: Repositories, pull requests, issues, CI runs and files of a Gitea server, read by core.
+    tags: [gitea, git, ci, read-only]
+    inputs:
+      - { <<: *name, default: gitea }
+      - { name: credential, label: Gitea credential, type: ref, ref: Credential, default: gitea }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-gitea-token }
+  - id: tools-gitlab-cli
+    kind: ToolServer
+    file: tools/gitlab-cli.yaml
+    title: GitLab (glab and git)
+    description: Read merge requests and pipelines, branch, commit, push and open merge requests at W0; merge at W1.
+    tags: [gitlab, git, ci]
+    inputs:
+      - { <<: *name, default: gitlab-cli }
+      - { name: host, label: GitLab host, default: gitlab.com, hint: "e.g. gitlab.com or git.example.com." }
+      - { name: image, label: Container image, default: dop-toolbox, hint: "The default toolbox has git but no glab." }
+      - { name: credential, label: Git credential, type: ref, ref: Credential, default: gitlab }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-git-https }
+  - id: tools-bitbucket-cli
+    kind: ToolServer
+    file: tools/bitbucket-cli.yaml
+    title: Bitbucket (bb and git)
+    description: Read pull requests and pipelines; branch, commit, push and open pull requests at W0.
+    tags: [bitbucket, git, ci]
+    inputs:
+      - { <<: *name, default: bitbucket-cli }
+      - { name: credential, label: Bitbucket credential, type: ref, ref: Credential, default: bitbucket }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-bitbucket-token }
+  - id: tools-prometheus
+    kind: ToolServer
+    file: tools/prometheus.yaml
+    title: Prometheus and Alertmanager (read)
+    description: PromQL queries, series, rules and alerts over HTTPS GET with curl. No sign-in; nothing is written.
+    tags: [prometheus, alertmanager, metrics, read-only]
+    inputs:
+      - { <<: *name, default: prometheus }
+      - { name: prometheusHost, label: Prometheus host, default: prometheus.example.com }
+      - { name: alertmanagerHost, label: Alertmanager host, default: alertmanager.example.com }
+
+  - id: tools-monitoring
+    kind: ToolServer
+    file: tools/monitoring.yaml
+    title: Monitoring (read, signed in)
+    description: PromQL, LogQL and Grafana reads through the stored monitoring connections. Core queries with the sign-in; capped, rate limited, log lines redacted. Agents keep "before" numbers that core measures again after a change.
+    tags: [prometheus, loki, grafana, metrics, logs, read-only]
+    inputs:
+      - { <<: *name, default: monitoring }
+
+  # ------------------------------------------------------------------ credentials: connect a system
+  - id: tools-postgres
+    kind: ToolServer
+    file: tools/postgres.yaml
+    title: PostgreSQL
+    description: A PostgreSQL database core queries for the agent. Reads at once (read-only transaction, capped, masked); changes as approval cards, run once by core.
+    tags: [database, postgres, sql]
+    inputs:
+      - { <<: *name, default: postgres }
+      - { name: host, label: Host, default: db.example.com, hint: "Host name or address of the server; it goes into the egress allow-list." }
+      - { name: port, label: Port, type: number, default: 5432 }
+      - { name: database, label: Database, default: app }
+      - { name: credential, label: Login, type: ref, ref: Credential, default: db-login, hint: "A db-login Credential: its connection holds the user, the password, a read-only user." }
+      - { name: tls, label: TLS, type: select, default: verify-full, options: [[verify-full, "verify-full: check the certificate and the name"], [verify-ca, "verify-ca: check the certificate"], [require, "require: encrypted, not checked"], [disable, "disable: no TLS (a private network only)"]] }
+      - { name: environment, label: Environment, type: select, default: prod, options: [[dev, dev], [staging, staging], [prod, prod]], hint: "The Policy environment whose approvers decide its changes." }
+      - { name: production, label: Production, type: bool, default: true, hint: "Changes need a second person; DROP DATABASE and DROP SCHEMA … CASCADE are refused." }
+      - { name: writes, label: Changes may be proposed, type: bool, default: true, hint: "Off: the agent only reads." }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-db-login }
+  - id: tools-mysql
+    kind: ToolServer
+    file: tools/mysql.yaml
+    title: MySQL or MariaDB
+    description: A MySQL or MariaDB database core queries for the agent. Reads at once (read-only transaction, capped, masked); changes as approval cards, run once by core.
+    tags: [database, mysql, mariadb, sql]
+    inputs:
+      - { <<: *name, default: mysql }
+      - { name: host, label: Host, default: db.example.com, hint: "Host name or address of the server; it goes into the egress allow-list." }
+      - { name: port, label: Port, type: number, default: 3306 }
+      - { name: database, label: Database, default: app }
+      - { name: credential, label: Login, type: ref, ref: Credential, default: db-login, hint: "A db-login Credential: its connection holds the user, the password, a read-only user." }
+      - { name: tls, label: TLS, type: select, default: verify-full, options: [[verify-full, "verify-full: check the certificate and the name"], [require, "require: encrypted, not checked"], [disable, "disable: no TLS (a private network only)"]] }
+      - { name: environment, label: Environment, type: select, default: prod, options: [[dev, dev], [staging, staging], [prod, prod]], hint: "The Policy environment whose approvers decide its changes." }
+      - { name: production, label: Production, type: bool, default: true, hint: "Changes need a second person; DROP DATABASE is refused." }
+      - { name: writes, label: Changes may be proposed, type: bool, default: true, hint: "Off: the agent only reads." }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-db-login }
+  - id: tools-sqlite
+    kind: ToolServer
+    file: tools/sqlite.yaml
+    title: SQLite file in the checkout
+    description: A sqlite file of the repository the task checked out, read in the task's worker (read-only, safe mode); changes as approval cards.
+    tags: [database, sqlite, sql]
+    inputs:
+      - { <<: *name, default: sqlite }
+      - { name: file, label: File, default: repo/data/app.db, hint: "The path in the task's work folder: repo/ is the step checkout." }
+      - { name: production, label: Production, type: bool, default: false }
+      - { name: writes, label: Changes may be proposed, type: bool, default: true }
+  - id: tools-ssh-hosts
+    kind: ToolServer
+    file: tools/ssh-hosts.yaml
+    title: Linux servers over SSH
+    description: "Commands on your servers, run by core: read-only ones at once, changes after a person approves the exact command, never rules refused. Pin each host's key first."
+    tags: [ssh, linux, servers, W1]
+    inputs:
+      - { <<: *name, default: servers }
+      - { name: credential, label: SSH key credential, type: ref, ref: Credential, default: ssh-ops, hint: "An ssh-key Credential (make the key pair in its form)." }
+      - { name: host, label: First host, type: name, default: web-1, hint: "A short name the agent uses, e.g. web-1." }
+      - { name: address, label: Its address, default: web-1.example.com, pattern: "[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]|[0-9A-Fa-f:.]+", patternHint: "A host name or an IP address." }
+      - { name: user, label: Account, default: dop, pattern: "[a-z_][a-z0-9_-]{0,31}", patternHint: "A Linux user name." }
+      - { name: environment, label: Environment, type: select, default: prod, options: [[dev, dev], [staging, staging], [prod, prod]] }
+      - { name: production, label: Production host, type: bool, default: true, hint: "W0 becomes W1, and W1 needs a second person (or the solo owner's confirmation)." }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-ssh-key }
+  - id: cred-github-token
+    kind: Credential
+    file: credentials/github-token.yaml
+    title: GitHub token
+    description: A fine-grained GitHub token for agents and pull requests, only for the repositories listed.
+    tags: [github, credential]
+    inputs:
+      - { <<: *name, default: github }
+      - { <<: *connection, default: github }
+      - { name: repositories, label: Repositories, type: list, optional: true, default: [], hint: "owner/name, comma separated; empty: what the token allows." }
+  - id: cred-github-app
+    kind: Credential
+    file: credentials/github-app.yaml
+    title: GitHub App
+    description: One-hour installation tokens of a GitHub App, limited to the repositories listed.
+    tags: [github, credential]
+    inputs:
+      - { <<: *name, default: github-app }
+      - { name: appId, label: App ID, type: number, default: 123456 }
+      - { <<: *connection, default: github-app-key, hint: "The stored connection with the App's private key." }
+      - { name: repositories, label: Repositories, type: list, default: ["platform-*"], hint: "Repository names or patterns, comma separated." }
+  - id: cred-gitea-token
+    kind: Credential
+    file: credentials/gitea-token.yaml
+    title: Gitea token
+    description: A Gitea token held by core only, for these repositories.
+    tags: [gitea, credential]
+    inputs:
+      - { <<: *name, default: gitea }
+      - { <<: *connection, default: gitea }
+      - { name: repositories, label: Repositories, type: list, default: ["acme/*"], hint: "owner/name or owner/*, comma separated.", pattern: "[A-Za-z0-9_.-]+/(\\*|[A-Za-z0-9_.-]+)", patternHint: "owner/name or owner/*." }
+  - id: cred-git-https
+    kind: Credential
+    file: credentials/git-https.yaml
+    title: Git over HTTPS (GitLab, other hosts)
+    description: A user and token for git over HTTPS, e.g. a GitLab project access token.
+    tags: [gitlab, git, credential]
+    inputs:
+      - { <<: *name, default: gitlab }
+      - { <<: *connection, default: gitlab }
+  - id: cred-bitbucket-token
+    kind: Credential
+    file: credentials/bitbucket-token.yaml
+    title: Bitbucket token
+    description: A Bitbucket Cloud repository or workspace access token.
+    tags: [bitbucket, credential]
+    inputs:
+      - { <<: *name, default: bitbucket }
+      - { <<: *connection, default: bitbucket }
+      - { name: repositories, label: Repositories, type: list, optional: true, default: [], hint: "workspace/name, comma separated." }
+  - id: cred-aws-sts
+    kind: Credential
+    file: credentials/aws-sts.yaml
+    title: AWS role
+    description: One-hour sessions of one IAM role per task, made from a stored access key that may only assume it.
+    tags: [aws, credential]
+    inputs:
+      - { <<: *name, default: aws }
+      - { name: roleArn, label: Role ARN, default: "arn:aws:iam::111111111111:role/devops-operator-readonly", pattern: "arn:aws[a-z-]*:iam::[0-9]{12}:role/.+", patternHint: "arn:aws:iam::<12 digits>:role/<name>." }
+      - { name: region, label: Region, optional: true, default: eu-west-1 }
+      - { <<: *connection, default: aws-source }
+  - id: cred-gcp-impersonation
+    kind: Credential
+    file: credentials/gcp-impersonation.yaml
+    title: Google Cloud service account
+    description: One-hour tokens of one service account by impersonation.
+    tags: [gcp, credential]
+    inputs:
+      - { <<: *name, default: gcp }
+      - { name: serviceAccount, label: Service account, default: devops-operator@acme-prod.iam.gserviceaccount.com, pattern: "[^@]+@[^@]+\\.iam\\.gserviceaccount\\.com", patternHint: "name@project.iam.gserviceaccount.com." }
+      - { <<: *connection, default: gcp-source }
+  - id: cred-azure-sp
+    kind: Credential
+    file: credentials/azure-sp.yaml
+    title: Azure service principal
+    description: An Azure service principal for the Azure CLI; give it Reader unless a playbook needs more.
+    tags: [azure, credential]
+    inputs:
+      - { <<: *name, default: azure }
+      - { <<: *connection, default: azure-sp }
+  - id: cred-kubeconfig-eks
+    kind: Credential
+    file: credentials/kubeconfig-eks.yaml
+    title: EKS cluster
+    description: kubectl access to an EKS cluster, made from the session of an AWS role. No secret of its own.
+    tags: [kubernetes, aws, credential]
+    inputs:
+      - { <<: *name, default: eks }
+      - { name: cluster, label: Cluster name, default: staging, pattern: "[A-Za-z0-9][A-Za-z0-9_-]{0,99}" }
+      - { name: via, label: AWS credential, type: ref, ref: Credential, default: aws }
+      - { name: region, label: Region, optional: true, default: eu-west-1 }
+    needs:
+      - { kind: Credential, name: "${{ via }}", template: cred-aws-sts }
+  - id: cred-kubeconfig-gke
+    kind: Credential
+    file: credentials/kubeconfig-gke.yaml
+    title: GKE cluster
+    description: kubectl access to a GKE cluster, made from a Google Cloud service account. No secret of its own.
+    tags: [kubernetes, gcp, credential]
+    inputs:
+      - { <<: *name, default: gke }
+      - { name: project, label: Project, default: acme-prod, pattern: "[a-z][a-z0-9-]{4,29}" }
+      - { name: location, label: Location, default: europe-west1 }
+      - { name: cluster, label: Cluster name, default: main }
+      - { name: via, label: Google Cloud credential, type: ref, ref: Credential, default: gcp }
+    needs:
+      - { kind: Credential, name: "${{ via }}", template: cred-gcp-impersonation }
+  - id: cred-alertmanager
+    kind: Credential
+    file: credentials/alertmanager-auth.yaml
+    title: Alertmanager sign-in
+    description: Signs in to a Prometheus Alertmanager; the connection holds its address.
+    tags: [alertmanager, credential]
+    inputs:
+      - { <<: *name, default: alertmanager }
+      - { <<: *connection, default: alertmanager }
+  - id: cred-atlassian
+    kind: Credential
+    file: credentials/atlassian-token.yaml
+    title: Jira and Confluence token
+    description: An Atlassian e-mail and API token, held by core only.
+    tags: [jira, credential]
+    inputs:
+      - { <<: *name, default: jira }
+      - { <<: *connection, default: jira }
+  - id: cred-linear
+    kind: Credential
+    file: credentials/linear-token.yaml
+    title: Linear API key
+    description: A Linear API key, held by core only.
+    tags: [linear, credential]
+    inputs:
+      - { <<: *name, default: linear }
+      - { <<: *connection, default: linear }
+  - id: cred-slack
+    kind: Credential
+    file: credentials/slack-bot.yaml
+    title: Slack bot
+    description: The Slack bot and app tokens, held by core only.
+    tags: [slack, credential]
+    inputs:
+      - { <<: *name, default: slack }
+      - { <<: *connection, default: slack }
+
+  - id: cred-ssh-key
+    kind: Credential
+    file: credentials/ssh-key.yaml
+    title: SSH key
+    description: The key core signs in to servers with. Generate the pair in dop; the private key never leaves the encrypted store.
+    tags: [ssh, credential]
+    inputs:
+      - { <<: *name, default: ssh-ops }
+      - { <<: *connection, default: ssh-ops }
+
+  # ------------------------------------------------------------------ agents: add a skill
+  - id: cred-db-login
+    kind: Credential
+    file: credentials/db-login.yaml
+    title: Database login
+    description: A PostgreSQL or MySQL login held by core only; the connection holds the user, a read-only user, the password or client certificate.
+    tags: [database, credential]
+    inputs:
+      - { <<: *name, default: db-login }
+      - { <<: *connection, default: db-login }
+  - id: agent-k8s-debugger
+    kind: Agent
+    file: agents/k8s-debugger.yaml
+    title: Kubernetes debugger
+    description: Read-only triage of CrashLoopBackOff, OOMKilled, Pending and ImagePullBackOff, with evidence and the fix.
+    tags: [kubernetes, triage, read-only, skill]
+    inputs:
+      - { <<: *name, default: k8s-debugger }
+      - *model
+      - { name: cluster, label: Cluster tools, type: ref, ref: ToolServer, default: cluster }
+    needs:
+      - { kind: ToolServer, name: "${{ cluster }}", template: tools-cluster-read }
+  - id: agent-linux-admin
+    kind: Agent
+    file: agents/linux-admin.yaml
+    title: Linux administrator (SSH)
+    description: Diagnoses with read-only commands, explains, proposes one exact change at a time for a person to approve, verifies after.
+    tags: [ssh, linux, skill]
+    inputs:
+      - { <<: *name, default: linux-admin }
+      - { name: role, label: Role, type: select, default: task, options: [[task, "task: the steps of a ticket"], [chat, "chat: the agent of the chat (one per profile)"]] }
+      - *model
+      - { name: servers, label: SSH servers, type: ref, ref: ToolServer, default: servers }
+    needs:
+      - { kind: ToolServer, name: "${{ servers }}", template: tools-ssh-hosts }
+  - id: agent-terraform-specialist
+    kind: Agent
+    file: agents/terraform-specialist.yaml
+    title: Terraform specialist
+    description: Changes Terraform code, validates and plans it, explains the plan. Never applies.
+    tags: [terraform, iac, skill]
+    inputs:
+      - { <<: *name, default: terraform-specialist }
+      - *model
+      - { name: terraform, label: Terraform tools, type: ref, ref: ToolServer, default: terraform }
+      - { name: cloud, label: Cloud, type: select, default: aws, options: [[aws, AWS], [gcp, Google Cloud], [none, none]] }
+      - { name: cloudTools, label: Cloud tools, type: ref, ref: ToolServer, optional: true, default: aws-cli, hint: "aws-cli for AWS, gcloud for Google Cloud; empty: none." }
+      - { name: cloudCredential, label: Cloud credential, type: ref, ref: Credential, optional: true, default: aws }
+    needs:
+      - { kind: ToolServer, name: "${{ terraform }}", template: tools-terraform }
+      - { kind: ToolServer, name: "${{ cloudTools }}", template: tools-aws, when: { input: cloud, is: aws } }
+      - { kind: ToolServer, name: "${{ cloudTools }}", template: tools-gcloud, when: { input: cloud, is: gcp } }
+      - { kind: Credential, name: "${{ cloudCredential }}", template: cred-aws-sts, when: { input: cloud, is: aws } }
+      - { kind: Credential, name: "${{ cloudCredential }}", template: cred-gcp-impersonation, when: { input: cloud, is: gcp } }
+  - id: agent-ci-fixer
+    kind: Agent
+    file: agents/ci-fixer.yaml
+    title: CI fixer (GitHub)
+    description: Finds the first real error of a red GitHub Actions run and drafts the smallest fix; core opens the pull request.
+    tags: [ci, github, skill]
+    inputs:
+      - { <<: *name, default: ci-fixer }
+      - *model
+      - { name: github, label: GitHub tools, type: ref, ref: ToolServer, default: github-cli }
+      - { name: credential, label: GitHub credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: ToolServer, name: "${{ github }}", template: tools-github-cli, inputs: { credential: "${{ credential }}" } }
+      - { kind: Credential, name: "${{ credential }}", template: cred-github-token }
+  - id: agent-ci-fixer-gitea
+    kind: Agent
+    file: agents/ci-fixer-gitea.yaml
+    title: CI fixer (Gitea)
+    description: Reads a red Gitea Actions run and drafts the smallest fix in the checkout; core opens the pull request.
+    tags: [ci, gitea, skill]
+    inputs:
+      - { <<: *name, default: ci-fixer }
+      - *model
+      - { name: gitea, label: Gitea tools, type: ref, ref: ToolServer, default: gitea }
+    needs:
+      - { kind: ToolServer, name: "${{ gitea }}", template: tools-gitea }
+  - id: agent-developer-gitea
+    kind: Agent
+    file: agents/developer-gitea.yaml
+    title: Developer (Gitea)
+    description: Makes the change a Gitea issue asks for in the sandbox checkout, with tests and docs; core opens the pull request, a person merges.
+    tags: [code, gitea, skill, pull-request]
+    inputs:
+      - { <<: *name, default: developer }
+      - *model
+      - { name: gitea, label: Gitea tools, type: ref, ref: ToolServer, default: gitea }
+    needs:
+      - { kind: ToolServer, name: "${{ gitea }}", template: tools-gitea }
+  - id: agent-incident-commander
+    kind: Agent
+    file: agents/incident-commander.yaml
+    title: Incident commander
+    description: Keeps the timeline, impact, open questions and actions; drafts updates for people to send. Writes nothing.
+    tags: [incident, read-only, skill]
+    inputs:
+      - { <<: *name, default: incident-commander }
+      - *model
+      - { name: cluster, label: Cluster tools, type: ref, ref: ToolServer, default: cluster }
+      - { name: metrics, label: Metrics tools, type: ref, ref: ToolServer, optional: true, default: "", hint: "A Prometheus tool server, if you have one." }
+    needs:
+      - { kind: ToolServer, name: "${{ cluster }}", template: tools-cluster-read }
+      - { kind: ToolServer, name: "${{ metrics }}", template: tools-prometheus }
+  - id: agent-cost-reviewer
+    kind: Agent
+    file: agents/cost-reviewer.yaml
+    title: Cost reviewer
+    description: Reads the cloud bill and usage, proposes rightsizing and cleanup with savings and risk. Read-only.
+    tags: [cost, finops, read-only, skill]
+    inputs:
+      - { <<: *name, default: cost-reviewer }
+      - *model
+      - { name: cloud, label: Cloud, type: select, default: aws, options: [[aws, AWS], [gcp, Google Cloud]] }
+      - { name: cloudTools, label: Cloud tools, type: ref, ref: ToolServer, default: aws-cli, hint: "aws-cli for AWS, gcloud for Google Cloud." }
+      - { name: cloudCredential, label: Cloud credential, type: ref, ref: Credential, default: aws, hint: "A read-only role with billing access." }
+      - { name: cluster, label: Cluster tools, type: ref, ref: ToolServer, optional: true, default: cluster }
+    needs:
+      - { kind: ToolServer, name: "${{ cloudTools }}", template: tools-aws, when: { input: cloud, is: aws } }
+      - { kind: ToolServer, name: "${{ cloudTools }}", template: tools-gcloud, when: { input: cloud, is: gcp } }
+      - { kind: Credential, name: "${{ cloudCredential }}", template: cred-aws-sts, when: { input: cloud, is: aws } }
+      - { kind: Credential, name: "${{ cloudCredential }}", template: cred-gcp-impersonation, when: { input: cloud, is: gcp } }
+      - { kind: ToolServer, name: "${{ cluster }}", template: tools-cluster-read }
+  - id: agent-security-reviewer
+    kind: Agent
+    file: agents/security-reviewer.yaml
+    title: Security reviewer
+    description: Reviews IAM, Kubernetes RBAC and repositories for wide access and exposed secrets. Read-only; never reads secret values.
+    tags: [security, iam, rbac, read-only, skill]
+    inputs:
+      - { <<: *name, default: security-reviewer }
+      - *model
+      - { name: cluster, label: Cluster tools, type: ref, ref: ToolServer, default: cluster }
+      - { name: cloud, label: Cloud, type: select, default: aws, options: [[aws, AWS], [gcp, Google Cloud], [none, none]] }
+      - { name: cloudTools, label: Cloud tools, type: ref, ref: ToolServer, optional: true, default: aws-cli }
+      - { name: cloudCredential, label: Cloud credential, type: ref, ref: Credential, optional: true, default: aws, hint: "A role that may read IAM (e.g. SecurityAudit)." }
+      - { name: github, label: GitHub tools, type: ref, ref: ToolServer, optional: true, default: "", hint: "To review repositories too." }
+      - { name: githubCredential, label: GitHub credential, type: ref, ref: Credential, optional: true, default: "" }
+    needs:
+      - { kind: ToolServer, name: "${{ cluster }}", template: tools-cluster-read }
+      - { kind: ToolServer, name: "${{ cloudTools }}", template: tools-aws, when: { input: cloud, is: aws } }
+      - { kind: ToolServer, name: "${{ cloudTools }}", template: tools-gcloud, when: { input: cloud, is: gcp } }
+      - { kind: Credential, name: "${{ cloudCredential }}", template: cred-aws-sts, when: { input: cloud, is: aws } }
+      - { kind: Credential, name: "${{ cloudCredential }}", template: cred-gcp-impersonation, when: { input: cloud, is: gcp } }
+      - { kind: ToolServer, name: "${{ github }}", template: tools-github-cli, inputs: { credential: "${{ githubCredential }}" } }
+      - { kind: Credential, name: "${{ githubCredential }}", template: cred-github-token }
+  - id: agent-release-manager
+    kind: Agent
+    file: agents/release-manager.yaml
+    title: Release manager
+    description: Collects changes since the last tag, proposes the version, writes the changelog as a pull request and the rollout checklist.
+    tags: [release, github, skill]
+    inputs:
+      - { <<: *name, default: release-manager }
+      - *model
+      - { name: github, label: GitHub tools, type: ref, ref: ToolServer, default: github-cli }
+      - { name: credential, label: GitHub credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: ToolServer, name: "${{ github }}", template: tools-github-cli, inputs: { credential: "${{ credential }}" } }
+      - { kind: Credential, name: "${{ credential }}", template: cred-github-token }
+  - id: agent-gitops-operator
+    kind: Agent
+    file: agents/gitops-operator.yaml
+    title: Helm and Argo CD operator
+    description: Diffs, history and drift of Helm releases and Argo CD apps; upgrade, sync and rollback only as approved W1 commands.
+    tags: [helm, argocd, gitops, kubernetes, skill]
+    inputs:
+      - { <<: *name, default: gitops-operator }
+      - *model
+      - { name: cluster, label: Cluster tools, type: ref, ref: ToolServer, default: cluster }
+      - { name: helm, label: Helm tools, type: ref, ref: ToolServer, optional: true, default: helm }
+      - { name: argocd, label: Argo CD tools, type: ref, ref: ToolServer, optional: true, default: "" }
+      - { name: clusterCredential, label: Cluster credential, type: ref, ref: Credential, optional: true, default: eks, hint: "The kubeconfig Credential helm uses." }
+    needs:
+      - { kind: ToolServer, name: "${{ cluster }}", template: tools-cluster-read }
+      - { kind: ToolServer, name: "${{ helm }}", template: tools-helm, inputs: { credential: "${{ clusterCredential }}" } }
+      - { kind: ToolServer, name: "${{ argocd }}", template: tools-argocd }
+      - { kind: Credential, name: "${{ clusterCredential }}", template: cred-kubeconfig-eks }
+  - id: agent-coordinator
+    kind: Agent
+    file: agents/coordinator.yaml
+    title: Coordinator
+    description: Reads each new ticket, picks the playbook, fills in its inputs and plans it. No tools of its own.
+    tags: [coordinator, skill]
+    inputs:
+      - { <<: *name, default: coordinator }
+      - *model
+
+  # ------------------------------------------------------------------ playbooks: teach dop a task
+  - id: agent-dba
+    kind: Agent
+    file: agents/dba.yaml
+    title: Database engineer
+    description: Reads schemas, sizes and plans first; proposes exact SQL with the rows it changes (approval cards); schema changes as migrations in a pull request.
+    tags: [database, sql, skill]
+    inputs:
+      - { <<: *name, default: dba }
+      - *model
+      - { name: database, label: Database tools, type: ref, ref: ToolServer, default: postgres }
+    needs:
+      - { kind: ToolServer, name: "${{ database }}", template: tools-postgres }
+  - id: pb-crashloop
+    kind: Playbook
+    file: playbooks/crashloop.yaml
+    title: Pod crashloop triage and fix
+    description: Finds why a pod keeps crashing from the cluster, says it in the ticket and proposes the fix as a pull request.
+    tags: [kubernetes, triage, pull-request]
+    inputs:
+      - { <<: *name, default: pod-crashloop }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: k8s-debugger }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: codeCredential, label: Code host credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-k8s-debugger }
+      - { kind: Credential, name: "${{ codeCredential }}", template: "cred-${{ host }}-token" }
+  - id: pb-scale-deployment
+    kind: Playbook
+    file: playbooks/scale-deployment.yaml
+    title: Scale a deployment
+    description: Checks HPA, PDB and capacity, then core scales the deployment after approval (W1, two people).
+    tags: [kubernetes, change, W1]
+    inputs:
+      - { <<: *name, default: scale-deployment }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: k8s-debugger }
+      - { name: changes, label: Cluster with changes, type: ref, ref: ToolServer, default: cluster-changes }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-k8s-debugger }
+      - { kind: ToolServer, name: "${{ changes }}", template: tools-cluster-changes }
+  - id: pb-rollback-deployment
+    kind: Playbook
+    file: playbooks/rollback-deployment.yaml
+    title: Roll back a deployment
+    description: Says what goes back and whether it is safe, then core rolls back after approval (W1; two people, four-eyes in prod).
+    tags: [kubernetes, change, W1, incident]
+    inputs:
+      - { <<: *name, default: rollback-deployment }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: k8s-debugger }
+      - { name: changes, label: Cluster with changes, type: ref, ref: ToolServer, default: cluster-changes }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-k8s-debugger }
+      - { kind: ToolServer, name: "${{ changes }}", template: tools-cluster-changes }
+  - id: pb-rotate-secret
+    kind: Playbook
+    file: playbooks/rotate-secret.yaml
+    title: Rotate a secret (AWS Secrets Manager)
+    description: Checks who reads one secret, then core starts its rotation after approval (W1). Nobody sees the value.
+    tags: [security, aws, secrets, W1]
+    inputs:
+      - { <<: *name, default: rotate-secret }
+      - { name: secretId, label: Secret name or ARN, default: prod/billing/db, pattern: "[A-Za-z0-9/_+=.@:-]+", patternHint: "The secret's name or ARN, without spaces." }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: security-reviewer }
+      - { name: aws, label: AWS tools, type: ref, ref: ToolServer, default: aws-cli }
+      - { name: credential, label: AWS credential, type: ref, ref: Credential, default: aws, hint: "A role allowed to rotate this secret." }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-security-reviewer }
+      - { kind: ToolServer, name: "${{ aws }}", template: tools-aws }
+      - { kind: Credential, name: "${{ credential }}", template: cred-aws-sts }
+  - id: pb-certificate-renew
+    kind: Playbook
+    file: playbooks/certificate-renew.yaml
+    title: Certificate expiry and renewal
+    description: Finds why a certificate did not renew (challenge, DNS, issuer) and fixes the configuration by pull request.
+    tags: [tls, certificates, kubernetes, pull-request]
+    inputs:
+      - { <<: *name, default: certificate-renew }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: k8s-debugger }
+      - { name: codeHost, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: codeCredential, label: Code host credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-k8s-debugger }
+      - { kind: Credential, name: "${{ codeCredential }}", template: "cred-${{ codeHost }}-token" }
+  - id: pb-disk-filling
+    kind: Playbook
+    file: playbooks/disk-filling.yaml
+    title: Disk filling up
+    description: "From the alert to findings in the ticket: how fast it grows, when it is full, what grows, the options. No writes."
+    tags: [storage, alert, incident, read-only]
+    inputs:
+      - { <<: *name, default: disk-filling }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: incident-commander }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-incident-commander }
+  - id: pb-service-down
+    kind: Playbook
+    file: playbooks/service-down.yaml
+    title: A service is down on a server
+    description: "Diagnose over SSH (status, journal, disk, memory), restart after a person approves the exact command (W1), verify it stays up."
+    tags: [ssh, linux, incident, W1]
+    inputs:
+      - { <<: *name, default: service-down }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: linux-admin }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-linux-admin }
+  - id: pb-disk-cleanup
+    kind: Playbook
+    file: playbooks/disk-cleanup.yaml
+    title: Clean up a full disk on a server
+    description: "Find what grows over SSH, propose named deletions or rotations, each approved by a person in the task chat, measure again."
+    tags: [ssh, linux, storage, W1]
+    inputs:
+      - { <<: *name, default: disk-cleanup }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: linux-admin }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-linux-admin }
+  - id: pb-server-check
+    kind: Playbook
+    file: playbooks/server-check.yaml
+    title: Check a server or a cluster
+    description: "The playbook of an ops task (Fix on an alert no repository keeps): read-only diagnosis, the cause with evidence, each change approved by a person (W1), measured again."
+    tags: [ssh, linux, ops, W1]
+    inputs:
+      - { <<: *name, default: server-check }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: linux-admin }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-linux-admin }
+  - id: pb-red-ci
+    kind: Playbook
+    file: playbooks/red-ci.yaml
+    title: Red CI
+    description: Finds the first real error of a failing run, writes the cause in the ticket and proposes the fix as a pull request.
+    tags: [ci, github, gitea, pull-request]
+    inputs:
+      - { <<: *name, default: red-ci }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: ci-fixer }
+      - { name: codeCredential, label: Code host credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-ci-fixer, when: { input: host, is: github }, inputs: { credential: "${{ codeCredential }}" } }
+      - { kind: Agent, name: "${{ agent }}", template: agent-ci-fixer-gitea, when: { input: host, is: gitea } }
+      - { kind: Credential, name: "${{ codeCredential }}", template: "cred-${{ host }}-token" }
+  - id: pb-terraform-change
+    kind: Playbook
+    file: playbooks/terraform-change.yaml
+    title: Terraform change
+    description: Change, plan and pull request by the agent; core plans the branch and applies exactly the approved plan (W1).
+    tags: [terraform, iac, pull-request, W1]
+    inputs:
+      - { <<: *name, default: terraform-change }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: terraform-specialist }
+      - { name: terraform, label: Terraform tools, type: ref, ref: ToolServer, default: terraform }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: codeCredential, label: Code host credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-terraform-specialist, inputs: { terraform: "${{ terraform }}" } }
+      - { kind: ToolServer, name: "${{ terraform }}", template: tools-terraform }
+      - { kind: Credential, name: "${{ codeCredential }}", template: "cred-${{ host }}-token" }
+  - id: pb-access-request
+    kind: Playbook
+    file: playbooks/access-request.yaml
+    title: Access request
+    description: The narrowest grant with an expiry, as a pull request in the repository of grants; applied after approval (W1).
+    tags: [access, iam, pull-request, W1]
+    inputs:
+      - { <<: *name, default: access-request }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: terraform-specialist }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: codeCredential, label: Code host credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-terraform-specialist }
+      - { kind: Credential, name: "${{ codeCredential }}", template: "cred-${{ host }}-token" }
+  - id: pb-new-repository
+    kind: Playbook
+    file: playbooks/new-repository.yaml
+    title: New repository
+    description: A repository from a template with branch protection and its pipeline; each write after approval (W1).
+    tags: [git, github, gitea, W1]
+    inputs:
+      - { <<: *name, default: new-repository }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: release-manager }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: codeCredential, label: Code host credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-release-manager }
+      - { kind: Credential, name: "${{ codeCredential }}", template: "cred-${{ host }}-token" }
+  - id: pb-post-incident
+    kind: Playbook
+    file: playbooks/post-incident.yaml
+    title: Post-incident report draft
+    description: Timeline, impact, root cause and actions as a blameless draft in the ticket, for a person to finish.
+    tags: [incident, report]
+    inputs:
+      - { <<: *name, default: post-incident }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: incident-commander }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-incident-commander }
+  - id: pb-dependency-bump
+    kind: Playbook
+    file: playbooks/dependency-bump.yaml
+    title: Dependency or CVE bump
+    description: Bumps a vulnerable or old dependency everywhere it is pinned, runs the tests and proposes a pull request.
+    tags: [security, dependencies, cve, pull-request]
+    inputs:
+      - { <<: *name, default: dependency-bump }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: ci-fixer }
+      - { name: codeCredential, label: Code host credential, type: ref, ref: Credential, default: github }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-ci-fixer, when: { input: host, is: github }, inputs: { credential: "${{ codeCredential }}" } }
+      - { kind: Agent, name: "${{ agent }}", template: agent-ci-fixer-gitea, when: { input: host, is: gitea } }
+      - { kind: Credential, name: "${{ codeCredential }}", template: "cred-${{ host }}-token" }
+
+  # ------------------------------------------------------------------ where tickets come from
+  - id: pb-code-change
+    kind: Playbook
+    file: playbooks/code-change.yaml
+    title: Code change from an issue
+    description: A small feature, fix or doc asked for in a Gitea issue; planned in the issue, made in the sandbox, proposed as a pull request. Never merged or deployed by dop.
+    tags: [code, gitea, pull-request]
+    inputs:
+      - { <<: *name, default: code-change }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: developer }
+      - { name: codeCredential, label: Gitea credential, type: ref, ref: Credential, default: gitea }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-developer-gitea }
+      - { kind: Credential, name: "${{ codeCredential }}", template: cred-gitea-token }
+  - id: pb-slow-query
+    kind: Playbook
+    file: playbooks/slow-query.yaml
+    title: A slow query
+    description: Finds the slow statements, explains the worst, and proposes an index (a migration pull request, or an approved CREATE INDEX).
+    tags: [database, performance]
+    inputs:
+      - { <<: *name, default: slow-query }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: dba }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-dba }
+  - id: pb-db-disk
+    kind: Playbook
+    file: playbooks/db-disk.yaml
+    title: Database disk filling up
+    description: Sizes, bloat and unused indexes, then a cleanup a person approves statement by statement.
+    tags: [database, storage]
+    inputs:
+      - { <<: *name, default: db-disk }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: dba }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-dba }
+  - id: pb-data-fix
+    kind: Playbook
+    file: playbooks/data-fix.yaml
+    title: Fix wrong data
+    description: Finds the wrong rows, proposes the exact UPDATE with its row count (approved, bounded, run once by core) and checks them after.
+    tags: [database, data]
+    inputs:
+      - { <<: *name, default: data-fix }
+      - { name: agent, label: Agent, type: ref, ref: Agent, default: dba }
+    needs:
+      - { kind: Agent, name: "${{ agent }}", template: agent-dba }
+  - id: intake-gitea
+    kind: Intake
+    file: intake/gitea.yaml
+    title: Gitea issues
+    description: Open issues of one repository with a label become tickets.
+    tags: [gitea, tickets]
+    inputs:
+      - { <<: *name, default: gitea-issues }
+      - { name: repository, label: Repository, default: acme/infra, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. platform/infra." }
+      - { name: labels, label: Labels, type: list, default: [devops], hint: "Only issues with one of these labels." }
+      - { name: credential, label: Gitea credential, type: ref, ref: Credential, optional: true, default: gitea, hint: "Its repositories must include this one. Empty: the one Gitea connection of this workspace." }
+      - { name: coordinator, label: Coordinator, type: ref, ref: Agent, default: coordinator }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-gitea-token, inputs: { repositories: ["${{ repository }}"] } }
+      - { kind: Agent, name: "${{ coordinator }}", template: agent-coordinator }
+  - id: intake-jira
+    kind: Intake
+    file: intake/jira.yaml
+    title: Jira
+    description: Tickets that match a JQL query.
+    tags: [jira, tickets]
+    inputs:
+      - { <<: *name, default: jira }
+      - { name: site, label: Jira address, default: "https://acme.atlassian.net", pattern: "https://.+", patternHint: "An address starting with https://." }
+      - { name: jql, label: Which tickets (JQL), default: "labels = devops AND statusCategory != Done" }
+      - { name: credential, label: Jira credential, type: ref, ref: Credential, default: jira }
+      - { name: coordinator, label: Coordinator, type: ref, ref: Agent, default: coordinator }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-atlassian }
+      - { kind: Agent, name: "${{ coordinator }}", template: agent-coordinator }
+  - id: intake-linear
+    kind: Intake
+    file: intake/linear.yaml
+    title: Linear
+    description: Issues of a team with a label.
+    tags: [linear, tickets]
+    inputs:
+      - { <<: *name, default: linear }
+      - { name: teams, label: Teams, type: list, default: [OPS], hint: "Team keys, comma separated." }
+      - { name: labels, label: Labels, type: list, default: [devops] }
+      - { name: credential, label: Linear credential, type: ref, ref: Credential, default: linear }
+      - { name: coordinator, label: Coordinator, type: ref, ref: Agent, default: coordinator }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-linear }
+      - { kind: Agent, name: "${{ coordinator }}", template: agent-coordinator }
+  - id: intake-slack
+    kind: Intake
+    file: intake/slack.yaml
+    title: Slack
+    description: Asks for the team in Slack channels, with drafted replies a person sends.
+    tags: [slack, tickets]
+    inputs:
+      - { <<: *name, default: slack }
+      - { name: channels, label: Channels, type: list, default: [devops-help], hint: "Channel names, comma separated." }
+      - { name: credential, label: Slack credential, type: ref, ref: Credential, default: slack }
+      - { name: coordinator, label: Coordinator, type: ref, ref: Agent, default: coordinator }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-slack }
+      - { kind: Agent, name: "${{ coordinator }}", template: agent-coordinator }
+
+  # ------------------------------------------------------------------ operators and alerts
+  - id: source-alertmanager
+    kind: Source
+    file: sources/alertmanager.yaml
+    title: Prometheus Alertmanager
+    description: Firing alerts become items in the Inbox; read-only.
+    tags: [alertmanager, alerts, prometheus]
+    inputs:
+      - { <<: *name, default: alertmanager }
+      - { name: credential, label: Alertmanager credential, type: ref, ref: Credential, default: alertmanager }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-alertmanager }
+  - id: source-skt
+    kind: Source
+    file: sources/skt.yaml
+    title: SKT Operator
+    description: Kernel findings of SKT in this cluster.
+    tags: [skt, kernel, operator]
+    inputs:
+      - { <<: *name, default: skt }
+
+  # ------------------------------------------------------------------ models and rules
+  - id: model-subscription
+    kind: ModelConfig
+    file: models/subscription.yaml
+    title: Claude (subscription)
+    description: Claude through the subscription of the person signed in on this machine.
+    tags: [model, claude]
+    inputs:
+      - { <<: *name, default: sonnet }
+      - { name: model, label: Model, type: select, default: claude-sonnet-5-5, options: [[claude-sonnet-5-5, Claude Sonnet], [claude-opus-5-5, Claude Opus], [claude-haiku-5-5, Claude Haiku]] }
+  - id: model-api-key
+    kind: ModelConfig
+    file: models/api-key.yaml
+    title: Claude (API key)
+    description: Claude through an Anthropic API key from core's environment, with a daily budget.
+    tags: [model, claude, api]
+    inputs:
+      - { <<: *name, default: sonnet-api }
+      - { name: model, label: Model, type: select, default: claude-sonnet-5-5, options: [[claude-sonnet-5-5, Claude Sonnet], [claude-opus-5-5, Claude Opus], [claude-haiku-5-5, Claude Haiku]] }
+      - { name: env, label: Environment variable, default: ANTHROPIC_API_KEY, pattern: "[A-Z_][A-Z0-9_]*", patternHint: "An environment variable name, e.g. ANTHROPIC_API_KEY." }
+      - { name: usdPerDay, label: Budget per day (USD), type: number, default: 20 }
+  - id: rules-starter
+    kind: Policy
+    file: rules/starter.yaml
+    title: Starter rules
+    description: Dry run first; every write waits for approval except W0 in dev; production needs two people.
+    tags: [policy, rules]
+    inputs:
+      - { <<: *name, default: rules }
+      - { name: approvers, label: Who approves W1, type: list, default: [platform-lead], hint: "Roles or names, comma separated." }
+  - id: rules-careful
+    kind: Policy
+    file: rules/careful.yaml
+    title: "Careful: every write approved, four eyes in prod"
+    description: Every write waits for a person, safe ones (W0) too; production changes need two people.
+    tags: [policy, rules, careful]
+    inputs:
+      - { <<: *name, default: careful }
+      - { name: approvers, label: Who approves W1, type: list, default: [platform-lead], hint: "Roles or names, comma separated." }
+  - id: rules-sandbox
+    kind: Policy
+    file: rules/sandbox.yaml
+    title: "Sandbox: W0 on its own, W1 approved"
+    description: Safe writes (W0) run on their own everywhere; every W1 change waits for a person. For a lab or test setup.
+    tags: [policy, rules, sandbox]
+    inputs:
+      - { <<: *name, default: sandbox }
+      - { name: approvers, label: Who approves W1, type: list, default: [platform-lead], hint: "Roles or names, comma separated." }
+  - id: rules-read-only
+    kind: Policy
+    file: rules/read-only.yaml
+    title: "Read-only: dry run"
+    description: Agents read, investigate and write plans; nothing is changed, whoever approves.
+    tags: [policy, rules, read-only]
+    inputs:
+      - { <<: *name, default: read-only }
+      - { name: approvers, label: Who approves W1, type: list, default: [platform-lead], hint: "Roles or names, comma separated." }
+
+  # ------------------------------------------------------------------ knowledge: the org tree
+  - id: org-company
+    kind: OrgUnit
+    file: org/company.yaml
+    title: Company
+    description: The top of the knowledge tree.
+    tags: [knowledge, org]
+    inputs:
+      - { <<: *name, default: acme }
+      - { name: title, label: Title, type: text, default: ACME }
+  - id: org-team
+    kind: OrgUnit
+    file: org/team.yaml
+    title: Team
+    description: A team under the company; it owns services.
+    tags: [knowledge, org]
+    inputs:
+      - { <<: *name, default: platform }
+      - { name: title, label: Title, type: text, default: Platform team }
+      - { name: parent, label: Under, type: ref, ref: OrgUnit, default: acme }
+      - { name: owners, label: Owners, type: list, optional: true, default: [], hint: "People or groups who answer for it (names)." }
+    needs:
+      - { kind: OrgUnit, name: "${{ parent }}", template: org-company }
+  - id: org-service
+    kind: Service
+    file: org/service.yaml
+    title: Service
+    description: A service of a team, where it runs and which tickets and alerts are about it.
+    tags: [knowledge, service]
+    inputs:
+      - { <<: *name, default: billing }
+      - { name: title, label: Title, type: text, default: Billing }
+      - { name: team, label: Team, type: ref, ref: OrgUnit, default: platform }
+      - { name: description, label: Description, type: text, optional: true, default: "" }
+      - { name: environments, label: Environments, type: list, optional: true, default: [staging, prod] }
+      - { name: namespaces, label: Namespaces, type: list, optional: true, default: [] }
+      - { name: repos, label: Repositories, type: list, optional: true, default: [], pattern: "[A-Za-z0-9_.*?-]+/[A-Za-z0-9_.*?-]+", patternHint: "owner/name, comma separated.", hint: "Tickets of these repositories are about this service." }
+      - { name: labels, label: Ticket labels, type: list, optional: true, default: [] }
+      - { name: dependsOn, label: Depends on, type: list, optional: true, default: [], hint: "Other services, comma separated." }
+    needs:
+      - { kind: OrgUnit, name: "${{ team }}", template: org-team }
+
+packs:
+  - id: pack-aws-k8s-terraform
+    title: Kubernetes + Terraform on AWS
+    description: Read the cluster, approved restarts, scaling and rollbacks, Terraform changes with approved applies, cost and security reviews, crashloop and incident playbooks.
+    tags: [aws, kubernetes, terraform]
+    inputs:
+      - { name: roleArn, label: AWS role ARN, default: "arn:aws:iam::111111111111:role/devops-operator-readonly", pattern: "arn:aws[a-z-]*:iam::[0-9]{12}:role/.+", patternHint: "arn:aws:iam::<12 digits>:role/<name>." }
+      - { name: region, label: Region, default: eu-west-1 }
+      - { name: awsConnection, label: AWS connection, type: name, default: aws-source, hint: "The stored connection with the access key that assumes the role." }
+      - { name: namespace, label: Namespace for approved changes, type: name, default: shop }
+      - { name: environment, label: Its environment, type: select, default: staging, options: [[dev, dev], [staging, staging], [prod, prod]] }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: codeConnection, label: Code host connection, type: name, default: github }
+      - { name: repositories, label: Repositories, type: list, default: ["acme/*"], hint: "owner/name or owner/*, comma separated." }
+    items:
+      - { template: cred-aws-sts, inputs: { name: aws, roleArn: "${{ roleArn }}", region: "${{ region }}", connection: "${{ awsConnection }}" } }
+      - { template: cred-github-token, when: { input: host, is: github }, inputs: { name: github, connection: "${{ codeConnection }}", repositories: "${{ repositories }}" } }
+      - { template: cred-gitea-token, when: { input: host, is: gitea }, inputs: { name: gitea, connection: "${{ codeConnection }}", repositories: "${{ repositories }}" } }
+      - { template: tools-cluster-read, inputs: { name: cluster } }
+      - { template: tools-cluster-changes, inputs: { name: cluster-changes, namespace: "${{ namespace }}", environment: "${{ environment }}" } }
+      - { template: tools-aws, inputs: { name: aws-cli } }
+      - { template: tools-terraform, inputs: { name: terraform, hosts: ["*.amazonaws.com"] } }
+      - { template: agent-k8s-debugger, inputs: { name: k8s-debugger, cluster: cluster } }
+      - { template: agent-terraform-specialist, inputs: { name: terraform-specialist, terraform: terraform, cloud: aws, cloudTools: aws-cli, cloudCredential: aws } }
+      - { template: agent-incident-commander, inputs: { name: incident-commander, cluster: cluster } }
+      - { template: agent-cost-reviewer, inputs: { name: cost-reviewer, cloud: aws, cloudTools: aws-cli, cloudCredential: aws, cluster: cluster } }
+      - { template: agent-security-reviewer, inputs: { name: security-reviewer, cluster: cluster, cloud: aws, cloudTools: aws-cli, cloudCredential: aws } }
+      - { template: pb-crashloop, inputs: { agent: k8s-debugger, host: "${{ host }}", codeCredential: "${{ host }}" } }
+      - { template: pb-scale-deployment, inputs: { agent: k8s-debugger, changes: cluster-changes } }
+      - { template: pb-rollback-deployment, inputs: { agent: k8s-debugger, changes: cluster-changes } }
+      - { template: pb-terraform-change, inputs: { agent: terraform-specialist, terraform: terraform, host: "${{ host }}", codeCredential: "${{ host }}" } }
+      - { template: pb-disk-filling, inputs: { agent: incident-commander } }
+      - { template: pb-post-incident, inputs: { agent: incident-commander } }
+  - id: pack-gcp-k8s
+    title: Kubernetes on GCP
+    description: Read the cluster, approved restarts, scaling and rollbacks, Google Cloud reads, cost and security reviews, crashloop and incident playbooks.
+    tags: [gcp, kubernetes]
+    inputs:
+      - { name: serviceAccount, label: Service account, default: devops-operator@acme-prod.iam.gserviceaccount.com, pattern: "[^@]+@[^@]+\\.iam\\.gserviceaccount\\.com", patternHint: "name@project.iam.gserviceaccount.com." }
+      - { name: gcpConnection, label: Google Cloud connection, type: name, default: gcp-source }
+      - { name: namespace, label: Namespace for approved changes, type: name, default: shop }
+      - { name: environment, label: Its environment, type: select, default: staging, options: [[dev, dev], [staging, staging], [prod, prod]] }
+      - { name: host, label: Code host, type: select, default: github, options: [[github, GitHub], [gitea, Gitea]] }
+      - { name: codeConnection, label: Code host connection, type: name, default: github }
+      - { name: repositories, label: Repositories, type: list, default: ["acme/*"] }
+    items:
+      - { template: cred-gcp-impersonation, inputs: { name: gcp, serviceAccount: "${{ serviceAccount }}", connection: "${{ gcpConnection }}" } }
+      - { template: cred-github-token, when: { input: host, is: github }, inputs: { name: github, connection: "${{ codeConnection }}", repositories: "${{ repositories }}" } }
+      - { template: cred-gitea-token, when: { input: host, is: gitea }, inputs: { name: gitea, connection: "${{ codeConnection }}", repositories: "${{ repositories }}" } }
+      - { template: tools-cluster-read, inputs: { name: cluster } }
+      - { template: tools-cluster-changes, inputs: { name: cluster-changes, namespace: "${{ namespace }}", environment: "${{ environment }}" } }
+      - { template: tools-gcloud, inputs: { name: gcloud } }
+      - { template: agent-k8s-debugger, inputs: { name: k8s-debugger, cluster: cluster } }
+      - { template: agent-incident-commander, inputs: { name: incident-commander, cluster: cluster } }
+      - { template: agent-cost-reviewer, inputs: { name: cost-reviewer, cloud: gcp, cloudTools: gcloud, cloudCredential: gcp, cluster: cluster } }
+      - { template: agent-security-reviewer, inputs: { name: security-reviewer, cluster: cluster, cloud: gcp, cloudTools: gcloud, cloudCredential: gcp } }
+      - { template: pb-crashloop, inputs: { agent: k8s-debugger, host: "${{ host }}", codeCredential: "${{ host }}" } }
+      - { template: pb-scale-deployment, inputs: { agent: k8s-debugger, changes: cluster-changes } }
+      - { template: pb-rollback-deployment, inputs: { agent: k8s-debugger, changes: cluster-changes } }
+      - { template: pb-disk-filling, inputs: { agent: incident-commander } }
+      - { template: pb-post-incident, inputs: { agent: incident-commander } }
+  - id: pack-github
+    title: GitHub + GitHub Actions
+    description: Red CI fixes, dependency and CVE bumps, releases and new repositories on GitHub; a security review of the repositories.
+    tags: [github, ci]
+    inputs:
+      - { name: codeConnection, label: GitHub connection, type: name, default: github, hint: "The stored connection with a fine-grained GitHub token." }
+      - { name: repositories, label: Repositories, type: list, optional: true, default: [], hint: "owner/name, comma separated; empty: what the token allows." }
+    items:
+      - { template: cred-github-token, inputs: { name: github, connection: "${{ codeConnection }}", repositories: "${{ repositories }}" } }
+      - { template: tools-github-cli, inputs: { name: github-cli, credential: github } }
+      - { template: agent-ci-fixer, inputs: { name: ci-fixer, github: github-cli, credential: github } }
+      - { template: agent-release-manager, inputs: { name: release-manager, github: github-cli, credential: github } }
+      - { template: pb-red-ci, inputs: { host: github, agent: ci-fixer, codeCredential: github } }
+      - { template: pb-dependency-bump, inputs: { host: github, agent: ci-fixer, codeCredential: github } }
+      - { template: pb-new-repository, inputs: { host: github, agent: release-manager, codeCredential: github } }
+  - id: pack-self-hosted-git
+    title: Self-hosted Gitea or GitLab
+    description: "Gitea: issues as tickets, red CI fixes and dependency bumps with pull requests. GitLab: the credential and glab tools (pull request steps are GitHub and Gitea only)."
+    tags: [gitea, gitlab, ci]
+    inputs:
+      - { name: forge, label: Server, type: select, default: gitea, options: [[gitea, Gitea], [gitlab, GitLab]] }
+      - { name: codeConnection, label: Connection, type: name, default: gitea, hint: "The stored connection with the address and token." }
+      - { name: repositories, label: Repositories (Gitea), type: list, default: ["acme/*"], hint: "owner/name or owner/*." }
+      - { name: issues, label: Issues of (Gitea), default: acme/infra, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: gitlabHost, label: GitLab host, default: gitlab.example.com }
+    items:
+      - { template: cred-gitea-token, when: { input: forge, is: gitea }, inputs: { name: gitea, connection: "${{ codeConnection }}", repositories: "${{ repositories }}" } }
+      - { template: tools-gitea, when: { input: forge, is: gitea }, inputs: { name: gitea, credential: gitea } }
+      - { template: agent-coordinator, when: { input: forge, is: gitea }, inputs: { name: coordinator } }
+      - { template: agent-ci-fixer-gitea, when: { input: forge, is: gitea }, inputs: { name: ci-fixer, gitea: gitea } }
+      - { template: intake-gitea, when: { input: forge, is: gitea }, inputs: { name: gitea-issues, repository: "${{ issues }}", credential: gitea, coordinator: coordinator } }
+      - { template: pb-red-ci, when: { input: forge, is: gitea }, inputs: { host: gitea, agent: ci-fixer, codeCredential: gitea } }
+      - { template: pb-dependency-bump, when: { input: forge, is: gitea }, inputs: { host: gitea, agent: ci-fixer, codeCredential: gitea } }
+      - { template: cred-git-https, when: { input: forge, is: gitlab }, inputs: { name: gitlab, connection: "${{ codeConnection }}" } }
+      - { template: tools-gitlab-cli, when: { input: forge, is: gitlab }, inputs: { name: gitlab-cli, host: "${{ gitlabHost }}", credential: gitlab } }
+  - id: pack-linux-ssh
+    title: Linux servers over SSH
+    description: "Your servers as a tool: an SSH key made in dop, the hosts with pinned keys, a Linux administrator for tickets and one for the chat, and playbooks for a service that is down, a full disk and an alert to check. Changes always wait for a person."
+    tags: [ssh, linux, servers]
+    inputs:
+      - { name: connection, label: Key connection, type: name, default: ssh-ops, hint: "Where the private key is stored; make it in the Credential form (Generate a key pair)." }
+      - { name: host, label: First host, type: name, default: web-1 }
+      - { name: address, label: Its address, default: web-1.example.com }
+      - { name: user, label: Account, default: dop }
+      - { name: environment, label: Environment, type: select, default: prod, options: [[dev, dev], [staging, staging], [prod, prod]] }
+      - { name: chat, label: The chat, type: select, default: agent, options: [[agent, "Make a chat agent with these servers (when the profile has none)"], [none, "No: I grant the servers to my chat agent myself"]] }
+    items:
+      - { template: cred-ssh-key, inputs: { name: ssh-ops, connection: "${{ connection }}" } }
+      - { template: tools-ssh-hosts, inputs: { name: servers, credential: ssh-ops, host: "${{ host }}", address: "${{ address }}", user: "${{ user }}", environment: "${{ environment }}", production: true } }
+      - { template: agent-linux-admin, inputs: { name: linux-admin, role: task, servers: servers } }
+      - { template: agent-linux-admin, when: { input: chat, is: agent }, inputs: { name: linux-chat, role: chat, servers: servers } }
+      - { template: pb-service-down, inputs: { agent: linux-admin } }
+      - { template: pb-disk-cleanup, inputs: { agent: linux-admin } }
+      - { template: pb-server-check, inputs: { agent: linux-admin } }
+  - id: pack-org-starter
+    title: Company with one platform team and two services
+    description: "The start of the knowledge tree: a company, its platform team and two services the team owns."
+    tags: [knowledge, org]
+    inputs:
+      - { name: company, label: Company, type: name, default: acme }
+      - { name: companyTitle, label: Company name, default: ACME }
+      - { name: team, label: Team, type: name, default: platform }
+      - { name: service1, label: First service, type: name, default: billing }
+      - { name: service2, label: Second service, type: name, default: shop }
+    items:
+      - { template: org-company, inputs: { name: "${{ company }}", title: "${{ companyTitle }}" } }
+      - { template: org-team, inputs: { name: "${{ team }}", title: "Platform team", parent: "${{ company }}" } }
+      - { template: org-service, inputs: { name: "${{ service1 }}", title: "${{ service1 }}", team: "${{ team }}", environments: [staging, prod] } }
+      - { template: org-service, inputs: { name: "${{ service2 }}", title: "${{ service2 }}", team: "${{ team }}", environments: [staging, prod], dependsOn: ["${{ service1 }}"] } }
+  - id: pack-databases
+    title: Postgres/MySQL operations
+    description: "A database the agent reads at once and changes only with approval cards: its login, the database engineer, slow queries, a filling disk and data fixes."
+    tags: [database, postgres, mysql]
+    inputs:
+      - { name: engine, label: Database, type: select, default: postgres, options: [[postgres, PostgreSQL], [mysql, MySQL or MariaDB]] }
+      - { name: host, label: Host, default: db.example.com }
+      - { name: database, label: Database, default: app }
+      - { name: dbConnection, label: Connection, type: name, default: db-login, hint: "The stored connection with the user, the read-only user and the password." }
+      - { name: environment, label: Environment, type: select, default: prod, options: [[dev, dev], [staging, staging], [prod, prod]] }
+    items:
+      - { template: cred-db-login, inputs: { name: db-login, connection: "${{ dbConnection }}" } }
+      - { template: tools-postgres, when: { input: engine, is: postgres }, inputs: { name: postgres, host: "${{ host }}", database: "${{ database }}", credential: db-login, environment: "${{ environment }}" } }
+      - { template: tools-mysql, when: { input: engine, is: mysql }, inputs: { name: mysql, host: "${{ host }}", database: "${{ database }}", credential: db-login, environment: "${{ environment }}" } }
+      - { template: agent-dba, inputs: { name: dba, database: "${{ engine }}" } }
+      - { template: pb-slow-query, inputs: { agent: dba } }
+      - { template: pb-db-disk, inputs: { agent: dba } }
+      - { template: pb-data-fix, inputs: { agent: dba } }
+
+# ------------------------------------------------------------------ profile templates (Settings → Profiles)
+# A new profile from a template: rules (a Policy template, made as the profile's Policy "default"), a model (a
+# ModelConfig template, or none) and a starter pack, with the org starter if asked. The rules and the model come with
+# the profile; the packs are added once it runs, by the same checks as anywhere: W1 items are proposed there.
+profileChoices:
+  rules: [rules-careful, rules-sandbox, rules-read-only]
+  models: [model-subscription, model-api-key]
+  org: pack-org-starter
+
+profiles:
+  - id: profile-aws-k8s-terraform
+    title: "AWS: Kubernetes + Terraform"
+    description: A team on AWS with Kubernetes and Terraform. Cluster reads, approved restarts and rollbacks, Terraform changes, cost and security reviews.
+    tags: [aws, kubernetes, terraform]
+    pack: pack-aws-k8s-terraform
+    rules: rules-careful
+    model: model-subscription
+    org: true
+  - id: profile-gcp-k8s
+    title: "Google Cloud: Kubernetes"
+    description: A team on Google Cloud with Kubernetes. Cluster reads, approved restarts and rollbacks, cost and security reviews.
+    tags: [gcp, kubernetes]
+    pack: pack-gcp-k8s
+    rules: rules-careful
+    model: model-subscription
+    org: true
+  - id: profile-github
+    title: "GitHub: CI and releases"
+    description: Red CI fixes, dependency bumps, releases and new repositories on GitHub.
+    tags: [github, ci]
+    pack: pack-github
+    rules: rules-sandbox
+    model: model-subscription
+    org: false
+  - id: profile-self-hosted-git
+    title: "Self-hosted Gitea or GitLab"
+    description: Issues as tickets, red CI fixes and dependency bumps on your own git server.
+    tags: [gitea, gitlab, ci]
+    pack: pack-self-hosted-git
+    rules: rules-sandbox
+    model: model-subscription
+    org: false
+  - id: profile-minimal
+    title: "Rules and a model only"
+    description: An empty profile with the rules and the model you choose; add agents and tools later.
+    tags: [empty]
+    rules: rules-read-only
+    model: model-subscription
+    org: false
+
+# ------------------------------------------------------------------ knowledge templates (the Knowledge page)
+# The start of the knowledge tree, or one more service of a team. Starter facts are placeholders, never facts: each
+# has a [to fill: …] part, comes as "to review", and is not confirmed until a person has filled it in.
+knowledge:
+  - id: knowledge-small-company
+    scope: company
+    title: "Small company: one platform team, two services"
+    description: A company, its platform team and two services the team owns, with starter facts to fill in.
+    tags: [knowledge, org]
+    inputs:
+      - { name: company, label: Company (name), type: name, default: acme }
+      - { name: companyTitle, label: Company, type: text, default: ACME }
+      - { name: team, label: Team (name), type: name, default: platform }
+      - { name: teamTitle, label: Team, type: text, default: Platform team }
+      - { name: service1, label: First service, type: name, default: billing }
+      - { name: repo1, label: Its repository, optional: true, default: acme/billing, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/billing." }
+      - { name: service2, label: Second service, type: name, default: shop }
+      - { name: repo2, label: Its repository, optional: true, default: acme/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+    items:
+      - { template: org-company, inputs: { name: "${{ company }}", title: "${{ companyTitle }}" } }
+      - { template: org-team, inputs: { name: "${{ team }}", title: "${{ teamTitle }}", parent: "${{ company }}" } }
+      - { template: org-service, inputs: { name: "${{ service1 }}", title: "${{ service1 }}", team: "${{ team }}", repos: ["${{ repo1 }}"], environments: [staging, prod] } }
+      - { template: org-service, inputs: { name: "${{ service2 }}", title: "${{ service2 }}", team: "${{ team }}", repos: ["${{ repo2 }}"], environments: [staging, prod], dependsOn: ["${{ service1 }}"] } }
+    facts:
+      - { node: "org:${{ company }}", always: true, text: "Production changes need approval from [to fill: who approves them, e.g. the platform lead] before they start." }
+      - { node: "org:${{ company }}", always: true, text: "The on-call rotation lives in [to fill: the tool or page with the rotation]." }
+      - { node: "org:${{ company }}", text: "Incidents are reported in [to fill: the channel or tracker for incidents]." }
+      - { node: "org:${{ team }}", text: "${{ teamTitle }} is reached at [to fill: its chat channel or ticket queue]." }
+      - { node: "service:${{ service1 }}", text: "Runbooks for ${{ service1 }} live in [to fill: a repository folder or a page]." }
+      - { node: "service:${{ service2 }}", text: "Runbooks for ${{ service2 }} live in [to fill: a repository folder or a page]." }
+  - id: knowledge-product-company
+    scope: company
+    title: "Product company: platform + two product teams, five services"
+    description: A platform team with a shared service and two product teams with two services each, with starter facts to fill in.
+    tags: [knowledge, org]
+    inputs:
+      - { name: company, label: Company (name), type: name, default: acme }
+      - { name: companyTitle, label: Company, type: text, default: ACME }
+      - { name: platform, label: Platform team (name), type: name, default: platform }
+      - { name: platformTitle, label: Platform team, type: text, default: Platform team }
+      - { name: team1, label: First product team (name), type: name, default: payments }
+      - { name: team1Title, label: First product team, type: text, default: Payments team }
+      - { name: team2, label: Second product team (name), type: name, default: storefront }
+      - { name: team2Title, label: Second product team, type: text, default: Storefront team }
+      - { name: service1, label: Platform service, type: name, default: gateway }
+      - { name: repo1, label: Its repository, optional: true, default: acme/gateway, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: service2, label: First service of team 1, type: name, default: billing }
+      - { name: repo2, label: Its repository, optional: true, default: acme/billing, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: service3, label: Second service of team 1, type: name, default: invoices }
+      - { name: repo3, label: Its repository, optional: true, default: acme/invoices, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: service4, label: First service of team 2, type: name, default: shop }
+      - { name: repo4, label: Its repository, optional: true, default: acme/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: service5, label: Second service of team 2, type: name, default: search }
+      - { name: repo5, label: Its repository, optional: true, default: acme/search, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+    items:
+      - { template: org-company, inputs: { name: "${{ company }}", title: "${{ companyTitle }}" } }
+      - { template: org-team, inputs: { name: "${{ platform }}", title: "${{ platformTitle }}", parent: "${{ company }}" } }
+      - { template: org-team, inputs: { name: "${{ team1 }}", title: "${{ team1Title }}", parent: "${{ company }}" } }
+      - { template: org-team, inputs: { name: "${{ team2 }}", title: "${{ team2Title }}", parent: "${{ company }}" } }
+      - { template: org-service, inputs: { name: "${{ service1 }}", title: "${{ service1 }}", team: "${{ platform }}", repos: ["${{ repo1 }}"], environments: [staging, prod] } }
+      - { template: org-service, inputs: { name: "${{ service2 }}", title: "${{ service2 }}", team: "${{ team1 }}", repos: ["${{ repo2 }}"], environments: [staging, prod], dependsOn: ["${{ service1 }}"] } }
+      - { template: org-service, inputs: { name: "${{ service3 }}", title: "${{ service3 }}", team: "${{ team1 }}", repos: ["${{ repo3 }}"], environments: [staging, prod], dependsOn: ["${{ service2 }}"] } }
+      - { template: org-service, inputs: { name: "${{ service4 }}", title: "${{ service4 }}", team: "${{ team2 }}", repos: ["${{ repo4 }}"], environments: [staging, prod], dependsOn: ["${{ service1 }}"] } }
+      - { template: org-service, inputs: { name: "${{ service5 }}", title: "${{ service5 }}", team: "${{ team2 }}", repos: ["${{ repo5 }}"], environments: [staging, prod] } }
+    facts:
+      - { node: "org:${{ company }}", always: true, text: "Production changes need approval from [to fill: who approves them, e.g. the team lead of the service] before they start." }
+      - { node: "org:${{ company }}", always: true, text: "The on-call rotation lives in [to fill: the tool or page with the rotation]." }
+      - { node: "org:${{ company }}", text: "Deploys go through [to fill: the pipeline or tool every team uses]." }
+      - { node: "org:${{ platform }}", text: "Shared infrastructure (clusters, CI, networking) belongs to ${{ platformTitle }}; ask at [to fill: its channel or ticket queue]." }
+      - { node: "org:${{ team1 }}", text: "${{ team1Title }} is reached at [to fill: its chat channel or ticket queue]." }
+      - { node: "org:${{ team2 }}", text: "${{ team2Title }} is reached at [to fill: its chat channel or ticket queue]." }
+  - id: knowledge-agency
+    scope: company
+    title: "Agency: one team per client"
+    description: A team for each client with the client's service, so that the knowledge of one client never reaches another's tasks. A third client is optional.
+    tags: [knowledge, org, agency]
+    inputs:
+      - { name: company, label: Agency (name), type: name, default: studio }
+      - { name: companyTitle, label: Agency, type: text, default: Studio }
+      - { name: client1, label: First client (name), type: name, default: client-a }
+      - { name: client1Title, label: First client, type: text, default: Client A }
+      - { name: client1Service, label: Its service, type: name, default: client-a-site }
+      - { name: client1Repo, label: Its repository, optional: true, default: client-a/site, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: client2, label: Second client (name), type: name, default: client-b }
+      - { name: client2Title, label: Second client, type: text, default: Client B }
+      - { name: client2Service, label: Its service, type: name, default: client-b-shop }
+      - { name: client2Repo, label: Its repository, optional: true, default: client-b/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: client3, label: Third client (name), type: name, optional: true, default: "", hint: "Empty: two clients." }
+      - { name: client3Title, label: Third client, type: text, optional: true, default: "" }
+      - { name: client3Service, label: Its service, type: name, optional: true, default: "" }
+      - { name: client3Repo, label: Its repository, optional: true, default: "", pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+    items:
+      - { template: org-company, inputs: { name: "${{ company }}", title: "${{ companyTitle }}" } }
+      - { template: org-team, inputs: { name: "${{ client1 }}", title: "${{ client1Title }}", parent: "${{ company }}" } }
+      - { template: org-service, inputs: { name: "${{ client1Service }}", title: "${{ client1Title }}: ${{ client1Service }}", team: "${{ client1 }}", repos: ["${{ client1Repo }}"], environments: [staging, prod] } }
+      - { template: org-team, inputs: { name: "${{ client2 }}", title: "${{ client2Title }}", parent: "${{ company }}" } }
+      - { template: org-service, inputs: { name: "${{ client2Service }}", title: "${{ client2Title }}: ${{ client2Service }}", team: "${{ client2 }}", repos: ["${{ client2Repo }}"], environments: [staging, prod] } }
+      - { template: org-team, when: { input: client3, set: true }, inputs: { name: "${{ client3 }}", title: "${{ client3Title }}", parent: "${{ company }}" } }
+      - { template: org-service, when: { input: client3, set: true }, inputs: { name: "${{ client3Service }}", title: "${{ client3Title }}: ${{ client3Service }}", team: "${{ client3 }}", repos: ["${{ client3Repo }}"], environments: [staging, prod] } }
+    facts:
+      - { node: "org:${{ company }}", always: true, text: "Client work is kept apart: [to fill: how access, accounts and data of clients are separated]." }
+      - { node: "org:${{ company }}", always: true, text: "The on-call rotation lives in [to fill: the tool or page with the rotation]." }
+      - { node: "org:${{ client1 }}", always: true, text: "Production changes for ${{ client1Title }} need the OK of [to fill: the contact or role at the client]." }
+      - { node: "org:${{ client2 }}", always: true, text: "Production changes for ${{ client2Title }} need the OK of [to fill: the contact or role at the client]." }
+      - { node: "org:${{ client3 }}", always: true, when: { input: client3, set: true }, text: "Production changes for ${{ client3Title }} need the OK of [to fill: the contact or role at the client]." }
+  - id: knowledge-service-web
+    scope: team
+    title: "Web service or API"
+    description: A service that answers requests, with starter facts about its deploys, runbooks and health check.
+    tags: [knowledge, service]
+    inputs:
+      - { name: team, label: Team, type: ref, ref: OrgUnit, default: platform }
+      - { name: name, label: Name, type: name, default: api }
+      - { name: title, label: Title, type: text, default: API }
+      - { name: repo, label: Repository, optional: true, default: "", pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/api." }
+      - { name: environments, label: Environments, type: list, optional: true, default: [staging, prod] }
+      - { name: namespaces, label: Namespaces, type: list, optional: true, default: [], hint: "Kubernetes namespaces it runs in, comma separated." }
+    items:
+      - { template: org-service, inputs: { name: "${{ name }}", title: "${{ title }}", team: "${{ team }}", repos: ["${{ repo }}"], environments: "${{ environments }}", namespaces: "${{ namespaces }}" } }
+    facts:
+      - { node: "service:${{ name }}", text: "${{ title }} is deployed by [to fill: the pipeline or tool that deploys it]." }
+      - { node: "service:${{ name }}", text: "Runbooks for ${{ title }} live in [to fill: a repository folder or a page]." }
+      - { node: "service:${{ name }}", text: "The health check of ${{ title }} is [to fill: the path or command]." }
+      - { node: "service:${{ name }}", text: "When ${{ title }} is down, page [to fill: who, or which rotation]." }
+  - id: knowledge-service-worker
+    scope: team
+    title: "Background worker"
+    description: A service that works off a queue or a schedule, with starter facts about its queue, backlog and deploys.
+    tags: [knowledge, service]
+    inputs:
+      - { name: team, label: Team, type: ref, ref: OrgUnit, default: platform }
+      - { name: name, label: Name, type: name, default: worker }
+      - { name: title, label: Title, type: text, default: Worker }
+      - { name: repo, label: Repository, optional: true, default: "", pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/worker." }
+      - { name: environments, label: Environments, type: list, optional: true, default: [staging, prod] }
+      - { name: namespaces, label: Namespaces, type: list, optional: true, default: [], hint: "Kubernetes namespaces it runs in, comma separated." }
+    items:
+      - { template: org-service, inputs: { name: "${{ name }}", title: "${{ title }}", team: "${{ team }}", repos: ["${{ repo }}"], environments: "${{ environments }}", namespaces: "${{ namespaces }}" } }
+    facts:
+      - { node: "service:${{ name }}", text: "${{ title }} reads its work from [to fill: the queue, topic or schedule]." }
+      - { node: "service:${{ name }}", text: "When the backlog of ${{ title }} grows, [to fill: what to check first, or whom to call]." }
+      - { node: "service:${{ name }}", text: "${{ title }} is deployed by [to fill: the pipeline or tool that deploys it]." }

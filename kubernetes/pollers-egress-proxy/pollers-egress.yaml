@@ -1,0 +1,8 @@
+# a poller pod's egress: core's internal port, core's egress proxy, cluster DNS. Nothing else.
+- op: replace
+  path: /spec/egress
+  value:
+    - to: [{ podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 8771 }, { protocol: TCP, port: 3128 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]

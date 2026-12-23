@@ -14,7 +14,7 @@ async function cli(...argv: string[]) {
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 
-describe('devops-operator findings', () => {
+describe('dop findings', () => {
   it('scan, list, draft, dismiss and record a ticket, all audited', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-findings-'));
     const allow = join(dir, 'allow');

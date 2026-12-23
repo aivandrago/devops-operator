@@ -25,7 +25,7 @@ The example is the first real run: P5 (red CI → fix → PR) on one sandbox rep
 ## 1. Build
 
 ```sh
-git clone https://github.com/aivandrago/devops-operator.git ~/devops-operator && cd ~/devops-operator
+tar xzf dop-kit-<version>.tar.gz -C ~ && cd ~/dop-kit-<version>
 npm ci && npm run build
 alias dop="node $HOME/devops-operator/packages/cli/dist/main.js"     # put it in ~/.zshrc too
 mkdir -p -m 700 ~/.devops-operator/run
@@ -69,7 +69,7 @@ the same path with `--keyring`.
 Then store the key in the Keychain and remove the file:
 
 ```sh
-dop secret set sandbox gh-app-key --stdin < ~/Downloads/<app>.private-key.pem
+dop admin secret set sandbox gh-app-key --stdin < ~/Downloads/<app>.private-key.pem
 rm ~/Downloads/<app>.private-key.pem
 ```
 
@@ -91,12 +91,12 @@ cp -R examples/sandbox ~/dop-sandbox
 
 - In `~/dop-sandbox/sandbox.yaml`, set `appId` to your App ID.
 - If your sandbox repository has another name, change `repositories` too.
-- `dop validate ~/dop-sandbox` must say "0 invalid".
+- `dop admin validate ~/dop-sandbox` must say "0 invalid".
 
 ## 5. Docker: the workers' network, the relay and the docker-proxy
 
 ```sh
-docker pull ghcr.io/aivandrago/devops-operator-toolbox:latest
+docker pull registry.example.com/dop/dop-toolbox:latest
 docker compose -f compose.host-core.yaml up -d             # the internal network dop-workers + the egress relay
 ```
 
@@ -104,9 +104,9 @@ In a second terminal, keep the docker-proxy running. It is the only thing that t
 hardened workers of the toolbox image:
 
 ```sh
-dop docker-proxy --listen ~/.devops-operator/run/docker.sock \
+dop server docker-proxy --listen ~/.devops-operator/run/docker.sock \
   --upstream ~/.docker/run/docker.sock \
-  --image ghcr.io/aivandrago/devops-operator-toolbox:latest --workspace sandbox --network dop-workers
+  --image registry.example.com/dop/dop-toolbox:latest --workspace sandbox --network dop-workers
 ```
 
 With OrbStack, the upstream socket is `~/.orbstack/run/docker.sock`.
@@ -116,10 +116,10 @@ With OrbStack, the upstream socket is `~/.orbstack/run/docker.sock`.
 ```sh
 export CLAUDE_CODE_OAUTH_TOKEN=$(security find-generic-password -s devops-operator/claude -w)
 D="--agents $HOME/dop-sandbox --data $HOME/dop-data --ws sandbox"
-dop api user add <you> --roles platform-lead $D           # once: an otpauth:// link for your authenticator app
-dop doctor $D --keyring ~/.devops-operator/run/keyring.sock --docker ~/.devops-operator/run/docker.sock \
+dop admin api user add <you> --roles platform-lead $D           # once: an otpauth:// link for your authenticator app
+dop admin doctor $D --keyring ~/.devops-operator/run/keyring.sock --docker ~/.devops-operator/run/docker.sock \
   --worker-network dop-workers --egress 127.0.0.1:3128 --egress-url http://egress:3128
-dop serve $D --keyring ~/.devops-operator/run/keyring.sock --docker ~/.devops-operator/run/docker.sock \
+dop server serve $D --keyring ~/.devops-operator/run/keyring.sock --docker ~/.devops-operator/run/docker.sock \
   --worker-network dop-workers --egress 127.0.0.1:3128 --egress-url http://egress:3128
 ```
 
@@ -143,7 +143,7 @@ What happens:
 
 **What to check afterwards:**
 - In the ticket's history (the task page, or `dop task show SBX-1 $D`), every command shows its server, tier and exit
-  code. `dop audit verify <state.db>` checks the audit's hash chain.
+  code. `dop admin audit verify <state.db>` checks the audit's hash chain.
 - No token appears anywhere.
 - `docker ps -a --filter label=devops-operator.workspace` is empty after the ticket ends.
 

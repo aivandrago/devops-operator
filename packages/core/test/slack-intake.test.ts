@@ -33,7 +33,7 @@ function setup(over: { channels?: 'auto' | string[]; classifier?: SlackClassifie
     spec: { type: 'slack', mode: 'socket', channels: over.channels ?? 'auto', excludeChannels: ['#random'], mentions: ['@devops', '@sre', '@devopsteam'], coordinator: 'coordinator' },
     taskOfThread: (ts) => (ts === '1700000000.0001' ? 'PLAT-1' : undefined),
     openTasks: () => store.listTasks({ states: ['Executing'] }).map((t) => ({ key: t.key, title: t.title })),
-    ...(over.classifier ? { classifier: over.classifier } : {}),
+    ...(over.classifier ? { judge: over.classifier } : {}),
   });
   return { s, store, intake };
 }
@@ -65,7 +65,7 @@ describe('Slack intake', () => {
   it('a mention of an unwatched group, an excluded channel, a bot or an edit is ignored', async () => {
     const { intake, store } = setup();
     await intake.refresh();
-    expect(await intake.route(msg({ text: '<!subteam^S_DESIGN> new icons?' }))).toMatchObject({ kind: 'ignored', why: 'not for the team' });
+    expect(await intake.route(msg({ text: '<!subteam^S_DESIGN> new icons?' }))).toMatchObject({ kind: 'ignored', why: 'nobody of the team is mentioned' });
     expect(await intake.route(msg({ channel: 'C_RANDOM', text: '<!subteam^S_SRE> lunch?' }))).toMatchObject({ kind: 'ignored', why: 'not a watched channel' });
     expect(await intake.route(msg({ user: BOT, text: '<!subteam^S_SRE>' }))).toMatchObject({ kind: 'ignored', why: 'from a bot' });
     expect(await intake.route(msg({ subtype: 'message_changed', text: '<!subteam^S_SRE>' }))).toMatchObject({ kind: 'ignored' });
@@ -90,19 +90,28 @@ describe('Slack intake', () => {
     expect(store.listAsks()).toEqual([]); // a mention inside a task thread is context, not a new ask
   });
 
-  it('the classifier: "maybe related" above the threshold, asks in watched channels; nothing else is stored', async () => {
+  it('what code lets through goes to the model: an ask, maybe a ticket, or nothing; an unsure or failed answer goes to a person', async () => {
     const asked: string[] = [];
     const { intake, store } = setup({
       classifier: {
-        match: async (text) => (text.includes('terraform') ? { task: 'PLAT-1', score: 0.9 } : text.includes('tf') ? { task: 'PLAT-1', score: 0.5 } : undefined),
-        isAsk: async (text) => { asked.push(text); return text.endsWith('?'); },
+        judge: async (text, related) => {
+          asked.push(text);
+          if (text.includes('terraform')) return { kind: 'task', task: related[0]!.key, score: text.includes('prod') ? 0.5 : 0.9 };
+          return text.includes('lunch') ? { kind: 'none' } : text.includes('DNS') ? { kind: 'ask' } : { kind: 'unsorted', why: 'the model did not answer' };
+        },
       },
     });
     await intake.refresh();
     expect(await intake.route(msg({ text: 'is the terraform bump done' }))).toEqual({ kind: 'maybe', task: 'PLAT-1', score: 0.9 });
-    expect(await intake.route(msg({ text: 'tf is slow today' }))).toMatchObject({ kind: 'ignored' });
+    expect(await intake.route(msg({ text: 'terraform bump on prod?' }))).toMatchObject({ kind: 'ask', why: 'classifier' });
     expect(await intake.route(msg({ text: 'who owns the payments DNS?' }))).toMatchObject({ kind: 'ask', why: 'classifier', ask: { groups: [] } });
-    expect(asked).toEqual(['tf is slow today', 'who owns the payments DNS?']);
-    expect(store.listAsks()).toHaveLength(1);
+    expect(await intake.route(msg({ text: 'lunch at one?' }))).toMatchObject({ kind: 'ignored' });
+    expect(await intake.route(msg({ text: 'deploys are broken' }))).toMatchObject({ kind: 'ask', why: 'unsorted' });
+    expect(await intake.route(msg({ text: 'the release went out, great work' }))).toMatchObject({ kind: 'ignored', why: 'no question, request or problem' });
+    expect(await intake.route(msg({ text: '<!subteam^S_SRE> please look at terraform' }))).toMatchObject({ kind: 'ask', why: 'group' }); // by name: no model
+    expect(asked).toHaveLength(5);
+    expect(intake.takeCounts()).toEqual({ messages: 7, byModel: 5 });
+    expect(intake.takeCounts()).toBeUndefined();
+    expect(store.listAsks()).toHaveLength(4);
   });
 });

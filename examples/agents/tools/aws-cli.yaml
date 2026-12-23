@@ -1,9 +1,9 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ToolServer
 metadata: { name: aws-cli }
 spec:
   type: cli                    # cli | mcp-stdio | mcp-http | a2a
-  image: devops-operator-toolbox
+  image: dop-toolbox
   egress: ["*.amazonaws.com"]
   tools:
     - { name: describe, match: "aws * describe-* | aws * list-* | aws * get-*", tier: R }

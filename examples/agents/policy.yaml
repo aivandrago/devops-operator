@@ -1,5 +1,5 @@
 # Policy: tiers per environment, approvers, the never list (SPEC §9). A change to this file is W1.
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Policy
 metadata: { name: default }
 spec:
@@ -17,8 +17,16 @@ spec:
   budgets: { usdPerTask: 5, usdPerDay: 30 }
   hours: { tz: Europe/Berlin, W1: "09:00-19:00 Mon-Fri" }
   wip: 3
+  # improve:                   # Improve's findings become tickets by themselves (SPEC §5.11.3)
+  #   autoFile:
+  #     tracker: platform-jira   # an Intake of the workspace that can file (jira, linear, gitea)
+  #     kinds: [bottleneck, theme, source]   # or source:skt, source:subnet, source:alert
+  #     minSeverity: medium      # low | medium | high
+  #     perDay: 5                # at most 5 tickets a day
+  #     labels: [devops-operator-improve]
+  #     issueType: Improvement   # jira only; project: another project key
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Policy
 metadata: { name: globex-strict, workspace: globex }
 spec:

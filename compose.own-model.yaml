@@ -1,0 +1,77 @@
+# Your own model next to dop (docs/own-model.md). Pick one profile:
+#
+#   docker compose -f compose.yaml -f compose.own-model.yaml --profile ollama up -d    # CPU or GPU, the simplest
+#   docker compose -f compose.yaml -f compose.own-model.yaml --profile vllm up -d      # NVIDIA GPU, the fastest
+#
+# Then add a ModelProvider (examples/own-model/) and route jobs to it. dop reaches the model on the compose network
+# only: no port is published, the prompts never leave this machine.
+#
+#   ollama       Ollama, model files in the volume ollama; OWN_MODEL picks the model the ollama-pull job fetches
+#   vllm         vLLM (OpenAI-compatible), NVIDIA GPU; VLLM_MODEL, VLLM_SERVED_NAME, VLLM_MAX_LEN, VLLM_API_KEY
+#
+# Both images are pinned by tag: move to a newer one after checking it with "Check" in Settings → Agents & models.
+services:
+  ollama:
+    profiles: [ollama]
+    image: ollama/ollama:${OLLAMA_TAG:-0.40.25}
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m          # keep the model in memory between dop's calls
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_CONTEXT_LENGTH: "8192"    # the default context; a ModelProvider's contextTokens asks per call (num_ctx)
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    # a GPU, when there is one (remove the block on a machine without NVIDIA)
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
+
+  # fetches the model once (and again only when OWN_MODEL changes); ends when it is there
+  ollama-pull:
+    profiles: [ollama]
+    image: ollama/ollama:${OLLAMA_TAG:-0.40.25}
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    command: ["pull", "${OWN_MODEL:-qwen2.5:7b-instruct}"]
+    depends_on:
+      ollama: { condition: service_healthy }
+    restart: "no"
+
+  vllm:
+    profiles: [vllm]
+    image: vllm/vllm-openai:${VLLM_TAG:-v0.35.0}
+    restart: unless-stopped
+    ipc: host
+    command:
+      - --model=${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct}
+      - --served-model-name=${VLLM_SERVED_NAME:-qwen2.5-7b-instruct}
+      - --max-model-len=${VLLM_MAX_LEN:-32768}
+      - --gpu-memory-utilization=0.90
+      # tool calling, for models that do it well (Qwen 2.5 and 3: hermes; Llama 3.x: llama3_json)
+      - --enable-auto-tool-choice
+      - --tool-call-parser=${VLLM_TOOL_PARSER:-hermes}
+      - --api-key=${VLLM_API_KEY:?set VLLM_API_KEY, and store the same key as an "Own model endpoint" connection}
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}          # only for gated models
+    volumes:
+      - vllm-cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 20s
+      timeout: 5s
+      start_period: 600s              # the first start downloads the weights
+      retries: 10
+
+volumes:
+  ollama:
+  vllm-cache:

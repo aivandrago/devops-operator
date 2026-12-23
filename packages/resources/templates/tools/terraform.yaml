@@ -1,0 +1,18 @@
+# Terraform in the task's worker, run in the step's checkout (repo/). The agent plans; apply is never a tool of the
+# agent: a playbook step that core runs applies the approved plan file (W1).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: dop-toolbox
+  workdir: repo
+  egress: ["registry.terraform.io", "releases.hashicorp.com", "${{ hosts }}"]
+  tools:
+    - { name: init,     match: "terraform init *",     tier: R }
+    - { name: fmt,      match: "terraform fmt *",      tier: R }
+    - { name: validate, match: "terraform validate *", tier: R }
+    - { name: plan,     match: "terraform plan *",     tier: R }
+    - { name: show,     match: "terraform show *",     tier: R }
+    - { name: output,   match: "terraform output *",   tier: R }
+  deny: ["terraform apply *", "terraform destroy *", "terraform state *", "terraform import *", "terraform force-unlock *", "terraform taint *", "terraform workspace delete *"]

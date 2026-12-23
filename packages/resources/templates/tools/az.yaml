@@ -1,0 +1,15 @@
+# The Azure CLI in the task's worker with the agent's azure-sp credential: show and list at R, any other call W1.
+# The default toolbox image has no az: set an image that has it.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: "${{ image }}"
+  egress: ["management.azure.com", "login.microsoftonline.com", "*.azure.com"]
+  tools:
+    - { name: show,  match: "az * show * | az * list *",                tier: R }
+    - { name: logs,  match: "az monitor * query * | az monitor activity-log list *", tier: R }
+    - { name: cost,  match: "az consumption * list * | az costmanagement query *", tier: R }
+    - { name: write, match: "az *",                                      tier: W1 }
+  deny: ["az group delete *", "az ad *", "az role assignment create *", "az keyvault secret show *", "az login *", "az account *"]

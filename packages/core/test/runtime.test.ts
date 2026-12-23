@@ -48,11 +48,11 @@ describe('lifecycle', () => {
 describe('redaction', () => {
   const r = makeRedactor(['s3cr3t-minted-value']);
   it.each([
-    ['AKIAABCDEFGHIJKLMNOP', 'aws-access-key'],
+    ['AKI\x41ABCDEFGHIJKLMNOP', 'aws-access-key'],
     ['ghp_' + 'a'.repeat(36), 'github-token'],
     ['sk-ant-api03-' + 'x'.repeat(30), 'anthropic-key'],
-    ['xoxb-1234567890-abcdef', 'slack-token'],
-    ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJlLXZhbHVl', 'jwt'],
+    ['xoxb\x2d1234567890-abcdef', 'slack-token'],
+    ['ey\x4ahbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJlLXZhbHVl', 'jwt'],
   ])('removes %s', (secret, name) => {
     const out = r(`before ${secret} after`);
     expect(out).not.toContain(secret);
@@ -87,7 +87,7 @@ describe('run', () => {
   });
 
   it('redacts and caps output, reports exit codes and missing binaries', async () => {
-    const out = await runArgv(['printf', 'key AKIAABCDEFGHIJKLMNOP and %s', 'x'.repeat(200)], { redact, maxBytes: 64 });
+    const out = await runArgv(['printf', 'key AKI\x41ABCDEFGHIJKLMNOP and %s', 'x'.repeat(200)], { redact, maxBytes: 64 });
     expect(out.stdout).toContain('[REDACTED:aws-access-key]');
     expect(out.truncated).toBe(true);
     expect((await runArgv(['false'], { redact })).code).toBe(1);

@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com * live
+ 1 Inbox 4  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge
+ # Everything is stopped: maintenance window (anna)  ! turn off
+  Feeds [############~~~~----........!!!!]
+ Tickets and chats (3)
+ > * jira-platform flowing   _____.:=+#*=#+=-:..___:-  last look 3m ago | 14 tickets today
+ > * slack-ops     flowing   ._____:=*#*+##+=-:..._:-  last event 1m ago | 52 messages today
+ > * gitea-infra   never on  ________________________  not read yet
+ Operators and alerts (5)
+ > * alert-prod    failing   -:__=*-:__+#=-:__-=:!!!!  HTTP 401 from the Alertmanager API: the toke~
+ > * subnet        silent    ________________________  not read yet | 0 events today
+ > * skt           flowing   =_=_=_=_=#=_=_=_=_=_==_=  last look 4m ago | 6 events today
+ > * scout         paused    ________________________  last event 3d ago | 0 events today
+ v * alert-staging never on  ________________________  proposal #21 waits for approval
+       alertmanager source
+       not read yet
+       Proposal #21 by boris: alerts of staging too | approve it on 6 Proposals
+
+
+
+
+
+
+
+
+
+
+
+
+ Enter details | o turn off | ^v move | 1-8 screens | i numbers | / search | ? help | q quit

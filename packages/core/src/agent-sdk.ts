@@ -11,7 +11,8 @@
  */
 import { z } from 'zod';
 import type { AgentRequest, AgentResult, AgentTool, Gate, ModelPort, StructuredRequest, StructuredResult } from './model.js';
-import { QuotaError, checkToolInput } from './model.js';
+import { QuotaError, checkToolInput, type Usage } from './model.js';
+import { buildInfo } from './build-info.js';
 
 const SERVER = 'ops';
 const PREFIX = `mcp__${SERVER}__`;
@@ -69,6 +70,8 @@ export interface AgentSdkOptions {
   /** Override for tests or a non-default install. */
   sdk?: Sdk;
   env?: Record<string, string>;
+  /** Credentials from the profile's stored connection, read for every call; they win over the host environment. */
+  auth?: () => Record<string, string>;
   /** Pass only this route's credentials to Claude Code. */
   route?: ClaudeRoute;
   cwd?: string;
@@ -86,7 +89,12 @@ interface ResultLike {
   structured_output?: unknown;
   api_error_status?: number | null;
   errors?: string[];
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+}
+
+function usageOf(r: ResultLike | undefined, model: string): Usage {
+  const u = r?.usage;
+  return { costUsd: r?.total_cost_usd ?? 0, inputTokens: u?.input_tokens, outputTokens: u?.output_tokens, cacheReadTokens: u?.cache_read_input_tokens, cacheWriteTokens: u?.cache_creation_input_tokens, model };
 }
 
 function zodShape(tool: AgentTool): Record<string, z.ZodTypeAny> {
@@ -122,7 +130,7 @@ export class AgentSdkModel implements ModelPort {
     return {
       tools: [] as string[],
       settingSources: [] as never[],
-      env: this.opts.env ?? sdkEnv(process.env, this.opts.route),
+      env: { ...(this.opts.env ?? sdkEnv(process.env, this.opts.route)), ...(this.opts.auth?.() ?? {}) },
       ...(this.opts.cwd ? { cwd: this.opts.cwd } : {}),
       ...(this.opts.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: this.opts.pathToClaudeCodeExecutable } : {}),
     };
@@ -157,7 +165,7 @@ export class AgentSdkModel implements ModelPort {
     }
     return {
       value: r.structured_output as T,
-      usage: { costUsd: r.total_cost_usd ?? 0, inputTokens: r.usage?.input_tokens, outputTokens: r.usage?.output_tokens, model: req.model },
+      usage: usageOf(r, req.model),
     };
   }
 
@@ -168,7 +176,11 @@ export class AgentSdkModel implements ModelPort {
     const seen = new Set<string>();
     const deny = (name: string, reason: string) => {
       const tool = name.startsWith(PREFIX) ? name.slice(PREFIX.length) : name;
-      if (!seen.has(`${tool}\n${reason}`)) { seen.add(`${tool}\n${reason}`); denied.push({ tool, reason }); }
+      if (!seen.has(`${tool}\n${reason}`)) {
+        seen.add(`${tool}\n${reason}`);
+        denied.push({ tool, reason });
+        try { req.onEvent?.({ kind: 'denied', tool, reason }); } catch { /* the screen only */ }
+      }
       return reason;
     };
 
@@ -183,7 +195,7 @@ export class AgentSdkModel implements ModelPort {
         return { content: [{ type: 'text' as const, text: out.text }], ...(out.isError ? { isError: true } : {}) };
       }),
     );
-    const server = createSdkMcpServer({ name: SERVER, version: '0.1.0', tools: sdkTools });
+    const server = createSdkMcpServer({ name: SERVER, version: buildInfo().version, tools: sdkTools });
     const abort = new AbortController();
     req.signal?.addEventListener('abort', () => abort.abort(), { once: true });
 
@@ -224,10 +236,16 @@ export class AgentSdkModel implements ModelPort {
       },
     })) {
       if ((m as { type: string }).type === 'result') result = m as unknown as ResultLike;
+      // the model's visible text, turn by turn (thinking blocks are not shown)
+      else if ((m as { type: string }).type === 'assistant' && req.onEvent) {
+        const content = (m as { message?: { content?: unknown } }).message?.content;
+        const text = Array.isArray(content) ? content.filter((b): b is { type: 'text'; text: string } => !!b && (b as { type?: string }).type === 'text' && typeof (b as { text?: unknown }).text === 'string').map((b) => b.text).join('\n') : '';
+        if (text.trim()) try { req.onEvent({ kind: 'text', text }); } catch { /* the screen only */ }
+      }
     }
-    if (abort.signal.aborted) return { ok: false, text: '', usage: { costUsd: result?.total_cost_usd ?? 0 }, denied, error: 'aborted' };
+    if (abort.signal.aborted) return { ok: false, text: '', usage: usageOf(result, req.model), denied, error: 'aborted' };
     const r = AgentSdkModel.finish(result);
-    const usage = { costUsd: r.total_cost_usd ?? 0, inputTokens: r.usage?.input_tokens, outputTokens: r.usage?.output_tokens, model: req.model };
+    const usage = usageOf(r, req.model);
     const base = { usage, denied, ...(r.session_id ? { sessionId: r.session_id } : {}), ...(r.num_turns !== undefined ? { turns: r.num_turns } : {}) };
     if (r.subtype === 'success' && !r.is_error) return { ok: true, text: r.result ?? '', ...base };
     const error = r.subtype === 'error_max_turns' ? 'max-turns' : r.subtype === 'error_max_budget_usd' ? 'budget' : 'execution';

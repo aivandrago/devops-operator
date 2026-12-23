@@ -1,0 +1,795 @@
+{
+ "name": "alertmanager-sources",
+ "about": "Alertmanager sources: alerts checked and capped, generator expressions, every kind of failing answer",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "sources"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [],
+   "sources": [
+    {
+     "id": "source:alerts",
+     "source": "alerts",
+     "everyMs": 60000,
+     "mark": "alerts-1",
+     "alertmanager": {
+      "url": "https://am.example.com/",
+      "user": "dop",
+      "password": "am-password-pppppppppppppppppppp"
+     }
+    },
+    {
+     "id": "source:am-refused",
+     "source": "am-refused",
+     "everyMs": 60000,
+     "mark": "am-refused-1",
+     "alertmanager": {
+      "url": "https://am-refused.example.com",
+      "token": "am-bearer-tttttttttttttttttttttttttttttt"
+     }
+    },
+    {
+     "id": "source:am-moved",
+     "source": "am-moved",
+     "everyMs": 60000,
+     "mark": "am-moved-1",
+     "alertmanager": {
+      "url": "https://am-moved.example.com/x"
+     }
+    },
+    {
+     "id": "source:am-404",
+     "source": "am-404",
+     "everyMs": 60000,
+     "mark": "am-404-1",
+     "alertmanager": {
+      "url": "https://am-404.example.com"
+     }
+    },
+    {
+     "id": "source:am-500",
+     "source": "am-500",
+     "everyMs": 60000,
+     "mark": "am-500-1",
+     "alertmanager": {
+      "url": "https://am-500.example.com"
+     }
+    },
+    {
+     "id": "source:am-html",
+     "source": "am-html",
+     "everyMs": 60000,
+     "mark": "am-html-1",
+     "alertmanager": {
+      "url": "https://am-html.example.com"
+     }
+    },
+    {
+     "id": "source:am-obj",
+     "source": "am-obj",
+     "everyMs": 60000,
+     "mark": "am-obj-1",
+     "alertmanager": {
+      "url": "https://am-obj.example.com"
+     }
+    },
+    {
+     "id": "source:am-down",
+     "source": "am-down",
+     "everyMs": 60000,
+     "mark": "am-down-1",
+     "alertmanager": {
+      "url": "https://am-down.example.com"
+     }
+    },
+    {
+     "id": "source:am-slow",
+     "source": "am-slow",
+     "everyMs": 60000,
+     "mark": "am-slow-1",
+     "alertmanager": {
+      "url": "https://am-slow.example.com"
+     }
+    }
+   ],
+   "checks": []
+  }
+ ],
+ "services": [
+  {
+   "method": "GET",
+   "url": "https://am.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 200,
+   "json": [
+    {
+     "annotations": {
+      "summary": "DiskSpaceHigh on node-2",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/DiskSpaceHigh"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "0000000000000000",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "DiskSpaceHigh",
+      "severity": "warning",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": "KubePodCrashLooping on node-3",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/KubePodCrashLooping"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "0000000000000001",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "KubePodCrashLooping",
+      "severity": "critical",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": "TargetDown on node-2",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/TargetDown"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "0000000000000002",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "TargetDown",
+      "severity": "warning",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": "Watchdog on node-2",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/Watchdog"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "0000000000000003",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "Watchdog",
+      "severity": "none",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": "Bad on node-1",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/Bad"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "not-a-print!",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "Bad",
+      "severity": "warning",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": " on node-1",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "abc123",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "severity": "critical"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": "Suppressed on node-2",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/Suppressed"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "def456",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "suppressed"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "Suppressed",
+      "severity": "warning",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": "NoStart on node-2",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/NoStart"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "0a0b",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "yesterday",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "NoStart",
+      "severity": "warning",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     },
+     "generatorURL": "not a url"
+    },
+    {
+     "annotations": {
+      "summary": "Many on node-2",
+      "description": "More than 90% used for 15 minutes.",
+      "runbook_url": "https://runbooks.example.com/Many"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "0c0d",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "1": "x",
+      "alertname": "Many",
+      "bad-name": "y",
+      "long": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "l0": "0",
+      "l1": "1",
+      "l2": "2",
+      "l3": "3",
+      "l4": "4",
+      "l5": "5",
+      "l6": "6",
+      "l7": "7",
+      "l8": "8",
+      "l9": "9",
+      "l10": "10",
+      "l11": "11",
+      "l12": "12",
+      "l13": "13",
+      "l14": "14",
+      "l15": "15",
+      "l16": "16",
+      "l17": "17",
+      "l18": "18",
+      "l19": "19",
+      "l20": "20",
+      "l21": "21",
+      "l22": "22",
+      "l23": "23",
+      "l24": "24",
+      "l25": "25",
+      "l26": "26",
+      "l27": "27",
+      "l28": "28",
+      "l29": "29",
+      "l30": "30",
+      "l31": "31",
+      "l32": "32",
+      "l33": "33",
+      "l34": "34",
+      "l35": "35",
+      "l36": "36",
+      "l37": "37",
+      "l38": "38",
+      "l39": "39",
+      "l40": "40",
+      "l41": "41",
+      "l42": "42",
+      "l43": "43",
+      "l44": "44",
+      "l45": "45",
+      "l46": "46",
+      "l47": "47",
+      "l48": "48",
+      "l49": "49",
+      "l50": "50",
+      "l51": "51",
+      "l52": "52",
+      "l53": "53",
+      "l54": "54",
+      "l55": "55",
+      "l56": "56",
+      "l57": "57",
+      "l58": "58",
+      "l59": "59",
+      "l60": "60",
+      "l61": "61",
+      "l62": "62",
+      "l63": "63",
+      "l64": "64",
+      "l65": "65",
+      "l66": "66",
+      "l67": "67",
+      "l68": "68",
+      "l69": "69"
+     },
+     "generatorURL": "http://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes%20%2F%20node_filesystem_size_bytes%20%3C%200.1&g0.tab=1"
+    },
+    {
+     "annotations": {
+      "summary": 5,
+      "ok": "yes"
+     },
+     "endsAt": "2026-12-22T10:15:00.000Z",
+     "fingerprint": "0e0f",
+     "receivers": [
+      {
+       "name": "dop"
+      }
+     ],
+     "startsAt": "2026-12-22T09:12:34.567891234Z",
+     "status": {
+      "inhibitedBy": [],
+      "silencedBy": [],
+      "state": "active"
+     },
+     "updatedAt": "2026-12-22T09:59:00.000Z",
+     "labels": {
+      "alertname": "NoGen",
+      "severity": "warning",
+      "instance": "10.0.0.7:9100",
+      "job": "node",
+      "namespace": "monitoring",
+      "prometheus": "monitoring/k8s"
+     }
+    },
+    "not an object",
+    null
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://am-refused.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 401,
+   "text": "Unauthorized"
+  },
+  {
+   "method": "GET",
+   "url": "https://am-moved.example.com/x/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 302,
+   "text": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://am-404.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 404,
+   "text": "404 page not found"
+  },
+  {
+   "method": "GET",
+   "url": "https://am-500.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 503,
+   "text": "busy"
+  },
+  {
+   "method": "GET",
+   "url": "https://am-html.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 200,
+   "text": "<html></html>"
+  },
+  {
+   "method": "GET",
+   "url": "https://am-obj.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 200,
+   "json": {
+    "status": "success"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://am-down.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 200,
+   "error": {
+    "code": "ECONNREFUSED"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://am-slow.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "status": 200,
+   "error": {
+    "timeout": true
+   }
+  }
+ ],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:alerts",
+      "kind": "alerts",
+      "alerts": [
+       {
+        "fingerprint": "0000000000000000",
+        "labels": {
+         "alertname": "DiskSpaceHigh",
+         "severity": "warning",
+         "instance": "10.0.0.7:9100",
+         "job": "node",
+         "namespace": "monitoring",
+         "prometheus": "monitoring/k8s"
+        },
+        "annotations": {
+         "summary": "DiskSpaceHigh on node-2",
+         "description": "More than 90% used for 15 minutes.",
+         "runbook_url": "https://runbooks.example.com/DiskSpaceHigh"
+        },
+        "startsAt": "2026-12-22T09:12:34.567891234Z",
+        "expr": "node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.1"
+       },
+       {
+        "fingerprint": "0000000000000001",
+        "labels": {
+         "alertname": "KubePodCrashLooping",
+         "severity": "critical",
+         "instance": "10.0.0.7:9100",
+         "job": "node",
+         "namespace": "monitoring",
+         "prometheus": "monitoring/k8s"
+        },
+        "annotations": {
+         "summary": "KubePodCrashLooping on node-3",
+         "description": "More than 90% used for 15 minutes.",
+         "runbook_url": "https://runbooks.example.com/KubePodCrashLooping"
+        },
+        "startsAt": "2026-12-22T09:12:34.567891234Z",
+        "expr": "node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.1"
+       },
+       {
+        "fingerprint": "0000000000000002",
+        "labels": {
+         "alertname": "TargetDown",
+         "severity": "warning",
+         "instance": "10.0.0.7:9100",
+         "job": "node",
+         "namespace": "monitoring",
+         "prometheus": "monitoring/k8s"
+        },
+        "annotations": {
+         "summary": "TargetDown on node-2",
+         "description": "More than 90% used for 15 minutes.",
+         "runbook_url": "https://runbooks.example.com/TargetDown"
+        },
+        "startsAt": "2026-12-22T09:12:34.567891234Z",
+        "expr": "node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.1"
+       },
+       {
+        "fingerprint": "0000000000000003",
+        "labels": {
+         "alertname": "Watchdog",
+         "severity": "none",
+         "instance": "10.0.0.7:9100",
+         "job": "node",
+         "namespace": "monitoring",
+         "prometheus": "monitoring/k8s"
+        },
+        "annotations": {
+         "summary": "Watchdog on node-2",
+         "description": "More than 90% used for 15 minutes.",
+         "runbook_url": "https://runbooks.example.com/Watchdog"
+        },
+        "startsAt": "2026-12-22T09:12:34.567891234Z",
+        "expr": "node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.1"
+       },
+       {
+        "fingerprint": "0a0b",
+        "labels": {
+         "alertname": "NoStart",
+         "severity": "warning",
+         "instance": "10.0.0.7:9100",
+         "job": "node",
+         "namespace": "monitoring",
+         "prometheus": "monitoring/k8s"
+        },
+        "annotations": {
+         "summary": "NoStart on node-2",
+         "description": "More than 90% used for 15 minutes.",
+         "runbook_url": "https://runbooks.example.com/NoStart"
+        }
+       },
+       {
+        "fingerprint": "0c0d",
+        "labels": {
+         "alertname": "Many",
+         "long": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+         "l0": "0",
+         "l1": "1",
+         "l2": "2",
+         "l3": "3",
+         "l4": "4",
+         "l5": "5",
+         "l6": "6",
+         "l7": "7",
+         "l8": "8",
+         "l9": "9",
+         "l10": "10",
+         "l11": "11",
+         "l12": "12",
+         "l13": "13",
+         "l14": "14",
+         "l15": "15",
+         "l16": "16",
+         "l17": "17",
+         "l18": "18",
+         "l19": "19",
+         "l20": "20",
+         "l21": "21",
+         "l22": "22",
+         "l23": "23",
+         "l24": "24",
+         "l25": "25",
+         "l26": "26",
+         "l27": "27",
+         "l28": "28",
+         "l29": "29",
+         "l30": "30",
+         "l31": "31",
+         "l32": "32",
+         "l33": "33",
+         "l34": "34",
+         "l35": "35",
+         "l36": "36",
+         "l37": "37",
+         "l38": "38",
+         "l39": "39",
+         "l40": "40",
+         "l41": "41",
+         "l42": "42",
+         "l43": "43",
+         "l44": "44",
+         "l45": "45",
+         "l46": "46",
+         "l47": "47",
+         "l48": "48",
+         "l49": "49",
+         "l50": "50",
+         "l51": "51",
+         "l52": "52",
+         "l53": "53",
+         "l54": "54",
+         "l55": "55"
+        },
+        "annotations": {
+         "summary": "Many on node-2",
+         "description": "More than 90% used for 15 minutes.",
+         "runbook_url": "https://runbooks.example.com/Many"
+        },
+        "startsAt": "2026-12-22T09:12:34.567891234Z",
+        "expr": "node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.1"
+       },
+       {
+        "fingerprint": "0e0f",
+        "labels": {
+         "alertname": "NoGen",
+         "severity": "warning",
+         "instance": "10.0.0.7:9100",
+         "job": "node",
+         "namespace": "monitoring",
+         "prometheus": "monitoring/k8s"
+        },
+        "annotations": {
+         "ok": "yes"
+        },
+        "startsAt": "2026-12-22T09:12:34.567891234Z"
+       }
+      ]
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-refused",
+      "kind": "error",
+      "error": "Alertmanager refused the credential (HTTP 401)"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-moved",
+      "kind": "error",
+      "error": "Alertmanager answered with a redirect: check the address (core does not follow it with the credential)"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-404",
+      "kind": "error",
+      "error": "no Alertmanager API v2 at this address (HTTP 404): check the address and its path"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-500",
+      "kind": "error",
+      "error": "Alertmanager answered HTTP 503"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-html",
+      "kind": "error",
+      "error": "the answer of Alertmanager is not JSON: check the address"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-obj",
+      "kind": "error",
+      "error": "the answer is not a list of alerts: is this the Alertmanager API v2?"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-down",
+      "kind": "error",
+      "error": "Alertmanager does not answer (ECONNREFUSED)"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:am-slow",
+      "kind": "error",
+      "error": "Alertmanager does not answer in 15 s"
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "source:alerts",
+     "source:am-refused",
+     "source:am-moved",
+     "source:am-404",
+     "source:am-500",
+     "source:am-html",
+     "source:am-obj",
+     "source:am-down",
+     "source:am-slow"
+    ]
+   }
+  ],
+  "calls": [
+   "GET https://am.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false auth=Basic",
+   "GET https://am-refused.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false auth=Bearer",
+   "GET https://am-moved.example.com/x/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "GET https://am-404.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "GET https://am-500.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "GET https://am-html.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "GET https://am-obj.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "GET https://am-down.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false",
+   "GET https://am-slow.example.com/api/v2/alerts?active=true&silenced=false&inhibited=false"
+  ],
+  "log": [
+   "assignment: source:alerts,source:am-404,source:am-500,source:am-down,source:am-html,source:am-moved,source:am-obj,source:am-refused,source:am-slow"
+  ]
+ }
+}

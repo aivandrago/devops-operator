@@ -7,9 +7,13 @@
  * - The catalogue in force is rebuilt after every change, and tasks that waited for a source continue.
  */
 import { decideTier } from '@devops-operator/policy';
-import { entryKey, jsonSchemas, parseOne, toYaml, type Catalogue, type Entry, type Override, type Policy, type Workspace } from '@devops-operator/resources';
+import { API_VERSION, withCurrentApiVersion, DEFAULTED, OPTIONAL_DEFAULTS, entryKey, jsonSchemas, parseOne, toYaml, type Catalogue, type Entry, type Filled, type Kind, type Override, type Policy, type Workspace } from '@devops-operator/resources';
 import { canonicalJson, type ConfigStore, type ConfigVersion, type StateStore } from '@devops-operator/state';
 import { changesFor, configTier, lineDiff, type DiffLine } from './editor.js';
+import { checkSolo, type SoloApproval } from './solo.js';
+import { openAudit } from './two-person.js';
+import { sameWorkspace } from './profile-rename.js';
+import { refuseSeat } from './seats.js';
 
 export interface SettingsOptions {
   config: ConfigStore;
@@ -27,11 +31,13 @@ export interface SettingsOptions {
   operator?: { resumeSource(name: string, by: string): string[]; waitingOnSources(): Map<string, string[]> };
   /** Is this keychain item set (the bridge's allow list)? Names only, never values. */
   secrets?: (item: string) => boolean;
+  /** Is this connection stored in this profile? */
+  connections?: (name: string) => boolean;
 }
 
 type Doc = Record<string, unknown>;
 
-export interface SecretState { item: string; set: boolean | null; command: string }
+export interface SecretState { item: string; where: 'keychain' | 'store'; set: boolean | null; command: string }
 
 export interface ResourceRow {
   kind: string;
@@ -43,6 +49,10 @@ export interface ResourceRow {
   errors: string[];
   pending?: number;
   secret?: SecretState;
+  /** spec.type, when the kind has one (for reference lists in the dashboard). */
+  type?: string;
+  /** Agent spec.role. */
+  role?: string;
 }
 
 export interface CheckResult {
@@ -58,6 +68,8 @@ export interface CheckResult {
   warnings: string[];
   /** Other resources this change would make invalid. */
   breaks: string[];
+  /** Fields left out that are filled in by default (the saved version keeps what was written). */
+  defaults: Filled[];
   tier: 'now' | 'W1';
   why: string[];
   changes: string[];
@@ -69,6 +81,9 @@ export type SaveResult =
   | { status: 'proposed'; id: number; approvers: string[]; why: string[] };
 
 export type OperatorKind = 'Source' | 'Intake';
+
+/** A new resource of a starter pack that waits for proposals of the same pack (Settings.wait). */
+export interface WaitingItem { group: string; kind: string; name: string; doc: Doc; by: string; why: string; at: number }
 
 export interface OperatorSwitch {
   kind: OperatorKind;
@@ -98,6 +113,7 @@ const WHAT: Record<string, string> = {
   alert: 'alert rule findings',
   vpa: 'resource request recommendations',
   cost: 'cost findings',
+  alertmanager: 'firing alerts',
 };
 
 function spec(e: Entry): Record<string, unknown> { return (e.resource?.spec ?? {}) as Record<string, unknown>; }
@@ -105,8 +121,11 @@ function on(doc: Record<string, unknown> | undefined): boolean { return (doc?.sp
 /** What makes a connection: switching on the same one again is not a new grant. */
 function connection(doc: Record<string, unknown> | undefined): string {
   const s = (doc?.spec ?? {}) as Record<string, unknown>;
-  return canonicalJson({ type: s.type, clusters: s.clusters ?? [], endpoint: s.endpoint ?? null, credential: s.credential ?? null, toolServers: s.toolServers ?? [] });
+  return canonicalJson({ type: s.type, ...(s.inCluster ? { inCluster: true } : {}), clusters: s.clusters ?? [], endpoint: s.endpoint ?? null, ...(s.machines ? { machines: true } : {}), credential: s.credential ?? null, ...((s.alertmanager as { url?: string } | undefined)?.url ? { alertmanager: (s.alertmanager as { url: string }).url } : {}), ...((s.alertmanager as { receive?: boolean } | undefined)?.receive ? { receive: true } : {}), toolServers: s.toolServers ?? [] });
 }
+
+/** Who looks at a proposal: their name, roles, and whether the two-person rule is off for them (any person approves). */
+export interface ProposalViewer { by: string; roles: string[]; anyone?: boolean }
 
 export class Settings {
   private cat: Catalogue;
@@ -130,7 +149,7 @@ export class Settings {
   importFolder(from: string): number {
     if (this.storeMode) throw new Error('the folder was imported already; bring changes in with config apply -f');
     const folder = this.o.load([], { folder: true });
-    if (!folder.ok) throw new Error(`the folder has errors; run devops-operator validate ${from}`);
+    if (!folder.ok) throw new Error(`the folder has errors; run dop admin validate ${from}`);
     const rows = folder.entries.filter((e) => e.resource && !(e.kind === 'Workspace' && e.name !== this.o.workspace) && (!e.workspace || e.workspace === this.o.workspace) && !this.o.config.current(e.kind, e.workspace, e.name));
     this.o.config.batch(() => {
       for (const e of rows) {
@@ -145,14 +164,15 @@ export class Settings {
 
   /** In store mode: folder documents that differ from the version in force, or that the store does not have. */
   drift(): { differs: string[]; newInFolder: string[] } {
-    if (!this.storeMode) return { differs: [], newInFolder: [] };
+    // a profile made in Settings → Profiles never came from the folder: nothing to compare
+    if (!this.storeMode || this.o.config.meta('profile') !== undefined) return { differs: [], newInFolder: [] };
     const out = { differs: [] as string[], newInFolder: [] as string[] };
     for (const e of this.o.load([], { folder: true }).entries) {
       if (!e.resource || (e.workspace && e.workspace !== this.o.workspace) || (e.kind === 'Workspace' && e.name !== this.o.workspace)) continue;
       const cur = this.o.config.current(e.kind, e.workspace, e.name);
       const id = `${e.kind}/${e.name}`;
       if (!cur) out.newInFolder.push(id);
-      else if (cur.doc.deleted !== true && canonicalJson(cur.doc) !== canonicalJson(e.resource)) out.differs.push(id);
+      else if (cur.doc.deleted !== true && canonicalJson(this.exact(this.cat, e.kind, e.name, e.workspace)?.resource ?? cur.doc) !== canonicalJson(e.resource)) out.differs.push(id);
     }
     return out;
   }
@@ -165,7 +185,7 @@ export class Settings {
 
   /** Every version of one resource, also of a deleted one. */
   history(kind: string, name: string, workspace?: string) {
-    return this.o.config.history(kind, workspace, name).map((v) => ({ version: v.version, by: v.by, at: v.at, why: v.why, status: v.status, deleted: v.doc.deleted === true, ...(v.decidedBy ? { decidedBy: v.decidedBy } : {}) }));
+    return this.o.config.history(kind, workspace, name).map((v) => ({ version: v.version, by: v.by, at: v.at, why: v.why, status: v.status, deleted: v.doc.deleted === true, ...(v.decidedBy ? { decidedBy: v.decidedBy } : {}), ...(v.solo ? { solo: true } : {}) }));
   }
 
   /**
@@ -191,9 +211,10 @@ export class Settings {
   /** The catalogue in force: the folder with config.db's running versions over it. */
   get catalogue(): Catalogue { return this.cat; }
 
-  private overrides(extra?: ConfigVersion): Override[] {
-    const rows = this.o.config.running().filter((r) => !extra || !(r.kind === extra.kind && r.workspace === extra.workspace && r.name === extra.name));
-    return [...rows, ...(extra ? [extra] : [])].map((r) => ({ kind: r.kind, workspace: r.workspace || undefined, name: r.name, doc: r.doc, label: `config.db (v${r.version})`, ...(r.file ? { file: r.file } : {}) }));
+  private overrides(extra?: ConfigVersion | ConfigVersion[]): Override[] {
+    const more = extra === undefined ? [] : Array.isArray(extra) ? extra : [extra];
+    const rows = this.o.config.running().filter((r) => !more.some((x) => r.kind === x.kind && r.workspace === x.workspace && r.name === x.name));
+    return [...rows, ...more].map((r) => ({ kind: r.kind, workspace: r.workspace || undefined, name: r.name, doc: r.doc, label: `config.db (v${r.version})`, ...(r.file ? { file: r.file } : {}) }));
   }
 
   private entry(kind: OperatorKind, name: string): Entry {
@@ -202,7 +223,7 @@ export class Settings {
     return e;
   }
 
-  private approversW1(): string[] {
+  approversW1(): string[] {
     const ws = this.cat.find('Workspace', this.o.workspace)?.resource as Workspace | undefined;
     const pol = this.cat.find('Policy', ws?.spec.policy ?? 'default', this.o.workspace)?.resource as Policy | undefined;
     return pol ? decideTier(pol.spec, 'W1').approvers ?? pol.spec.approvers?.W1 ?? [] : [];
@@ -271,16 +292,31 @@ export class Settings {
     return { status: 'running', version: v.version, resumed };
   }
 
-  /** A second person approves a W1 proposal; it counts at once. */
-  approve(id: number, by: string, roles: string[] = [by], comment?: string): SwitchResult {
+  /**
+   * A second person approves a W1 proposal; it counts at once. With `solo` its author approves it themselves (solo
+   * owner mode: one person in the profile, signed in with a code, who typed the resource name to confirm). With
+   * `anyone` (the two-person rule is off and `by` is a person signed in with a code: the API checks both) any
+   * proposal is approved, its author's too, whoever the Policy's approvers are (two-person.ts).
+   */
+  approve(id: number, by: string, roles: string[] = [by], comment?: string, solo?: SoloApproval, anyone?: boolean): SwitchResult {
+    refuseSeat(by, `approve proposal #${id}`, roles);
     const p = this.o.config.get(id);
     if (!p || p.status !== 'proposed') throw new Error(`no proposal #${id} waits`);
-    const approvers = this.approversW1();
-    if (approvers.length && !roles.some((r) => approvers.includes(r))) throw new Error(`${by} may not approve a W1 change (${approvers.join(', ')})`);
-    const v = this.o.config.decide(id, by, 'approved', comment);
-    this.o.store.audit({ actor: by, kind: 'config.approved', data: { id, kind: v.kind, name: v.name, version: v.version, proposedBy: v.by, ...(comment ? { comment } : {}) } });
+    // a proposal that the rules in force no longer hold for a second person (a Credential proposed before
+    // 2026-12-18): anyone signed in applies it, its author too
+    const free = this.pendingTier(p).t.tier === 'now';
+    const open = !free && !!anyone && !solo;
+    if (!free && !open) {
+      const approvers = this.approversW1();
+      if (approvers.length && !roles.some((r) => approvers.includes(r))) throw new Error(`${by} may not approve a W1 change (${approvers.join(', ')})`);
+      if (solo) checkSolo(solo, by, p.by === by, p.name);
+    }
+    const own = p.by === by;
+    const v = this.o.config.decide(id, by, 'approved', comment, { self: free || open ? own : !!solo });
+    this.o.store.audit({ actor: by, kind: 'config.approved', data: { id, kind: v.kind, name: v.name, version: v.version, proposedBy: v.by, ...(comment ? { comment } : {}), ...(solo ? { solo: true, self: true } : open ? openAudit(own) : {}) } });
     this.put();
     const resumed = v.kind === 'Source' && on(v.doc) ? this.o.operator?.resumeSource(v.name, by) ?? [] : [];
+    this.runWaiting();
     return { status: 'running', version: v.version, resumed };
   }
 
@@ -291,9 +327,11 @@ export class Settings {
 
   private secretOf(e: Entry): SecretState | undefined {
     if (e.kind !== 'Credential') return undefined;
-    const item = ((e.resource?.spec as { source?: { keychain?: string } } | undefined)?.source)?.keychain;
+    const src = (e.resource?.spec as { source?: { keychain?: string; store?: string } } | undefined)?.source;
+    if (src?.store) return { item: src.store, where: 'store', set: this.o.connections ? this.o.connections(src.store) : null, command: `dop connection set ${src.store}` };
+    const item = src?.keychain;
     if (!item) return undefined;
-    return { item, set: this.o.secrets ? this.o.secrets(item) : null, command: `devops-operator secret set ${this.o.workspace} ${item}` };
+    return { item, where: 'keychain', set: this.o.secrets ? this.o.secrets(item) : null, command: `dop admin secret set ${this.o.workspace} ${item}` };
   }
 
   /** Every resource this workspace sees: its own and the shared ones. */
@@ -305,12 +343,30 @@ export class Settings {
       return {
         kind: e.kind, name: e.name, workspace: e.workspace ?? null, origin: e.source ?? e.file, status: e.status, errors: e.errors,
         ...(p ? { pending: p.id } : {}), ...(secret ? { secret } : {}),
+        ...(typeof spec(e).type === 'string' ? { type: String(spec(e).type) } : {}),
+        ...(e.kind === 'Agent' && typeof spec(e).role === 'string' ? { role: String(spec(e).role) } : {}),
       };
     });
   }
 
+  /**
+   * A resource that is not there yet but proposed (its first version waits for approval): what its page shows instead
+   * of "no such resource", the proposal to approve or reject. Undefined when nothing waits for that name.
+   */
+  proposedResource(kind: string, name: string, workspace?: string, viewer?: ProposalViewer & { open?: boolean }) {
+    if (this.exact(this.cat, kind, name, workspace)) return undefined;
+    const p = this.pendingFor(kind, name, workspace);
+    if (!p) return undefined;
+    return {
+      kind, name, workspace: workspace ?? null, origin: 'proposal', status: 'Proposed', errors: [] as string[], proposedOnly: true,
+      doc: p.doc as Doc, yaml: toYaml(p.doc as Doc), schema: jsonSchemas()[kind] ?? null, history: [],
+      pending: { id: p.id, by: p.by, at: p.at, why: p.why },
+      proposal: this.proposalView(p, { open: viewer?.open, ...(viewer ? { viewer } : {}) }),
+    };
+  }
+
   /** One resource with its YAML, schema, history and pending proposal. */
-  resource(kind: string, name: string, workspace?: string) {
+  resource(kind: string, name: string, workspace?: string, viewer?: ProposalViewer & { open?: boolean }) {
     const e = this.exact(this.cat, kind, name, workspace);
     if (!e) throw new Error(`no ${kind} "${name}"${workspace ? ` in workspace ${workspace}` : ' (shared)'}`);
     const doc = e.resource as unknown as Doc | undefined;
@@ -319,9 +375,12 @@ export class Settings {
     return {
       kind, name, workspace: workspace ?? null, origin: e.source ?? e.file, status: e.status, errors: e.errors,
       doc: doc ?? null, yaml: doc ? toYaml(doc) : '', schema: jsonSchemas()[kind] ?? null,
-      history: this.o.config.history(kind, workspace, name).map((v) => ({ version: v.version, by: v.by, at: v.at, why: v.why, status: v.status, ...(v.decidedBy ? { decidedBy: v.decidedBy } : {}) })),
-      ...(p ? { pending: { id: p.id, by: p.by, at: p.at, why: p.why } } : {}),
+      history: this.o.config.history(kind, workspace, name).map((v) => ({ version: v.version, by: v.by, at: v.at, why: v.why, status: v.status, ...(v.decidedBy ? { decidedBy: v.decidedBy } : {}), ...(v.solo ? { solo: true } : {}) })),
+      ...(p ? { pending: { id: p.id, by: p.by, at: p.at, why: p.why }, proposal: this.proposalView(p, { open: viewer?.open, ...(viewer ? { viewer } : {}) }) } : {}),
       ...(secret ? { secret } : {}),
+      // an agent's instructions as they are read (its file's text, or the text in the resource): the agent page shows them
+      ...(kind === 'Agent' && e.instructions !== undefined ? { instructions: e.instructions } : {}),
+      defaults: e.defaults ?? [], defaultable: DEFAULTED[kind as Kind] ?? [], optionalDefaults: OPTIONAL_DEFAULTS[kind as Kind] ?? [],
     };
   }
 
@@ -329,8 +388,8 @@ export class Settings {
    * Check a new version without saving it: the same schema and reference checks as validate, the resources it
    * would break, its tier, what changes for agents, and the diff against the version in force.
    */
-  check(input: { yaml?: string; doc?: Doc }): CheckResult {
-    const empty: CheckResult = { ok: false, isNew: false, unchanged: false, errors: [], warnings: [], breaks: [], tier: 'now', why: [], changes: [], diff: [] };
+  check(input: { yaml?: string; doc?: Doc; shared?: boolean }, also: Doc[] = []): CheckResult {
+    const empty: CheckResult = { ok: false, isNew: false, unchanged: false, errors: [], warnings: [], breaks: [], defaults: [], tier: 'now', why: [], changes: [], diff: [] };
     let doc = input.doc;
     if (input.yaml !== undefined) {
       const p = parseOne(input.yaml);
@@ -338,34 +397,54 @@ export class Settings {
       doc = p.doc;
     }
     if (!doc) return { ...empty, errors: ['yaml or doc is needed'] };
+    doc = withCurrentApiVersion(structuredClone(doc));
+    const added: Filled[] = [];
+    if (doc.apiVersion === undefined) { doc.apiVersion = API_VERSION; added.push({ path: 'apiVersion', value: API_VERSION, why: 'the current version' }); }
     const meta = (doc.metadata ?? {}) as { name?: unknown; workspace?: unknown };
     const kind = typeof doc.kind === 'string' ? doc.kind : undefined;
     const name = typeof meta.name === 'string' ? meta.name : undefined;
-    const ws = typeof meta.workspace === 'string' ? meta.workspace : undefined;
+    let ws = typeof meta.workspace === 'string' ? meta.workspace : undefined;
+    // a former name of this profile (spec.aliases, SPEC §9.1.7) means this profile
+    if (ws && ws !== this.o.workspace && sameWorkspace(this.o.workspace, ws)) {
+      added.push({ path: 'metadata.workspace', value: this.o.workspace, why: `${ws} is a former name of this profile` });
+      ws = this.o.workspace;
+      doc.metadata = { ...(doc.metadata as Doc), workspace: ws };
+    }
+    // a new resource belongs to this profile unless it is shared on purpose; an existing shared one stays shared
+    if (kind && name && !ws && kind !== 'Workspace' && !input.shared && !this.exact(this.cat, kind, name)) {
+      ws = this.o.workspace;
+      doc.metadata = { ...(doc.metadata as Doc), workspace: ws };
+      added.push({ path: 'metadata.workspace', value: ws, why: 'this profile; to share it with every profile, say so (Shared, --shared)' });
+    }
     if (!kind || !name) return { ...empty, doc, yaml: toYaml(doc), errors: ['kind and metadata.name are needed'] };
     if (doc.deleted !== undefined) return { ...empty, kind, name, doc, yaml: toYaml(doc), errors: ['deleted: use Delete, not a field'] };
     if (ws && ws !== this.o.workspace) return { ...empty, kind, name, doc, yaml: toYaml(doc), errors: [`metadata.workspace: this dashboard edits workspace ${this.o.workspace}, not ${ws}`] };
     const before = this.exact(this.cat, kind, name, ws)?.resource as unknown as Doc | undefined;
-    const trial = this.load(this.overrides({ kind, workspace: ws ?? '', name, doc, file: this.o.config.current(kind, ws, name)?.file } as ConfigVersion));
+    // `also`: other new documents as if they were in force (a starter pack checks each item with the ones before it)
+    const others = also.map((d) => { const m = d.metadata as { name: string; workspace?: string }; return { kind: d.kind as string, workspace: m.workspace ?? '', name: m.name, doc: d } as unknown as ConfigVersion; })
+      .filter((x) => !(x.kind === kind && x.name === name && x.workspace === (ws ?? '')));
+    const trial = this.load(this.overrides([...others, { kind, workspace: ws ?? '', name, doc, file: this.o.config.current(kind, ws, name)?.file } as ConfigVersion]));
     const e = this.exact(trial, kind, name, ws);
     const errors = e ? [...e.errors] : ['not loadable'];
     const was = new Set(this.cat.invalid.map((x) => entryKey(x.kind, x.name, x.workspace)));
     const breaks = trial.invalid
-      .filter((x) => !(x.kind === kind && x.name === name && (x.workspace ?? '') === (ws ?? '')) && !was.has(entryKey(x.kind, x.name, x.workspace)))
+      .filter((x) => !(x.kind === kind && x.name === name && (x.workspace ?? '') === (ws ?? '')) && !was.has(entryKey(x.kind, x.name, x.workspace)) && !others.some((o) => o.kind === x.kind && o.name === x.name))
       .map((x) => `${x.kind}/${x.name}: ${x.errors[0] ?? 'invalid'}`);
     const enabled = (doc.spec as { enabled?: boolean } | undefined)?.enabled !== false;
-    const t = configTier(kind, before, doc, { newConnection: kind === 'Source' && enabled && !this.wasOn({ kind, name, ...(ws ? { workspace: ws } : {}) }, doc) });
+    // tiers, changes and the diff are about what would be in force: the document with its defaults
+    const after = (e?.resource as unknown as Doc | undefined) ?? doc;
+    const t = configTier(kind, before, after, { newConnection: kind === 'Source' && enabled && !this.wasOn({ kind, name, ...(ws ? { workspace: ws } : {}) }, after) });
     const yaml = toYaml(doc);
     return {
       ok: !errors.length && !breaks.length, kind, name, workspace: ws ?? null, isNew: !before,
-      unchanged: !!before && canonicalJson(before) === canonicalJson(doc),
-      doc, yaml, errors, warnings: e?.warnings ?? [], breaks, tier: t.tier, why: t.why,
-      changes: changesFor(kind, name, before, doc), diff: lineDiff(before ? toYaml(before) : '', yaml),
+      unchanged: !!before && canonicalJson(before) === canonicalJson(after),
+      doc, yaml, errors, warnings: e?.warnings ?? [], breaks, defaults: [...added, ...(e?.defaults ?? [])], tier: t.tier, why: t.why,
+      changes: changesFor(kind, name, before, after), diff: lineDiff(before ? toYaml(before) : '', toYaml(after)),
     };
   }
 
   /** Save a version: in force at once, or proposed when it is W1. An invalid version is refused. */
-  save(input: { yaml?: string; doc?: Doc }, by: string, why?: string): SaveResult {
+  save(input: { yaml?: string; doc?: Doc; shared?: boolean }, by: string, why?: string): SaveResult {
     const c = this.check(input);
     if (!c.ok) throw new Error([...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].join('; '));
     if (c.unchanged) throw new Error(`${c.kind} ${c.name}: nothing changed`);
@@ -384,27 +463,170 @@ export class Settings {
     return { status: 'running', version: v.version, resumed };
   }
 
+  /**
+   * Propose a version whatever its tier (a profile import, docs/profile-export.md): nothing is in force until it is
+   * approved the usual way; a 'now' one any person approves, its author too, a W1 one a second person. `also`: the
+   * other documents of the same import, as if they were in force (one may name another).
+   */
+  proposeAs(doc: Doc, also: Doc[], by: string, why: string): { id: number; tier: 'now' | 'W1'; kind: string; name: string } {
+    const c = this.check({ doc }, also);
+    if (!c.ok) throw new Error([...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].join('; '));
+    if (c.unchanged) throw new Error(`${c.kind} ${c.name}: nothing changed`);
+    const cur = this.exact(this.cat, c.kind!, c.name!, c.workspace ?? undefined);
+    const p = this.o.config.propose({ kind: c.kind!, workspace: c.workspace ?? '', name: c.name!, doc: c.doc!, by, why, ...(cur && !cur.source ? { file: cur.file } : {}) });
+    this.o.store.audit({ actor: by, kind: 'config.proposed', data: { id: p.id, kind: c.kind, name: c.name, version: p.version, why, tier: c.tier, because: c.why, changes: c.changes, import: true } });
+    return { id: p.id, tier: c.tier, kind: c.kind!, name: c.name! };
+  }
+
+  /**
+   * Save a version that a person approved elsewhere already (a resource moved here from another profile, a W1
+   * proposal of Settings → Profiles): the same checks as save, in force at once whatever its tier.
+   */
+  adopt(input: { doc: Doc; shared?: boolean }, by: string, why: string): { version: number } {
+    const c = this.check(input);
+    if (!c.ok) throw new Error([...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].join('; '));
+    const v = this.o.config.save({ kind: c.kind!, workspace: c.workspace ?? '', name: c.name!, doc: c.doc!, by, why });
+    this.o.store.audit({ actor: by, kind: 'config.saved', data: { kind: c.kind, name: c.name, version: v.version, why, changes: c.changes, approved: true } });
+    this.put();
+    return { version: v.version };
+  }
+
   /** Bring back an earlier version as a new one (the same tiers apply). */
   revert(kind: string, name: string, workspace: string | undefined, version: number, by: string, why?: string): SaveResult {
     const v = this.o.config.history(kind, workspace, name).find((x) => x.version === version);
     if (!v) throw new Error(`${kind} ${name} has no version ${version}`);
-    return this.save({ doc: v.doc }, by, why?.trim() || `revert to v${version}`);
+    return this.save({ doc: v.doc, shared: !workspace }, by, why?.trim() || `revert to v${version}`);
   }
 
-  /** Changes that wait for a second person, with their diff. */
-  proposals() {
-    return this.o.config.pending().map((p) => {
-      const cur = this.exact(this.cat, p.kind, p.name, p.workspace || undefined)?.resource as unknown as Doc | undefined;
-      const t = configTier(p.kind, cur, p.doc, { newConnection: p.kind === 'Source' });
-      return {
-        id: p.id, kind: p.kind, name: p.name, workspace: p.workspace || null, version: p.version, by: p.by, at: p.at, why: p.why,
-        because: t.why, changes: changesFor(p.kind, p.name, cur, p.doc), diff: lineDiff(cur ? toYaml(cur) : '', toYaml(p.doc)),
-      };
-    });
+  /** Changes that wait for a second person, with their diff. `open`: the two-person rule is off (anyone approves). */
+  proposals(o: { open?: boolean; viewer?: ProposalViewer } = {}) {
+    return this.o.config.pending().map((p) => this.proposalView(p, o));
+  }
+
+  /** One waiting proposal as proposals() lists it, or undefined when #id waits no more. */
+  proposal(id: number, o: { open?: boolean; viewer?: ProposalViewer } = {}) {
+    const p = this.o.config.get(id);
+    return p && p.status === 'proposed' ? this.proposalView(p, o) : undefined;
+  }
+
+  /** The state of proposal #id (proposed while it waits; running, rejected, superseded once decided), or undefined. */
+  proposalStatus(id: number): string | undefined {
+    return Number.isInteger(id) && id > 0 ? this.o.config.get(id)?.status : undefined;
+  }
+
+  /** The proposal that waits for this resource, if one does. */
+  pendingFor(kind: string, name: string, workspace?: string): ConfigVersion | undefined {
+    return this.o.config.pending().find((x) => x.kind === kind && x.name === name && x.workspace === (workspace ?? ''));
+  }
+
+  private proposalView(p: ConfigVersion, o: { open?: boolean; viewer?: ProposalViewer }) {
+    const { cur, after, t } = this.pendingTier(p);
+    return {
+      id: p.id, kind: p.kind, name: p.name, workspace: p.workspace || null, version: p.version, by: p.by, at: p.at, why: p.why,
+      because: t.why, changes: changesFor(p.kind, p.name, cur, after), diff: lineDiff(cur ? toYaml(cur) : '', toYaml(after)),
+      // the rules in force no longer need a second person for it, or the two-person rule is off: anyone signed in
+      // (a person) applies it, its author too
+      anyone: t.tier === 'now' || !!o.open,
+      // a resource that is not there yet: it comes into being only when this is approved
+      isNew: !cur,
+      ...(o.viewer ? { mayApprove: this.mayApprove(p, o.viewer) } : {}),
+    };
+  }
+
+  /**
+   * May this person press Approve on the proposal the usual way (approve() would take it)? Never an agent or a token
+   * seat; its author only when anyone may (the rules no longer need a second person, or the two-person rule is off for
+   * this person). Solo self-approval is a separate path and not counted here.
+   */
+  mayApprove(p: ConfigVersion, v: ProposalViewer): boolean {
+    try { refuseSeat(v.by, 'approve', v.roles); } catch { return false; }
+    if (this.pendingTier(p).t.tier === 'now' || v.anyone) return true;
+    if (p.by === v.by) return false;
+    const approvers = this.approversW1();
+    return !approvers.length || v.roles.some((r) => approvers.includes(r));
+  }
+
+  /** A waiting proposal judged by the rules in force now: what is there, what would be in force once approved, its tier. */
+  private pendingTier(p: ConfigVersion) {
+    const cur = this.exact(this.cat, p.kind, p.name, p.workspace || undefined)?.resource as unknown as Doc | undefined;
+    // what would be in force once approved: the proposal with its defaults
+    const after = (this.exact(this.load(this.overrides(p)), p.kind, p.name, p.workspace || undefined)?.resource as unknown as Doc | undefined) ?? p.doc;
+    return { cur, after, t: configTier(p.kind, cur, after, { newConnection: p.kind === 'Source' }) };
   }
 
   reject(id: number, by: string, comment?: string): void {
+    refuseSeat(by, `reject proposal #${id}`);
     const v = this.o.config.decide(id, by, 'rejected', comment);
     this.o.store.audit({ actor: by, kind: 'config.rejected', data: { id, kind: v.kind, name: v.name, version: v.version, ...(comment ? { comment } : {}) } });
+    this.runWaiting();
+  }
+
+  // ---------------------------------------------------------------- resources that wait for a proposal (templates)
+  /** Is there a resource of this kind and name for this workspace: in force, proposed, or waiting to be made? */
+  has(kind: string, name: string): boolean {
+    if (this.cat.entries.some((e) => e.kind === kind && e.name === name && (!e.workspace || e.workspace === this.o.workspace))) return true;
+    if (this.o.config.pending().some((p) => p.kind === kind && p.name === name)) return true;
+    return this.waiting().some((w) => w.kind === kind && w.name === name);
+  }
+
+  /** Is this proposal still open? */
+  isPending(id: number): boolean { return this.o.config.get(id)?.status === 'proposed'; }
+
+  private waitBook(): { items: WaitingItem[]; groups: Record<string, number[]> } {
+    const raw = this.o.config.meta('waiting');
+    return raw ? JSON.parse(raw) as { items: WaitingItem[]; groups: Record<string, number[]> } : { items: [], groups: {} };
+  }
+
+  private putWaitBook(b: { items: WaitingItem[]; groups: Record<string, number[]> }): void {
+    for (const g of Object.keys(b.groups)) if (!b.items.some((i) => i.group === g)) delete b.groups[g];
+    this.o.config.setMeta('waiting', JSON.stringify(b));
+  }
+
+  /** New resources that wait until proposals of the same starter pack are decided. */
+  waiting(): (WaitingItem & { after: number[] })[] {
+    const b = this.waitBook();
+    return b.items.map((i) => ({ ...i, after: (b.groups[i.group] ?? []).filter((id) => this.isPending(id)) }));
+  }
+
+  /**
+   * Keep a new resource until the proposals of its group are decided (it uses what they make). It is made then with
+   * the same checks and tiers as any save, in the name of the person who asked; nothing is made around a proposal.
+   */
+  wait(group: string, proposals: number[], doc: Doc, by: string, why: string): void {
+    const b = this.waitBook();
+    b.groups[group] = [...new Set([...(b.groups[group] ?? []), ...proposals])];
+    const m = doc.metadata as { name: string };
+    b.items.push({ group, kind: String(doc.kind), name: m.name, doc, by, why, at: Date.now() });
+    this.putWaitBook(b);
+    this.o.store.audit({ actor: by, kind: 'config.waiting', data: { kind: doc.kind, name: m.name, after: b.groups[group], why } });
+  }
+
+  /** After a decision: make what can be made now; drop what can never be (nothing of its group waits any more). */
+  private runWaiting(): void {
+    const b = this.waitBook();
+    if (!b.items.length) return;
+    for (let more = true; more;) {
+      more = false;
+      for (const it of [...b.items]) {
+        const c = this.check({ doc: it.doc });
+        const open = (b.groups[it.group] ?? []).some((id) => this.isPending(id));
+        let drop = '';
+        if (c.ok && !c.isNew) drop = 'it exists already';
+        else if (c.ok) {
+          try {
+            const r = this.save({ doc: it.doc }, it.by, it.why);
+            if (r.status === 'proposed') b.groups[it.group] = [...(b.groups[it.group] ?? []), r.id];
+            this.o.store.audit({ actor: it.by, kind: 'config.waited', data: { kind: it.kind, name: it.name, ...(r.status === 'proposed' ? { proposed: r.id } : { version: r.version }) } });
+          } catch (e) { drop = (e as Error).message; }
+          b.items = b.items.filter((x) => x !== it && !(x.kind === it.kind && x.name === it.name && x.group === it.group));
+          more = true;
+        } else if (!open) drop = [...c.errors, ...c.breaks].join('; ') || 'not loadable';
+        if (drop) {
+          b.items = b.items.filter((x) => !(x.kind === it.kind && x.name === it.name && x.group === it.group));
+          this.o.store.audit({ actor: 'core', kind: 'config.dropped', data: { kind: it.kind, name: it.name, why: drop, by: it.by } });
+        }
+      }
+      this.putWaitBook(b);
+    }
   }
 }

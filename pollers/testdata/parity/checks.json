@@ -1,0 +1,664 @@
+{
+ "name": "checks",
+ "about": "the looks of the waits: CI checks green, red, pending, gone; Jira status reached, ended otherwise, not yet, no site; HTTP; DNS; the clock; an unknown kind; sign-ins only to their own origin",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "checks"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [],
+   "sources": [],
+   "checks": [
+    {
+     "id": "watch:github-checks",
+     "watch": 1,
+     "kind": "github-checks",
+     "spec": {
+      "repo": "acme/api",
+      "pr": "812"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://api.github.com",
+      "headers": {
+       "Authorization": "Bearer ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+       "Accept": "application/vnd.github+json"
+      }
+     }
+    },
+    {
+     "id": "watch:github-checks",
+     "watch": 2,
+     "kind": "github-checks",
+     "spec": {
+      "repo": "acme/api",
+      "sha": "abc1234def"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://api.github.com",
+      "headers": {
+       "Authorization": "Bearer ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+       "Accept": "application/vnd.github+json"
+      }
+     }
+    },
+    {
+     "id": "watch:github-checks",
+     "watch": 3,
+     "kind": "github-checks",
+     "spec": {
+      "repo": "acme/web",
+      "sha": "ffff000"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://api.github.com",
+      "headers": {
+       "Authorization": "Bearer ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+       "Accept": "application/vnd.github+json"
+      }
+     }
+    },
+    {
+     "id": "watch:github-checks",
+     "watch": 4,
+     "kind": "github-checks",
+     "spec": {
+      "repo": "acme/gone",
+      "pr": "1"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://api.github.com",
+      "headers": {
+       "Authorization": "Bearer ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+       "Accept": "application/vnd.github+json"
+      }
+     }
+    },
+    {
+     "id": "watch:github-checks",
+     "watch": 5,
+     "kind": "github-checks",
+     "spec": {
+      "repo": "acme/empty",
+      "sha": "1234567"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:jira-status",
+     "watch": 6,
+     "kind": "jira-status",
+     "spec": {
+      "key": "PLAT-101",
+      "status": "Done"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://acme.atlassian.net/",
+      "headers": {
+       "Authorization": "Basic b3BzQGV4YW1wbGUuY29tOnNlY3JldHRva2VuMTIz"
+      }
+     }
+    },
+    {
+     "id": "watch:jira-status",
+     "watch": 7,
+     "kind": "jira-status",
+     "spec": {
+      "key": "PLAT-102",
+      "status": "Done"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://acme.atlassian.net/",
+      "headers": {
+       "Authorization": "Basic b3BzQGV4YW1wbGUuY29tOnNlY3JldHRva2VuMTIz"
+      }
+     }
+    },
+    {
+     "id": "watch:jira-status",
+     "watch": 8,
+     "kind": "jira-status",
+     "spec": {
+      "key": "PLAT-103",
+      "status": "Done"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://acme.atlassian.net/",
+      "headers": {
+       "Authorization": "Basic b3BzQGV4YW1wbGUuY29tOnNlY3JldHRva2VuMTIz"
+      }
+     }
+    },
+    {
+     "id": "watch:jira-status",
+     "watch": 9,
+     "kind": "jira-status",
+     "spec": {
+      "key": "PLAT-104",
+      "status": "Done"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:http",
+     "watch": 10,
+     "kind": "http",
+     "spec": {
+      "url": "https://status.example.com/health",
+      "code": "2xx"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:http",
+     "watch": 11,
+     "kind": "http",
+     "spec": {
+      "url": "https://status.example.com/ready",
+      "code": "204"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:http",
+     "watch": 12,
+     "kind": "http",
+     "spec": {
+      "url": "https://old.example.com/",
+      "code": "2xx"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:http",
+     "watch": 13,
+     "kind": "http",
+     "spec": {
+      "url": "https://down.example.com/",
+      "code": "2xx"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:http",
+     "watch": 14,
+     "kind": "http",
+     "spec": {
+      "url": "https://api.github.com/repos/acme/api?access_token=ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+      "code": "2xx"
+     },
+     "deadline": 1797937200000,
+     "signIn": {
+      "base": "https://api.github.com",
+      "headers": {
+       "Authorization": "Bearer ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+       "Accept": "application/vnd.github+json"
+      }
+     }
+    },
+    {
+     "id": "watch:dns",
+     "watch": 15,
+     "kind": "dns",
+     "spec": {
+      "name": "status.example.com",
+      "type": "CNAME",
+      "value": "edge.example.net"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:dns",
+     "watch": 16,
+     "kind": "dns",
+     "spec": {
+      "name": "www.example.com",
+      "type": "A",
+      "value": "203.0.113.9"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:dns",
+     "watch": 17,
+     "kind": "dns",
+     "spec": {
+      "name": "new.example.com",
+      "type": "A",
+      "value": "203.0.113.10"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:until",
+     "watch": 18,
+     "kind": "until",
+     "spec": {
+      "at": "2026-12-22T09:00:00.000Z"
+     },
+     "deadline": 1797937200000
+    },
+    {
+     "id": "watch:teleport",
+     "watch": 19,
+     "kind": "teleport",
+     "spec": {
+      "x": 1
+     },
+     "deadline": 1797937200000
+    }
+   ]
+  }
+ ],
+ "services": [
+  {
+   "method": "GET",
+   "url": "https://api.github.com/repos/acme/api/pulls/812",
+   "status": 200,
+   "json": {
+    "number": 812,
+    "state": "open",
+    "head": {
+     "sha": "abc1234def",
+     "ref": "fix"
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://api.github.com/repos/acme/api/commits/abc1234def/check-runs?per_page=100",
+   "status": 200,
+   "json": {
+    "total_count": 3,
+    "check_runs": [
+     {
+      "id": 704499083,
+      "name": "lint",
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "abc1234def"
+     },
+     {
+      "id": 74526449,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "abc1234def"
+     },
+     {
+      "id": 641945628,
+      "name": "build",
+      "status": "completed",
+      "conclusion": "skipped",
+      "head_sha": "abc1234def"
+     }
+    ]
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://api.github.com/repos/acme/web/commits/ffff000/check-runs?per_page=100",
+   "status": 200,
+   "json": {
+    "total_count": 3,
+    "check_runs": [
+     {
+      "id": 72941382,
+      "name": "lint",
+      "status": "completed",
+      "conclusion": "failure",
+      "head_sha": "abc1234def"
+     },
+     {
+      "id": 746160852,
+      "name": "e2e",
+      "status": "in_progress",
+      "conclusion": null,
+      "head_sha": "abc1234def"
+     },
+     {
+      "id": 419973285,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "timed_out",
+      "head_sha": "abc1234def"
+     }
+    ]
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://api.github.com/repos/acme/gone/pulls/1",
+   "status": 404,
+   "json": {
+    "message": "Not Found"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://api.github.com/repos/acme/empty/commits/1234567/check-runs?per_page=100",
+   "status": 200,
+   "json": {
+    "total_count": 0,
+    "check_runs": []
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://acme.atlassian.net/rest/api/3/issue/PLAT-101?fields=status",
+   "status": 200,
+   "json": {
+    "fields": {
+     "status": {
+      "name": "done",
+      "statusCategory": {
+       "key": "done"
+      }
+     }
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://acme.atlassian.net/rest/api/3/issue/PLAT-102?fields=status",
+   "status": 200,
+   "json": {
+    "fields": {
+     "status": {
+      "name": "Won't do",
+      "statusCategory": {
+       "key": "done"
+      }
+     }
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://acme.atlassian.net/rest/api/3/issue/PLAT-103?fields=status",
+   "status": 200,
+   "json": {
+    "fields": {
+     "status": {
+      "name": "In Progress",
+      "statusCategory": {
+       "key": "indeterminate"
+      }
+     }
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://status.example.com/health",
+   "status": 200,
+   "json": {
+    "ok": true
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://status.example.com/ready",
+   "status": 200,
+   "text": "ready"
+  },
+  {
+   "method": "GET",
+   "url": "https://old.example.com/",
+   "status": 301,
+   "text": "",
+   "headers": {
+    "location": "https://new.example.com/"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://down.example.com/",
+   "status": 200,
+   "error": {
+    "code": "ENOTFOUND"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://api.github.com/repos/acme/api?access_token=ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+   "status": 401,
+   "json": {
+    "message": "Bad credentials"
+   }
+  }
+ ],
+ "dns": {
+  "status.example.com CNAME": [
+   "edge.example.net."
+  ],
+  "www.example.com A": [
+   "203.0.113.7",
+   "203.0.113.8"
+  ]
+ },
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:github-checks",
+      "kind": "probe",
+      "watch": 1,
+      "state": "ok",
+      "summary": "CI green, 3/3 checks",
+      "detail": {
+       "sha": "abc1234def"
+      }
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:github-checks",
+      "kind": "probe",
+      "watch": 2,
+      "state": "ok",
+      "summary": "CI green, 3/3 checks",
+      "detail": {
+       "sha": "abc1234def"
+      }
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:github-checks",
+      "kind": "probe",
+      "watch": 3,
+      "state": "failed",
+      "summary": "red CI: lint, test",
+      "detail": {
+       "sha": "ffff000",
+       "red": [
+        "lint",
+        "test"
+       ]
+      }
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:github-checks",
+      "kind": "error",
+      "watch": 4,
+      "error": "pull request: HTTP 404"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:github-checks",
+      "kind": "probe",
+      "watch": 5,
+      "state": "pending",
+      "summary": "no checks yet"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:jira-status",
+      "kind": "probe",
+      "watch": 6,
+      "state": "ok",
+      "summary": "PLAT-101 is done"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:jira-status",
+      "kind": "probe",
+      "watch": 7,
+      "state": "failed",
+      "summary": "PLAT-102 ended as Won't do, not Done"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:jira-status",
+      "kind": "probe",
+      "watch": 8,
+      "state": "pending",
+      "summary": "PLAT-103 is In Progress"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:jira-status",
+      "kind": "error",
+      "watch": 9,
+      "error": "no Jira site for this workspace"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:http",
+      "kind": "probe",
+      "watch": 10,
+      "state": "ok",
+      "summary": "https://status.example.com/health answered 200"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:http",
+      "kind": "probe",
+      "watch": 11,
+      "state": "pending",
+      "summary": "https://status.example.com/ready answered 200"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:http",
+      "kind": "probe",
+      "watch": 12,
+      "state": "pending",
+      "summary": "https://old.example.com/ answered 301"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:http",
+      "kind": "probe",
+      "watch": 13,
+      "state": "pending",
+      "summary": "no answer: fetch failed"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:http",
+      "kind": "probe",
+      "watch": 14,
+      "state": "pending",
+      "summary": "https://api.github.com/repos/acme/api?access_token=[REDACTED] answered 401"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:dns",
+      "kind": "probe",
+      "watch": 15,
+      "state": "ok",
+      "summary": "status.example.com resolves to edge.example.net"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:dns",
+      "kind": "probe",
+      "watch": 16,
+      "state": "pending",
+      "summary": "www.example.com resolves to 203.0.113.7, 203.0.113.8"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:dns",
+      "kind": "probe",
+      "watch": 17,
+      "state": "pending",
+      "summary": "new.example.com does not resolve yet"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:until",
+      "kind": "probe",
+      "watch": 18,
+      "state": "ok",
+      "summary": "it is 2026-12-22T09:00:00.000Z"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "watch:teleport",
+      "kind": "error",
+      "watch": 19,
+      "error": "this poller pod knows no wait of kind teleport: run the same image as core"
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "watch:github-checks#1",
+     "watch:github-checks#2",
+     "watch:github-checks#3",
+     "watch:github-checks#4",
+     "watch:github-checks#5",
+     "watch:jira-status#6",
+     "watch:jira-status#7",
+     "watch:jira-status#8",
+     "watch:jira-status#9",
+     "watch:http#10",
+     "watch:http#11",
+     "watch:http#12",
+     "watch:http#13",
+     "watch:http#14",
+     "watch:dns#15",
+     "watch:dns#16",
+     "watch:dns#17",
+     "watch:until#18",
+     "watch:teleport#19"
+    ]
+   }
+  ],
+  "calls": [
+   "GET https://api.github.com/repos/acme/api/pulls/812 auth=Bearer",
+   "GET https://api.github.com/repos/acme/api/commits/abc1234def/check-runs?per_page=100 auth=Bearer",
+   "GET https://api.github.com/repos/acme/api/commits/abc1234def/check-runs?per_page=100 auth=Bearer",
+   "GET https://api.github.com/repos/acme/web/commits/ffff000/check-runs?per_page=100 auth=Bearer",
+   "GET https://api.github.com/repos/acme/gone/pulls/1 auth=Bearer",
+   "GET https://api.github.com/repos/acme/empty/commits/1234567/check-runs?per_page=100",
+   "GET https://acme.atlassian.net/rest/api/3/issue/PLAT-101?fields=status auth=Basic",
+   "GET https://acme.atlassian.net/rest/api/3/issue/PLAT-102?fields=status auth=Basic",
+   "GET https://acme.atlassian.net/rest/api/3/issue/PLAT-103?fields=status auth=Basic",
+   "GET https://status.example.com/health",
+   "GET https://status.example.com/ready",
+   "GET https://old.example.com/",
+   "GET https://down.example.com/",
+   "GET https://api.github.com/repos/acme/api?access_token=ghp\u005fGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
+  ],
+  "log": [
+   "assignment: nothing (core runs them, or nothing is on)"
+  ]
+ }
+}

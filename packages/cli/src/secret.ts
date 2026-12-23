@@ -1,5 +1,5 @@
 /**
- * `devops-operator secret set|rm|ls`: a person puts root secrets into the OS keychain (SPEC §9.1.2).
+ * `dop admin secret set|rm|ls`: a person puts root secrets into the OS keychain (SPEC §9.1.2).
  * Values are typed at a hidden prompt (or piped with --stdin), written straight to the keychain, and never printed,
  * logged or stored in a file. The bridge allow file gets the name only. Agents cannot run this: it is built-in X.
  */
@@ -103,7 +103,7 @@ async function readAll(stdin: NodeJS.ReadableStream): Promise<string> {
   return s.replace(/\r?\n$/, '');
 }
 
-export const SECRET_HELP = `devops-operator secret: root secrets in the OS keychain (a person only; agents cannot run this)
+export const SECRET_HELP = `dop admin secret: root secrets in the OS keychain (a person only; agents cannot run this)
 
 usage:
   secret set <workspace> <name> [--stdin]   type the value at a hidden prompt, or pipe it with --stdin
@@ -131,7 +131,7 @@ export async function secret(args: string[], io: Io, deps: SecretDeps = {}): Pro
   }
   if (sub !== 'set' && sub !== 'rm') { io.err(`unknown secret command "${sub}"\n\n${SECRET_HELP}`); return 2; }
   const [ws, name] = pos;
-  if (!ws || !name) { io.err(`usage: devops-operator secret ${sub} <workspace> <name>`); return 2; }
+  if (!ws || !name) { io.err(`usage: dop admin secret ${sub} <workspace> <name>`); return 2; }
   if (!WS.test(ws) || !ITEM.test(name)) { io.err('workspace: a-z 0-9 -; name: a-z 0-9 . _ - (starting with a letter or digit)'); return 2; }
   if (!writer) { io.err(`no keychain writer for ${platform()} yet`); return 2; }
   const service = `devops-operator/${ws}/${name}`;

@@ -1,0 +1,10 @@
+# core's side: its egress proxy takes the poller pods too (each with its own sign-in, to its own hosts)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-egress-from-pollers, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-core } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { devops-operator/role: poller } } }]
+      ports: [{ protocol: TCP, port: 3128 }]

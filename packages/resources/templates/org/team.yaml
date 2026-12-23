@@ -1,0 +1,9 @@
+# A team under the company (or a department): it owns services.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: OrgUnit
+metadata: { name: "${{ name }}" }
+spec:
+  level: team
+  title: "${{ title }}"
+  parent: "${{ parent }}"
+  owners: "${{ owners }}"

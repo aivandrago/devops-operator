@@ -102,6 +102,8 @@ describe('credential health probes', () => {
     expect(text).not.toContain('probe-session-secret');
     expect(text).not.toContain('ROOTSECRETVALUE0001');
     expect(credentialHealth(store, 'acme').map((p) => p.credential)).toEqual(['atlassian-bot', 'aws-nonprod', 'aws-prod', 'eks-staging', 'gh-app', 'ssh-bastion']);
+    // a credential deleted since keeps its probes in the audit but is not listed
+    expect(credentialHealth(store, 'acme', (n) => n !== 'aws-prod').map((p) => p.credential)).toEqual(['atlassian-bot', 'aws-nonprod', 'eks-staging', 'gh-app', 'ssh-bastion']);
   });
 
   it('an expired root shows in Health with the cause and the fix, and so do credentials riding on it', async () => {

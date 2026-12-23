@@ -1,0 +1,7 @@
+# kubectl apply -k kubernetes/   (create the namespace and the two Secrets first: see base/core.yaml)
+# The files are in base/, so that the overlays here (pollers/, pollers-egress-proxy/) can build on them: kustomize
+# refuses an overlay that sits inside the folder of its own base.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - base

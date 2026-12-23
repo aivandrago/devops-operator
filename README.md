@@ -20,27 +20,87 @@ AI: Claude first (Claude Agent SDK). It has two access modes: **subscription** (
 **API** (an Anthropic API key, Amazon Bedrock or Google Vertex AI). Integrations are MCP servers, and the operator is
 an MCP server itself, so you can drive it from Claude Code. Other model providers may come later behind an adapter.
 
-Status: **design, implementation of v0.1 started**. Specification: [docs/SPEC.md](docs/SPEC.md). Implementation plan: [docs/IMPL-v0.1.md](docs/IMPL-v0.1.md).
-Live dashboard concept (made-up data): https://hypersurgery.dev/devops-operator/dashboard/
+Status: **1.0.0, stable. Free to use**: install it yourself, no account and no licence key needed. Specification: [docs/SPEC.md](docs/SPEC.md). Implementation plan: [docs/IMPL-v0.1.md](docs/IMPL-v0.1.md).
+Live dashboard concept (made-up data): https://hypersurgery.dev/dop/dashboard/
+
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/img/architecture.svg">
+  <img alt="DOP Operator architecture: people, the dop core, pollers, workers, read-only sources and the services outside" src="docs/img/architecture.svg">
+</picture>
+
+- **One core you run yourself.** It serves the dashboard, the API and the MCP server, and it is the only writer of its
+  state: tasks, approvals, the hash-chained audit and the knowledge, in SQLite files on its own volume.
+- **Claude does the thinking.** A coordinator triages and routes, and every ticket gets its own task agent (Claude Agent
+  SDK) that plans the work and asks for commands.
+- **Code decides what runs.** The policy engine gives every command a tier: R runs, W0 runs as the Policy says, W1 waits
+  for a person, X never runs. Nothing is posted outside before a person presses Send.
+- **Each ticket's commands run in their own worker:** a short-lived container or pod with no root, credentials for one
+  step only, and network access only through core's egress proxy to the hosts its tools name.
+- **Secrets stay put.** They live in the OS keychain or the encrypted connection store, and the model never sees one.
+  Cloud reads use dop's own OIDC identity, with no keys at all.
+- **Plain code does the polling.** Pollers read trackers, alerts and the Ward, FinOps, SKT, Subnet and Alert operators for
+  no tokens, and the DOP Cluster Agent reads your other clusters read-only.
+
+More diagrams (a ticket's life, trust boundaries, laptop and Kubernetes): [docs/architecture.md](docs/architecture.md).
+
+## Docs
+
+- [Architecture](docs/architecture.md): the parts, a ticket's life, what holds secrets, laptop and Kubernetes.
+- [Quick start](docs/quick-start.md): from the install kit to a first ticket. [Requirements](docs/requirements.md), [what data goes where](docs/data-flow.md), [uninstall](docs/uninstall.md).
+- [Install](docs/install.md): Docker on a laptop, from source, Kubernetes.
+- [The first ticket](docs/first-ticket.md): by hand, from Jira, a red CI.
+- [Settings](docs/settings.md): connections, what is read, resources, from dry-run to assisted.
+- [Sign-in](docs/sign-in.md): people with a code, tokens, `DOP_TOKEN`, no sign-in.
+- [In a terminal](docs/tui.md): `dop login` and `dop tui`, the terminal app of a remote dop.
+- [Tasks from Gitea](docs/gitea-tasks.md): label an issue `dop`; dop plans, works in a sandbox and opens a pull request.
+- [MCP server](docs/mcp.md): dop as an MCP server, so Claude Code or any MCP client can read a profile's work and add to its intake.
+- [Releases and signatures](docs/release.md), [upgrades](docs/upgrade.md), [backups](docs/backup.md), [licence](docs/licence.md), [changelog](CHANGELOG.md).
+
+## From your laptop's terminal
+
+`dop` is a single binary (macOS, Linux) that drives a remote dop: Inbox, decisions, approvals, tasks with live logs,
+sources, fleet, proposals and audit, on keys 1–7. It signs in as you, and you confirm it once in the dashboard
+([docs/tui.md](docs/tui.md)):
+
+```sh
+curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh
+dop login https://dop.example.com
+dop
+```
+
+One command, `dop`: the client commands at the top, `dop server …` for dop's own processes, `dop admin …` for an
+install, `dop local up` on this machine; the old `devops-operator` name works for two more releases
+([docs/cli.md](docs/cli.md)).
 
 ## Quick start (Docker)
 
-Docker Desktop, OrbStack or Docker Engine with compose. The images are on ghcr.io for amd64 and arm64 (Apple
-Silicon included), signed with cosign.
+Docker Desktop, OrbStack or Docker Engine with compose. The images are public on `registry.hypersurgery.dev`
+(anonymous pull, signed with cosign, pinned by digest in the install kit: [docs/release.md](docs/release.md)).
+The kit, its checksum and the public key: https://hypersurgery.dev/dop/install/.
 
 ```sh
-git clone https://github.com/aivandrago/devops-operator.git && cd devops-operator
+curl -fsSLO https://hypersurgery.dev/dop/install/dop-kit-1.0.0.tar.gz
+curl -fsSLO https://hypersurgery.dev/dop/install/dop-kit-1.0.0.tar.gz.sha256
+sha256sum -c dop-kit-1.0.0.tar.gz.sha256
+tar xzf dop-kit-1.0.0.tar.gz && cd dop-kit-1.0.0
 
 # without Claude: a scripted model and the example resources, all in dry-run
 export DOP_MODEL=scripted:demo/scripted-model.json
 docker compose up -d
-docker compose run -T --rm core api user add <you> --roles platform-lead   # an otpauth:// link for your authenticator app, shown once
-docker compose run -T --rm core doctor --model "$DOP_MODEL"   # is it ready? one line per check
+docker compose run -T --rm core admin api user add <you> --roles platform-lead   # an otpauth:// link for your authenticator app, shown once
+docker compose run -T --rm core admin doctor --model "$DOP_MODEL"   # is it ready? one line per check
 docker compose run -T --rm core task new PLAT-7 "Resize staging node group" --model "$DOP_MODEL"
 ```
 
 Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Approve the `apply` step in the Inbox,
-and the task runs to Done. Day, Improve, Fleet and Settings show the rest.
+and the task runs to Done. Sources, Fleet, Knowledge and Settings show the rest.
+
+Or sign in with a token from the environment: `DOP_TOKEN=$(openssl rand -base64 48) docker compose up -d`, with
+`DOP_TOKEN_NAME` and `DOP_TOKEN_ROLES` (for example `platform-lead`) for who it is. Without it, and with nobody set up,
+each start makes a long token and prints it: `docker compose logs core`.
 
 Without any sign-in, for one person on their own machine:
 `docker compose -f compose.yaml -f compose.no-auth.yaml up -d`.
@@ -53,6 +113,11 @@ With Claude through your subscription: run `claude setup-token`, then `export CL
 `docker compose up -d` without `DOP_MODEL`. The example resources stay in dry-run, so Claude triages and plans but
 changes nothing. Put your own resource folder in place of `./examples/agents` in `compose.yaml`.
 
+- **Several jobs or clients:** add a `Workspace` per job to the resource folder and start `serve --ws all`: the bar at the top
+  switches between them, with its own colour, tickets, people and credentials. With workers, run one `serve` per job.
+- **Credentials:** Sources → Systems → List stores them encrypted per workspace: Claude, Jira, Linear, AWS, GitHub, Bitbucket,
+  git over HTTPS, Gitea (Azure, Google Cloud and Jenkins are stored, not used yet). The key is in the separate `key` volume:
+  do not back it up together with `data`.
 - **Data:** the `data` volume holds the state, the config versions and the sign-in files. Remove it with `docker compose down -v`.
 - **Port:** the port is published on 127.0.0.1 only.
 - **Container:** core runs as a non-root user with a read-only root and no capabilities.
@@ -88,7 +153,7 @@ DOCKER_GID=$(stat -c %g /var/run/docker.sock) \
   servers name and to nothing else.
 - Core reaches Docker only through `docker-proxy`, the one service with the Docker socket. The proxy creates those
   workers and refuses everything else.
-- Pin the toolbox by digest with `DOP_TOOLBOX=ghcr.io/aivandrago/devops-operator-toolbox@sha256:…`.
+- The kit pins the toolbox by digest (`DOP_TOOLBOX=…/dop-toolbox@sha256:…`).
 - With workers configured, `task new` from the CLI only queues the ticket, and `serve` runs it.
 
 **Credentials**: add `-f compose.keyring.yaml` with `DOP_KEYRING_DIR` set to the folder of the host keyring bridge's
@@ -98,6 +163,24 @@ socket ([keyring/README.md](keyring/README.md)).
   - It reads the Keychain through the bridge directly.
   - The workers stay in Docker, and `compose.host-core.yaml` gives them their way to core's egress proxy.
   - Step by step: [docs/run-on-macos.md](docs/run-on-macos.md).
+
+**Workers on Kubernetes** (core runs in the cluster, where there is no Docker): `serve --workers kubernetes`, or
+`DOP_WORKERS=kubernetes`, with [kubernetes/base/workers.yaml](kubernetes/base/workers.yaml) applied first (namespace, Role, NetworkPolicies,
+the egress Service; it assumes core in namespace `devops-operator` with service account and label `app: devops-operator`,
+as [kubernetes/base/core.yaml](kubernetes/base/core.yaml) sets it up: `kubectl apply -k kubernetes/`, see [docs/install.md](docs/install.md#3-kubernetes)).
+- Every ticket's commands run in its own pod of the toolbox image, in the namespace `hypersurgery-workers`
+  (`--worker-namespace`). The pod has the same hardening: no root, a read-only root filesystem, no capabilities, no
+  privilege escalation, seccomp `RuntimeDefault`, no service account token, CPU and memory limits, and `/work` and
+  `/tmp` in memory.
+- Core runs commands through the exec API. Nothing secret is in the pod spec or the exec URL: a command's env (the
+  grant) and the credential files reach the pod through the exec stream.
+- A `NetworkPolicy` in the workers namespace lets the pods reach only core's egress proxy and DNS. Give core
+  `DOP_EGRESS=0.0.0.0:3128` and `DOP_EGRESS_URL=http://<a Service for core's port 3128>:3128`.
+- Core needs a `Role` in the workers namespace only: pods `create get list watch delete`, `pods/exec create get`,
+  and `networkpolicies list` (doctor checks it is there). Nothing cluster-wide.
+- The toolbox image must be on the nodes or pullable: `DOP_TOOLBOX`, and `DOP_WORKER_PULL` (`IfNotPresent`,
+  `Never` or `Always`).
+- Kubernetes has no per-pod process limit in the pod spec; the kubelet's `podPidsLimit` sets it.
 
 `doctor` shows which of these are set up, and what is missing.
 

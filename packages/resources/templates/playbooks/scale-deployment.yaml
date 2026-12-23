@@ -1,0 +1,29 @@
+# Scale a deployment to a number of replicas. Core makes the change itself after a person approves (W1, two people);
+# the model only checks and plans around it.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Scale a deployment
+  match:
+    labels: [scale]
+    hints: ["scale", "replicas", "more pods", "scale up", "scale down"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: namespace,  required: true }
+    - { name: deployment, required: true }
+    - { name: replicas,   required: true, about: "the number of replicas wanted" }
+  steps:
+    - { id: check, do: "read the deployment now: replicas, an HPA that would undo the change, PodDisruptionBudget, resource quota and free capacity on the nodes; say if the number is safe", tier: R }
+    - id: scale
+      do: "core scales the deployment to the requested replicas"
+      tier: W1
+      change: { action: scale, kind: deployment, namespace: "{{namespace}}", name: "{{deployment}}", replicas: "{{replicas}}", server: "${{ changes }}" }
+    - { id: verify, do: "check that the new pods are Ready and the rollout is complete; report the numbers", tier: R }
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [deploy-method, owner]
+  preflight: read-only
+  verify: ["the deployment has the requested replicas, all Ready"]
+  rollback: "scale back to the number recorded in the check step (W1)"
+  manualMinutes: 15

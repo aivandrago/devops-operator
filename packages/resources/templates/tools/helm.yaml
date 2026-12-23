@@ -1,0 +1,20 @@
+# Helm in the task's worker: reads at R, upgrades and rollbacks at W1. The default toolbox image has no helm:
+# set an image that has helm and kubectl. Uninstall is never offered.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: "${{ image }}"
+  credential: "${{ credential }}"
+  egress: "${{ hosts }}"
+  tools:
+    - { name: list,     match: "helm list *",                         tier: R }
+    - { name: status,   match: "helm status *",                       tier: R }
+    - { name: history,  match: "helm history *",                      tier: R }
+    - { name: get,      match: "helm get values * | helm get manifest * | helm get notes *", tier: R }
+    - { name: template, match: "helm template * | helm lint * | helm show *", tier: R }
+    - { name: diff,     match: "helm diff *",                         tier: R }
+    - { name: upgrade,  match: "helm upgrade *",                      tier: W1 }
+    - { name: rollback, match: "helm rollback *",                     tier: W1 }
+  deny: ["helm uninstall", "helm delete", "helm get all", "helm plugin *", "helm repo add *", "helm --force"]

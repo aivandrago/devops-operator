@@ -1,0 +1,18 @@
+# Bitbucket Cloud through git and bb in the task's worker, with a bitbucket-token credential.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: dop-toolbox
+  credential: "${{ credential }}"
+  egress: ["bitbucket.org", "api.bitbucket.org"]
+  tools:
+    - { name: read,    match: "bb repo view * | bb pr (list|view|diff) * | bb pipeline (list|view|log) *", tier: R }
+    - { name: clone,   match: "git clone https://bitbucket.org/* *",                                       tier: R }
+    - { name: inspect, match: "git status * | git diff * | git log * | git show * | git branch * | git rev-parse * | git ls-files *", tier: R }
+    - { name: branch,  match: "git checkout -b * | git switch -c * | git checkout * | git switch *",       tier: W0 }
+    - { name: commit,  match: "git add * | git commit -m * | git restore * | git config user.* *",         tier: W0 }
+    - { name: push,    match: "git push -u origin * | git push origin *",                                  tier: W0 }
+    - { name: pr,      match: "bb pr create * | bb pr comment *",                                          tier: W0 }
+  deny: ["git push --force", "git push --force-with-lease", "git push -f", "git push +*", "git push --delete", "git push --mirror"]

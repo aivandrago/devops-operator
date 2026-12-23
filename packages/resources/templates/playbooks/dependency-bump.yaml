@@ -1,0 +1,31 @@
+# A vulnerable or outdated dependency: bump it to the fixed version, run the tests, propose a pull request.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Dependency or CVE bump
+  match:
+    labels: [dependencies, security, cve]
+    hints: ["CVE", "vulnerability", "bump", "upgrade dependency", "dependabot", "outdated", "GHSA"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: repo,       required: true, about: "owner/name" }
+    - { name: dependency, required: true, about: "the package, image or module" }
+    - { name: advisory,   required: false, about: "the CVE or advisory id" }
+  steps:
+    - id: assess
+      do: "find where the dependency is used and pinned (lock files, Dockerfiles, charts, modules), the fixed version from the advisory, and its breaking changes"
+      tier: R
+      checkout: { host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: bump, do: "bump to the lowest fixed version in every place it is pinned, update lock files, run the tests", tier: R }
+    - id: pr
+      do: "stage the changed files and open the pull request with the advisory, the version change, breaking changes and test results"
+      tier: W0
+      output: { kind: pull-request, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: checks, do: "wait for the pull request's checks and report green or the next error", tier: R }
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [repo, tests]
+  preflight: read-only
+  verify: ["the pull request's checks are green", "the advisory no longer applies to the new version"]
+  rollback: "close the pull request; nothing else was changed"
+  manualMinutes: 45

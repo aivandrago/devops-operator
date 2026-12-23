@@ -6,7 +6,8 @@
  * - `GET /_ping`, `GET /version`;
  * - `POST /containers/create` for an allowed image, with our workspace label and the worker hardening
  *   (non-root user, read-only root, all capabilities dropped, no-new-privileges, no binds, mounts, devices or host
- *   namespaces, an allowed network);
+ *   namespaces, an allowed network); the db-runner image (sql_query's clients) also on the database networks, which a
+ *   worker never joins;
  * - start, exec, inspect and remove of containers that carry our label; exec start/inspect of their execs;
  * - list, which Docker answers for every container, so the proxy adds our label filter.
  */
@@ -22,6 +23,10 @@ export interface DockerProxyOptions {
   images: string[];
   /** Networks a worker may join ("none" is always allowed). */
   networks?: string[];
+  /** The db-runner images (same forms as `images`): allowed as well, and only they may join `dbNetworks`. */
+  dbImages?: string[];
+  /** Networks only a db-runner container may join: they reach the databases. */
+  dbNetworks?: string[];
   /** Workspaces this proxy serves; their label value must be one of these. */
   workspaces: string[];
   log?: (line: string) => void;
@@ -41,9 +46,11 @@ interface CreateBody {
 }
 
 /** Is this container spec one we would start ourselves? Pure, so it is tested directly. */
-export function checkCreate(b: CreateBody, o: Pick<DockerProxyOptions, 'images' | 'networks' | 'workspaces'>): Verdict {
+export function checkCreate(b: CreateBody, o: Pick<DockerProxyOptions, 'images' | 'networks' | 'workspaces' | 'dbImages' | 'dbNetworks'>): Verdict {
   const img = b.Image ?? '';
-  if (!o.images.some((i) => (i.endsWith('@') || i.endsWith(':') ? img.startsWith(i) : img === i))) return DENY(`image ${img} is not allowed`);
+  const match = (list: string[]) => list.some((i) => (i.endsWith('@') || i.endsWith(':') ? img.startsWith(i) : img === i));
+  const db = match(o.dbImages ?? []);
+  if (!db && !match(o.images)) return DENY(`image ${img} is not allowed`);
   const ws = b.Labels?.[LABEL_WS];
   if (!ws || !o.workspaces.includes(ws)) return DENY('missing or foreign workspace label');
   const user = String(b.User ?? '');
@@ -65,7 +72,7 @@ export function checkCreate(b: CreateBody, o: Pick<DockerProxyOptions, 'images' 
     if (v === 'host' || v.startsWith('container:')) return DENY(`${k} ${v} is not allowed`);
   }
   const netw = String(h.NetworkMode ?? 'none');
-  if (netw !== 'none' && !(o.networks ?? []).includes(netw)) return DENY(`network ${netw} is not allowed`);
+  if (netw !== 'none' && !(o.networks ?? []).includes(netw) && !(db && (o.dbNetworks ?? []).includes(netw))) return DENY(`network ${netw} is not allowed${(o.dbNetworks ?? []).includes(netw) ? ' (only the db-runner joins it)' : ''}`);
   const sec = (h.SecurityOpt as string[] | undefined) ?? [];
   if (sec.some((s) => /unconfined/.test(s))) return DENY('unconfined profiles are not allowed');
   return OK;

@@ -1,0 +1,26 @@
+# core with DOP_POLLERS=external: the internal API on 8771 for the poller pods, the tokens it accepts, one per deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-core, namespace: hypersurgery }
+spec:
+  template:
+    spec:
+      containers:
+        - name: core
+          env:
+            - { name: DOP_POLLERS, value: external }
+            - { name: DOP_INTERNAL_LISTEN, value: "0.0.0.0:8771" }
+            - { name: DOP_POLLER_TOKENS_DIR, value: /op/pollers }
+          ports:
+            - { containerPort: 8771, name: internal }
+          volumeMounts:
+            - { name: poller-tokens, mountPath: /op/pollers, readOnly: true }
+      volumes:
+        - name: poller-tokens
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret: { name: dop-poller-intakes, items: [{ key: token, path: intakes }] }
+              - secret: { name: dop-poller-sources, items: [{ key: token, path: sources }] }
+              - secret: { name: dop-poller-checks, items: [{ key: token, path: checks }] }
+              - secret: { name: dop-poller-receiver, items: [{ key: token, path: receiver }] }

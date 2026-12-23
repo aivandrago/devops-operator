@@ -5,14 +5,23 @@
 #   (macOS, Docker Desktop: DOCKER_GID=0)
 #
 # Credentials need the host keyring bridge as well: add -f compose.keyring.yaml (see there).
+#
+# sql_query on PostgreSQL and MySQL runs the database clients in the db-runner image, a container per call on Docker's
+# default bridge network (core itself has no database client; the docker-proxy lets only the db-runner join bridge).
+# Docker has no per-container egress rule, so a runner there could reach other hosts too; it runs only the fixed
+# clients with the SQL core checked, for one call. Kubernetes narrows each run to its database (a NetworkPolicy per run). Without a published image, build it once:
+#   docker build -f images/db-runner/Dockerfile -t dop-db-runner:local .   and set DOP_DB_RUNNER to it.
+# A database on the laptop itself is host.docker.internal (Docker Desktop) from there.
 services:
   core:
     environment:
       DOP_DOCKER: /run/dop-docker/docker.sock
-      DOP_TOOLBOX: ${DOP_TOOLBOX:-ghcr.io/aivandrago/devops-operator-toolbox:latest}
+      DOP_TOOLBOX: ${DOP_TOOLBOX:-registry.example.com/dop/dop-toolbox:latest}
       DOP_WORKER_NETWORK: dop-workers
       DOP_EGRESS: 0.0.0.0:3128
       DOP_EGRESS_URL: http://core:3128
+      DOP_DB_RUNNER: ${DOP_DB_RUNNER:-registry.example.com/dop/dop-db-runner:latest}
+      DOP_DB_NETWORK: bridge
     volumes:
       - dop-docker:/run/dop-docker
     networks: [default, workers]
@@ -21,13 +30,17 @@ services:
   # the only part with the Docker socket: it creates hardened workers of the toolbox image on the workers network,
   # and touches only containers with its workspace label; everything else is refused and logged
   docker-proxy:
-    image: ghcr.io/aivandrago/devops-operator:latest
+    image: registry.example.com/dop/dop:latest
     command: [
-      "docker-proxy", "--listen", "/run/dop-docker/docker.sock",
-      "--image", "${DOP_TOOLBOX:-ghcr.io/aivandrago/devops-operator-toolbox:latest}",
+      "server", "docker-proxy", "--listen", "/run/dop-docker/docker.sock",
+      "--image", "${DOP_TOOLBOX:-registry.example.com/dop/dop-toolbox:latest}",
       "--workspace", "${DOP_WS:-acme}",
       "--network", "dop-workers",
+      "--db-image", "${DOP_DB_RUNNER:-registry.example.com/dop/dop-db-runner:latest}",
+      "--db-network", "bridge",
     ]
+    # the socket it makes belongs to this uid; core must run as the same one (compose.keyring.yaml sets both)
+    user: "${DOP_UID:-1000}"
     group_add: ["${DOCKER_GID:-0}"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

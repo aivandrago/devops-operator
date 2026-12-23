@@ -1,0 +1,18 @@
+# The argocd CLI in the task's worker: reads at R, sync and rollback at W1. The default toolbox image has no argocd:
+# set an image with argocd whose environment signs in (ARGOCD_SERVER and a read/sync token of a project role).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: "${{ image }}"
+  egress: ["${{ server }}"]
+  tools:
+    - { name: list,     match: "argocd app list *",                    tier: R }
+    - { name: get,      match: "argocd app get * | argocd app resources *", tier: R }
+    - { name: diff,     match: "argocd app diff *",                    tier: R }
+    - { name: history,  match: "argocd app history * | argocd app manifests *", tier: R }
+    - { name: wait,     match: "argocd app wait *",                    tier: R }
+    - { name: sync,     match: "argocd app sync *",                    tier: W1 }
+    - { name: rollback, match: "argocd app rollback *",                tier: W1 }
+  deny: ["argocd app delete", "argocd app set", "argocd app patch", "argocd proj", "argocd account", "argocd cluster", "argocd repo", "argocd login", "argocd app sync --force", "argocd app sync --prune"]

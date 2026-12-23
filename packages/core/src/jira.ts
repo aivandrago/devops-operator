@@ -3,6 +3,7 @@
  * The token is core-held (`heldBy: core`): it is read from the keychain by the connector and never reaches a worker.
  */
 import type { Ticket } from './operator.js';
+import type { TicketComment } from './tracker.js';
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>;
 
@@ -67,6 +68,50 @@ export class JiraClient {
       if (r.status >= 400) throw new JiraError(`Jira ${method} ${path.split('?')[0]}: ${r.status} ${jiraMessages(text)}`, r.status);
       return (text ? JSON.parse(text) : undefined) as T;
     }
+  }
+
+  /**
+   * New and edited comments on these issues. One search tells which of them changed; only those are read. An issue that
+   * was deleted or moved makes Jira refuse the whole search, so then each one is asked by itself.
+   */
+  async commentsSince(keys: string[], sinceMs: number, now = Date.now()): Promise<TicketComment[]> {
+    const ok = keys.filter((k) => /^[A-Z][A-Z0-9_]*-\d+$/.test(k));
+    const out: TicketComment[] = [];
+    // relative, because an absolute JQL date is read in the time zone of the account
+    const minutes = Math.max(1, Math.ceil((now - sinceMs) / 60_000) + 1);
+    for (let i = 0; i < ok.length; i += 100) {
+      const part = ok.slice(i, i + 100);
+      let changed = part;
+      if (sinceMs > 0) try {
+        changed = (await this.search(`key in (${part.join(', ')}) AND updated >= -${minutes}m`)).map((x) => x.key);
+      } catch (e) {
+        if (!(e instanceof JiraError) || e.status !== 400) throw e;
+      }
+      for (const key of changed) {
+        type C = { id: string; author?: { displayName?: string; accountId?: string }; body?: unknown; created: string; updated?: string; properties?: { key: string }[] };
+        let r: { comments: C[] };
+        try {
+          r = await this.request('GET', `/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=50&expand=properties`);
+        } catch (e) { if (e instanceof JiraError && e.status === 404) continue; throw e; }
+        for (const c of r.comments) {
+          const at = Date.parse(c.created);
+          const last = Date.parse(c.updated ?? c.created);
+          if (c.properties?.some((p) => p.key === PROP) || last < sinceMs) continue; // core's own, or known
+          out.push({ key, id: c.id, author: c.author?.displayName ?? c.author?.accountId ?? 'someone', text: adfText(c.body).trim(), at, ...(last > at ? { edited: last } : {}) });
+        }
+      }
+    }
+    return out.sort((a, b) => a.at - b.at);
+  }
+
+  /** File a new issue; its key and link. A server error is not retried: the issue may exist already. */
+  async createIssue(project: string, issueType: string, summary: string, description: string, labels?: string[]): Promise<{ key: string; url: string }> {
+    const r = await this.request<{ key: string }>('POST', '/rest/api/3/issue', {
+      // a Jira label has no spaces
+      fields: { project: { key: project }, issuetype: { name: issueType }, summary: summary.slice(0, 254), description: toAdf(description), ...(labels?.length ? { labels: labels.map((l) => l.replace(/\s+/g, '-')) } : {}) },
+    });
+    if (!r?.key) throw new JiraError('Jira POST /rest/api/3/issue: no key in the answer', 0);
+    return { key: r.key, url: `${this.o.site.replace(/\/$/, '')}/browse/${r.key}` };
   }
 
   /** Every issue the JQL selects, following nextPageToken. */

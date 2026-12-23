@@ -1,0 +1,7 @@
+# The top of the knowledge tree: the company.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: OrgUnit
+metadata: { name: "${{ name }}" }
+spec:
+  level: company
+  title: "${{ title }}"

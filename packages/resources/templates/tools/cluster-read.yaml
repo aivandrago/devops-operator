@@ -1,0 +1,12 @@
+# The cluster devops-operator runs in, read-only: list, get, logs and events. Secrets and ConfigMaps are never read and
+# environment values are hidden. Core reads with its own service account; nothing goes into a worker.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: kubernetes
+  tools:
+    - { name: list,   tier: R }
+    - { name: get,    tier: R }
+    - { name: logs,   tier: R }
+    - { name: events, tier: R }

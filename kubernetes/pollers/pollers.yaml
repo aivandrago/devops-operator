@@ -1,0 +1,227 @@
+# The poller pods and the receiver: the same image as core, no database, no volume claim. Each has its own token
+# (Secret poller-<group>), its own service account and its own NetworkPolicy. See kustomization.yaml.
+apiVersion: v1
+kind: Service
+metadata: { name: dop-core-internal, namespace: hypersurgery }
+spec:
+  type: ClusterIP
+  selector: { app: dop-core }
+  ports: [{ name: internal, port: 8771, targetPort: 8771 }]
+---
+# core's internal port: only from the poller pods and the receiver
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-core-internal-from-pollers, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-core } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { devops-operator/role: poller } } }]
+      ports: [{ protocol: TCP, port: 8771 }]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dop-pollers-intakes, namespace: hypersurgery }
+automountServiceAccountToken: false    # it never talks to the Kubernetes API
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dop-pollers-sources, namespace: hypersurgery }
+# its token lists the operators' objects (operators access --service-account dop-pollers-sources); nothing else
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dop-pollers-checks, namespace: hypersurgery }
+automountServiceAccountToken: false    # it never talks to the Kubernetes API
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dop-receiver, namespace: hypersurgery }
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-pollers-intakes, namespace: hypersurgery, labels: { app: dop-pollers-intakes } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: dop-pollers-intakes } }
+  template:
+    metadata: { labels: { app: dop-pollers-intakes, devops-operator/role: poller } }
+    spec:
+      serviceAccountName: dop-pollers-intakes
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: poller
+          image: registry.example.com/dop/dop:latest   # the same image (and digest) as core
+          imagePullPolicy: IfNotPresent
+          args: ["server", "poller", "--core", "http://dop-core-internal:8771", "--group", "intakes", "--token-file", "/op/token/token"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { cpu: 500m, memory: 256Mi } }
+          volumeMounts:
+            - { name: token, mountPath: /op/token, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: token, secret: { secretName: dop-poller-intakes, defaultMode: 0440 } }
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-pollers-sources, namespace: hypersurgery, labels: { app: dop-pollers-sources } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: dop-pollers-sources } }
+  template:
+    metadata: { labels: { app: dop-pollers-sources, devops-operator/role: poller } }
+    spec:
+      serviceAccountName: dop-pollers-sources
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: poller
+          image: registry.example.com/dop/dop:latest
+          imagePullPolicy: IfNotPresent
+          args: ["server", "poller", "--core", "http://dop-core-internal:8771", "--group", "sources", "--token-file", "/op/token/token"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { cpu: 500m, memory: 384Mi } }
+          volumeMounts:
+            - { name: token, mountPath: /op/token, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: token, secret: { secretName: dop-poller-sources, defaultMode: 0440 } }
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+---
+# the looks of the waits (CI checks, ticket status, HTTP, DNS): core keeps their state, deadlines and wake-ups and hands
+# this pod only the waits that are due, each with the sign-in of its own service
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-pollers-checks, namespace: hypersurgery, labels: { app: dop-pollers-checks } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: dop-pollers-checks } }
+  template:
+    metadata: { labels: { app: dop-pollers-checks, devops-operator/role: poller } }
+    spec:
+      serviceAccountName: dop-pollers-checks
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: poller
+          image: registry.example.com/dop/dop:latest
+          imagePullPolicy: IfNotPresent
+          args: ["server", "poller", "--core", "http://dop-core-internal:8771", "--group", "checks", "--token-file", "/op/token/token"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 10m, memory: 64Mi }, limits: { cpu: 250m, memory: 192Mi } }
+          volumeMounts:
+            - { name: token, mountPath: /op/token, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: token, secret: { secretName: dop-poller-checks, defaultMode: 0440 } }
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+---
+# stateless: two replicas behind one Service; core takes a webhook by the alerts' fingerprints, so the same webhook
+# through both changes nothing. Each replica limits what it forwards (receiver --rate, --rate-all, --max-body).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-receiver, namespace: hypersurgery, labels: { app: dop-receiver } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: dop-receiver } }
+  template:
+    metadata: { labels: { app: dop-receiver, devops-operator/role: poller } }
+    spec:
+      serviceAccountName: dop-receiver
+      enableServiceLinks: false
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: dop-receiver } } }
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: dop-receiver
+          image: registry.example.com/dop/dop:latest
+          imagePullPolicy: IfNotPresent
+          args: ["server", "receiver", "--core", "http://dop-core-internal:8771", "--listen", "0.0.0.0:8772", "--token-file", "/op/token/token"]
+          ports: [{ containerPort: 8772, name: webhook }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 10m, memory: 48Mi }, limits: { cpu: 250m, memory: 128Mi } }
+          readinessProbe: { httpGet: { path: /healthz, port: 8772 }, periodSeconds: 10 }
+          volumeMounts:
+            - { name: token, mountPath: /op/token, readOnly: true }
+      volumes:
+        - { name: token, secret: { secretName: dop-poller-receiver, defaultMode: 0440 } }
+---
+# the webhook address Alertmanagers reach; point your ingress for /api/sources/ at this Service, not at the dashboard
+apiVersion: v1
+kind: Service
+metadata: { name: dop-receiver, namespace: hypersurgery }
+spec:
+  type: ClusterIP
+  selector: { app: dop-receiver }
+  ports: [{ name: webhook, port: 8772, targetPort: 8772 }]
+---
+# dop-pollers-intakes: no ingress; egress to core's internal port, DNS and HTTPS to the trackers. NetworkPolicy knows no
+# host names: narrow the last rule to the addresses of your Jira, Linear and Gitea (ipBlock) where they are fixed, or
+# send every poller through core's egress proxy, which allows hosts by name: kubernetes/pollers-egress-proxy/.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-pollers-intakes, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-pollers-intakes } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 8771 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16] } }]
+      ports: [{ protocol: TCP, port: 443 }]
+---
+# dop-pollers-sources: no ingress; egress to core's internal port, DNS, the Kubernetes API and the Alertmanagers.
+# Narrow the last rule to your API server's address and your Alertmanagers (in-cluster: a namespaceSelector).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-pollers-sources, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-pollers-sources } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 8771 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 6443 }, { protocol: TCP, port: 9093 }]
+---
+# dop-pollers-checks: no ingress; egress to core's internal port, DNS (dns waits) and HTTPS (GitHub, Jira, the URLs of http
+# waits). Narrow the last rule where you can, or use DOP_POLLER_EGRESS=proxy (kubernetes/pollers-egress-proxy/).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-pollers-checks, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-pollers-checks } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 8771 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16] } }]
+      ports: [{ protocol: TCP, port: 443 }]
+---
+# receiver: ingress only from the namespaces you label (your ingress controller's) on 8772; egress only to core.
+#   kubectl label namespace <ingress namespace> devops-operator/webhooks=allowed
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-receiver, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-receiver } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { devops-operator/webhooks: allowed } } }]
+      ports: [{ protocol: TCP, port: 8772 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 8771 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]

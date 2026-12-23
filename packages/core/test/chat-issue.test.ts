@@ -1,0 +1,228 @@
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { loadCatalogue } from '@devops-operator/resources';
+import { SqliteStateStore } from '@devops-operator/state';
+import { ChatIssues, ChatService, GiteaIssues, Outbox, ScriptedModel, type AgentRequest, type GiteaHttp, type SoloState, type Tracker } from '../src/index.js';
+
+const LOGIN = JSON.stringify({ url: 'https://git.example.com', token: 'c'.repeat(40) });
+
+/** Gitea as an issue made from the chat uses it: the labels of a repository and its organisation, and new issues. */
+function fakeGitea() {
+  const g = { posts: [] as { path: string; body: Record<string, unknown> }[], labels: [{ id: 1, name: 'bug' }, { id: 2, name: 'dop' }], org: [{ id: 9, name: 'ops' }], refuse: 0 };
+  const ok = (json: unknown, status = 200) => ({ status, headers: { get: () => null }, text: async () => JSON.stringify(json) });
+  const f: GiteaHttp = async (url, init) => {
+    const path = new URL(url).pathname.replace('/api/v1', '');
+    if (init.method === 'GET' && /^\/repos\/(acme|tools)\/[a-z]+\/labels$/.test(path)) return ok(g.labels);
+    if (init.method === 'GET' && path === '/orgs/acme/labels') return ok(g.org);
+    if (init.method === 'POST' && /^\/repos\/(acme|tools)\/[a-z]+\/issues$/.test(path)) {
+      if (g.refuse) { g.refuse--; return ok({ message: 'user does not exist [name: ghost]' }, 422); }
+      const body = JSON.parse(init.body!) as Record<string, unknown>;
+      g.posts.push({ path, body });
+      const n = 40 + g.posts.length;
+      return ok({ number: n, html_url: `https://git.example.com${path.replace('/repos', '')}/${n}` }, 201);
+    }
+    return ok({ message: 'not found' }, 404);
+  };
+  return { g, f };
+}
+
+const CHAT_AGENT = (r: AgentRequest) => (r.prompt.includes('issue please')
+  ? { calls: [{ tool: 'suggest_issue', input: { title: 'Raise the memory limit of web', why: 'web-1 is killed for memory 7 times a day' } }], text: 'You can create an issue from the card.' }
+  : { calls: [], text: 'web-1 runs out of memory: its limit is 256Mi and it was OOMKilled 7 times. token=abcdef1234567890' });
+
+function world(o: { tier?: 'W1'; writes?: boolean; dashboard?: boolean; trackers?: Tracker[] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dop-chat-issue-'));
+  cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
+  if (o.tier) writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('  wip: 3\n', '  wip: 3\n  outbox: { issueTier: W1 }\n'));
+  if (o.dashboard) writeFileSync(join(dir, 'workspaces.yaml'), readFileSync(join(dir, 'workspaces.yaml'), 'utf8').replace('  title: ACME (main job)\n', '  title: ACME (main job)\n  dashboardUrl: https://dop.example.com\n'));
+  appendFileSync(join(dir, 'credentials.yaml'), '\n---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Credential\nmetadata: { name: gitea-write, workspace: acme }\nspec: { type: gitea-token, source: { store: gitea-write }, repositories: ["acme/infra", "tools/*"] }\n');
+  const cat = loadCatalogue(dir);
+  expect(cat.invalid).toEqual([]);
+  const store = new SqliteStateStore(':memory:');
+  const prompts: string[] = [];
+  const model = new ScriptedModel({ agent: CHAT_AGENT, structured: { chat: (r) => {
+    prompts.push(r.prompt);
+    return r.prompt.includes('The person asks for: shorter')
+      ? { title: 'Raise the web memory limit', body: '## What\n\nRaise it to 512Mi.' }
+      : { title: 'Raise the memory limit of web in shop', body: '## What\n\nRaise the limit of web to 512Mi.\n\n## Why\n\nweb-1 was OOMKilled 7 times (limit 256Mi). The token ghp\x5faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa leaked.\n\n## Acceptance\n\n- [ ] no OOMKilled for a day' };
+  } } });
+  const { g, f } = fakeGitea();
+  let issues: ChatIssues | undefined;
+  const chat = new ChatService({ store, workspace: 'acme', catalogue: () => cat, model, issues: () => !!issues?.targets().length });
+  const outbox = new Outbox({ store, workspace: 'acme' });
+  issues = new ChatIssues({
+    store, workspace: 'acme', catalogue: () => cat, chat, outbox, model, writes: () => o.writes ?? true, trackers: () => o.trackers ?? [],
+    gitea: {
+      repos: () => [{ repo: 'acme/infra', intake: 'gitea-issues', labels: ['dop'] }, { repo: 'acme/web', credential: 'gitea-write' }, { repo: 'tools/*', credential: 'gitea-write' }],
+      issues: (repo) => (/^(acme\/(infra|web)|tools\/[a-z]+)$/.test(repo) ? new GiteaIssues({ repository: repo, auth: async () => LOGIN, fetch: f }) : undefined),
+    },
+  });
+  const talk = async (by: string, text: string, id?: string, context?: string) => { const r = chat.ask(by, text, id, context); await chat.idle(); return r.id; };
+  return { store, chat, issues, outbox, g, prompts, talk, model };
+}
+
+describe('an issue from the chat', () => {
+  it('is drafted by the chat model from the conversation, redacted, with links back; Regenerate takes an instruction', async () => {
+    const w = world({ dashboard: true });
+    const id = await w.talk('platform-lead', 'why does web-1 restart?');
+    const d = await w.issues.draft('platform-lead', id);
+    expect(d).toMatchObject({ title: 'Raise the memory limit of web in shop', source: 'model' });
+    expect(d.once).toMatch(/^[0-9a-f-]{36}$/);
+    expect(w.prompts[0]).toContain('Person: why does web-1 restart?');
+    expect(w.prompts[0]).toContain('Assistant: web-1 runs out of memory');
+    expect(w.prompts[0]).not.toContain('abcdef1234567890');      // the chat's answer was redacted when it was said
+    expect(d.body).not.toContain('ghp_aaaa');
+    expect(d.body).toContain('[REDACTED');
+    expect(d.body).toContain(`## Links\n\n- The conversation: https://dop.example.com/w/acme/#chat/${id}`);
+    const again = await w.issues.draft('platform-lead', id, { instruction: 'shorter', previous: { title: d.title, body: d.body } });
+    expect(again.title).toBe('Raise the web memory limit');
+    expect(w.prompts[1]).toContain('<previous>');
+    expect(w.store.auditOf(['chat.issue.drafted']).map((r) => r.data)).toEqual([
+      expect.objectContaining({ chat: id, source: 'model' }), expect.objectContaining({ chat: id, source: 'model', instruction: 'shorter' })]);
+    // someone else's conversation is not theirs to draft from
+    await expect(w.issues.draft('bob', id)).rejects.toThrow('no such chat');
+  });
+
+  it('without a model a plain template drafts it', async () => {
+    const w = world();
+    const id = await w.talk('platform-lead', 'why does web-1 restart?');
+    const noModel = new ChatIssues({ store: w.store, workspace: 'acme', catalogue: () => loadCatalogue(join(import.meta.dirname, '../../../examples/agents')), chat: w.chat, outbox: new Outbox({ store: w.store }), writes: () => true, trackers: () => [] });
+    const d = await noModel.draft('platform-lead', id);
+    expect(d).toMatchObject({ title: 'why does web-1 restart?', source: 'template' });
+    expect(d.body).toContain('## Acceptance');
+  });
+
+  it('W0: Create files it in Gitea through the outbox, with the dop label and an assignee; audited, linked, once', async () => {
+    const w = world();
+    const id = await w.talk('platform-lead', 'why does web-1 restart?');
+    const opts = w.issues.options('platform-lead', id);
+    expect(opts).toMatchObject({ tier: 'W0', default: 'gitea:acme/infra', blocked: null });
+    expect(opts.targets.map((t) => [t.id, t.dopLabel, t.intake ?? null, !!t.pattern])).toEqual([['gitea:acme/infra', 'dop', 'gitea-issues', false], ['gitea:acme/web', 'dop', null, false], ['gitea:tools/*', 'dop', null, true]]);
+    expect(await w.issues.labels('gitea:acme/infra')).toEqual(['bug', 'dop', 'ops']);
+    const input = { chat: id, once: 'card-0001-aaaa', target: 'gitea:acme/infra', title: 'Raise the memory limit of web', body: '## What\n\nRaise it.\n\npassword: hunter2hunter2', labels: ['bug'], dop: true, assignee: 'anna' };
+    const r = await w.issues.create('platform-lead', [], input);
+    expect(r).toEqual({ state: 'created', key: 'acme/infra#41', url: 'https://git.example.com/acme/infra/issues/41', target: 'gitea:acme/infra' });
+    expect(w.g.posts).toHaveLength(1);
+    expect(w.g.posts[0]!.body).toMatchObject({ title: 'Raise the memory limit of web', labels: [1, 2], assignees: ['anna'] });
+    expect(String(w.g.posts[0]!.body.body)).toContain('## What');       // the person's text as written: headings stay
+    expect(String(w.g.posts[0]!.body.body)).not.toContain('hunter2');
+    // through the outbox: the person's click is the Send
+    expect(w.store.auditOf(['outbox.sent'])[0]).toMatchObject({ actor: 'platform-lead', data: { kind: 'new-ticket', where: 'Gitea acme/infra', written: 'person' } });
+    expect(w.store.auditOf(['chat.issue.created'])[0]).toMatchObject({ actor: 'platform-lead', data: { workspace: 'acme', chat: id, by: 'platform-lead', repo: 'acme/infra', key: 'acme/infra#41', number: 41, labels: ['bug', 'dop'], assignee: 'anna', dop: true, tier: 'W0' } });
+    expect(w.store.auditOf(['chat.from'], { task: 'acme/infra#41' })[0]).toMatchObject({ data: { chat: id, context: 'question' } });
+    expect(JSON.stringify(w.store.auditRows(1, 10_000))).not.toContain('c'.repeat(40));
+    // the conversation shows the issue and knows it
+    const c = w.chat.get(id, 'platform-lead');
+    expect(c.messages.at(-1)!.data).toMatchObject({ issue: { key: 'acme/infra#41', url: 'https://git.example.com/acme/infra/issues/41', dop: true, watched: true } });
+    expect(c.issues).toEqual([expect.objectContaining({ key: 'acme/infra#41', task: null })]);
+    // a second Create of the same card files nothing more
+    expect(await w.issues.create('platform-lead', [], input)).toMatchObject({ state: 'created', key: 'acme/infra#41' });
+    expect(w.g.posts).toHaveLength(1);
+    // the last one used is the default next time
+    const other = await w.talk('platform-lead', 'and the disk of node-a?');
+    await w.issues.create('platform-lead', [], { ...input, once: 'card-0002-bbbb', chat: other, target: 'gitea:acme/web', dop: false, labels: [] });
+    expect(w.issues.options('platform-lead', other).default).toBe('gitea:acme/web');
+    expect(w.chat.get(other, 'platform-lead').messages.at(-1)!.data).toMatchObject({ issue: { key: 'acme/web#42', dop: false, watched: false } });
+  });
+
+  it('when dop takes the issue as a task, the free question becomes that task\'s conversation, and the task knows it', async () => {
+    const w = world();
+    const id = await w.talk('platform-lead', 'why does web-1 restart?');
+    await w.issues.create('platform-lead', [], { chat: id, once: 'card-0003-cccc', target: 'gitea:acme/infra', title: 'Raise the memory limit', body: 'b', dop: true });
+    w.store.upsertTask({ key: 'acme/infra#41', workspace: 'acme', title: 'Raise the memory limit', state: 'Triaged' });
+    const list = w.chat.list('platform-lead');
+    expect(list.chats.find((c) => c.id === id)).toMatchObject({ context: 'task:acme/infra#41', group: 'tasks' });
+    expect(w.chat.of('platform-lead', 'task:acme/infra#41').id).toBe(id);
+    const c = w.chat.get(id, 'platform-lead');
+    expect(c.messages.at(-1)!.text).toBe('dop took acme/infra#41 as a task: this conversation is now its chat.');
+    expect(c.issues[0]!.task).toBe('#task/acme%2Finfra%2341');
+    expect(w.store.auditOf(['chat.moved'])).toHaveLength(1);
+    w.chat.list('platform-lead');
+    expect(w.store.auditOf(['chat.moved'])).toHaveLength(1);            // once
+    // the task's chat is told where it came from (only its own person's conversation)
+    expect(w.chat.contextPrompt('task:acme/infra#41', 'platform-lead')).toContain('## The conversation this ticket was made from');
+    expect(w.chat.contextPrompt('task:acme/infra#41', 'bob')).not.toContain('## The conversation this ticket was made from');
+  });
+
+  it('W1: an approval card; the person who asked cannot approve, an approver creates it; a rejection discards it', async () => {
+    const w = world({ tier: 'W1' });
+    const id = await w.talk('platform-lead', 'why does web-1 restart?');
+    const r = await w.issues.create('platform-lead', [], { chat: id, once: 'card-0004-dddd', target: 'gitea:acme/infra', title: 'Raise the memory limit', body: 'b', labels: ['bug'] });
+    expect(r.state).toBe('waiting');
+    if (r.state !== 'waiting') return;
+    expect(r.card).toMatchObject({ tier: 'W1', approvers: ['platform-lead'], requester: 'platform-lead', where: 'Gitea acme/infra', labels: ['bug'] });
+    expect(w.g.posts).toEqual([]);
+    expect(w.issues.pending().map((c) => c.id)).toEqual([r.card.id]);
+    // To send cannot send it past the card
+    expect(() => w.outbox.blockedWhy(w.outbox.get(r.card.outbox))).not.toThrow();
+    expect(w.outbox.blockedWhy(w.outbox.get(r.card.outbox))).toContain('waits for an approver');
+    await expect(w.outbox.send(r.card.outbox, 'platform-lead')).rejects.toThrow('waits for an approver');
+    await expect(w.issues.decide(id, r.card.id, 'platform-lead', [], 'approved')).rejects.toThrow('a second person approves');
+    await expect(w.issues.decide(id, r.card.id, 'carol', [], 'approved')).rejects.toThrow('may not approve');
+    // the solo owner may approve their own, typing the repository
+    const solo: SoloState = { on: true, owner: 'platform-lead', why: '' };
+    await expect(w.issues.decide(id, r.card.id, 'platform-lead', [], 'approved', undefined, { state: solo, via: 'code', confirm: 'acme/web' })).rejects.toThrow('type "acme/infra"');
+    const ok = await w.issues.decide(id, r.card.id, 'bob', ['platform-lead'], 'approved');
+    expect(ok).toMatchObject({ decision: 'approved', key: 'acme/infra#41' });
+    expect(w.g.posts).toHaveLength(1);
+    expect(w.store.auditOf(['chat.issue.created'])[0]).toMatchObject({ actor: 'bob', data: { by: 'platform-lead', tier: 'W1' } });
+    expect(w.store.auditOf(['chat.issue.decided'])[0]).toMatchObject({ actor: 'bob', data: { decision: 'approved', card: r.card.id } });
+    expect(w.issues.pending()).toEqual([]);
+    expect(w.chat.get(id, 'platform-lead').messages.at(-1)).toMatchObject({ text: expect.stringContaining('approved by bob'), data: { issueDone: r.card.id, decision: 'approved' } });
+    await expect(w.issues.decide(id, r.card.id, 'bob', ['platform-lead'], 'approved')).rejects.toThrow('decided already');
+    // a rejection: nothing is filed, the message is discarded
+    const r2 = await w.issues.create('platform-lead', [], { chat: id, once: 'card-0005-eeee', target: 'gitea:acme/infra', title: 'Another', body: 'b' });
+    if (r2.state !== 'waiting') throw new Error('waits');
+    await expect(w.issues.decide(id, r2.card.id, 'bob', ['platform-lead'], 'rejected')).rejects.toThrow('needs a comment');
+    await w.issues.decide(id, r2.card.id, 'bob', ['platform-lead'], 'rejected', 'not now');
+    expect(w.outbox.get(r2.card.outbox).status).toBe('discarded');
+    expect(w.g.posts).toHaveLength(1);
+  });
+
+  it('files nothing in dry-run, under the kill switch, for someone who may not, or where no credential reaches', async () => {
+    const dry = world({ writes: false });
+    const id = await dry.talk('platform-lead', 'why does web-1 restart?');
+    const base = { chat: id, once: 'card-0006-ffff', target: 'gitea:acme/infra', title: 'T', body: 'b' };
+    expect(dry.issues.options('platform-lead', id).blocked).toContain('dry-run');
+    await expect(dry.issues.create('platform-lead', [], base)).rejects.toThrow('dry-run');
+    const w = world();
+    const id2 = await w.talk('platform-lead', 'why does web-1 restart?');
+    const b2 = { ...base, chat: id2 };
+    const anna = await w.talk('anna', 'hello');
+    await expect(w.issues.create('anna', [], { ...b2, chat: anna })).rejects.toThrow('may not create issues (platform-lead may)');
+    await expect(w.issues.create('platform-lead', [], { ...b2, target: 'gitea:other/repo' })).rejects.toThrow('may not write to other/repo');
+    await expect(w.issues.create('platform-lead', [], { ...b2, target: 'gitea:tools/*' })).rejects.toThrow('name the repository');
+    expect(await w.issues.create('platform-lead', [], { ...b2, target: 'gitea:tools/*', repo: 'tools/ci' })).toMatchObject({ key: 'tools/ci#41' });
+    await expect(w.issues.create('platform-lead', [], { ...b2, once: 'card-0007-gggg', labels: ['a,b'] })).rejects.toThrow('labels');
+    // Gitea refuses (a 4xx): the message is discarded, the card says why
+    w.g.refuse = 1;
+    await expect(w.issues.create('platform-lead', [], { ...b2, once: 'card-0008-hhhh', assignee: 'ghost' })).rejects.toThrow('422');
+    expect(w.outbox.list({ status: 'draft' })).toEqual([]);
+    w.store.addDeny('workspace:acme', 'kill switch');
+    await expect(w.issues.create('platform-lead', [], { ...b2, once: 'card-0009-iiii' })).rejects.toThrow('kill switch');
+  });
+
+  it('files in Jira or Linear through the intake\'s filer', async () => {
+    const filed: { summary: string; labels?: string[] }[] = [];
+    const jira: Tracker = { source: 'jira:platform-jira', name: 'Jira', poll: async () => [], comment: async () => 'posted', transition: async () => 'moved',
+      filer: (f) => ({ fileIn: 'Jira project PLAT', create: async (d) => { filed.push({ summary: d.summary, ...(f.labels ? { labels: f.labels } : {}) }); return { key: 'PLAT-12', url: 'https://example.atlassian.net/browse/PLAT-12' }; } }) };
+    const w = world({ trackers: [jira] });
+    const id = await w.talk('platform-lead', 'why does web-1 restart?');
+    expect(w.issues.targets().find((t) => t.provider === 'jira')).toMatchObject({ id: 'tracker:jira:platform-jira', label: 'Jira project PLAT', assignee: false });
+    await expect(w.issues.create('platform-lead', [], { chat: id, once: 'card-0010-jjjj', target: 'tracker:jira:platform-jira', title: 'T', body: 'b', assignee: 'anna' })).rejects.toThrow('no assignee');
+    const r = await w.issues.create('platform-lead', [], { chat: id, once: 'card-0010-jjjj', target: 'tracker:jira:platform-jira', title: 'Raise the limit', body: 'b', labels: ['ops'], dop: true });
+    expect(r).toMatchObject({ key: 'PLAT-12' });
+    expect(filed).toEqual([{ summary: 'Raise the limit', labels: ['ops', 'dop'] }]);
+  });
+
+  it('the chat agent may only suggest one: a card, nothing is filed', async () => {
+    const w = world();
+    const id = await w.talk('platform-lead', 'issue please: web-1 keeps restarting');
+    const msgs = w.chat.get(id, 'platform-lead').messages;
+    expect(msgs.find((m) => m.data?.issueSuggest)?.data).toMatchObject({ issueSuggest: { title: 'Raise the memory limit of web', why: expect.stringContaining('7 times') } });
+    expect(w.g.posts).toEqual([]);
+    expect(w.store.auditOf(['chat.issue.suggested'])).toHaveLength(1);
+  });
+});

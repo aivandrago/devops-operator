@@ -1,0 +1,17 @@
+# A Gitea server, read by core for the agent: repositories, pull requests, issues, CI and files. Its token stays in core.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: gitea
+  credential: "${{ credential }}"
+  tools:
+    - { name: repos,   tier: R }
+    - { name: pulls,   tier: R }
+    - { name: pull,    tier: R }
+    - { name: issues,  tier: R }
+    - { name: issue,   tier: R }
+    - { name: ci,      tier: R }
+    - { name: ci_log,  tier: R }
+    - { name: file,    tier: R }
+    - { name: commits, tier: R }

@@ -1,0 +1,16 @@
+# A service of a team: where it runs, which tickets and alerts are about it. `match.repos`: tickets of these repositories
+# are its own. Its docs are imported once a repository is added with a credential (spec.repos).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Service
+metadata: { name: "${{ name }}" }
+spec:
+  title: "${{ title }}"
+  team: "${{ team }}"
+  description: "${{ description }}"
+  environments: "${{ environments }}"
+  namespaces: "${{ namespaces }}"
+  match:
+    repos: "${{ repos }}"
+    labels: "${{ labels }}"
+    alerts: { service: "${{ name }}" }
+  dependsOn: "${{ dependsOn }}"

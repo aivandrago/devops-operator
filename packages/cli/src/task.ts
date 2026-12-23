@@ -1,14 +1,16 @@
 /**
- * `devops-operator task …`: work tickets by hand against the local state store (IMPL M2).
+ * `dop task …`: work tickets by hand against the local state store (IMPL M2).
  * Core and node:sqlite are loaded lazily, so the other commands keep working on any Node.
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Io } from './commands.js';
 import { secretIsSet } from './secret.js';
+import { storeKey, storeKeyPath } from './store-key.js';
 
 interface Flags { pos: string[]; f: Record<string, string> }
 
-const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online', 'no-auth', 'scan', 'queue']);
+const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online', 'no-auth', 'scan', 'queue', 'stdin', 'rotate', 'revoke', 'receiver', 'no-pollers', 'include-key', 'force', 'help']);
 export function parse(args: string[]): Flags {
   const pos: string[] = [];
   const f: Record<string, string> = {};
@@ -35,16 +37,19 @@ const ago = (ms: number) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 };
 
-export const TASK_HELP = `devops-operator task: work tickets by hand against the local store
+export const TASK_HELP = `dop task: work tickets by hand against the local store
 
 usage:
   task new <KEY> <title> [--body text] [--requester who]   take a ticket and drive it as far as it goes
+           [--queue]                                       only queue it: serve runs it (always so with workers)
   task list [--state S]                                    tasks of the workspace
   task show <KEY> [-o json] [--errors]                     plan, steps, approvals, watches, recent audit;
                                                            --errors: why steps failed, the evidence and the fix
   task retry <KEY> [step] --by who                         run the failed step of a blocked task again
-  task approve <KEY> [step] --by who [--comment text]      approve the step that waits, then continue
-  task reject <KEY> [step] --by who --comment text         reject it (the task is blocked)
+  task approve <KEY> [step] --by who [--roles a,b] [--comment text]
+                                                           approve the step that waits, then continue
+  task reject <KEY> [step] --by who [--roles a,b] --comment text
+                                                           reject it (the task is blocked)
   task run <KEY>                                           drive one task from where it is
   task resume                                              drive every unfinished task (after a restart)
   task tick                                                probe due watches once (run it from cron or a timer)
@@ -53,14 +58,17 @@ common flags:
   --agents <dir>   resource folder (default ./agents)
   --data <dir>     state folder (default ./data); the store is <data>/<workspace>/state.db
   --ws <name>      workspace (default: the only one, or the first)
+  --store-key <f>  key of the credential store (connection help)
   --model claude | scripted:<file.json>   (default claude, through the Claude Agent SDK)`;
 
 /** A canned model for demos and tests: triage and report from a JSON file; the plan fills every playbook step. */
 function scriptFrom(file: string) {
   const j = JSON.parse(readFileSync(file, 'utf8')) as {
-    triage: unknown; report?: unknown; agentText?: string; costUsd?: number;
+    triage: unknown; report?: unknown; agentText?: string; agentTextAfter?: string; costUsd?: number;
     /** Tool calls per plan step id, e.g. { "plan": [{ "tool": "run", "input": { "server": "terraform-cli", "command": "terraform fmt -check ." } }] }. */
     agentCalls?: Record<string, { tool: string; input: Record<string, string> }[]>;
+    /** The answer text per "chat:<words>" key of agentCalls. */
+    agentTexts?: Record<string, string>;
   };
   return {
     structured: {
@@ -71,7 +79,16 @@ function scriptFrom(file: string) {
       }),
       report: () => j.report ?? { outcome: 'done', summary: 'finished', links: [] },
     },
-    agent: (req: { prompt: string }) => {
+    agent: (req: { prompt: string; role?: string }) => {
+      // after a person approved an SSH command the chat goes on with "(core) … approved …": chatAfter, when given, is that turn
+      if (req.role === 'chat') {
+        const after = j.agentCalls?.chatAfter && (req.prompt.split('Their new question:\n\n').at(-1) ?? '').startsWith('(core) ');
+        if (after) return { calls: j.agentCalls!.chatAfter!, text: j.agentTextAfter ?? j.agentText ?? 'ok' };
+        // "chat:<words>": the calls for the latest question that has these words (the prompt ends with it)
+        const keyed = Object.keys(j.agentCalls ?? {}).filter((k) => k.startsWith('chat:')).map((k) => [k, req.prompt.lastIndexOf(k.slice(5))] as const).filter(([, at]) => at >= 0).sort((a, b) => b[1] - a[1]);
+        const k = keyed[0]?.[0];
+        return { calls: (k && j.agentCalls?.[k]) || j.agentCalls?.chat || [], text: (k && j.agentTexts?.[k]) || j.agentText || 'ok' };
+      }
       const step = /^Plan step ([a-z0-9-]+) /.exec(req.prompt)?.[1];
       return { calls: (step && j.agentCalls?.[step]) || [], text: j.agentText ?? 'ok' };
     },
@@ -79,32 +96,91 @@ function scriptFrom(file: string) {
   };
 }
 
+/** The Claude route of the workspace's own ModelConfig. */
+export function modelRoute(cat: import('@devops-operator/resources').Catalogue, ws: string): string | undefined {
+  const name = (cat.find('Workspace', ws)?.resource as import('@devops-operator/resources').Workspace | undefined)?.spec.model;
+  const e = name ? cat.find('ModelConfig', name, ws) : cat.ofKind('ModelConfig').find((x) => !x.workspace || x.workspace === ws);
+  return (e?.resource?.spec as { route?: string } | undefined)?.route;
+}
+
+/**
+ * Every profile name: the Workspaces of the resource folder, then the profiles made in Settings → Profiles (the
+ * registry file in the data root) whose config.db exists. A name in both is the folder's.
+ */
+export async function profilesKnown(agents: string, data: string, o: { archived?: boolean } = {}): Promise<{ folder: string[]; made: string[]; archived: string[]; aliases: Record<string, string> }> {
+  const { loadCatalogue } = await import('@devops-operator/resources');
+  const wsEntries = existsSync(agents) ? loadCatalogue(agents).ofKind('Workspace') : [];
+  const folder = wsEntries.map((e) => e.name);
+  // former names (spec.aliases) → the profile; a name that is a profile of its own is never an alias
+  const aliases: Record<string, string> = {};
+  for (const e of wsEntries) for (const a of (e.resource as { spec?: { aliases?: string[] } } | undefined)?.spec?.aliases ?? []) if (!folder.includes(a) && !aliases[a]) aliases[a] = e.name;
+  const { profileRegistry } = await import('@devops-operator/core');
+  let made: string[] = [];
+  let archived: string[] = [];
+  try {
+    const r = profileRegistry(data).read();
+    archived = Object.keys(r.archived);
+    made = r.profiles.map((p) => p.name).filter((n) => !folder.includes(n) && existsSync(`${data}/${n}/config.db`) && (o.archived || !archived.includes(n)));
+  } catch { /* no registry, or a broken one: doctor says so */ }
+  for (const m of made) delete aliases[m];
+  return { folder, made, archived, aliases };
+}
+
 /** Open a workspace. `exec` builds the real execution path (serve, task run): keyring bridge, workers, egress. */
-export async function open(flags: Flags, io: Io, exec?: import('./execution.js').ExecutionConfig) {
+export async function open(flags: Flags, io: Io, exec?: import('./execution.js').ExecutionConfig, opts: { noHost?: boolean; /** Tests: how psql and mysql run (a fake), and where names resolve. */ db?: { exec?: import('@devops-operator/core').DbExec; resolve?: (host: string) => Promise<string[]> } } = {}) {
   const agents = flags.f.agents ?? 'agents';
   if (!existsSync(agents)) { io.err(`no resource folder ${agents} (use --agents)`); return undefined; }
   const { loadCatalogue } = await import('@devops-operator/resources');
+  const known0 = await profilesKnown(agents, flags.f.data ?? 'data', { archived: true });
+  const wss = [...known0.folder, ...known0.made];
+  // a former name of a profile (Workspace spec.aliases) opens the profile itself
+  const asked = flags.f.ws;
+  const ws = asked ? (wss.includes(asked) ? asked : known0.aliases[asked]) : wss[0];
+  if (!ws || !wss.includes(ws)) { io.err(`unknown workspace "${asked ?? ''}" (one of ${wss.join(', ') || 'none'})`); return undefined; }
   const cat = loadCatalogue(agents);
-  const wss = cat.ofKind('Workspace').map((e) => e.name);
-  const ws = flags.f.ws ?? wss[0];
-  if (!ws || !wss.includes(ws)) { io.err(`unknown workspace "${ws ?? ''}" (one of ${wss.join(', ') || 'none'})`); return undefined; }
+  // a renamed profile: the data of its former name moves to its name first (SPEC §9.1.7)
+  const renamed: import('@devops-operator/core').ProfileRenameResult[] = [];
+  {
+    const { renamePending, renameProfileData } = await import('@devops-operator/core');
+    const data = flags.f.data ?? 'data';
+    const doc = cat.find('Workspace', ws)?.resource as unknown as (Record<string, unknown> & { spec?: { aliases?: string[] } }) | undefined;
+    for (const a of doc?.spec?.aliases ?? []) {
+      if (!renamePending(data, a, ws)) continue;
+      try {
+        const r = renameProfileData({ dataRoot: data, from: a, to: ws, masterKey: () => storeKey(storeKeyPath(flags.f['store-key']), data)(false), workspaceDoc: doc!, log: (x) => io.err(x) });
+        if (r) renamed.push(r);
+      } catch (e) { io.err(`profile ${ws}: ${(e as Error).message}`); return undefined; }
+    }
+  }
   // once imported, config.db is the source of truth and a broken folder file changes nothing
   const known = existsSync(`${flags.f.data ?? 'data'}/${ws}/config.db`);
-  if (!cat.ok && !known) { io.err(`the resources in ${agents} have errors; run: devops-operator validate ${agents}`); return undefined; }
+  if (!cat.ok && !known) { io.err(`the resources in ${agents} have errors; run: dop admin validate ${agents}`); return undefined; }
   const core = await import('@devops-operator/core');
-  const { openWorkspaceState, openConfigStore } = await import('@devops-operator/state');
+  const { openWorkspaceState, openConfigStore, ConnectionStore, PeopleStore } = await import('@devops-operator/state');
   const store = openWorkspaceState(flags.f.data ?? 'data', ws);
+  for (const r of renamed) store.audit({ actor: 'core', kind: 'profile.renamed', data: { workspace: ws, from: r.from, to: r.to, state: r.state, config: r.config, backups: r.backups.map((b) => b.split('/').pop()) } });
   // the catalogue in force: the folder with config.db's versions over it (Settings → Operators, SPEC §5.10.6)
   const config = openConfigStore(flags.f.data ?? 'data', ws);
   let op: import('@devops-operator/core').Operator | undefined;
+  const masterKey = storeKey(storeKeyPath(flags.f['store-key']), flags.f.data ?? 'data');
+  const stored = new ConnectionStore(config.db, ws, masterKey);
+  // the people who sign in with a code: in config.db, their seeds under the same key (the older api-users.json read in once)
+  const people = new core.People({ store: new PeopleStore(config.db, ws, masterKey), legacyPath: join(flags.f.data ?? 'data', ws, 'api-users.json'), label: `devops-operator ${ws}` });
   const settings = new core.Settings({
     config, store, workspace: ws,
     load: (overrides, o) => loadCatalogue(agents, { overrides, ...(o?.folder === false ? { folder: false } : {}) }),
     importFolder: { from: agents },
     apply: (c) => op?.reload(c),
     operator: { resumeSource: (n, by) => op?.resumeSource(n, by) ?? [], waitingOnSources: () => op?.waitingOnSources() ?? new Map() },
-    secrets: secretIsSet(ws, flags.f.allow),
+    secrets: secretIsSet(ws, flags.f.allow), connections: (n) => !!stored.get(n),
   });
+  // one redactor for the stored connections and the monitoring reads: a secret seen by one is removed by both
+  const connRedact = core.makeRedactor();
+  const connections = new core.ConnectionService({
+    connections: stored, store, workspace: ws, catalogue: () => settings.catalogue, redact: connRedact,
+    ...(exec && existsSync(exec.keyring) ? { keyring: new core.SocketKeyring(exec.keyring) } : {}),
+  });
+  core.setWorkspaceAliases(ws, (settings.catalogue.find('Workspace', ws)?.resource as import('@devops-operator/resources').Workspace | undefined)?.spec.aliases);
   if (!settings.catalogue.ok) {
     io.err(`the resources with the saved settings have errors: ${settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`).join(' | ')}`);
     store.close(); config.close();
@@ -114,41 +190,85 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
   let model;
   if (m === 'claude') {
     // the Claude route comes from the workspace's ModelConfig (subscription when none says otherwise)
-    const route = ((settings.catalogue.ofKind('ModelConfig')[0]?.resource?.spec as { route?: string } | undefined)?.route ?? 'subscription') as import('@devops-operator/core').ClaudeRoute;
+    const route = (modelRoute(settings.catalogue, ws) ?? 'subscription') as import('@devops-operator/core').ClaudeRoute;
     const warn = core.routeWarning(route);
     if (warn) io.err(`warning: ${warn}`);
-    model = new core.AgentSdkModel({ route });
+    model = new core.AgentSdkModel({ route, auth: () => connections.claudeEnv() });
   }
   else if (m === 'none') model = new core.ScriptedModel({ structured: {}, agent: () => { throw new Error('this command runs no model'); } } as never); // settings only
   else if (m.startsWith('scripted:')) model = new core.ScriptedModel(scriptFrom(m.slice(9)) as never);
   else { io.err(`unknown --model ${m} (claude or scripted:<file.json>)`); store.close(); config.close(); return undefined; }
+  // own models and routing (SPEC §5.1.1): every call goes through the router, which sends it to Claude or to a
+  // ModelProvider by the routes in force; with no ModelProvider and no route it hands each call to Claude unchanged
+  if (m !== 'none') model = new core.RoutedModel({ claude: model, catalogue: () => settings.catalogue, workspace: ws, key: (c, u) => connections.modelKey(c, u), store, log: (l) => io.err(l) });
   const events: string[] = [];
+  // what the code-only components did (the Pollers page); serve gives it to the loop, Slack and the API
+  const pollers = new core.Pollers({ store });
   const watcher = new core.Watcher({
-    store,
+    store, pollers,
     deps: { fetch: (_svc, url, init) => fetch(url, init) },
+    // GitHub and Jira waits sign in with the one stored connection of that service, if there is one
+    signIn: (service) => connections.watchSignIn(service),
     notify: (e) => { events.push(`watch ${e.watch} ${e.outcome}: ${e.what}: ${e.summary} (${e.task})`); },
     workspace: ws,
   });
   let x: import('./execution.js').Execution | undefined;
   if (exec) {
     const { execution } = await import('./execution.js');
-    x = await execution(exec, { workspace: ws, store, catalogue: settings.catalogue }, io);
+    x = await execution(exec, { workspace: ws, store, catalogue: settings.catalogue, connections, localOnly: () => core.modelsInForce(settings.catalogue, ws).localOnly }, io);
     if (!x) { store.close(); config.close(); return undefined; }
   }
-  // workers are configured for this install (compose.workers.yaml) but this command is not serve: never run on this host
-  const hostless = !x && !!process.env.DOP_DOCKER;
-  const refuse: import('@devops-operator/core').Runner = async () => ({ code: 126, signal: null, stdout: '', stderr: 'commands run only in workers: let serve run this ticket', truncated: false, timedOut: false, ms: 0 });
+  // workers are configured for this install (compose.workers.yaml, or pods: DOP_WORKERS=kubernetes) but this command
+  // is not serve: never run on this host
+  const { workersConfigured } = await import('./execution.js');
+  // a profile made while serve runs with workers shares none of them: it plans, and runs nothing on this host
+  const hostless = (!x && workersConfigured()) || !!opts.noHost;
+  const refused = (stderr: string) => ({ code: 126, signal: null, stdout: '', stderr, truncated: false, timedOut: false, ms: 0 });
+  const refuse: import('@devops-operator/core').Runner = async () => refused(opts.noHost
+    ? `profile ${ws} shares no workers with the other profiles of this serve: run it in a serve of its own (--ws ${ws}) with its own workers`
+    : 'commands run only in workers: let serve run this ticket');
+  // without workers a command runs as core's own user, who can read the store's key and core's environment
+  const signInToken = !!process.env.DOP_TOKEN?.trim();
+  const guarded: import('@devops-operator/core').Runner = async (argv, opts) => (signInToken || stored.list().length
+    ? refused('commands run only in workers once core holds credentials (stored connections or DOP_TOKEN): set up workers (compose.workers.yaml, or --workers kubernetes in a cluster)')
+    : core.runArgv(argv, opts));
+  const kube = core.inCluster();
+  // databases (sql_query): psql and mysql run in a db-runner container or pod per call (never in core), the stored
+  // login on its stdin; a sqlite file is read in the task's worker
+  const workers = x?.workers;
+  const dbExec = opts.db?.exec ?? x?.dbRunner?.exec;
+  const db = new core.DbService({
+    store, workspace: ws, catalogue: () => settings.catalogue, login: (c, f) => connections.database(c, f), ...(dbExec ? { exec: dbExec } : {}), ...(opts.db?.resolve ? { resolve: opts.db.resolve } : {}),
+    ...(workers ? { worker: (task: string) => (workers.has(task) ? core.workerDbExec(workers, task) : undefined) } : {}),
+  });
+  // the team's own monitoring (SPEC §5.10.15): read-only, nothing until a monitoring connection is stored
+  const monitoring = new core.MonitoringService({ source: connections.monitoring(), store, workspace: ws, catalogue: () => settings.catalogue, redact: connRedact });
+  // the knowledge of this profile (SPEC §5.6): in its own state.db
+  const knowledge = store.knowledge(ws);
+  // other clusters through the DOP Cluster Agent (SPEC §5.10.16); DOP_CLUSTER_AGENTS=off: none
+  const clusters = process.env.DOP_CLUSTER_AGENTS === 'off' ? undefined : new core.ClusterHub({
+    path: `${flags.f.data ?? 'data'}/${ws}/clusters.json`, workspace: ws, know: () => knowledge,
+    audit: (actor, kind, data) => store.audit({ actor, kind, data }), ...(process.env.DOP_CLUSTER_AGENT_IMAGE ? { image: process.env.DOP_CLUSTER_AGENT_IMAGE } : {}),
+    log: (s) => io.err(`${ws}: ${s}`),
+  });
+  const reads: import('@devops-operator/core').ReadDeps = { ...(kube ? { kube } : {}), gitea: (c, f) => connections.gitea(c, f), db, monitoring, ...(clusters ? { clusters } : {}) };
+  // DOP_REMOTE_WORKERS_CLUSTER: Fleet → Workers reads the remote pool through that cluster's agent while it is connected
+  const poolCluster = process.env.DOP_REMOTE_WORKERS_CLUSTER;
+  if (x && clusters && poolCluster && exec?.remote) { const ns = exec.remote.namespace; x.poolVia = () => (clusters.connected(poolCluster) ? { cluster: poolCluster, reader: clusters.reader(poolCluster, ns) } : undefined); }
   op = new core.Operator({
-    store, catalogue: settings.catalogue, model, workspace: ws, watcher,
-    ...(x?.broker ? { broker: x.broker } : {}), ...(x?.workers ? { workers: x.workers } : {}), ...(hostless ? { runner: refuse } : {}),
+    store, catalogue: settings.catalogue, model, workspace: ws, watcher, knowledge,
+    ...(x?.broker ? { broker: x.broker } : {}), ...(x?.workers ? { workers: x.workers } : {}), runner: hostless ? refuse : guarded, reads, modelKey: (c, t) => connections.forAgent(c, t).value,
+    ssh: { runner: core.opensshRunner(), key: (c: string, t: string) => connections.forAgent(c, t).value },
+    // DOP_TWO_PERSON (checked by serve already): the two-person rule where the Policy does not say
+    ...((): { twoPerson?: boolean } => { try { const v = core.parseTwoPerson(process.env.DOP_TWO_PERSON); return v === undefined ? {} : { twoPerson: v }; } catch { return {}; } })(),
   });
   if (x) { const o = op; x.onEgressDenied = (d) => o.recordEgressDenial(d); }
-  return { store, op, watcher, events, ws, settings, config, exec: x, hostless };
+  return { model, store, op, watcher, pollers, events, ws, settings, config, connections, reads, exec: x, hostless, knowledge, clusters, people };
 }
 
 function outcome(key: string, o: { state: string } & Record<string, unknown>): string {
   switch (o.state) {
-    case 'AwaitingApproval': return `${key}: waiting for approval of step ${o.step} (approvers: ${(o.approvers as string[]).join(', ') || 'any'}${o.fourEyes ? ', four eyes' : ''})\n  devops-operator task approve ${key} ${o.step} --by <you>`;
+    case 'AwaitingApproval': return `${key}: waiting for approval of step ${o.step} (approvers: ${(o.approvers as string[]).join(', ') || 'any'}${o.fourEyes ? ', four eyes' : ''})\n  dop task approve ${key} ${o.step} --by <you>`;
     case 'Clarifying': return `${key}: questions for the requester:\n${(o.questions as string[]).map((q, i) => `  ${i + 1}. ${q}`).join('\n')}`;
     case 'Waiting': return `${key}: step ${o.step} waits on watch ${o.watch} (${o.what}); no tokens until it ends`;
     case 'Done': case 'Failed': {
@@ -190,7 +310,7 @@ export function renderErrors(key: string, e: import('@devops-operator/core').Tas
     out.push('', 'retries');
     for (const r of e.retries) out.push(`  ${at(r.at)}  ${r.step} by ${r.by}`);
   }
-  if (e.steps.length) out.push('', `after the fix: devops-operator task retry ${key} --by <you>`);
+  if (e.steps.length) out.push('', `after the fix: dop task retry ${key} --by <you>`);
   return out.join('\n');
 }
 
@@ -200,7 +320,7 @@ export async function task(args: string[], io: Io): Promise<number> {
   const fl = parse(rest);
   const known = ['new', 'list', 'show', 'approve', 'reject', 'run', 'resume', 'tick', 'retry'];
   if (!known.includes(sub)) { io.err(`unknown task command "${sub}"\n\n${TASK_HELP}`); return 2; }
-  const need = (n: number, usage: string) => { if (fl.pos.length < n) { io.err(`usage: devops-operator task ${usage}`); return false; } return true; };
+  const need = (n: number, usage: string) => { if (fl.pos.length < n) { io.err(`usage: dop task ${usage}`); return false; } return true; };
   if (sub === 'new' && !need(2, 'new <KEY> <title> [--body text] [--requester who]')) return 2;
   if (['show', 'run'].includes(sub) && !need(1, `${sub} <KEY>`)) return 2;
   if (sub === 'retry') {
@@ -222,7 +342,7 @@ export async function task(args: string[], io: Io): Promise<number> {
     switch (sub) {
       case 'new': {
         const t = op.intake({ key, title: fl.pos.slice(1).join(' '), ...(fl.f.body ? { body: fl.f.body } : {}), ...(fl.f.requester ? { requester: fl.f.requester } : {}) }, 'cli');
-        if (!t) { io.err(`${key} was taken before; use: devops-operator task run ${key}`); return 1; }
+        if (!t) { io.err(`${key} was taken before; use: dop task run ${key}`); return 1; }
         if (fl.f.queue !== undefined || w.hostless) { io.out(`${key}: queued; serve picks it up on its next tick`); return 0; }
         io.out(outcome(key, await op.run(key) as never));
         return 0;
@@ -305,7 +425,9 @@ export async function task(args: string[], io: Io): Promise<number> {
         const step = fl.pos[1] ?? store.getSteps(key, plan?.version).find((s) => s.state === 'awaiting-approval')?.step;
         if (!step) { io.err(`${key} has no step waiting for approval`); return 1; }
         try {
-          op.approve(key, step, fl.f.by!, sub === 'approve' ? 'approved' : 'rejected', fl.f.comment);
+          // --roles: the approver roles of --by (as the dashboard knows them from sign-in); without it the name itself
+          const roles = fl.f.roles ? [fl.f.by!, ...fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean)] : undefined;
+          op.approve(key, step, fl.f.by!, sub === 'approve' ? 'approved' : 'rejected', fl.f.comment, roles);
         } catch (e) { io.err((e as Error).message); return 1; }
         io.out(`${key}/${step} ${sub === 'approve' ? 'approved' : 'rejected'} by ${fl.f.by}`);
         io.out(outcome(key, await op.run(key) as never));

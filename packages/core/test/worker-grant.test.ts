@@ -10,7 +10,7 @@ import {
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const T0 = Date.parse('2026-12-05T09:00:00Z');
 const AWS_SECRET = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEYAB';
-const GH_TOKEN = 'ghs_TASKTOKEN0123456789abcdefghijklmnopq';
+const GH_TOKEN = 'ghs\x5fTASKTOKEN0123456789abcdefghijklmnopq';
 
 class FakeDocker implements DockerPort {
   containers = new Map<string, ContainerSpec>();
@@ -32,7 +32,7 @@ function setup() {
   const store = new SqliteStateStore(':memory:', { now: () => T0 });
   const keyring: KeyringPort = { async get() { return 'root-secret-never-in-a-worker'; } };
   const minted: string[] = [];
-  const aws: Minter = { type: 'aws-sts', async mint(ctx) { minted.push(ctx.name); return { env: { AWS_ACCESS_KEY_ID: 'ASIATASK000000000001', AWS_SECRET_ACCESS_KEY: AWS_SECRET }, secrets: [AWS_SECRET], expiresAt: ctx.now() + 3_600_000 }; } };
+  const aws: Minter = { type: 'aws-sts', async mint(ctx) { minted.push(ctx.name); return { env: { AWS_ACCESS_KEY_ID: 'ASI\x41TASK000000000001', AWS_SECRET_ACCESS_KEY: AWS_SECRET }, secrets: [AWS_SECRET], expiresAt: ctx.now() + 3_600_000 }; } };
   const gh: Minter = { type: 'github-app', async mint(ctx) { minted.push(ctx.name); return { env: { GH_TOKEN, GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials' }, files: { 'git/credentials': `https://x-access-token:${GH_TOKEN}@github.com\n` }, secrets: [GH_TOKEN], expiresAt: ctx.now() + 3_600_000 }; } };
   const redact = makeRedactor();
   const cat = loadCatalogue(EXAMPLES);

@@ -1,0 +1,26 @@
+# A TLS certificate is close to expiry: find why it did not renew (cert-manager, ACME challenge, DNS, issuer), say it
+# in the ticket and fix the configuration by pull request; renewal then happens on its own.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: A certificate expires soon
+  match:
+    labels: [certificate, tls]
+    hints: ["certificate", "cert expires", "TLS", "x509", "expiry", "cert-manager", "SSL"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: host, required: true, about: "the host name or the Certificate resource" }
+    - { name: repo, required: false, about: "owner/name of the repository with the issuer or ingress configuration" }
+  steps:
+    - { id: look, do: "find the certificate (Certificate, CertificateRequest, Order, Challenge and their events, or the load balancer's certificate), its notAfter and why it did not renew: failed challenge, DNS, rate limit, issuer", tier: R }
+    - { id: report, do: "write in the ticket when it expires, why it did not renew (with the events as evidence) and the fix", tier: W0, output: { kind: comment } }
+    - id: fix
+      do: "fix the configuration that blocks renewal (issuer, solver, DNS record, ingress annotation) and stage it for the pull request"
+      tier: W0
+      checkout: { host: "${{ codeHost }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+      output: { kind: pull-request, host: "${{ codeHost }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: confirm, do: "after the fix is deployed, check that a new certificate was issued: its notAfter and serial", tier: R }
+  verify: ["the certificate's notAfter is at least 30 days away", "the host serves the new certificate"]
+  rollback: "close the pull request; the old certificate stays until it expires"
+  manualMinutes: 40

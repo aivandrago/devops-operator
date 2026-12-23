@@ -1,0 +1,29 @@
+# The pollers' traffic through core's egress proxy only (DOP_POLLER_EGRESS=proxy), with workers and pollers:
+#
+#   docker compose -f compose.yaml -f compose.workers.yaml -f compose.pollers.yaml -f compose.pollers-proxy.yaml up -d
+#
+# The poller containers sit on an internal network with core alone: they reach core's internal API and its egress
+# proxy, nothing else. Core hands each one a proxy sign-in with every heartbeat that lets it reach only the hosts of its
+# own assignment (its trackers, Alertmanagers, the targets of its waits). DNS waits still use Docker's resolver.
+# The receiver stays on the default network: it publishes the webhook port.
+services:
+  core:
+    environment:
+      DOP_POLLER_EGRESS: proxy
+      DOP_POLLER_EGRESS_URL: http://core:3128
+    networks: [pollers]
+
+  pollers-intakes:
+    networks: [pollers]
+
+  pollers-sources:
+    networks: [pollers]
+
+  pollers-checks:
+    networks: [pollers]
+
+networks:
+  # internal: a poller reaches nothing but core (its internal port and its egress proxy)
+  pollers:
+    name: dop-pollers
+    internal: true

@@ -1,0 +1,21 @@
+# gcloud in the task's worker with the agent's gcp-impersonation token: describe and list at R, logs at R, any other
+# call W1. Deleting projects, keys of service accounts and organisation policies are never offered.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: dop-toolbox
+  egress: ["*.googleapis.com"]
+  tools:
+    - { name: describe, match: "gcloud * describe * | gcloud * list * | gcloud * get-iam-policy *", tier: R }
+    - { name: logs,     match: "gcloud logging read *",                                 tier: R }
+    - { name: cost,     match: "gcloud billing * list * | gcloud billing * describe * | gcloud recommender recommendations list *", tier: R }
+    - { name: write,    match: "gcloud *",                                              tier: W1 }
+  deny:
+    - "gcloud projects delete *"
+    - "gcloud organizations *"
+    - "gcloud iam service-accounts keys create *"
+    - "gcloud secrets versions access *"
+    - "gcloud auth *"
+    - "gcloud config *"

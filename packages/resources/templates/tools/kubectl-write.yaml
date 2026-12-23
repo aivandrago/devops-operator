@@ -1,0 +1,28 @@
+# kubectl changes in the task's worker, each one W1: a person approves the exact command before it runs.
+# Kept apart from the read-only server so an agent can be given reads without writes. Deleting is never offered.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: dop-toolbox
+  credential: "${{ credential }}"
+  egress: "${{ hosts }}"
+  tools:
+    - { name: diff,     match: "kubectl diff *",                       tier: R }
+    - { name: dry-run,  match: "kubectl apply --dry-run=server *",     tier: R }
+    - { name: restart,  match: "kubectl rollout restart *",            tier: W1 }
+    - { name: undo,     match: "kubectl rollout undo *",               tier: W1 }
+    - { name: scale,    match: "kubectl scale *",                      tier: W1 }
+    - { name: apply,    match: "kubectl apply *",                      tier: W1 }
+    - { name: annotate, match: "kubectl annotate * | kubectl label *", tier: W1 }
+  deny:
+    - "kubectl delete"
+    - "kubectl replace --force"
+    - "kubectl drain"
+    - "kubectl cordon"
+    - "kubectl exec"
+    - "kubectl get *secret*"
+    - "kubectl create secret"
+    - "kubectl config *"
+    - "kubectl --force"

@@ -28,7 +28,7 @@ const RULES: Rule[] = [
   { re: /\b(ExpiredToken(?:Exception)?|RequestExpired|The security token included in the request is expired)\b/i,
     make: () => ({ cause: 'expired-session', system: 'aws', fix: 'The task\'s AWS session expired before the step ended. Retry the step: a fresh session is minted. If it happens again, raise the credential\'s ttl (max 60m for STS).' }) },
   { re: /(Reauthentication required|invalid_grant|There was a problem refreshing your current auth tokens|Your current active account .* does not have any valid credentials)/i,
-    make: () => ({ cause: 'expired-session', system: 'gcp', fix: 'The gcloud login behind this credential expired. On the host run `gcloud auth login` (or `gcloud auth application-default login`), then `devops-operator secret set <workspace> <keychain item>` with the new refresh token.' }) },
+    make: () => ({ cause: 'expired-session', system: 'gcp', fix: 'The gcloud login behind this credential expired. On the host run `gcloud auth login` (or `gcloud auth application-default login`), then `dop admin secret set <workspace> <keychain item>` with the new refresh token.' }) },
   { re: /error: You must be logged in to the server \(Unauthorized\)|\bUnauthorized\b.*kube|the server has asked for the client to provide credentials/i,
     make: () => ({ cause: 'expired-session', system: 'kubernetes', fix: 'The cluster refused the token. Retry the step: the kubeconfig exec plugin asks for a fresh token. If it repeats, check the cloud session it rides on.' }) },
   { re: /\bBad credentials\b|HTTP 401.*github|gh: .*authentication/i,

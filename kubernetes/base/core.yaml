@@ -1,0 +1,119 @@
+# devops-operator core in a Kubernetes cluster (docs/install.md, "Kubernetes").
+#
+# One replica (SQLite has one writer), a non-root container with a read-only root, state on a volume claim, the
+# store key from a Secret, sign-in from a Secret. Workers run as pods in hypersurgery-workers: apply
+# workers.yaml as well (kustomization.yaml takes both). Rights to read the cluster and the operators are separate:
+#   dop operators access cluster | kubectl apply -f -     pods, logs, events, deployments… (never Secrets)
+#   dop operators access | kubectl apply -f -             the objects of the operators it reads
+#   dop operators access changes --namespaces a,b         approved restarts, scales, roll backs, per namespace
+#
+# Before applying, make the two Secrets (values never go into this file):
+#   kubectl create namespace devops-operator
+#   kubectl -n hypersurgery create secret generic dop-store-key --from-literal=connections.key="$(openssl rand -base64 32)"
+#   kubectl -n hypersurgery create secret generic dop-sign-in \
+#     --from-literal=DOP_TOKEN="$(openssl rand -base64 48)" --from-literal=DOP_TOKEN_ROLES=platform-lead
+# Keep a copy of the store key apart from backups of the volume: without it the stored connections are lost, and
+# with it in the same backup they are readable.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hypersurgery
+  # One namespace for devops-operator and the operators it installs. restricted fits devops-operator alone;
+  # the SKT agent runs privileged, so with SKT installed here the namespace is relabelled privileged
+  # (its config/agent does that). devops-operator's own pods stay restricted by their securityContext.
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dop-core, namespace: hypersurgery }
+# the token is mounted: core uses it for the workers' pods and for the read rights above, nothing else
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: dop-data, namespace: hypersurgery }
+spec:
+  accessModes: [ReadWriteOnce]
+  # storageClassName: <yours>; without it the cluster's default class
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-core, namespace: hypersurgery, labels: { app: dop-core } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }       # one writer: never two pods on one state.db
+  selector: { matchLabels: { app: dop-core } }
+  template:
+    metadata: { labels: { app: dop-core } }
+    spec:
+      serviceAccountName: dop-core
+      enableServiceLinks: false
+      # The images are public (anonymous pull). Mirrored to a private registry? Add
+      # imagePullSecrets: [{ name: <secret> }] here and DOP_PULL_SECRET below (docs/release.md).
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: core
+          # pin by digest (…/devops-operator@sha256:…) and check the signature first: docs/release.md
+          image: registry.example.com/dop/dop:latest
+          imagePullPolicy: IfNotPresent
+          args: ["server", "serve", "--listen", "0.0.0.0:8770", "--model", "claude"]
+          envFrom:
+            # DOP_TOKEN, DOP_TOKEN_NAME, DOP_TOKEN_ROLES; CLAUDE_CODE_OAUTH_TOKEN may go here too, or into
+            # Sources → Systems → List (stored encrypted with the store key)
+            - secretRef: { name: dop-sign-in }
+          env:
+            - { name: DOP_STORE_KEY_FILE, value: /op/key/connections.key }
+            - { name: DOP_IN_CONTAINER, value: "1" }
+            # workers as pods, one per task (workers.yaml)
+            - { name: DOP_WORKERS, value: kubernetes }
+            - { name: DOP_WORKER_NAMESPACE, value: hypersurgery-workers }
+            - { name: DOP_TOOLBOX, value: registry.example.com/dop/dop-toolbox:latest }   # pin by digest
+            - { name: DOP_WORKER_PULL, value: IfNotPresent }
+            # a private mirror only: the docker-registry Secret in the workers' namespace, for their pods
+            # - { name: DOP_PULL_SECRET, value: <secret> }
+            # sql_query on PostgreSQL and MySQL: a pod of this image per call (core has no database client)
+            - { name: DOP_DB_RUNNER, value: registry.example.com/dop/dop-db-runner:latest }   # pin by digest
+            # the egress proxy in core; the workers reach it through the Service of workers.yaml
+            - { name: DOP_EGRESS, value: "0.0.0.0:3128" }
+            - { name: DOP_EGRESS_URL, value: "http://dop-egress.hypersurgery.svc:3128" }
+          ports: [{ containerPort: 8770, name: http }, { containerPort: 3128, name: egress }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: "1", memory: 768Mi } }
+          readinessProbe: { httpGet: { path: /api/session, port: 8770 }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /api/session, port: 8770 }, initialDelaySeconds: 20, periodSeconds: 30, failureThreshold: 4 }
+          volumeMounts:
+            - { name: data, mountPath: /op/data }
+            - { name: key, mountPath: /op/key, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+            - { name: tmp, mountPath: /home/node }
+            # your resources instead of the examples in the image (imported into config.db on the first start):
+            #   kubectl -n hypersurgery create configmap dop-agents --from-file=<flat folder of .yaml files>
+            # - { name: dop-agents, mountPath: /op/agents, readOnly: true }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: dop-data } }
+        - { name: key, secret: { secretName: dop-store-key, defaultMode: 0440 } }
+        - { name: tmp, emptyDir: { sizeLimit: 512Mi } }
+        # - { name: dop-agents, configMap: { name: dop-agents } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: dop-core, namespace: hypersurgery }
+spec:
+  type: ClusterIP
+  selector: { app: dop-core }
+  ports: [{ name: http, port: 8770, targetPort: 8770 }]
+---
+# the dashboard: only from namespaces you label (your ingress controller's), not from every pod of the cluster.
+#   kubectl label namespace <ingress namespace> devops-operator/dashboard=allowed
+# `kubectl port-forward` goes through the kubelet and needs no label. Put TLS in front of the dashboard.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-core-from-ingress, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-core } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { devops-operator/dashboard: allowed } } }]
+      ports: [{ protocol: TCP, port: 8770 }]

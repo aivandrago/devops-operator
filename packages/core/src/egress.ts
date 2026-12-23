@@ -13,6 +13,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import type { Catalogue } from '@devops-operator/resources';
+import { modelsInForce } from './model-router.js';
 
 // ---------------------------------------------------------------- patterns
 
@@ -36,19 +37,37 @@ export function patternCovered(inner: string, outer: string[]): boolean {
 }
 
 /**
+ * The APIs of hosted AI models (SPEC §5.1.1). Under `models.localOnly` no task reaches them, whatever its ToolServers
+ * allow: a tool cannot be used to send the prompt's data out instead.
+ */
+const MODEL_API_HOSTS: RegExp[] = [
+  /(^|\.)anthropic\.com$/, /(^|\.)claude\.ai$/, /(^|\.)openai\.com$/, /\.openai\.azure\.com$/, /\.services\.ai\.azure\.com$/, /(^|\.)cognitiveservices\.azure\.com$/,
+  /^generativelanguage\.googleapis\.com$/, /(^|-)aiplatform\.googleapis\.com$/, /^bedrock(-runtime|-agent-runtime)?(-fips)?\.[a-z0-9-]+\.amazonaws\.com$/,
+  /(^|\.)mistral\.ai$/, /(^|\.)cohere\.(ai|com)$/, /(^|\.)groq\.com$/, /(^|\.)together\.(ai|xyz)$/, /(^|\.)openrouter\.ai$/, /(^|\.)deepseek\.com$/,
+  /(^|\.)x\.ai$/, /(^|\.)fireworks\.ai$/, /(^|\.)perplexity\.ai$/, /^api-inference\.huggingface\.co$/, /(^|\.)replicate\.com$/,
+];
+export function modelApiHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  return MODEL_API_HOSTS.some((r) => r.test(h));
+}
+/** Does an allow-list pattern name a hosted model API (exactly, or a wildcard that is one, e.g. *.openai.com)? */
+const patternIsModelApi = (p: string) => modelApiHost(p.startsWith('*.') ? p.slice(2) : p);
+
+/**
  * The hosts a task may reach: the egress of the agent's ToolServers, kept only where the workspace's egress covers
  * them. Returns what is allowed and what the workspace refuses (shown by `validate` and the UI).
  */
-export function taskEgress(cat: Catalogue, workspace: string, toolServers: string[]): { allow: string[]; outside: string[] } {
+export function taskEgress(cat: Catalogue, workspace: string, toolServers: string[]): { allow: string[]; outside: string[]; localOnly?: true } {
   const ws = cat.ofKind('Workspace').find((e) => e.name === workspace)?.resource?.spec as { egress?: string[] } | undefined;
-  const ceiling = ws?.egress ?? [];
+  const localOnly = modelsInForce(cat, workspace).localOnly;
+  const ceiling = (ws?.egress ?? []).filter((p) => !(localOnly && patternIsModelApi(p)));
   const allow = new Set<string>();
   const outside = new Set<string>();
   for (const name of toolServers) {
     const ts = cat.ofKind('ToolServer').find((e) => e.name === name && (!e.workspace || e.workspace === workspace))?.resource?.spec as { egress?: string[] } | undefined;
-    for (const p of ts?.egress ?? []) (patternCovered(p, ceiling) ? allow : outside).add(p.toLowerCase());
+    for (const p of ts?.egress ?? []) (patternCovered(p, ceiling) && !(localOnly && patternIsModelApi(p)) ? allow : outside).add(p.toLowerCase());
   }
-  return { allow: [...allow].sort(), outside: [...outside].sort() };
+  return { allow: [...allow].sort(), outside: [...outside].sort(), ...(localOnly ? { localOnly: true as const } : {}) };
 }
 
 // ---------------------------------------------------------------- addresses that are never reachable
@@ -76,6 +95,8 @@ export interface EgressProxyOptions {
   allowLoopback?: boolean;
   /** Called on every refusal, so core can audit it. */
   onDenied?: (d: EgressDenial) => void;
+  /** Is local only on for this workspace now (SPEC §5.1.1)? Then hosted model APIs are refused even when allowed. */
+  localOnly?: (workspace: string) => boolean;
   resolve?: (host: string) => Promise<string[]>;
   connectTimeoutMs?: number;
 }
@@ -113,6 +134,7 @@ export class EgressProxy {
     if (!g) return { ok: false, why: 'no task token' };
     if (!(g.ports ?? DEFAULT_PORTS).includes(port)) return { ok: false, why: `port ${port} is not allowed` };
     if (!hostAllowed(host, g.hosts)) return { ok: false, why: `${host} is not in the task's egress allow-list` };
+    if (modelApiHost(host) && this.o.localOnly?.(g.workspace)) return { ok: false, why: `${host} is a hosted AI model API and local only is on: no data leaves for a model outside your network` };
     let ips: string[];
     if (net.isIP(host)) ips = [host];
     else {

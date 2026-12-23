@@ -1,4 +1,12 @@
 export * from './store.js';
-export { SqliteStateStore, openWorkspaceState, GENESIS, type SqliteOptions } from './sqlite.js';
+export { SqliteStateStore, openWorkspaceState, GENESIS, STATE_SCHEMA, TASK_TIMES_FROM, newerSchema, type SqliteOptions } from './sqlite.js';
 export { canonicalJson, sha256 } from './hash.js';
-export { ConfigStore, openConfigStore, type ConfigVersion, type ConfigInput, type ConfigStatus } from './config.js';
+export { ConfigStore, openConfigStore, CONFIG_SCHEMA, type ConfigVersion, type ConfigInput, type ConfigStatus } from './config.js';
+export { ConnectionStore, ConnectionError, type Connection, type OpenedConnection } from './connections.js';
+export { renameInStateDb, renameInConfigDb, type RenameCounts, type ConfigRenameOptions } from './rename.js';
+export { KnowledgeStore, KnowledgeError, factOf, learnedOf, ftsQuery, searchWords, factHash, tokensOf, NODE as KNOWLEDGE_NODE, type Fact, type FactStatus, type FactSource, type FactTopic, FACT_TOPICS, type FactHistory, type DocChunk, type RepoSync, type KnowledgeHit, type KnowledgeIndex, type KnowledgeQuery, type LearnedItem, type LearnedInput, type LearnedOrigin, type LearnedStatus, type LearnedType, type LearnedHistory, type ItemSnap, type Combine } from './knowledge.js';
+export { EmbeddedKnowledgeStore, embeddedOn, loadEmbedded, openEmbeddedFor, DRAFT_TTL, type EmbeddedStore, type EmbeddedModule, type EmbeddedChainRow } from './embedded-store.js';
+export { StoreMirror, dualParts, removeDual, chainHash, STORE_PARTS, type StorePart, type StoreHealth, type MigrationReport } from './store-mirror.js';
+export { DualKnowledgeStore } from './knowledge-dual.js';
+export { SEARCH_EVAL_QUERIES, FTS_TOKENIZE, FtsTerms, evalQueries, searchEval, type SearchEval, type EvalQuery } from './search-eval.js';
+export { PeopleStore, PeopleError, type Person } from './people.js';

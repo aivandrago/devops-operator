@@ -1,0 +1,18 @@
+# GitHub's MCP server, started in the task's worker with the step's GitHub token. Merging is W1.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: mcp-stdio
+  command: ["github-mcp-server", "stdio", "--toolsets", "repos,pull_requests,actions"]
+  credential: "${{ credential }}"
+  egress: ["api.github.com", "github.com"]
+  tools:
+    - { name: get_*,               tier: R }
+    - { name: list_*,              tier: R }
+    - { name: search_*,            tier: R }
+    - { name: create_branch,       tier: W0 }
+    - { name: create_pull_request, tier: W0 }
+    - { name: add_comment*,        tier: W0 }
+    - { name: merge_pull_request,  tier: W1 }
+  deny: ["delete_*", "update_branch_protection", "*secret*"]

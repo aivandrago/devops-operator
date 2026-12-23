@@ -1,0 +1,75 @@
+# vLLM (OpenAI-compatible) next to dop in Kubernetes, on an NVIDIA GPU node (docs/own-model.md).
+#
+#   kubectl -n hypersurgery create secret generic vllm-api-key --from-literal=key="$(openssl rand -hex 24)"
+#   kubectl apply -f kubernetes/own-model/vllm.yaml
+#
+# Store the same key in dop as an "Own model endpoint" connection, a Credential of type model-api on it, and a
+# ModelProvider with url http://vllm.hypersurgery.svc:8000/v1 (examples/own-model/vllm.yaml). Only dop's core reaches it.
+# The first start downloads the weights into the volume (minutes); the startup probe waits up to 30 minutes.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: vllm-cache, namespace: hypersurgery }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 60Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: vllm, namespace: hypersurgery, labels: { app: vllm } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: vllm } }
+  template:
+    metadata: { labels: { app: vllm } }
+    spec:
+      securityContext: { seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.35.0
+          args:
+            - --model=Qwen/Qwen2.5-7B-Instruct          # 24 GB GPU; Qwen/Qwen2.5-32B-Instruct-AWQ on 48 GB
+            - --served-model-name=qwen2.5-7b-instruct   # the name in the ModelProvider's models list
+            - --max-model-len=32768
+            - --gpu-memory-utilization=0.90
+            - --enable-auto-tool-choice
+            - --tool-call-parser=hermes                 # Qwen 2.5 / 3; Llama 3.x: llama3_json
+            - --api-key=$(VLLM_API_KEY)
+          env:
+            - name: VLLM_API_KEY
+              valueFrom: { secretKeyRef: { name: vllm-api-key, key: key } }
+            # - name: HF_TOKEN                          # gated models only
+            #   valueFrom: { secretKeyRef: { name: hf-token, key: token } }
+          ports: [{ name: http, containerPort: 8000 }]
+          resources:
+            limits: { nvidia.com/gpu: 1, memory: 32Gi }
+            requests: { cpu: "4", memory: 16Gi }
+          volumeMounts:
+            - { name: cache, mountPath: /root/.cache/huggingface }
+            - { name: shm, mountPath: /dev/shm }
+          startupProbe: { httpGet: { path: /health, port: http }, periodSeconds: 10, failureThreshold: 180 }
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 30, failureThreshold: 5 }
+          securityContext: { allowPrivilegeEscalation: false }
+      volumes:
+        - name: cache
+          persistentVolumeClaim: { claimName: vllm-cache }
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 4Gi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: vllm, namespace: hypersurgery }
+spec:
+  selector: { app: vllm }
+  ports: [{ name: http, port: 8000, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: vllm-from-dop, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: vllm } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 8000 }]

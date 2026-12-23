@@ -20,6 +20,14 @@ export interface ContainerSpec {
   memoryBytes?: number;
   nanoCpus?: number;
   pidsLimit?: number;
+  /** Pods only: the pod is stopped after this many seconds (activeDeadlineSeconds). */
+  deadlineSeconds?: number;
+  /** Pods only: /etc/hosts entries (hostAliases), so a name resolves to the address core checked. */
+  hostAliases?: { ip: string; hostnames: string[] }[];
+  /** Pods only: what this pod asks for, instead of the pool's default requests. */
+  requests?: { cpu: string; memory: string };
+  /** Pods only: the app.kubernetes.io/name label (default devops-operator-worker). */
+  app?: string;
 }
 
 export interface ExecRequest {
@@ -27,8 +35,10 @@ export interface ExecRequest {
   env?: string[];
   user?: string;
   workdir?: string;
-  stdin?: string;
+  stdin?: string | Buffer;
   signal?: AbortSignal;
+  /** Output as it comes (the session screen); the result still has all of it. Optional for a port: without it the output comes at the end. */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: Buffer) => void;
 }
 
 export interface ExecResult { code: number | null; stdout: Buffer; stderr: Buffer }
@@ -70,6 +80,10 @@ export interface DockerPort {
   /** Containers with all these labels (running or not). */
   list(labels: Record<string, string>): Promise<{ id: string; labels: Record<string, string> }[]>;
   inspect(id: string): Promise<{ running: boolean; user: string; readonlyRootfs: boolean; capDrop: string[]; network: string } | undefined>;
+  /** Several pools (placement.ts): core's egress proxy as this worker reaches it, when not the pool's default. */
+  egressUrl?(id: string): string | undefined;
+  /** Several pools: the pool that holds this worker, for the session screen. */
+  poolOf?(id: string): string;
 }
 
 export class DockerError extends Error {
@@ -84,7 +98,7 @@ export interface DockerApiOptions {
   socketPath?: string;
   /** Or a TCP endpoint, e.g. http://docker-proxy:2375. */
   url?: string;
-  /** API version prefix; Docker 24+ all speak 1.43. */
+  /** API version; default: agreed with the engine on first use (1.44 where it can, else what the engine allows). */
   version?: string;
 }
 
@@ -103,21 +117,56 @@ export function demux(buf: Buffer): { stdout: Buffer; stderr: Buffer } {
   return { stdout: Buffer.concat(out), stderr: Buffer.concat(err) };
 }
 
+const num = (v: string) => { const [a, b] = v.split('.').map(Number); return (a ?? 0) * 1000 + (b ?? 0); };
+
+/** The API version to speak: 1.44 where the engine takes it, else its minimum or its maximum. */
+export function pickApiVersion(engine: { ApiVersion?: string; MinAPIVersion?: string }): string {
+  const want = '1.44';
+  if (engine.MinAPIVersion && num(engine.MinAPIVersion) > num(want)) return engine.MinAPIVersion;
+  if (engine.ApiVersion && num(engine.ApiVersion) < num(want)) return engine.ApiVersion;
+  return want;
+}
+
 export class DockerApi implements DockerPort {
   private readonly base: { socketPath?: string; host?: string; port?: number };
-  private readonly v: string;
+  private v?: Promise<string>;
+  /** The prefix once agreed (exec start streams after an exec create, which agreed it). */
+  private vs = '/v1.44';
   constructor(o: DockerApiOptions = {}) {
     if (o.url) {
       const u = new URL(o.url);
       this.base = { host: u.hostname, port: Number(u.port || 2375) };
     } else this.base = { socketPath: o.socketPath ?? '/var/run/docker.sock' };
-    this.v = `/v${o.version ?? '1.43'}`;
+    if (o.version) this.v = Promise.resolve(`/v${o.version}`);
   }
 
-  private call<T>(method: string, path: string, body?: unknown, expect: number[] = [200, 201, 204]): Promise<T> {
+  /**
+   * The version prefix, agreed once with the engine (GET /version): 1.44 where the engine takes it, else its minimum
+   * (Docker 29 refuses anything below 1.44) or its maximum (Docker 24 speaks up to 1.43).
+   */
+  private prefix(): Promise<string> {
+    this.v ??= new Promise<string>((resolve) => {
+      // the engine did not say: 1.44 for this call, and ask again next time
+      const fallback = () => { this.v = undefined; resolve('/v1.44'); };
+      const req = http.request({ ...this.base, method: 'GET', path: '/version', timeout: 10_000 }, (res) => {
+        const parts: Buffer[] = [];
+        res.on('data', (c: Buffer) => parts.push(c));
+        res.on('end', () => {
+          try { resolve(`/v${pickApiVersion(JSON.parse(Buffer.concat(parts).toString('utf8')) as { ApiVersion?: string; MinAPIVersion?: string })}`); } catch { fallback(); }
+        });
+      });
+      req.on('timeout', () => req.destroy());
+      req.on('error', fallback);
+      req.end();
+    });
+    return this.v.then((v) => { this.vs = v; return v; });
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown, expect: number[] = [200, 201, 204]): Promise<T> {
     const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+    const v = await this.prefix();
     return new Promise((resolve, reject) => {
-      const req = http.request({ ...this.base, method, path: this.v + path, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) } }, (res) => {
+      const req = http.request({ ...this.base, method, path: v + path, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) } }, (res) => {
         const parts: Buffer[] = [];
         res.on('data', (c: Buffer) => parts.push(c));
         res.on('end', () => {
@@ -196,7 +245,9 @@ export class DockerApi implements DockerPort {
       ...(q.workdir ? { WorkingDir: q.workdir } : {}),
       AttachStdin: q.stdin !== undefined, AttachStdout: true, AttachStderr: true, Tty: false,
     });
-    const raw = await this.stream(`/exec/${ex.Id}/start`, { Detach: false, Tty: false }, q.stdin, q.signal);
+    const on = q.onOutput;
+    const live = on ? new Demuxer((b) => on('stdout', b), (b) => on('stderr', b)) : undefined;
+    const raw = await this.stream(`/exec/${ex.Id}/start`, { Detach: false, Tty: false }, q.stdin, q.signal, live ? (c) => { try { live.push(c); } catch { /* the screen only */ } } : undefined);
     const { stdout, stderr } = demux(raw);
     const info = await this.call<{ ExitCode: number | null; Running: boolean }>('GET', `/exec/${ex.Id}/json`);
     return { code: info.Running ? null : info.ExitCode, stdout, stderr };
@@ -208,8 +259,9 @@ export class DockerApi implements DockerPort {
       AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false,
     });
     const data = Buffer.from(JSON.stringify({ Detach: false, Tty: false }));
+    const v = await this.prefix();
     const sock = await new Promise<Duplex>((resolve, reject) => {
-      const req = http.request({ ...this.base, method: 'POST', path: `${this.v}/exec/${ex.Id}/start`, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Connection: 'Upgrade', Upgrade: 'tcp' } });
+      const req = http.request({ ...this.base, method: 'POST', path: `${v}/exec/${ex.Id}/start`, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Connection: 'Upgrade', Upgrade: 'tcp' } });
       req.on('upgrade', (_res, s, head) => { if (head.length) s.unshift(head); resolve(s); });
       req.on('response', (res) => {
         const e: Buffer[] = [];
@@ -240,17 +292,17 @@ export class DockerApi implements DockerPort {
   }
 
   /** POST that Docker hijacks into a raw stream: write stdin (if any), half-close, read to the end. */
-  private stream(path: string, body: unknown, stdin: string | undefined, signal?: AbortSignal): Promise<Buffer> {
+  private stream(path: string, body: unknown, stdin: string | Buffer | undefined, signal?: AbortSignal, onData?: (c: Buffer) => void): Promise<Buffer> {
     const data = Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {
       const parts: Buffer[] = [];
       let sock: Duplex | undefined;
       const onAbort = () => { sock?.destroy(); req.destroy(new Error('aborted')); };
-      const req = http.request({ ...this.base, method: 'POST', path: this.v + path, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Connection: 'Upgrade', Upgrade: 'tcp' } });
+      const req = http.request({ ...this.base, method: 'POST', path: this.vs + path, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Connection: 'Upgrade', Upgrade: 'tcp' } });
       const collect = (s: Duplex | http.IncomingMessage, head?: Buffer) => {
         if (!(s instanceof http.IncomingMessage)) sock = s;
-        if (head?.length) parts.push(head);
-        s.on('data', (c: Buffer) => parts.push(c));
+        if (head?.length) { parts.push(head); onData?.(head); }
+        s.on('data', (c: Buffer) => { parts.push(c); onData?.(c); });
         s.on('end', () => { signal?.removeEventListener('abort', onAbort); resolve(Buffer.concat(parts)); });
         s.on('close', () => { signal?.removeEventListener('abort', onAbort); resolve(Buffer.concat(parts)); });
         s.on('error', reject);

@@ -1,0 +1,16 @@
+# Where core itself may restart, scale or roll back a workload, as an approved plan step (W1, two people for a change).
+# Only the namespace named here; the model never gets a write tool for it. Give core the rights in that namespace:
+#   dop operators access changes --namespaces <namespace> | kubectl apply -f -
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: kubernetes
+  tools:
+    - { name: get,    tier: R }
+    - { name: events, tier: R }
+  changes:
+    namespaces:
+      - { namespace: "${{ namespace }}", environment: "${{ environment }}" }
+    replicas: { min: 1, max: "${{ maxReplicas }}" }
+    timeout: 10m

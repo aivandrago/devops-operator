@@ -1,0 +1,323 @@
+{
+ "name": "gitea-errors",
+ "about": "Gitea answers that are not tickets: refused token, redirect, not JSON, a message with the token in it, no labels, no sign-in",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "intakes"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:refused",
+     "source": "gitea:refused",
+     "intake": "refused",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors1",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000,
+     "comments": {
+      "firstLook": [
+       "acme/errors1#1"
+      ],
+      "known": [],
+      "since": 0,
+      "at": 1797933600000
+     }
+    },
+    {
+     "id": "intake:gitea:moved",
+     "source": "gitea:moved",
+     "intake": "moved",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors2",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:gitea:html",
+     "source": "gitea:html",
+     "intake": "html",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors3",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:gitea:leak",
+     "source": "gitea:leak",
+     "intake": "leak",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors4",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:gitea:forbidden",
+     "source": "gitea:forbidden",
+     "intake": "forbidden",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors5",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:gitea:nolabels",
+     "source": "gitea:nolabels",
+     "intake": "nolabels",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors6",
+      "labels": [],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:gitea:nosignin",
+     "source": "gitea:nosignin",
+     "intake": "nosignin",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors7",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "not json",
+     "everyMs": 60000
+    },
+    {
+     "id": "intake:gitea:empty",
+     "source": "gitea:empty",
+     "intake": "empty",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/errors8",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 60000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 60000,
+     "comments": {
+      "firstLook": [],
+      "known": [
+       "acme/errors8#1"
+      ],
+      "since": 1797933540000,
+      "at": 1797933600000
+     }
+    }
+   ],
+   "sources": [],
+   "checks": []
+  }
+ ],
+ "services": [
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors1/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 401,
+   "json": {
+    "message": "token is required"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors1/issues/1/comments",
+   "status": 401,
+   "json": {
+    "message": "token is required"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors2/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 301,
+   "text": "",
+   "headers": {
+    "location": "https://elsewhere.example.com/"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors3/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 200,
+   "text": "<!DOCTYPE html><html><body>Sign in</body></html>"
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors4/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 422,
+   "json": {
+    "message": "invalid token gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6 for user"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors5/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 403,
+   "json": {
+    "message": "forbidden"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors8/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 200,
+   "text": ""
+  },
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/errors8/issues/comments?since=2026-12-22T09%3A59%3A00.000Z&limit=50&page=1",
+   "status": 200,
+   "json": []
+  }
+ ],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:refused",
+      "kind": "error",
+      "error": "Gitea GET /repos/acme/errors1/issues: 401 the token was refused"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:refused",
+      "kind": "error",
+      "part": "comments",
+      "error": "Gitea GET /repos/acme/errors1/issues/1/comments: 401 the token was refused"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:moved",
+      "kind": "error",
+      "error": "Gitea GET /repos/acme/errors2/issues: 301 a redirect: the repository was renamed, or the address is wrong"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:html",
+      "kind": "error",
+      "error": "Gitea GET /repos/acme/errors3/issues: the answer is not JSON"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:leak",
+      "kind": "error",
+      "error": "Gitea GET /repos/acme/errors4/issues: 422 invalid token [REDACTED] for user"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:forbidden",
+      "kind": "error",
+      "error": "Gitea GET /repos/acme/errors5/issues: 403 refused: the token needs write for issue, and its user access to the repository"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:nolabels",
+      "kind": "error",
+      "error": "a gitea intake needs labels: it never takes every issue"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:nosignin",
+      "kind": "error",
+      "error": "the gitea connection has no address and token"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:empty",
+      "kind": "tickets",
+      "tickets": []
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:empty",
+      "kind": "comments",
+      "comments": [],
+      "plan": {
+       "firstLook": [],
+       "at": 1797933600000
+      }
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:gitea:refused",
+     "intake:gitea:moved",
+     "intake:gitea:html",
+     "intake:gitea:leak",
+     "intake:gitea:forbidden",
+     "intake:gitea:nolabels",
+     "intake:gitea:nosignin",
+     "intake:gitea:empty"
+    ]
+   }
+  ],
+  "calls": [
+   "GET https://git.example.com/api/v1/repos/acme/errors1/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/errors1/issues/1/comments auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/errors2/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/errors3/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/errors4/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/errors5/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/errors8/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/errors8/issues/comments?since=2026-12-22T09%3A59%3A00.000Z&limit=50&page=1 auth=token"
+  ],
+  "log": [
+   "assignment: intake:gitea:empty,intake:gitea:forbidden,intake:gitea:html,intake:gitea:leak,intake:gitea:moved,intake:gitea:nolabels,intake:gitea:nosignin,intake:gitea:refused"
+  ]
+ }
+}

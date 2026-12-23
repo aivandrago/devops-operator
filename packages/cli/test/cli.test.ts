@@ -52,6 +52,32 @@ describe('cli', () => {
     expect(await cli('audit', 'verify', file)).toMatchObject({ code: 0, out: 'audit chain ok: 1 rows' });
   });
 
+  it('migrate-store: refused with the switch off; with it, a dry run, a copy, then "already"', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dop-cli-')), 'state.db');
+    const s = new SqliteStateStore(file, { env: {} });
+    s.knowledge('acme').addFact({ node: 'service:ops', text: 'Backups run nightly at two', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
+    s.close();
+    const keep = { ...process.env };
+    try {
+      delete process.env.DOP_STORE;
+      expect(await cli('migrate-store', file)).toMatchObject({ code: 2, err: expect.stringMatching(/double write is off/) });
+      if (!process.env.DOP_EMBEDDED_ADDON) return;
+      process.env.DOP_STORE = 'embedded-dual';
+      const dry = await cli('migrate-store', file, '--dry-run');
+      expect(dry).toMatchObject({ code: 0, out: expect.stringMatching(/knowledge: would copy/) });
+      expect(dry.out).toMatch(/knowledge_facts: SQLite 1, store 0/);
+      const go = await cli('migrate-store', file);
+      expect(go).toMatchObject({ code: 0, out: expect.stringMatching(/knowledge: copied/) });
+      expect(go.out).toMatch(/knowledge_facts: SQLite 1, store 1, same contents/);
+      expect(await cli('migrate-store', file)).toMatchObject({ code: 0, out: expect.stringMatching(/knowledge: already/) });
+      const back = new SqliteStateStore(file, { env: {} });
+      expect(back.auditRows(1, 100).filter((r) => r.kind === 'store.migrate').map((r) => (r.data as { result: string }).result)).toEqual(['copied', 'already']);
+      back.close();
+    } finally {
+      process.env = keep;
+    }
+  });
+
   it('unknown commands exit 2 with help', async () => {
     const r = await cli('frobnicate');
     expect(r.code).toBe(2);
@@ -131,9 +157,11 @@ describe('task commands', () => {
     const bad = await cli('task', 'approve', 'PLAT-7', '--by', 'mallory', ...common);
     expect(bad.code).toBe(1);
     expect(bad.err).toContain('not an approver');
-    const a = await cli('task', 'approve', 'PLAT-7', '--by', 'platform-lead', ...common);
+    // a person approves with a role the policy lists
+    expect((await cli('task', 'approve', 'PLAT-7', '--by', 'anna', '--roles', 'sre', ...common)).err).toContain('not an approver');
+    const a = await cli('task', 'approve', 'PLAT-7', '--by', 'anna', '--roles', 'platform-lead', ...common);
     expect(a.code).toBe(0);
-    expect(a.out).toContain('PLAT-7/apply approved by platform-lead');
+    expect(a.out).toContain('PLAT-7/apply approved by anna');
     expect(a.out).toContain('PLAT-7: Done — node group resized (dry run)');
     expect((await cli('task', 'list', '--state', 'Done', ...common)).out).toContain('PLAT-7');
   }, 20_000);

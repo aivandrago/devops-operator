@@ -1,0 +1,15 @@
+# Prometheus and Alertmanager over their HTTP APIs, read-only, with curl in the task's worker (GET only). For servers
+# without sign-in inside your network; the hosts must be in the workspace's egress.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: dop-toolbox
+  egress: ["${{ prometheusHost }}", "${{ alertmanagerHost }}"]
+  tools:
+    - { name: query,   match: "curl -fsS https://${{ prometheusHost }}/api/v1/query* | curl -fsS -G https://${{ prometheusHost }}/api/v1/query* *", tier: R }
+    - { name: series,  match: "curl -fsS https://${{ prometheusHost }}/api/v1/(series|labels|label|metadata)* | curl -fsS -G https://${{ prometheusHost }}/api/v1/(series|labels|label)* *", tier: R }
+    - { name: rules,   match: "curl -fsS https://${{ prometheusHost }}/api/v1/(rules|alerts|targets)*", tier: R }
+    - { name: alerts,  match: "curl -fsS https://${{ alertmanagerHost }}/api/v2/(alerts|silences|status)*", tier: R }
+  deny: ["curl -X", "curl --request", "curl -d", "curl --data*", "curl -F", "curl --form*", "curl -T", "curl --upload-file", "curl -o", "curl --output", "curl -K", "curl --config", "curl -u", "curl --user", "curl -H", "curl --header"]

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ConfigStore, openConfigStore } from '../src/index.js';
 
-const doc = (enabled: boolean) => ({ apiVersion: 'devops-operator/v1alpha1', kind: 'Source', metadata: { name: 's' }, spec: { type: 'skt', enabled } });
+const doc = (enabled: boolean) => ({ apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Source', metadata: { name: 's' }, spec: { type: 'skt', enabled } });
 
 describe('config.db', () => {
   it('a save adds a version and keeps the one before', () => {
@@ -33,6 +33,17 @@ describe('config.db', () => {
     c.save({ kind: 'Source', workspace: '', name: 's', doc: doc(true), by: 'carl', why: 'meanwhile' });
     expect(() => c.decide(q.id, 'boris', 'approved')).toThrow('changed since');
     expect(c.decide(q.id, 'boris', 'rejected', 'stale')).toMatchObject({ status: 'rejected', comment: 'stale' });
+  });
+
+  it('solo owner: the author approves their own proposal only with self, and it is marked solo', () => {
+    const c = new ConfigStore(':memory:');
+    const p = c.propose({ kind: 'Source', workspace: '', name: 's', doc: doc(true), by: 'anna', why: 'new' });
+    expect(() => c.decide(p.id, 'anna', 'approved')).toThrow('a second person');
+    expect(() => c.decide(p.id, 'boris', 'approved', undefined, { self: true })).toThrow('proposed by anna');
+    expect(c.decide(p.id, 'anna', 'approved', 'alone', { self: true })).toMatchObject({ status: 'running', decidedBy: 'anna', solo: true });
+    expect(c.history('Source', '', 's').at(-1)!.solo).toBe(true);
+    const q = c.propose({ kind: 'Source', workspace: '', name: 's', doc: doc(false), by: 'anna', why: 'off' });
+    expect(c.decide(q.id, 'boris', 'approved').solo).toBeUndefined();
   });
 
   it('lives next to state.db and survives a reopen', () => {

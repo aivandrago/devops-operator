@@ -1,0 +1,497 @@
+{
+ "name": "rounds",
+ "about": "four rounds a minute apart through the egress proxy: an intake polled every 2 min, a source read again at once when its settings (mark) change, a poller that leaves and comes back",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 5,
+ "groups": [
+  "intakes",
+  "sources"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:gitea-ops",
+     "source": "gitea:gitea-ops",
+     "intake": "gitea-ops",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/ops",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 120000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 120000
+    }
+   ],
+   "sources": [
+    {
+     "id": "source:ward-cluster",
+     "source": "ward-cluster",
+     "everyMs": 300000,
+     "mark": "ward-1",
+     "kube": {
+      "title": "Ward Operator",
+      "group": "ward.hypersurgery.dev",
+      "version": "v1alpha1",
+      "plurals": [
+       "securityreports"
+      ]
+     }
+    }
+   ],
+   "checks": [],
+   "egress": {
+    "url": "http://dop-egress.example.svc:3128",
+    "user": "poller-dop-pollers-test-0",
+    "token": "egress-token-eeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   }
+  },
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:gitea-ops",
+     "source": "gitea:gitea-ops",
+     "intake": "gitea-ops",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/ops",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 120000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 120000
+    }
+   ],
+   "sources": [
+    {
+     "id": "source:ward-cluster",
+     "source": "ward-cluster",
+     "everyMs": 300000,
+     "mark": "ward-1",
+     "kube": {
+      "title": "Ward Operator",
+      "group": "ward.hypersurgery.dev",
+      "version": "v1alpha1",
+      "plurals": [
+       "securityreports"
+      ]
+     }
+    }
+   ],
+   "checks": [],
+   "egress": {
+    "url": "http://dop-egress.example.svc:3128",
+    "user": "poller-dop-pollers-test-0",
+    "token": "egress-token-eeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   }
+  },
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:gitea-ops",
+     "source": "gitea:gitea-ops",
+     "intake": "gitea-ops",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/ops",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 120000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 120000
+    }
+   ],
+   "sources": [
+    {
+     "id": "source:ward-cluster",
+     "source": "ward-cluster",
+     "everyMs": 300000,
+     "mark": "ward-2",
+     "kube": {
+      "title": "Ward Operator",
+      "group": "ward.hypersurgery.dev",
+      "version": "v1alpha1",
+      "plurals": [
+       "securityreports"
+      ]
+     }
+    }
+   ],
+   "checks": [],
+   "egress": {
+    "url": "http://dop-egress.example.svc:3128",
+    "user": "poller-dop-pollers-test-0",
+    "token": "egress-token-eeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   }
+  },
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [],
+   "sources": [
+    {
+     "id": "source:ward-cluster",
+     "source": "ward-cluster",
+     "everyMs": 300000,
+     "mark": "ward-2",
+     "kube": {
+      "title": "Ward Operator",
+      "group": "ward.hypersurgery.dev",
+      "version": "v1alpha1",
+      "plurals": [
+       "securityreports"
+      ]
+     }
+    }
+   ],
+   "checks": [],
+   "egress": {
+    "url": "http://dop-egress.example.svc:3128",
+    "user": "poller-dop-pollers-test-0",
+    "token": "egress-token-eeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   }
+  },
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:gitea-ops",
+     "source": "gitea:gitea-ops",
+     "intake": "gitea-ops",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/ops",
+      "labels": [
+       "dop"
+      ],
+      "connection": "gitea-dop",
+      "everyMs": 120000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6\"}",
+     "everyMs": 120000
+    }
+   ],
+   "sources": [
+    {
+     "id": "source:ward-cluster",
+     "source": "ward-cluster",
+     "everyMs": 300000,
+     "mark": "ward-2",
+     "kube": {
+      "title": "Ward Operator",
+      "group": "ward.hypersurgery.dev",
+      "version": "v1alpha1",
+      "plurals": [
+       "securityreports"
+      ]
+     }
+    }
+   ],
+   "checks": [],
+   "egress": {
+    "url": "http://dop-egress.example.svc:3128",
+    "user": "poller-dop-pollers-test-0",
+    "token": "egress-token-eeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   }
+  }
+ ],
+ "services": [
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/ops/issues?type=issues&state=open&labels=dop&limit=50&page=1",
+   "status": 200,
+   "json": [
+    {
+     "id": 1001,
+     "url": "https://git.example.com/api/v1/repos/acme/ops/issues/1",
+     "html_url": "https://git.example.com/acme/ops/issues/1",
+     "number": 1,
+     "user": {
+      "id": 3,
+      "login": "anna",
+      "full_name": "Anna",
+      "email": "anna@example.com"
+     },
+     "original_author": "",
+     "title": "Issue 1: Rotate the cert",
+     "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+     "ref": "",
+     "assets": [],
+     "labels": [
+      {
+       "id": 1,
+       "name": "dop",
+       "exclusive": false,
+       "is_archived": false,
+       "color": "e11d21",
+       "description": "",
+       "url": ""
+      }
+     ],
+     "milestone": null,
+     "assignee": null,
+     "assignees": null,
+     "state": "open",
+     "is_locked": false,
+     "comments": 1,
+     "created_at": "2026-12-21T10:00:00+00:00",
+     "updated_at": "2026-12-22T09:00:00+00:00",
+     "closed_at": null,
+     "due_date": null,
+     "pull_request": null,
+     "repository": {
+      "id": 9,
+      "name": "ops",
+      "owner": "acme",
+      "full_name": "acme/ops"
+     },
+     "pin_order": 0
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "kube:/apis/ward.hypersurgery.dev/v1alpha1/securityreports?limit=500",
+   "status": 200,
+   "json": {
+    "items": [
+     {
+      "apiVersion": "x/v1",
+      "kind": "SecurityReport",
+      "metadata": {
+       "name": "cluster",
+       "namespace": "hypersurgery",
+       "uid": "11211ec7bac6f344-8922398d",
+       "resourceVersion": "25243",
+       "generation": 2,
+       "creationTimestamp": "2026-12-20T10:00:00Z",
+       "labels": {
+        "app.kubernetes.io/managed-by": "operator"
+       },
+       "managedFields": [
+        {
+         "manager": "operator",
+         "operation": "Update",
+         "apiVersion": "x/v1",
+         "time": "2026-12-22T09:00:00Z",
+         "fieldsType": "FieldsV1",
+         "fieldsV1": {
+          "f:status": {
+           "f:conditions": {}
+          }
+         }
+        }
+       ]
+      },
+      "spec": {},
+      "status": {
+       "score": 72
+      }
+     }
+    ],
+    "metadata": {}
+   }
+  }
+ ],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:gitea-ops",
+      "kind": "tickets",
+      "tickets": [
+       {
+        "key": "acme/ops#1",
+        "title": "Issue 1: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       }
+      ]
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:ward-cluster",
+      "kind": "lists",
+      "lists": {
+       "securityreports": [
+        {
+         "apiVersion": "x/v1",
+         "kind": "SecurityReport",
+         "metadata": {
+          "name": "cluster",
+          "namespace": "hypersurgery",
+          "uid": "11211ec7bac6f344-8922398d",
+          "resourceVersion": "25243",
+          "generation": 2,
+          "creationTimestamp": "2026-12-20T10:00:00Z",
+          "labels": {
+           "app.kubernetes.io/managed-by": "operator"
+          },
+          "managedFields": [
+           {
+            "manager": "operator",
+            "operation": "Update",
+            "apiVersion": "x/v1",
+            "time": "2026-12-22T09:00:00Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+             "f:status": {
+              "f:conditions": {}
+             }
+            }
+           }
+          ]
+         },
+         "spec": {},
+         "status": {
+          "score": 72
+         }
+        }
+       ]
+      }
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:gitea:gitea-ops",
+     "source:ward-cluster"
+    ]
+   },
+   {
+    "pushes": [],
+    "errors": [],
+    "ran": []
+   },
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:gitea-ops",
+      "kind": "tickets",
+      "tickets": [
+       {
+        "key": "acme/ops#1",
+        "title": "Issue 1: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       }
+      ]
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:ward-cluster",
+      "kind": "lists",
+      "lists": {
+       "securityreports": [
+        {
+         "apiVersion": "x/v1",
+         "kind": "SecurityReport",
+         "metadata": {
+          "name": "cluster",
+          "namespace": "hypersurgery",
+          "uid": "11211ec7bac6f344-8922398d",
+          "resourceVersion": "25243",
+          "generation": 2,
+          "creationTimestamp": "2026-12-20T10:00:00Z",
+          "labels": {
+           "app.kubernetes.io/managed-by": "operator"
+          },
+          "managedFields": [
+           {
+            "manager": "operator",
+            "operation": "Update",
+            "apiVersion": "x/v1",
+            "time": "2026-12-22T09:00:00Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+             "f:status": {
+              "f:conditions": {}
+             }
+            }
+           }
+          ]
+         },
+         "spec": {},
+         "status": {
+          "score": 72
+         }
+        }
+       ]
+      }
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:gitea:gitea-ops",
+     "source:ward-cluster"
+    ]
+   },
+   {
+    "pushes": [],
+    "errors": [],
+    "ran": []
+   },
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:gitea-ops",
+      "kind": "tickets",
+      "tickets": [
+       {
+        "key": "acme/ops#1",
+        "title": "Issue 1: Rotate the cert",
+        "body": "The deploy of the api failed on the migration step. Logs show a lock wait timeout on the orders table; the job retried three times. Please look at the database and propose a fix as a pull request. ",
+        "requester": "anna"
+       }
+      ]
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:gitea:gitea-ops"
+    ]
+   }
+  ],
+  "calls": [
+   "GET https://git.example.com/api/v1/repos/acme/ops/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET kube:/apis/ward.hypersurgery.dev/v1alpha1/securityreports?limit=500",
+   "GET https://git.example.com/api/v1/repos/acme/ops/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token",
+   "GET kube:/apis/ward.hypersurgery.dev/v1alpha1/securityreports?limit=500",
+   "GET https://git.example.com/api/v1/repos/acme/ops/issues?type=issues&state=open&labels=dop&limit=50&page=1 auth=token"
+  ],
+  "log": [
+   "egress: through core's proxy http://dop-egress.example.svc:3128",
+   "assignment: intake:gitea:gitea-ops,source:ward-cluster",
+   "assignment: source:ward-cluster",
+   "assignment: intake:gitea:gitea-ops,source:ward-cluster"
+  ]
+ }
+}

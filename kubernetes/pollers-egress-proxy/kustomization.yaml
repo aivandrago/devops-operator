@@ -1,0 +1,22 @@
+# DOP_POLLER_EGRESS=proxy: the poller pods reach their services only through core's egress proxy (the workers' proxy,
+# port 3128), which allows each pod the hosts of its own assignment by name. NetworkPolicy cannot name hosts; here the
+# pollers' policies allow only core's internal port (8771), the proxy (3128) and DNS: no 0.0.0.0/0:443.
+# The dop-pollers-sources pod's Kubernetes API calls go through the proxy too (the API's address is allowed for it only).
+# Core needs its egress proxy: DOP_EGRESS and DOP_EGRESS_URL, as kubernetes/base/core.yaml sets them.
+#
+#   kubectl apply -k kubernetes/pollers-egress-proxy/
+#
+# The default (kubernetes/pollers/) stays: pods reach their services directly, on the ports their policies allow.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../pollers
+  - proxy-from-pollers.yaml
+patches:
+  - path: core-proxy.yaml
+  - path: pollers-egress.yaml
+    target: { kind: NetworkPolicy, name: dop-pollers-intakes }
+  - path: pollers-egress.yaml
+    target: { kind: NetworkPolicy, name: dop-pollers-sources }
+  - path: pollers-egress.yaml
+    target: { kind: NetworkPolicy, name: dop-pollers-checks }

@@ -1,0 +1,465 @@
+/**
+ * Sources → Systems → List (SPEC §9.1.5): the credentials of this work profile, as core uses them and the dashboard
+ * shows them. A value goes in and is never shown again; what comes out of here is names, public fields and test results.
+ *
+ * - Only someone who may approve W1 changes stores, replaces, tests or deletes a connection; each is audited by name.
+ * - Core-held connections (Jira, Linear, Gitea, Claude) find their use by themselves when there is exactly one match.
+ * - Agents never get one by being connected: that takes a `Credential` (W1) that names it and an Agent that is granted it.
+ */
+import type { Catalogue, Credential, Entry, Intake, ModelConfig, Workspace } from '@devops-operator/resources';
+import { canonicalJson, type Connection, type ConnectionStore, type StateStore } from '@devops-operator/state';
+import { secretParts, type ConnectionSecrets, type KeyringPort } from './broker.js';
+import { PROVIDERS, claudeRoute, provider, splitFields, type ConnFetch, type CredentialType, type Provider } from './connections.js';
+import { JiraClient, type FetchLike, type OncePort } from './jira.js';
+import { LinearClient, linearTracker } from './linear.js';
+import { GiteaIssues, giteaTracker, type GiteaHttp } from './gitea-intake.js';
+import type { SlackLogin } from './slack-service.js';
+import { makeRedactor, type Redactor } from './redact.js';
+import { jiraTracker, type Tracker } from './tracker.js';
+import { parseDuration } from './watches.js';
+import type { DbLogin } from './db.js';
+import { authorizedKeysLine, generateSshKey } from './ssh-keys.js';
+import { isMonitoringProvider, monitoringServersOf, type MonLogin, type MonSource } from './monitoring.js';
+
+export interface ConnectionServiceOptions {
+  connections: ConnectionStore;
+  store: StateStore & OncePort;
+  workspace: string;
+  catalogue: () => Catalogue;
+  /** Reads intake credentials that stay in the OS keychain. */
+  keyring?: KeyringPort;
+  fetch?: ConnFetch;
+  redact?: Redactor;
+  now?: () => number;
+}
+
+export interface ConnectionView extends Connection {
+  title: string;
+  usedBy: string[];
+}
+
+export class ConnectionService implements ConnectionSecrets {
+  private readonly redact: Redactor;
+  private readonly fetch: ConnFetch;
+  private readonly now: () => number;
+  private readonly reported = new Set<string>();
+
+  constructor(private readonly o: ConnectionServiceOptions) {
+    this.redact = o.redact ?? makeRedactor();
+    this.fetch = o.fetch ?? ((url, init) => fetch(url, init));
+    this.now = o.now ?? Date.now;
+  }
+
+  // ---------------------------------------------------------------- for the dashboard and the CLI
+  providers(): Omit<Provider, 'check' | 'root' | 'test' | 'facts'>[] {
+    return PROVIDERS.map(({ check: _c, root: _r, test: _t, facts: _f, ...p }) => p);
+  }
+
+  /** The store itself, for the Hyperhands link (hyperhands.ts): its row is kept apart from the connections people edit. */
+  get rawStore(): ConnectionStore { return this.o.connections; }
+
+  list(): ConnectionView[] {
+    return this.o.connections.list().filter((c) => c.provider !== 'hyperhands' && c.provider !== 'import-staged').map((c) => ({ ...c, title: provider(c.provider)?.title ?? c.provider, usedBy: this.usedBy(c) }));
+  }
+
+  /**
+   * The people who may change connections: anyone signed in, unless the workspace's Policy lists `approvers.connections`
+   * (names or roles); then only those.
+   */
+  private allow(by: string, roles: string[]): void {
+    const allowed = connectionChangers(this.o.catalogue(), this.o.workspace);
+    if (allowed.length && ![by, ...roles].some((r) => allowed.includes(r))) {
+      throw Object.assign(new Error(`${by} may not change connections (${allowed.join(', ')} may)`), { code: 'forbidden' });
+    }
+  }
+
+  save(i: { name: string; provider: string; fields: Record<string, unknown> }, by: string, roles: string[] = []): ConnectionView {
+    this.allow(by, roles);
+    const p = provider(i.provider);
+    if (!p) throw new Error(`unknown provider "${i.provider}" (one of ${PROVIDERS.map((x) => x.id).join(', ')})`);
+    const old = this.o.connections.get(i.name);
+    if (old && old.provider !== p.id) throw new Error(`${i.name} is a ${provider(old.provider)?.title ?? old.provider} connection: choose another name`);
+    const f = splitFields(p, i.fields);
+    const c = this.o.connections.put({ name: i.name, provider: p.id, public: f.public, secret: f.secret, by });
+    this.o.store.audit({ actor: by, kind: old ? 'connection.replaced' : 'connection.saved', data: { workspace: this.o.workspace, name: c.name, provider: c.provider, version: c.version, fields: p.fields.filter((x) => f.public[x.name] || f.secret[x.name]).map((x) => x.name) } });
+    return this.view(c);
+  }
+
+  /** Throws unless this person may change connections (anyone signed in, unless the Policy lists approvers.connections). */
+  mayChange(by: string, roles: string[] = []): void { this.allow(by, roles); }
+
+  /**
+   * A new ed25519 key pair made in dop for an ssh connection: the private key goes into the encrypted store at once and
+   * is never shown; what comes back is public (the key line, its fingerprint, the authorized_keys line).
+   */
+  sshKeygen(name: string, by: string, roles: string[] = [], egress?: string): { name: string; connection: ConnectionView; publicKey: string; fingerprint: string; authorizedKeys: string; trustedCa: string } {
+    this.allow(by, roles);
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) throw new Error('the name is lower case letters, digits and dashes');
+    const old = this.o.connections.get(name);
+    if (old) throw new Error(`there is a connection ${name} already: choose another name, or delete it first`);
+    const k = generateSshKey(`devops-operator-${this.o.workspace}-${name}`);
+    const c = this.save({ name, provider: 'ssh', fields: { privateKey: k.privateKey } }, by, roles);
+    this.o.store.audit({ actor: by, kind: 'connection.ssh-keygen', data: { workspace: this.o.workspace, name, fingerprint: k.fingerprint } });
+    return { name, connection: c, publicKey: k.publicKey, fingerprint: k.fingerprint, authorizedKeys: authorizedKeysLine(k.publicKey, egress), trustedCa: k.publicKey };
+  }
+
+  /** The public side of a stored ssh connection: the key line, its fingerprint, the authorized_keys and TrustedUserCAKeys lines. */
+  sshPublic(name: string, egress?: string): { name: string; publicKey: string; fingerprint: string; authorizedKeys: string; trustedCa: string } {
+    const c = this.o.connections.get(name);
+    if (!c || c.provider !== 'ssh') throw new Error(`no ssh connection ${name}`);
+    const pub = c.public.publicKey;
+    if (!pub) throw new Error(`${name} was stored before dop kept its public key: store it again`);
+    return { name, publicKey: pub, fingerprint: c.public.fingerprint ?? '', authorizedKeys: authorizedKeysLine(pub, egress), trustedCa: pub };
+  }
+
+  remove(name: string, by: string, roles: string[] = []): void {
+    this.allow(by, roles);
+    const c = this.o.connections.get(name);
+    if (!c) throw new Error(`no connection "${name}"`);
+    if (c.provider === 'hyperhands') throw new Error('the Hyperhands service is disconnected on its own page (Sources → Systems → List → Hyperhands service)');
+    const creds = this.credentialsOf(name);
+    if (creds.length) throw new Error(`${name} is used by ${creds.map((x) => `Credential ${x}`).join(', ')}: delete or change that first`);
+    this.o.connections.remove(name);
+    this.o.store.audit({ actor: by, kind: 'connection.deleted', data: { workspace: this.o.workspace, name, provider: c.provider } });
+  }
+
+  /** One read-only call to the service with the stored credential. */
+  async test(name: string, by: string, roles: string[] = []): Promise<{ ok: boolean; note: string }> {
+    this.allow(by, roles);
+    return this.check(name, by);
+  }
+
+  /**
+   * The same call without the approvers check: for `doctor --online` on the machine that holds the store key (whoever
+   * runs it can read the connections anyway). Recorded and audited like a test from Settings.
+   */
+  async check(name: string, by: string): Promise<{ ok: boolean; note: string }> {
+    const c = this.o.connections.open(name);
+    const p = provider(c.provider)!;
+    for (const v of Object.values(c.secret)) this.redact.add(...secretParts(v));
+    let r: { ok: boolean; note: string };
+    const repositories = this.repositoriesOf(name);
+    try { r = { ok: true, note: this.redact(await p.test({ ...c.public, ...c.secret }, this.fetch, this.now, repositories.length ? { repositories } : undefined)) }; } catch (e) { r = { ok: false, note: this.redact((e as Error).message) }; }
+    this.o.connections.recordTest(name, c.version, r.ok, r.note);
+    this.o.store.audit({ actor: by, kind: 'connection.tested', data: { workspace: this.o.workspace, name, provider: c.provider, ok: r.ok, note: r.note } });
+    return r;
+  }
+
+  has(name: string): boolean { return !!this.o.connections.get(name); }
+
+  private view(c: Connection): ConnectionView { return { ...c, title: provider(c.provider)?.title ?? c.provider, usedBy: this.usedBy(c) }; }
+
+  private entries(kind: 'Credential' | 'Intake'): Entry[] {
+    const listed = (this.o.catalogue().find('Workspace', this.o.workspace)?.resource as Workspace | undefined)?.spec.intake ?? [];
+    // a shared intake is this workspace's only when it lists it: two jobs never read one queue by accident
+    return this.o.catalogue().ofKind(kind).filter((e) => e.resource && (e.workspace === this.o.workspace || (!e.workspace && (kind !== 'Intake' || listed.includes(e.name)))));
+  }
+
+  private credentialsOf(connection: string): string[] {
+    return this.entries('Credential').filter((e) => (e.resource as Credential).spec.source?.store === connection).map((e) => e.name);
+  }
+
+  /** The repositories the Credentials and Intakes on this connection name, in that order (wildcards left out). */
+  private repositoriesOf(connection: string): string[] {
+    const out: string[] = [];
+    for (const e of this.entries('Credential')) {
+      const c = (e.resource as Credential).spec;
+      if (c.source?.store === connection) out.push(...(c.repositories ?? []).filter((r) => !r.includes('*')));
+    }
+    for (const e of this.entries('Intake')) {
+      const s = (e.resource as Intake).spec;
+      const at = this.intakeConnection(e);
+      if ('store' in at && at.store === connection && s.repository) out.push(s.repository);
+    }
+    return [...new Set(out)];
+  }
+
+  private usedBy(c: Connection): string[] {
+    const out = this.credentialsOf(c.name).map((x) => `Credential ${x}`);
+    for (const e of this.entries('Intake')) {
+      const at = this.intakeConnection(e);
+      if ('store' in at && at.store === c.name) out.push(`Intake ${e.name}`);
+    }
+    if (this.claudeConnection() === c.name) out.push('the model');
+    if (isMonitoringProvider(c.provider)) out.push(...monitoringServersOf(this.o.catalogue(), this.o.workspace, c.name).map((x) => `ToolServer ${x}`));
+    return out;
+  }
+
+  // ---------------------------------------------------------------- for core
+  /** The root secret of a connection for a credential of this type. */
+  secret(name: string, type: CredentialType, usedFor: string): string {
+    const c = this.o.connections.open(name);
+    const p = provider(c.provider);
+    if (!p?.types.includes(type)) throw new Error(`connection ${name} is ${p?.title ?? c.provider}: a ${type} credential cannot use it`);
+    const v = p.root({ ...c.public, ...c.secret });
+    this.redact.add(...secretParts(v), ...Object.values(c.secret).flatMap(secretParts));
+    // once per use and version: a poll every minute must not fill the audit
+    const mark = `${name}\n${c.version}\n${usedFor}`;
+    if (!this.reported.has(mark)) {
+      this.reported.add(mark);
+      this.o.store.audit({ ...(this.o.store.getTask(usedFor) ? { task: usedFor } : {}), actor: 'core', kind: 'connection.used', data: { workspace: this.o.workspace, name, version: c.version, for: usedFor } });
+    }
+    return v;
+  }
+
+  /** Where an intake's credential is: its own `credential`, else the one matching connection of this workspace. */
+  private intakeConnection(e: Entry): { store: string } | { keychain: string } | { missing: string } {
+    const s = (e.resource as Intake).spec;
+    const want = s.type;
+    if (s.credential) {
+      const src = (this.o.catalogue().find('Credential', s.credential, this.o.workspace)?.resource as Credential | undefined)?.spec.source;
+      if (src?.keychain) return { keychain: src.keychain };
+      if (!src?.store) return { missing: `Credential ${s.credential} has no source` };
+      const c = this.o.connections.get(src.store);
+      if (!c) return { missing: `connection ${src.store} is not stored yet` };
+      // the token of one site is never sent to another
+      if (want === 'jira' && c.public.site !== s.site?.replace(/\/$/, '')) return { missing: `connection ${src.store} is for ${c.public.site ?? 'another service'}, not ${s.site}` };
+      return { store: src.store };
+    }
+    const hits = this.o.connections.list().filter((c) => c.provider === want && (want !== 'jira' || c.public.site === s.site?.replace(/\/$/, '')));
+    if (hits.length === 1) return { store: hits[0]!.name };
+    return { missing: hits.length ? `${hits.length} ${want} connections fit: name one in spec.credential` : `no ${want} connection${want === 'jira' ? ` for ${s.site}` : ''}` };
+  }
+
+  /** What each ticket intake signs in with, for the start banner and doctor. */
+  intakes(): { name: string; type: string; connected: boolean; note: string }[] {
+    return this.entries('Intake').map((e) => {
+      const at = this.intakeConnection(e);
+      return { name: e.name, type: (e.resource as Intake).spec.type, connected: !('missing' in at), note: 'store' in at ? `connection ${at.store}` : 'keychain' in at ? `keychain item ${at.keychain}` : at.missing };
+    });
+  }
+
+  /** The Slack intakes of this workspace, with the tokens of the connection each one uses. */
+  slacks(): SlackLogin[] {
+    return this.entries('Intake').filter((e) => (e.resource as Intake).spec.type === 'slack').map((e) => {
+      const at = this.intakeConnection(e);
+      return {
+        name: e.name, spec: (e.resource as Intake).spec,
+        version: canonicalJson({ at, spec: (e.resource as Intake).spec, v: 'store' in at ? this.o.connections.get(at.store)?.version ?? 0 : 0 }),
+        enabled: () => {
+          const now = this.entries('Intake').find((x) => x.name === e.name && x.workspace === e.workspace);
+          return !!now && !this.o.catalogue().isOff(now) && 'store' in this.intakeConnection(now);
+        },
+        off: () => {
+          const now = this.entries('Intake').find((x) => x.name === e.name && x.workspace === e.workspace);
+          if (!now || this.o.catalogue().isOff(now)) return 'switched off in Settings';
+          const at = this.intakeConnection(now);
+          return 'missing' in at ? at.missing : 'store' in at ? undefined : 'a Slack intake needs a stored connection: it has two tokens';
+        },
+        settings: `#config/Intake/${encodeURIComponent(e.name)}${e.workspace ? '' : '/shared'}`,
+        tokens: async () => {
+          if (!('store' in at)) throw new Error('missing' in at ? at.missing : 'a Slack intake needs a stored connection: it has two tokens');
+          return JSON.parse(this.secret(at.store, 'slack-bot', `intake ${e.name}`)) as { botToken: string; appToken: string };
+        },
+      };
+    });
+  }
+
+  /** The trackers of this workspace now: an intake without a connection is not polled, and starts when it gets one. */
+  trackers(fetchLike?: FetchLike): Tracker[] {
+    const out: Tracker[] = [];
+    for (const e of this.entries('Intake')) {
+      const s = (e.resource as Intake).spec;
+      if (s.type === 'slack') continue;
+      const auth = this.intakeAuth(e);
+      // why it is not polled now, for the Pollers page
+      const off = (): string | undefined => {
+        const now = this.entries('Intake').find((x) => x.name === e.name && x.workspace === e.workspace) ?? e;
+        if (this.o.catalogue().isOff(now)) return 'switched off in Settings';
+        const at = this.intakeConnection(now);
+        if ('missing' in at) return at.missing;
+        if ('keychain' in at && !this.o.keyring) return 'its token is in a keychain and no keyring bridge is running';
+        return undefined;
+      };
+      const common = {
+        source: `${s.type}:${e.name}`, once: this.o.store,
+        ...(s.doneStatus ? { doneStatus: s.doneStatus } : {}), ...(s.pollEvery ? { everyMs: parseDuration(s.pollEvery) } : {}),
+        enabled: () => off() === undefined,
+        off,
+        settings: `#config/Intake/${encodeURIComponent(e.name)}${e.workspace ? '' : '/shared'}`,
+      };
+      const t = intakeTracker(s, auth, common, fetchLike);
+      // a poller pod (DOP_POLLERS=external) gets the spec and the secret of this intake only, when core hands it over
+      t.remote = async () => ({ intake: e.name, spec: { ...s } as Record<string, unknown>, auth: await auth() });
+      out.push(t);
+    }
+    return out;
+  }
+
+  private model(): ModelConfig['spec'] | undefined {
+    const cat = this.o.catalogue();
+    const ws = cat.find('Workspace', this.o.workspace)?.resource as Workspace | undefined;
+    return (cat.find('ModelConfig', ws?.spec.model ?? '', this.o.workspace)?.resource as ModelConfig | undefined)?.spec;
+  }
+
+  private claudeConnection(): string | undefined {
+    const m = this.model();
+    if (!m || (m.route !== 'api' && m.route !== 'subscription')) return undefined;
+    if (m.credential) return (this.o.catalogue().find('Credential', m.credential, this.o.workspace)?.resource as Credential | undefined)?.spec.source?.store;
+    const hits = this.o.connections.list().filter((c) => c.provider === 'claude' && c.public.route === m.route);
+    return hits.length === 1 ? hits[0]!.name : undefined;
+  }
+
+  /** A static credential of this workspace for another agent (ToolServer `credential` and `deliver`), with its version. */
+  forAgent(credential: string, usedFor: string): { value: string; version: number } {
+    const c = this.entries('Credential').find((e) => e.name === credential && e.workspace === this.o.workspace)?.resource as Credential | undefined;
+    const name = c?.spec.source?.store;
+    if (!c || !name) throw new Error(`${credential}: no credential with a stored connection in workspace ${this.o.workspace}`);
+    const at = this.o.connections.get(name);
+    if (!at) throw new Error(`${credential}: there is no connection ${name} yet`);
+    const value = this.secret(name, c.spec.type, usedFor);
+    if (c.spec.type === 'anthropic-api' && claudeRoute(value) === 'subscription') throw new Error(`${name} is a subscription token: another agent needs an API key (sk-ant-api…)`);
+    return { value, version: at.version };
+  }
+
+  /** The sign-in of a ticket intake, read anew for every call: its stored connection, or its keychain item. */
+  private intakeAuth(e: Entry): () => Promise<string> {
+    const s = (e.resource as Intake).spec;
+    return async () => {
+      const at = this.intakeConnection(e);
+      if ('missing' in at) throw new Error(at.missing);
+      const type = s.type === 'jira' ? 'atlassian-token' : s.type === 'gitea' ? 'gitea-token' : 'linear-token';
+      if ('store' in at) return this.secret(at.store, type, `intake ${e.name}`);
+      if (!this.o.keyring) throw new Error('no keyring bridge is running');
+      const v = await this.o.keyring.get(this.o.workspace, at.keychain, `intake-${e.name}`);
+      this.redact.add(...secretParts(v));
+      return v;
+    };
+  }
+
+  /**
+   * The Gitea repositories this profile may file issues in (an issue made from the chat): the repository of each gitea
+   * intake (with the labels it takes), then those its gitea-token credentials list. `owner/*` of a credential is kept
+   * as a pattern: any repository of that owner may be named.
+   */
+  giteaRepos(): { repo: string; intake?: string; labels?: string[]; credential?: string }[] {
+    const out: { repo: string; intake?: string; labels?: string[]; credential?: string }[] = [];
+    const seen = new Set<string>();
+    for (const e of this.entries('Intake')) {
+      const s = (e.resource as Intake).spec;
+      if (s.type !== 'gitea' || !s.repository || this.o.catalogue().isOff(e) || seen.has(s.repository.toLowerCase())) continue;
+      seen.add(s.repository.toLowerCase());
+      out.push({ repo: s.repository, intake: e.name, labels: s.labels ?? [] });
+    }
+    for (const e of this.entries('Credential')) {
+      const c = e.resource as Credential;
+      if (c.spec.type !== 'gitea-token' || e.workspace !== this.o.workspace) continue;
+      for (const r of c.spec.repositories ?? []) {
+        if (seen.has(r.toLowerCase())) continue;
+        seen.add(r.toLowerCase());
+        out.push({ repo: r, credential: e.name });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The issue client of one Gitea repository: with the sign-in of the intake that reads it, else of a gitea-token
+   * credential of this workspace that lists it (or its owner/*). Undefined when nothing here may write there.
+   */
+  giteaIssues(repo: string, fetchLike?: GiteaHttp): GiteaIssues | undefined {
+    const low = repo.toLowerCase();
+    const http = fetchLike ? { fetch: fetchLike } : {};
+    const intake = this.entries('Intake').find((e) => { const s = (e.resource as Intake).spec; return s.type === 'gitea' && s.repository?.toLowerCase() === low && !this.o.catalogue().isOff(e); });
+    if (intake) return new GiteaIssues({ repository: (intake.resource as Intake).spec.repository!, auth: this.intakeAuth(intake), ...http });
+    const owner = low.split('/')[0];
+    const cred = this.entries('Credential').find((e) => {
+      const c = e.resource as Credential;
+      return c.spec.type === 'gitea-token' && e.workspace === this.o.workspace && (c.spec.repositories ?? []).some((r) => r.toLowerCase() === low || r.toLowerCase() === `${owner}/*`);
+    });
+    if (!cred) return undefined;
+    return new GiteaIssues({ repository: repo, auth: async () => { const g = this.gitea(cred.name, `an issue in ${repo}`); return JSON.stringify({ url: g.url, token: g.token }); }, ...http });
+  }
+
+  /** The address, token and repository list of a gitea-token credential of this workspace. */
+  gitea(credential: string, usedFor: string): { url: string; token: string; repositories: string[] } {
+    const c = this.entries('Credential').find((e) => e.name === credential && e.workspace === this.o.workspace)?.resource as Credential | undefined;
+    const name = c?.spec.source?.store;
+    if (!c || !name || c.spec.type !== 'gitea-token') throw new Error(`${credential}: no gitea-token credential with a stored connection in workspace ${this.o.workspace}`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    return { ...(JSON.parse(this.secret(name, 'gitea-token', usedFor)) as { url: string; token: string }), repositories: c.spec.repositories ?? [] };
+  }
+
+  /** The login of a db-login credential of this workspace (a postgres or mysql ToolServer queries with it); core only. */
+  database(credential: string, usedFor: string): DbLogin {
+    const c = this.entries('Credential').find((e) => e.name === credential && e.workspace === this.o.workspace)?.resource as Credential | undefined;
+    const name = c?.spec.source?.store;
+    if (!c || !name || c.spec.type !== 'db-login') throw new Error(`${credential}: no db-login credential with a stored connection in workspace ${this.o.workspace}`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    return JSON.parse(this.secret(name, 'db-login', usedFor)) as DbLogin;
+  }
+
+  /** The monitoring connections of this profile (Prometheus-compatible, Loki, Grafana): read by core only (SPEC §5.10.15). */
+  monitoring(): MonSource {
+    return {
+      list: () => this.o.connections.list().filter((c) => isMonitoringProvider(c.provider)).map((c) => ({
+        name: c.name, provider: c.provider as 'prometheus', url: String(c.public.url ?? ''),
+        ...(c.public.prometheusUid ? { prometheusUid: String(c.public.prometheusUid) } : {}), ...(c.public.lokiUid ? { lokiUid: String(c.public.lokiUid) } : {}),
+      })),
+      login: (name, usedFor) => JSON.parse(this.secret(name, 'monitoring-auth', usedFor)) as MonLogin,
+    };
+  }
+
+  /** The address and sign-in of an alertmanager-auth credential of this workspace (an Alertmanager Source reads with it). */
+  alertmanager(credential: string, usedFor: string): { url: string; user?: string; password?: string; token?: string } {
+    const c = this.entries('Credential').find((e) => e.name === credential && (e.workspace === this.o.workspace || !e.workspace))?.resource as Credential | undefined;
+    const name = c?.spec.source?.store;
+    if (!c || !name || c.spec.type !== 'alertmanager-auth') throw new Error(`${credential}: no alertmanager-auth credential with a stored connection in workspace ${this.o.workspace}`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    return JSON.parse(this.secret(name, 'alertmanager-auth', usedFor)) as { url: string; user?: string; password?: string; token?: string };
+  }
+
+  /**
+   * The sign-in of a wait (watches.ts) from the one stored connection of that service: GitHub (a token) or Jira (site,
+   * e-mail and API token). None when there is no such connection or more than one (a wait does not name its connection).
+   */
+  watchSignIn(service: 'github' | 'jira'): { base: string; headers: Record<string, string> } | undefined {
+    const hits = this.o.connections.list().filter((c) => c.provider === service);
+    if (hits.length !== 1) return undefined;
+    const c = hits[0]!;
+    try {
+      if (service === 'github') return { base: 'https://api.github.com', headers: { Authorization: `Bearer ${this.secret(c.name, 'github-token', 'watches')}`, Accept: 'application/vnd.github+json' } };
+      const site = String(c.public.site ?? '').replace(/\/+$/, '');
+      if (!/^https:\/\/[^/]+$/.test(site)) return undefined;
+      return { base: site, headers: { Authorization: `Basic ${Buffer.from(this.secret(c.name, 'atlassian-token', 'watches')).toString('base64')}`, Accept: 'application/json' } };
+    } catch { return undefined; }
+  }
+
+  /** The key of a model-api credential of this workspace (a ModelProvider signs in with it); core only. */
+  modelKey(credential: string, usedFor: string): string | undefined {
+    const c = this.entries('Credential').find((e) => e.name === credential && (e.workspace === this.o.workspace || !e.workspace))?.resource as Credential | undefined;
+    const name = c?.spec.source?.store;
+    if (!c || !name || c.spec.type !== 'model-api') throw new Error(`${credential}: no model-api credential with a stored connection in workspace ${this.o.workspace}`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    return this.secret(name, 'model-api', usedFor);
+  }
+
+  /** The Claude variables for the model process, from the stored connection; empty when the environment decides. */
+  claudeEnv(): Record<string, string> {
+    const name = this.claudeConnection();
+    if (!name || !this.has(name)) return {};
+    const key = this.secret(name, 'anthropic-api', 'the model');
+    const route = this.model()!.route;
+    if (claudeRoute(key) !== route) throw new Error(`connection ${name} is ${claudeRoute(key) === 'api' ? 'an API key (billed per token)' : 'a subscription token'}, but the ModelConfig route is ${route}`);
+    return route === 'api' ? { ANTHROPIC_API_KEY: key } : { CLAUDE_CODE_OAUTH_TOKEN: key };
+  }
+}
+
+/**
+ * The tracker of one ticket Intake (Jira, Linear, Gitea) with its sign-in. Core builds it with its stored connection;
+ * a poller pod builds the same one from what core hands it (only to read: it never comments or moves a ticket).
+ */
+export function intakeTracker(s: Intake['spec'], auth: () => Promise<string>, common: { source: string; once: OncePort; doneStatus?: string; everyMs?: number; enabled?: () => boolean; off?: () => string | undefined; settings?: string }, fetchLike?: FetchLike): Tracker {
+  const http = { auth, ...(fetchLike ? { fetch: fetchLike } : {}) };
+  if (s.type === 'jira') return jiraTracker(new JiraClient({ site: s.site!, ...http }), { ...common, jql: s.jql!, ...(s.project ? { project: s.project } : {}), ...(s.issueType ? { issueType: s.issueType } : {}) });
+  if (s.type === 'gitea') return giteaTracker(new GiteaIssues({ repository: s.repository!, auth, ...(fetchLike ? { fetch: fetchLike as unknown as GiteaHttp } : {}) }), { ...common, labels: s.labels ?? [] });
+  if (s.type === 'linear') return linearTracker(new LinearClient(http), { ...common, ...(s.project ? { team: s.project } : {}), select: { ...(s.teams ? { teams: s.teams } : {}), ...(s.labels ? { labels: s.labels } : {}), ...(s.assignee ? { assignee: s.assignee } : {}) } });
+  throw new Error(`an intake of type ${String(s.type)} is not a ticket tracker`);
+}
+
+/** Names or roles that may change connections in a workspace (Policy `approvers.connections`); empty means anyone signed in. */
+export function connectionChangers(cat: Catalogue, workspace: string): string[] {
+  const ws = cat.find('Workspace', workspace)?.resource as Workspace | undefined;
+  const pol = cat.find('Policy', ws?.spec.policy ?? 'default', workspace)?.resource as { spec: { approvers?: { connections?: string[] } } } | undefined;
+  return pol?.spec.approvers?.connections ?? [];
+}

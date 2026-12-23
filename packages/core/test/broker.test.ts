@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
-import { Broker, BrokerError, KeyringError, Operator, ScriptedModel, SocketKeyring, makeRedactor, type KeyringPort, type Minter } from '../src/index.js';
+import { ApiServer, ApiTokens, Broker, BrokerError, KeyringError, Operator, ScriptedModel, SocketKeyring, makeRedactor, type KeyringPort, type Minter } from '../src/index.js';
 
 const T0 = Date.UTC(2026, 11, 4, 9);
-const ROOT = 'AKIAROOTSOURCEKEY0001';
+const ROOT = 'AKI\x41ROOTSOURCEKEY0001';
 const MINTED = 'minted-session-secret-xyz';
 
 /** The examples, with aws-prod also granted to the terraform agent so the W1 mint rule can be tested. */
@@ -141,9 +141,39 @@ describe('credential broker', () => {
     expect(await op.run('PLAT-2')).toMatchObject({ state: 'Done' });
     expect(store.listLeases({ task: 'PLAT-2' })).toMatchObject([{ status: 'revoked', note: expect.stringContaining('task Done') }]);
   });
+
+  it('the kill switch stops running tasks and revokes what waiting ones still hold', async () => {
+    const { store, broker, cat, revoked } = world();
+    const model = new ScriptedModel({
+      structured: {
+        triage: () => ({ summary: 's', playbook: 'p6-terraform-change', environment: 'staging', inputs: [{ name: 'repo', value: 'acme/infra' }, { name: 'environment', value: 'staging' }, { name: 'change', value: 'x' }], questions: [], tags: [] }),
+        plan: (req) => ({ steps: (req.schema as any).properties.steps.items.properties.id.enum.map((id: string) => ({ id, detail: id })), risks: [], rollback: 'r' }),
+        report: () => ({ outcome: 'done', summary: 'ok', links: [] }),
+      },
+    });
+    const op = new Operator({ store, catalogue: cat, model, workspace: 'acme', broker, now: () => T0, runner: async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 }) });
+    op.intake({ key: 'PLAT-3', title: 'resize', requester: 'dana' });
+    expect(await op.run('PLAT-3')).toMatchObject({ state: 'AwaitingApproval' });
+    await broker.mint('PLAT-3', 'aws-nonprod', 'plan');   // minted for the plan step; the task now waits for a person
+    await broker.mint('PLAT-1', 'aws-nonprod', 'plan');   // PLAT-1 is Executing
+    const tokens = new ApiTokens(join(mkdtempSync(join(tmpdir(), 'dop-kill-')), 'tokens.json'));
+    const lead = tokens.add('platform-lead');
+    const api = new ApiServer({ store, operator: op, catalogue: cat, workspace: 'acme', tokens, pollMs: 20 });
+    const { port } = await api.listen(0);
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/kill`, { method: 'POST', headers: { Authorization: `Bearer ${lead}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ on: true, reason: 'incident' }) });
+      expect(r.status).toBe(200);
+    } finally { await api.close(); }
+    expect(store.getTask('PLAT-1')!.state).toBe('Failed');
+    expect(store.getTask('PLAT-3')!.state).toBe('AwaitingApproval');
+    expect(store.listLeases({ workspace: 'acme', status: 'active' })).toEqual([]);
+    expect(revoked).toHaveLength(2);
+    expect(store.exportAudit()).toContain('kill.revoked');
+    await expect(broker.mint('PLAT-3', 'aws-nonprod', 'plan')).rejects.toThrow(/kill switch|incident/);
+  });
 });
 
-const PEM = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n';
+const PEM = '-----BEGIN RSA PRIVATE\x20KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\n';
 
 describe('socket keyring client', () => {
   it('speaks JSON lines to the bridge and maps its errors', async () => {

@@ -1,0 +1,1 @@
+{ "triage": { "category": "question", "playbook": null, "tier": "W0", "summary": "perf run", "confidence": 0.5 }, "agentText": "Nothing changed on the cluster today (perf run, scripted model)." }

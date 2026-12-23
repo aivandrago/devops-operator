@@ -16,11 +16,11 @@ export interface TriageAnswer {
   inputs: { name: string; value: string }[];
   /** Questions for the requester; non-empty means the task goes to Clarifying. */
   questions: string[];
-  /** 1–3 theme tags for recurring work (SPEC §5.11). */
+  /** 1–3 theme tags for recurring work (SPEC §5.11), from the workspace's vocabulary. */
   tags: string[];
 }
 
-export function triageSchema(playbooks: string[], environments: string[]): object {
+export function triageSchema(playbooks: string[], environments: string[], themes?: readonly string[]): object {
   return {
     type: 'object',
     additionalProperties: false,
@@ -32,7 +32,7 @@ export function triageSchema(playbooks: string[], environments: string[]): objec
       inputs: {
         type: 'array',
         maxItems: 20,
-        description: "values for the playbook's inputs, only when the ticket states them",
+        description: "values for the chosen playbook's inputs, under the names listed with it, only when the ticket states them",
         items: {
           type: 'object',
           additionalProperties: false,
@@ -41,7 +41,9 @@ export function triageSchema(playbooks: string[], environments: string[]): objec
         },
       },
       questions: strs('questions for the requester when something needed is missing or unclear; empty when nothing is', 5),
-      tags: strs('1 to 3 theme tags, lower case', 3),
+      tags: themes?.length
+        ? { type: 'array', items: { type: 'string', enum: [...themes] }, maxItems: 3, description: '1 to 3 themes of the ticket, from the list; "other" when none fits' }
+        : strs('1 to 3 theme tags, lower case', 3),
     },
   };
 }

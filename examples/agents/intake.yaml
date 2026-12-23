@@ -1,5 +1,5 @@
 # Intake: where work comes from (SPEC §6, §7).
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Intake
 metadata: { name: platform-jira }
 spec:
@@ -10,7 +10,7 @@ spec:
   epicsAsGroups: true
   coordinator: coordinator
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Intake
 metadata: { name: devops-slack }
 spec:
@@ -19,13 +19,14 @@ spec:
   channels: auto                       # every channel the bot was invited to (SPEC §7.1)
   excludeChannels: ["#random"]
   mentions: ["@devops", "@sre", "@devopsteam"]   # a mention of these groups is an ask for the team
-  classifier: haiku-triage     # is this message about a task we hold? is it an ask for the team?
+  classifier: haiku-triage     # judges only what plain code let through: a question, a request, a problem, words of a ticket
+  sort: words                  # or `mentions`: never send a message that names nobody to the model
   reply: suggest               # every ask card comes with a drafted reply (SPEC §7.1)
   replyModel: sonnet-exec      # drafts only for messages that already became cards
   replyChannels: { "#devops-help": auto }   # here the bot answers informational asks itself
   coordinator: coordinator
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Intake
 metadata: { name: globex-jira, workspace: globex }
 spec:
@@ -34,3 +35,14 @@ spec:
   jql: 'project = OPS AND assignee = "devops-operator-globex" AND statusCategory != Done'
   pollEvery: 120s
   coordinator: coordinator
+# Gitea issues as tickets (SPEC §5.10.10): needs a gitea connection whose token may write issues.
+# apiVersion: dop.hypersurgery.dev/v1alpha1
+# kind: Intake
+# metadata: { name: gitea-issues }
+# spec:
+#   type: gitea
+#   credential: gitea-intake          # a gitea-token Credential that lists the repository
+#   repository: platform/infra        # owner/name
+#   labels: [devops]                  # open issues with one of these labels
+#   pollEvery: 60s
+#   coordinator: coordinator          # a done ticket closes its issue

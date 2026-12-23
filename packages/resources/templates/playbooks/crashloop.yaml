@@ -1,0 +1,27 @@
+# A pod that keeps crashing (CrashLoopBackOff, OOMKilled, ImagePullBackOff): find the cause from the cluster, say it in
+# the ticket, and propose the fix as a pull request. Nothing in the cluster is changed; a person merges.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: A pod keeps crashing (CrashLoopBackOff, OOMKilled, image pull)
+  match:
+    labels: [crashloop, kubernetes]
+    hints: ["CrashLoopBackOff", "crashloop", "OOMKilled", "restarting", "ImagePullBackOff", "pod keeps restarting", "pod is crashing"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: namespace, required: true, about: "the namespace of the workload" }
+    - { name: workload,  required: true, about: "the deployment, statefulset or pod name" }
+    - { name: repo,      required: false, about: "owner/name of the repository with its manifests or Helm values" }
+  steps:
+    - { id: look,  do: "find the pods of the workload, their status, restart counts, the previous container's logs and the events; compare with the last good revision", tier: R }
+    - { id: cause, do: "write the cause in the ticket: one sentence, then the evidence (log lines and events with times), then the fix you propose and where it goes", tier: W0, output: { kind: comment } }
+    - id: fix
+      do: "make the smallest fix in the repository (limits, probe, image tag, config) and stage it for the pull request with the cause and the ticket key"
+      tier: W0
+      checkout: { host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+      output: { kind: pull-request, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: watch, do: "after the fix is deployed, check the pods: no new restarts for 15 minutes; report the counts", tier: R }
+  verify: ["the workload's pods are Ready and do not restart", "the cause in the ticket matches the evidence"]
+  rollback: "close the pull request; nothing in the cluster was changed by this playbook"
+  manualMinutes: 45

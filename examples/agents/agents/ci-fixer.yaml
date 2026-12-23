@@ -1,4 +1,4 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Agent
 metadata: { name: ci-fixer, labels: { team: platform } }
 spec:
@@ -11,5 +11,5 @@ spec:
     - server: github-mcp
       allow: [get_*, list_*, create_branch, create_pull_request, add_comment]   # no merge: a person merges
   credentials: [gh-app]
-  memory: { read: [global, team:platform, repo], propose: [repo] }
+  memory: { read: [service, ancestors, dependencies], propose: [service] }   # the knowledge tree (SPEC §5.6)
   limits: { maxTurns: 50, budgetUsd: 2, wallClock: 1h }

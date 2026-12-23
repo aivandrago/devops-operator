@@ -1,4 +1,4 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Agent
 metadata: { name: terraform-specialist, labels: { team: platform } }
 spec:
@@ -13,5 +13,5 @@ spec:
     - server: aws-cli
       allow: [describe, logs]
   credentials: [aws-nonprod, gh-app]
-  memory: { read: [global, team:platform, repo], propose: [repo] }
+  memory: { read: [service, ancestors, dependencies], propose: [service] }   # the knowledge tree (SPEC §5.6)
   limits: { maxTurns: 60, budgetUsd: 3, wallClock: 2h }

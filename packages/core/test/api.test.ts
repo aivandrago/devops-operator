@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
-import { ApiServer, ApiTokens, Operator, ScriptedModel, type Runner, type Script } from '../src/index.js';
+import { ApiServer, ApiTokens, Operator, ScriptedModel, type LicenceState, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
@@ -22,7 +22,7 @@ const script: Script = {
 let api: ApiServer | undefined;
 afterEach(async () => { await api?.close(); api = undefined; });
 
-async function world() {
+async function world(o: { build?: string; licence?: () => LicenceState } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-api-'));
   const store = new SqliteStateStore(':memory:');
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
@@ -31,7 +31,7 @@ async function world() {
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
   const lead = tokens.add('platform-lead');
   const mallory = tokens.add('mallory');
-  api = new ApiServer({ store, operator: op, catalogue, workspace: 'acme', tokens, pollMs: 20, ui: (p) => (p === '/index.html' ? { type: 'text/html', body: Buffer.from('<h1>dashboard</h1>') } : undefined) });
+  api = new ApiServer({ store, operator: op, catalogue, workspace: 'acme', tokens, pollMs: 20, ...(o.build ? { build: o.build } : {}), ...(o.licence ? { licence: o.licence } : {}), ui: (p) => (p === '/index.html' ? { type: 'text/html', body: Buffer.from('<meta name="dop-build" content="%DOP_BUILD%"><h1>dashboard</h1>') } : undefined) });
   const { port } = await api.listen(0);
   const call = async (method: string, path: string, o: { token?: string; body?: unknown; cookie?: string; xdop?: boolean } = {}) => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -86,6 +86,22 @@ describe('core API', () => {
     expect(w.store.auditRows(0, 10_000).find((r) => r.kind === 'approval.approved')).toMatchObject({ actor: 'platform-lead' });
   });
 
+  it('a git host key (owner/repo#12) is approved and shown through its encoded path; no other key gets in', async () => {
+    const w = await world();
+    const key = 'acme/shop#12';
+    w.op.intake({ key, title: 'Resize staging node group', requester: 'dana' });
+    expect((await w.op.run(key)).state).toBe('AwaitingApproval');
+    const path = `/api/tasks/${encodeURIComponent(key)}`;
+    expect((await w.call('GET', path, { token: w.lead })).status).toBe(200);
+    const ok = await w.call('POST', `${path}/approve`, { token: w.lead, body: { comment: 'go' } });
+    expect(ok.status).toBe(202);
+    expect(ok.json).toEqual({ task: key, step: 'apply', decision: 'approved' });
+    await api!.idle();
+    expect(((await w.call('GET', path, { token: w.lead })).json!.task as { state: string }).state).toBe('Done');
+    for (const bad of ['acme%2F..%2Fx%231', '%E0%A4%A', 'a%20b'])
+      expect((await w.call('POST', `/api/tasks/${bad}/approve`, { token: w.lead, body: {} })).status).toBe(404);
+  });
+
   it('needs a token; a browser session needs the X-DOP header to write; noindex everywhere', async () => {
     const w = await world();
     expect((await w.call('GET', '/api/tasks')).status).toBe(401);
@@ -97,14 +113,55 @@ describe('core API', () => {
     expect(cookie).toContain('SameSite=Strict');
     const c = cookie.split(';')[0]!;
     expect((await w.call('GET', '/api/me', { cookie: c })).json).toMatchObject({ name: 'platform-lead', workspace: 'acme' });
+    expect((await w.call('GET', '/api/me', { cookie: c })).json!.build).toMatchObject({ version: expect.stringMatching(/^\d+\.\d+\.\d+/), commit: expect.any(String), date: expect.any(String) });
     expect((await w.call('POST', '/api/kill', { cookie: c, body: { on: false } })).status).toBe(403);
     expect((await w.call('POST', '/api/kill', { cookie: c, xdop: true, body: { on: false } })).status).toBe(200);
     const page = await w.call('GET', '/');
-    expect(page.text).toBe('<h1>dashboard</h1>');
+    expect(page.text).toContain('<h1>dashboard</h1>');
     expect(page.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect((await w.call('GET', '/robots.txt')).text).toContain('Disallow: /');
     expect((await w.call('GET', '/api/tasks/NOPE-1', { token: w.lead })).status).toBe(404);
+  });
+
+  it('licence: read-only after expiry refuses changes with 402 but keeps reads and the stop buttons; me shows it', async () => {
+    let state: LicenceState = { mode: 'trial', daysLeft: 3, started: '2027-01-01' };
+    const { call, lead } = await world({ licence: () => state });
+    expect((await call('GET', '/api/me', { token: lead })).json!.licence).toEqual({ mode: 'trial', daysLeft: 3, started: '2027-01-01' });
+    expect((await call('POST', '/api/tasks', { token: lead, body: { key: 'PLAT-1', title: 'x' } })).status).not.toBe(402);
+    state = { mode: 'expired', why: 'the trial ended on 2027-01-31' };
+    expect((await call('GET', '/api/me', { token: lead })).json!.licence).toEqual({ mode: 'expired', why: 'the trial ended on 2027-01-31' });
+    const refused = await call('POST', '/api/tasks', { token: lead, body: { key: 'PLAT-2', title: 'y' } });
+    expect(refused.status).toBe(402);
+    expect(JSON.stringify(refused.json)).toContain('read-only');
+    expect((await call('GET', '/api/tasks', { token: lead })).status).toBe(200);
+    expect((await call('POST', '/api/kill', { token: lead, body: { on: true, reason: 'stop' } })).status).not.toBe(402);
+  });
+
+  it('security review 0.1: a session ends with its token and on sign-out; only approvers restart after the kill switch; refused reports are throttled', async () => {
+    const w = await world();
+    const signIn = async (token: string) => (await fetch(`http://127.0.0.1:${w.port}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })).headers.get('set-cookie')!.split(';')[0]!;
+    // M2: mallory may pull the kill switch, not release it
+    const m = await signIn(w.mallory);
+    expect((await w.call('POST', '/api/kill', { cookie: m, xdop: true, body: { on: true, reason: 'test' } })).status).toBe(200);
+    expect((await w.call('POST', '/api/kill', { cookie: m, xdop: true, body: { on: false } })).status).toBe(403);
+    expect((await w.call('POST', '/api/kill', { token: w.lead, body: { on: false } })).status).toBe(200);
+    // M3: removing the token ends the session made with it
+    expect((await w.call('GET', '/api/me', { cookie: m })).status).toBe(200);
+    w.tokens.remove('mallory');
+    expect((await w.call('GET', '/api/me', { cookie: m })).status).toBe(401);
+    // sign-out
+    const c = await signIn(w.lead);
+    expect((await w.call('GET', '/api/me', { cookie: c })).status).toBe(200);
+    expect((await w.call('DELETE', '/api/session', { cookie: c })).json).toEqual({ signedOut: true });
+    expect((await w.call('GET', '/api/me', { cookie: c })).status).toBe(401);
+    // M6: an unknown machine token writes one audit row, not one per call
+    for (let i = 0; i < 5; i++) expect((await w.call('POST', '/api/skt/report', { token: 'dop_nope', body: {} })).status).toBe(401);
+    expect(w.store.auditRows(0, 10_000).filter((r) => r.kind === 'machine.report.refused').length).toBe(1);
+    // H3: a broken escape is an answer, never the end of core; headers
+    expect((await w.call('GET', '/%ff')).status).toBeLessThan(500);
+    const page = await w.call('GET', '/');
+    expect(page.headers.get('x-frame-options')).toBe('DENY');
   });
 
   it('SSE streams audit rows and resumes after Last-Event-ID', async () => {
@@ -141,6 +198,18 @@ describe('core API', () => {
       });
     });
     expect(r2).toContain(`id: ${last}\n`);
+  });
+
+  it('new version: the page carries its build, and every event-stream connect names the running build', async () => {
+    const w = await world({ build: 'abc123' });
+    expect((await w.call('GET', '/')).text).toContain('content="abc123"');
+    const first = await new Promise<string>((resolve) => {
+      const q = http.get({ host: '127.0.0.1', port: w.port, path: '/api/events', headers: { Authorization: `Bearer ${w.lead}` } }, (res) => {
+        let b = '';
+        res.on('data', (c: Buffer) => { b += c; if (b.includes('event: hello')) { q.destroy(); resolve(b); } });
+      });
+    });
+    expect(first).toMatch(/event: hello\ndata: \{"build":"abc123"\}\n\n/);
   });
 
   it('kill switch: on with a reason stops the workspace, off again; asks can be closed as not ours', async () => {

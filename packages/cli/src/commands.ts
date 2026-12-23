@@ -83,7 +83,7 @@ export function schema(args: string[], io: Io): number {
 /** `audit verify|export <state.db>`. node:sqlite is loaded lazily, so the other commands work on any Node. */
 export async function audit(args: string[], io: Io): Promise<number> {
   const [sub, file] = args;
-  if ((sub !== 'verify' && sub !== 'export') || !file) { io.err('usage: devops-operator audit verify|export <state.db>'); return 2; }
+  if ((sub !== 'verify' && sub !== 'export') || !file) { io.err('usage: dop admin audit verify|export <state.db>'); return 2; }
   if (!existsSync(file)) { io.err(`no such file: ${file}`); return 2; }
   const { SqliteStateStore } = await import('@devops-operator/state');
   const store = new SqliteStateStore(file);
@@ -98,20 +98,96 @@ export async function audit(args: string[], io: Io): Promise<number> {
   }
 }
 
-export const HELP = `devops-operator: an AI DevOps operator (v0.1 in progress)
+/**
+ * `migrate-store <state.db> [--dry-run] [--part p] [--force] [--json]`: copy the parts the double write follows
+ * (DOP_STORE=embedded-dual, DOP_STORE_DUAL) from SQLite into the embedded store beside the file, verify counts, hashes and
+ * sample searches, and record the result in audit. Idempotent: a part copied already is only verified. `serve` does the
+ * same at start; this command is for a stopped dop, a dry run, or a copy made again (--force).
+ */
+export async function migrateStore(args: string[], io: Io): Promise<number> {
+  const file = args.find((a) => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--part');
+  if (!file) { io.err('usage: dop admin migrate-store <state.db> [--dry-run] [--part knowledge] [--force] [--json]'); return 2; }
+  if (!existsSync(file)) { io.err(`no such file: ${file}`); return 2; }
+  const part = args.includes('--part') ? args[args.indexOf('--part') + 1] : undefined;
+  const { SqliteStateStore, STORE_PARTS } = await import('@devops-operator/state');
+  if (part && !STORE_PARTS.includes(part as never)) { io.err(`--part: one of ${STORE_PARTS.join(', ')}`); return 2; }
+  if (process.env.DOP_STORE !== 'embedded-dual') { io.err('the double write is off: set DOP_STORE=embedded-dual (and DOP_STORE_DUAL) as serve has it'); return 2; }
+  const store = new SqliteStateStore(file, { dualStart: false, log: (x) => io.err(x) });
+  try {
+    const h = store.storeHealth();
+    if (h && !h.open) { io.err(`${h.error}${/held by another/.test(h.error ?? '') ? ': serve copies at its start (restart it), or stop it and run this again' : ''}`); return 1; }
+    const reps = store.migrateStore({ ...(args.includes('--dry-run') ? { dryRun: true } : {}), ...(args.includes('--force') ? { force: true } : {}), ...(part ? { parts: [part as never] } : {}) });
+    if (args.includes('--json')) io.out(JSON.stringify(reps, null, 2));
+    else for (const r of reps) {
+      io.out(`${r.part}: ${r.result}${r.ok ? '' : ' (NOT OK)'} in ${r.ms} ms`);
+      for (const [k, c] of Object.entries(r.counts)) io.out(`  ${k}: SQLite ${c.sqlite}, store ${c.store}${r.hashes[k] ? (r.hashes[k]!.sqlite === r.hashes[k]!.store ? ', same contents' : ', contents DIFFER') : ''}`);
+      if (r.searches) io.out(`  sample searches: ${r.searches.same} of ${r.searches.compared} the same${r.searches.differ.length ? ` (differ: ${r.searches.differ.join(', ')})` : ''}`);
+      for (const p of r.problems) io.out(`  problem: ${p}`);
+    }
+    return reps.every((r) => r.ok) ? 0 : 1;
+  } finally {
+    store.close();
+  }
+}
 
-usage:
-  devops-operator validate <dir> [--json]          check every resource in a folder
-  devops-operator get <dir> [kind] [name] [-o json]
-  devops-operator schema [kind]                    JSON Schema of the resource kinds
-  devops-operator audit verify|export <state.db>   check or export the audit chain
-  devops-operator task new|list|show|approve|reject|run|resume|tick   work tickets (task help)
-  devops-operator secret set|rm|ls                 root secrets in the OS keychain (a person only)
-  devops-operator docker-proxy --listen <socket> …  the restricted Docker API proxy for workers
-  devops-operator egress-relay --listen <h:p> --to <h:p>  the workers' way to the egress proxy when core runs outside Docker
-  devops-operator findings [--scan]                where tickets wait and what keeps coming back (draft, dismiss, ticket)
-  devops-operator doctor [--online]                is this install ready: resources, state, sign-in, Claude, secrets, Docker
-  devops-operator serve [--listen 127.0.0.1:8770]   the core loop and the dashboard API
-  devops-operator api token add|rm|ls <name>        personal API tokens for the dashboard
-  devops-operator operators ls|on|off <name>        switch the operators a workspace reads (Settings → Operators)
-  devops-operator config ls|show|apply|history|revert edit resources; every save is a version in config.db`;
+export const HELP = `dop: an AI DevOps operator (docs/cli.md)
+
+usage: dop <command> [args]
+
+the terminal client of a remote dop (also in the small dop binary, docs/tui.md):
+  dop login <address> [--device <name>]    sign this terminal in to a remote dop as you
+  dop tui [<address>]                      the terminal app of a remote dop
+  dop whoami | logout [<context>]          who this terminal is · end its session
+  dop contexts | use <context>             the dops this terminal is signed in to (as kubectl's contexts)
+  dop profile export|import <profile> …    a profile as YAML, or an encrypted file with its secrets
+  dop cluster add|list|remove              other clusters through the DOP Cluster Agent
+  dop discover [--print] [--json]          what this machine is signed in to (names only, no network): gh, gcloud,
+                                           aws, kubectl, ssh, docker, Claude Code MCP, permissions, memory;
+                                           --print: the read-only mounts of dop local up --discover
+  dop watch claude|file|run|token|install  your own coding agents, live in a work item's Terminal (metadata only,
+                                           redacted; docs/watch.md)
+  dop version [--json]                     version, commit and build date
+
+resources and work:
+  dop get <dir> [kind] [name] [-o json]    list resources of a folder
+  dop task new|list|show|approve|reject|run|resume|tick   work tickets (task help)
+  dop source token <name> [--rotate|--revoke]  the webhook token of a pushed Alertmanager source
+  dop operators ls|on|off <name>           switch the operators a workspace reads (Settings → Operators)
+  dop kube token-manifest <ns>/<sa> …      RBAC for core to mint short tokens of these ServiceAccounts
+  dop connection ls|set|test|rm            credentials of a work profile, encrypted in its config.db
+  dop findings [--scan]                    where tickets wait and what keeps coming back (draft, dismiss, ticket)
+
+dop's own processes (in its containers and pods):
+  dop server serve [--listen 127.0.0.1:8770]   the core loop and the dashboard API
+  dop server poller --core <url> --token-file <f>    core's pollers in a pod of their own (DOP_POLLERS=external)
+  dop server receiver --core <url> --token-file <f>  the Alertmanager webhook on an address of its own
+  dop server toolbox pin [--image <ref>]   the digest of the workers' image: the DOP_TOOLBOX line to pin it
+  dop server docker-proxy --listen <socket> …   the restricted Docker API proxy for workers
+  dop server egress-relay --listen <h:p> --to <h:p>   the workers' way to the egress proxy when core runs outside Docker
+  dop server host-helper --listen <socket> …    the host helper in its container (started by dop local up --discover)
+
+looking after an install:
+  dop admin doctor [--online]              is this install ready: resources, storage, sign-in, Claude, secrets,
+                                           workers, egress, keyring; --online reaches the connected services
+  dop admin backup [--out <file.tar.gz>]   a consistent copy of the data folder (state, config, sign-in)
+  dop admin restore <file.tar.gz>          put a backup back into the data folder (core stopped)
+  dop admin migrate-store <state.db> [--dry-run] [--part p] [--force]   copy state into the embedded store and verify
+  dop admin migrate-resources [--dry-run] [--back]   stored resources to apiVersion dop.hypersurgery.dev/v1alpha1
+  dop admin audit verify|export <state.db> check or export the audit chain
+  dop admin secret set|rm|ls               root secrets in the OS keychain (a person only)
+  dop admin validate <dir> [--json]        check every resource in a folder
+  dop admin schema [kind]                  JSON Schema of the resource kinds
+  dop admin config ls|show|apply|history|revert   edit resources; every save is a version in config.db
+  dop admin licence show|install|check     the licence file (with DOP_LICENCE_CHECK=1), offline
+  dop admin mcp --core <url> --token-file <f>    dop as an MCP server on stdio, for Claude Code and other clients
+  dop admin api user add|rm|ls <name>      people who sign in with a one-time code
+  dop admin api token add|rm|ls <name>     personal API tokens for the dashboard
+  dop admin api token add-poller|rm-poller <name>   tokens of poller pods and the webhook receiver
+  dop admin api token add-mcp|rm-mcp <name>    MCP tokens with scopes (docs/mcp.md)
+
+dop on this machine:
+  dop local up [--discover] [--dry-run]    docker compose up; --discover: your config files read-only for the
+                                           host helper (docs/discover.md)
+
+The old flat forms (dop serve, dop doctor, …) and the old name (devops-operator) still work for two releases,
+with a one-line note on stderr.`;

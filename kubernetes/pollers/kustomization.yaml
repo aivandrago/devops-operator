@@ -1,0 +1,22 @@
+# Core plus its pollers in pods of their own, one Deployment per group (docs/install.md, "Pollers in their own pods"):
+#   dop-pollers-intakes   Jira, Linear and Gitea tickets and their comments
+#   dop-pollers-sources   the operators in the cluster (SKT, Alert, Subnet Operator) and Alertmanagers core asks
+#   dop-pollers-checks    the looks of the waits (CI checks, ticket status, HTTP, DNS); core keeps their state
+#   receiver          the Alertmanager webhook, on an address of its own (2 replicas)
+# Core keeps the database and every decision, and runs a group itself while no pod of it beats (never a silent gap).
+#
+# Make one token per deployment first (values never go into these files):
+#   for g in intakes sources checks receiver; do
+#     kubectl -n hypersurgery create secret generic dop-poller-$g --from-literal=token="doppl_$(openssl rand -base64 36 | tr -d '/+=')"
+#   done
+# Then: kubectl apply -k kubernetes/pollers/
+# Or, with every poller's traffic through core's egress proxy (hosts allowed by name): kubectl apply -k kubernetes/pollers-egress-proxy/
+# The dop-pollers-sources pod lists the operators' objects with its own service account:
+#   dop operators access --service-account dop-pollers-sources --namespace hypersurgery | kubectl apply -f -
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - pollers.yaml
+patches:
+  - path: core-external.yaml

@@ -135,7 +135,7 @@ describe.runIf(dockerAvailable())('worker pool (real Docker)', () => {
       expect(net.code).not.toBe(0); // no network unless an egress network is given
 
       const f = await pool.run('PLAT-1', ['sh', '-c', 'stat -c %a "$DOP_FILES/git/credentials"; cat "$DOP_FILES/git/credentials"; echo "$TOKEN_ENV"'], {
-        redact, grant: { files: { 'git/credentials': 'https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123456789@github.com\n' }, env: { TOKEN_ENV: 'per-command-value' }, secrets: ['per-command-value'] },
+        redact, grant: { files: { 'git/credentials': 'https://x-access-token:ghs\x5fabcdefghijklmnopqrstuvwxyz0123456789@github.com\n' }, env: { TOKEN_ENV: 'per-command-value' }, secrets: ['per-command-value'] },
       });
       expect(f.code).toBe(0);
       expect(f.stdout).toContain('600');

@@ -1,34 +1,109 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { HELP, audit, get, schema, validate, type Io } from './commands.js';
+import { HELP, audit, get, migrateStore, schema, validate, type Io } from './commands.js';
 import { task } from './task.js';
 import { secret } from './secret.js';
 import { dockerProxy } from './docker-proxy.js';
 import { egressRelay } from './egress-relay.js';
-import { api, serve } from './serve.js';
+import { api, serve, source } from './serve.js';
 import { operators } from './operators.js';
+import { kube } from './kube.js';
 import { config } from './config.js';
 import { doctor } from './doctor.js';
 import { findings } from './findings.js';
+import { connection } from './connection.js';
+import { poller, receiver } from './pollers.js';
+import { toolbox } from './toolbox.js';
+import { backup, restore } from './backup.js';
+import { licence } from './licence.js';
+import { mcp } from './mcp.js';
+import { tui } from './dop.js';
+import { cluster } from './tui/cluster.js';
+import { login, logout, whoami } from './tui/login.js';
+import { contexts, use } from './tui/contexts.js';
+import { profile } from './tui/profile-cmd.js';
+import { envFromFiles } from './env-files.js';
+import { migrateResources } from './migrate-resources.js';
+import { discover, hostHelperCmd, up } from './discover-cmd.js';
+import { watch } from './watch.js';
 
-export async function run(argv: string[], io: Io): Promise<number> {
+async function version(rest: string[], io: Io): Promise<number> {
+  const { buildInfo, buildLine } = await import('@devops-operator/core');
+  if (rest.includes('--json')) io.out(JSON.stringify(buildInfo()));
+  else io.out(`dop ${buildLine()}`);
+  return 0;
+}
+
+type Cmd = (rest: string[], io: Io) => number | Promise<number>;
+
+/**
+ * The command tree (docs/cli.md). `dop server …` runs dop's own processes, `dop admin …` looks after an install
+ * (on its data folder), `dop local …` runs dop on this machine; the client and resource commands are at the top.
+ */
+export const SERVER: Record<string, Cmd> = {
+  serve, poller, receiver, toolbox, 'docker-proxy': dockerProxy, 'egress-relay': egressRelay, 'host-helper': hostHelperCmd,
+};
+export const ADMIN: Record<string, Cmd> = {
+  doctor, backup, restore, 'migrate-store': migrateStore, 'migrate-resources': migrateResources, audit, secret, validate, schema, config, licence, mcp, api,
+};
+export const LOCAL: Record<string, Cmd> = { up };
+export const TOP: Record<string, Cmd> = {
+  // the terminal client of a remote dop (docs/tui.md); the same commands as the small `dop` binary
+  login, logout, whoami, tui, contexts, use, profile, cluster, clusters: cluster, version, discover, watch,
+  // resources and work of a dop
+  get, task, source, operators, kube, connection, findings,
+};
+export const GROUPS: Record<string, Record<string, Cmd>> = { server: SERVER, admin: ADMIN, local: LOCAL };
+
+/** The group an old flat command moved into: `dop serve` is now `dop server serve`. */
+export function groupOf(cmd: string): string | undefined {
+  return Object.entries(GROUPS).find(([, g]) => Object.hasOwn(g, cmd))?.[0];
+}
+
+/** The one-line note of an old form, or undefined. `legacy`: run as `devops-operator`. */
+export function deprecation(argv: string[], legacy: boolean): string | undefined {
+  const [cmd] = argv;
+  const group = cmd ? groupOf(cmd) : undefined;
+  const bin = legacy ? 'devops-operator' : 'dop';
+  if (group) return `note: \`${bin} ${cmd}\` is now \`dop ${group} ${cmd}\`; the old form works for two more releases (docs/cli.md)`;
+  if (legacy) return 'note: `devops-operator` is now `dop`; the old name works for two more releases (docs/cli.md)';
+  return undefined;
+}
+
+/** The lines of HELP under `dop <group>`, with their continuation lines. */
+export function groupHelp(name: string): string {
+  const out: string[] = [];
+  let inside = false;
+  for (const l of HELP.split('\n')) {
+    if (/^ {2}dop /.test(l)) inside = l.startsWith(`  dop ${name} `);
+    else if (!/^ {6,}/.test(l)) inside = false;
+    if (inside) out.push(l);
+  }
+  return `usage: dop ${name} <command>\n\n${out.join('\n')}`;
+}
+
+export async function run(argv: string[], io: Io, o: { legacy?: boolean } = {}): Promise<number> {
+  // DOP_TOKEN_FILE and friends: secrets mounted as files instead of environment variables
+  const fileErr = envFromFiles();
+  if (fileErr) { io.err(fileErr); return 2; }
+  const note = deprecation(argv, !!o.legacy);
+  if (note) io.err(note);
   const [cmd, ...rest] = argv;
+  if (cmd !== undefined && Object.hasOwn(GROUPS, cmd)) {
+    const g = GROUPS[cmd]!;
+    const [sub, ...more] = rest;
+    if (sub === undefined || sub === 'help' || sub === '--help' || sub === '-h') { io.out(groupHelp(cmd)); return sub === undefined ? 2 : 0; }
+    const f = Object.hasOwn(g, sub) ? g[sub] : undefined;
+    if (!f) { io.err(`unknown command "dop ${cmd} ${sub}"\n\n${groupHelp(cmd)}`); return 2; }
+    return f(more, io);
+  }
+  if (cmd !== undefined && Object.hasOwn(TOP, cmd)) return TOP[cmd]!(rest, io);
+  // the old flat forms (`dop serve`, `devops-operator doctor`): still run, with the note above
+  const group = cmd ? groupOf(cmd) : undefined;
+  if (group) return GROUPS[group]![cmd!]!(rest, io);
   switch (cmd) {
-    case 'validate': return validate(rest, io);
-    case 'get': return get(rest, io);
-    case 'schema': return schema(rest, io);
-    case 'audit': return audit(rest, io);
-    case 'task': return task(rest, io);
-    case 'secret': return secret(rest, io);
-    case 'docker-proxy': return dockerProxy(rest, io);
-    case 'egress-relay': return egressRelay(rest, io);
-    case 'serve': return serve(rest, io);
-    case 'api': return api(rest, io);
-    case 'operators': return operators(rest, io);
-    case 'config': return config(rest, io);
-    case 'doctor': return doctor(rest, io);
-    case 'findings': return findings(rest, io);
+    case '--version': return version(rest, io);
     case undefined: case 'help': case '--help': case '-h': io.out(HELP); return 0;
     default: io.err(`unknown command "${cmd}"\n\n${HELP}`); return 2;
   }

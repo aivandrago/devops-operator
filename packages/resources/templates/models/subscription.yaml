@@ -1,0 +1,8 @@
+# Claude through the Claude subscription of the person who signed in on this machine.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ModelConfig
+metadata: { name: "${{ name }}" }
+spec:
+  model: "${{ model }}"
+  route: subscription
+  thinking: adaptive

@@ -1,0 +1,28 @@
+# kubectl in the task's worker against a cluster of a kubeconfig Credential (EKS or GKE), read-only.
+# Secrets, exec, port-forward and copies are refused whatever an agent is granted.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: dop-toolbox
+  credential: "${{ credential }}"
+  egress: "${{ hosts }}"
+  tools:
+    - { name: get,      match: "kubectl get * | kubectl api-resources * | kubectl version *", tier: R }
+    - { name: describe, match: "kubectl describe *",                                       tier: R }
+    - { name: logs,     match: "kubectl logs *",                                           tier: R }
+    - { name: events,   match: "kubectl events *",                                         tier: R }
+    - { name: top,      match: "kubectl top *",                                            tier: R }
+    - { name: rollout-status, match: "kubectl rollout status * | kubectl rollout history *", tier: R }
+    - { name: can-i,    match: "kubectl auth can-i *",                                     tier: R }
+  deny:
+    - "kubectl get *secret*"
+    - "kubectl describe *secret*"
+    - "kubectl exec"
+    - "kubectl attach"
+    - "kubectl port-forward"
+    - "kubectl proxy"
+    - "kubectl cp"
+    - "kubectl debug"
+    - "kubectl config *"

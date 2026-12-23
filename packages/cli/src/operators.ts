@@ -1,11 +1,11 @@
 /**
- * `devops-operator operators`: Settings → Operators on the command line (SPEC §5.11.2).
+ * `dop operators`: Settings → Operators on the command line (SPEC §5.11.2).
  * Each switch is a new version in config.db with who, when and why; turning on a connection that was never on is W1.
  */
 import type { Io } from './commands.js';
 import { open, parse } from './task.js';
 
-export const OPERATORS_HELP = `devops-operator operators: switch the operators a workspace reads (Sources and Intakes)
+export const OPERATORS_HELP = `dop operators: switch the operators a workspace reads (Sources and Intakes)
 
 usage:
   operators ls
@@ -13,6 +13,12 @@ usage:
   operators on <name> --by <you> [--why <text>]        a connection never on before waits for a second person
   operators approve <id> --by <you> [--roles a,b]      approve a proposal (never your own)
   operators reject <id> --by <you> --comment <text>
+  operators install <alert|skt|subnet>                 the commands that install one of our operators in a cluster
+  operators access [--namespace <ns>] [--service-account <name>]
+                                                       the read-only rights core needs to read them (pipe to kubectl apply -f -)
+  operators access cluster                             the same for reading the cluster itself: pods, logs, events (no Secrets)
+  operators access changes --namespaces a,b            a Role per namespace for approved restarts, scales and roll backs
+  operators access settings                            get and patch on the settings of SKT, Alert and Subnet Operator (approved changes only)
 
 <name> is the Source or Intake name, or Source/<name> and Intake/<name> when both exist.
 common flags: --agents <dir> --data <dir> --ws <name>`;
@@ -21,6 +27,23 @@ const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', 
 
 export async function operators(args: string[], io: Io): Promise<number> {
   const [sub, ...rest] = args;
+  if (sub === 'install' || sub === 'access') {
+    const { OPERATORS, readerManifest, clusterReaderManifest, clusterChangesManifest, settingsChangesManifest } = await import('@devops-operator/core');
+    const f = parse(rest);
+    if (sub === 'access' && f.pos[0] === 'changes') {
+      const ns = (f.f.namespaces ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+      if (!ns.length || ns.some((x) => !/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(x))) { io.err('--namespaces a,b: the namespaces of spec.changes of the kubernetes ToolServer (never cluster-wide)'); return 2; }
+      io.out(clusterChangesManifest(ns, f.f['service-account'], f.f.namespace));
+      return 0;
+    }
+    if (sub === 'access' && f.pos[0] === 'settings') { io.out(settingsChangesManifest(f.f['service-account'], f.f.namespace)); return 0; }
+    if (sub === 'access') { io.out((f.pos[0] === 'cluster' ? clusterReaderManifest : readerManifest)(f.f['service-account'], f.f.namespace)); return 0; }
+    const o = OPERATORS.find((x) => x.type === f.pos[0]);
+    if (!o) { io.err(`which one? ${OPERATORS.map((x) => `${x.type} (${x.title})`).join(', ')}`); return 2; }
+    io.out([`# ${o.title}: ${o.what}`, `# Needs: ${o.needs}`, ...(o.note ? [`# ${o.note}`] : []), '# Run these with a kubeconfig that may change the cluster:', ...o.install,
+      '# Then let core read it, and connect it in Settings → Operators:', 'dop operators access | kubectl apply -f -'].join('\n'));
+    return 0;
+  }
   if (!['ls', 'on', 'off', 'approve', 'reject'].includes(sub ?? '')) { io.err(OPERATORS_HELP); return sub === undefined || sub === 'help' ? 0 : 2; }
   const fl = parse(rest);
   const w = await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
@@ -61,7 +84,7 @@ export async function operators(args: string[], io: Io): Promise<number> {
     const o = hits[0]!;
     const r = w.settings.set(o.kind, o.name, sub === 'on', by, fl.f.why);
     if (r.status === 'proposed') {
-      io.out(`${o.kind}/${o.name} was never on with this connection: proposal #${r.id} waits for a second person${r.approvers.length ? ` (${r.approvers.join(', ')})` : ''}\n  devops-operator operators approve ${r.id} --by <them>`);
+      io.out(`${o.kind}/${o.name} was never on with this connection: proposal #${r.id} waits for a second person${r.approvers.length ? ` (${r.approvers.join(', ')})` : ''}\n  dop operators approve ${r.id} --by <them>`);
     } else {
       io.out(`${o.kind}/${o.name} is ${sub} (v${r.version})${r.resumed.length ? `; continuing ${r.resumed.join(', ')}` : ''}${sub === 'off' ? `\n  ${o.impact}` : ''}`);
     }

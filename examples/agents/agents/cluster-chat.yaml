@@ -1,0 +1,12 @@
+# Answers questions in the Chat page. It only reads, whatever is granted here.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Agent
+metadata: { name: cluster-chat }
+spec:
+  role: chat
+  model: sonnet-exec
+  instructions: prompts/cluster-chat.md
+  tools:
+    - server: cluster
+      allow: [list, get, logs, events]
+  limits: { maxTurns: 20, budgetUsd: 0.5 }

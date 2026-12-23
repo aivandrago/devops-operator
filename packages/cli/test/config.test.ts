@@ -13,7 +13,7 @@ async function cli(...argv: string[]) {
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 
-describe('devops-operator config', () => {
+describe('dop admin config', () => {
   it('ls, show, apply (dry run, now, W1), history, revert, approve', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-cfg-'));
     const common = ['--agents', EXAMPLES, '--data', join(dir, 'data'), '--ws', 'acme', '--allow', join(dir, 'allow')];
@@ -25,7 +25,7 @@ describe('devops-operator config', () => {
     expect(r.out).toContain('Credential/aws-nonprod  config.db (v1)  secret aws-source: set');
     expect(r.out).toContain('Credential/gh-app  config.db (v1)  secret');
     expect(r.out).not.toContain('globex');
-    expect(r.out).toContain('missing (devops-operator secret set acme');
+    expect(r.out).toContain('missing (dop admin secret set acme');
 
     r = await cli('config', 'show', 'Playbook/p6-terraform-change', '--shared', ...common);
     expect(r.out).toContain('# Playbook/p6-terraform-change from config.db (v1)');
@@ -56,7 +56,7 @@ describe('devops-operator config', () => {
     expect((await cli('config', 'revert', 'Playbook/p6-terraform-change', '2', '--by', 'anna', '--shared', ...common)).out).toContain('v4 in force (back to v2)');
 
     const bad = join(dir, 'bad.yaml');
-    writeFileSync(bad, 'apiVersion: devops-operator/v1alpha1\nkind: Agent\nmetadata: { name: broken, workspace: acme }\nspec: { role: task, model: nope, instructions: prompts/task.md }\n');
+    writeFileSync(bad, 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Agent\nmetadata: { name: broken, workspace: acme }\nspec: { role: task, model: nope, instructions: prompts/task.md }\n');
     r = await cli('config', 'apply', '-f', bad, '--by', 'anna', ...common);
     expect(r.code).toBe(1);
     expect(r.out).toContain('Agent/broken: refused');
@@ -64,7 +64,7 @@ describe('devops-operator config', () => {
     // delete: refused while used, then a source nobody uses; history and restore
     expect((await cli('config', 'delete', 'Credential/eks-staging', '--by', 'anna', ...common)).err).toContain('is still used');
     r = await cli('config', 'delete', 'Source/alert-prom-staging', '--by', 'anna', '--why', 'not wanted', ...common);
-    expect(r.out).toContain('Source/alert-prom-staging deleted (v2); restore it with: devops-operator config revert Source/alert-prom-staging 1 --by <you>');
+    expect(r.out).toContain('Source/alert-prom-staging deleted (v2); restore it with: dop admin config revert Source/alert-prom-staging 1 --by <you>');
     r = await cli('config', 'ls', ...common);
     expect(r.out).toContain('deleted Source/alert-prom-staging  v2 by anna: not wanted');
     expect(r.out).not.toContain('ok      Source/alert-prom-staging');

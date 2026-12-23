@@ -1,0 +1,21 @@
+# Wrong data in a table: find the rows, propose the exact UPDATE with a bound, verify after it ran.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Fix wrong data
+  match:
+    labels: [database, data]
+    hints: ["data fix", "wrong data", "fix the rows", "update the records", "stuck orders", "bad status", "correct the value"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: what, required: true, about: "which rows are wrong and what they should be" }
+  steps:
+    - { id: find, do: "find the wrong rows with a SELECT of their keys and the columns to fix; count them; read the same rows as the service would", tier: R }
+    - { id: propose, do: "propose the exact UPDATE (or DELETE) with sql_query: one statement, a WHERE on the keys or the same condition as the SELECT, expectRows = the count. It waits for approval; say the count and how to undo it (the old values from the SELECT)", tier: R }
+    - { id: record, do: "write in the ticket the rows found (keys only), the proposed statement, the count and the old values needed to undo it", tier: W0, output: { kind: comment } }
+    - { id: check, do: "with sql_changes: when the change ran, read the rows again and confirm they are right; when it waits, say that it waits for approval", tier: R }
+  verify: ["the SELECT of the wrong rows returns none, and the count changed equals the approved one"]
+  rollback: "an UPDATE back to the old values written in the ticket, proposed the same way"
+  manualMinutes: 30

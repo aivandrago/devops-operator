@@ -1,0 +1,23 @@
+# Servers over SSH: core runs one command at a time on these hosts, with the key of an ssh-key Credential; the agent
+# gets one tool, ssh_run. Read-only commands (uptime, df -h, systemctl status, journalctl, ss -tlnp, docker ps, tail of
+# a log…) run at once. A change waits for a person who sees the host, the account and the exact command; anything no
+# rule matches is W1 too. The built-in never rules (rm -rf /, mkfs, dd to a device, reboot, sshd and authorized_keys,
+# a firewall flush…) are refused. Pin each host's key in the dashboard (the ToolServer → Add host) before its first
+# command: no command runs on a host without a pinned key, and a changed key stops the host.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: ssh
+  credential: "${{ credential }}"
+  tools:
+    - { name: run, tier: W1 }
+  ssh:
+    hosts:
+      - { name: "${{ host }}", address: "${{ address }}", user: "${{ user }}", environment: "${{ environment }}", production: "${{ production }}" }
+    timeout: 60s
+    maxCommands: 50
+    # added to the built-in lists (docs/settings.md, "SSH hosts"); the highest tier that matches wins
+    rules:
+      R: ["systemctl status <unit> ...", "journalctl -u <unit> ..."]
+      W1: ["systemctl restart <unit>"]

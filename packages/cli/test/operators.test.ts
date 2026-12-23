@@ -13,7 +13,7 @@ async function cli(...argv: string[]) {
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 
-describe('devops-operator operators', () => {
+describe('dop operators', () => {
   it('ls, off with why, on again, and a never-on connection that needs a second person', async () => {
     const common = ['--agents', EXAMPLES, '--data', join(mkdtempSync(join(tmpdir(), 'dop-ops-')), 'data'), '--ws', 'acme'];
     let r = await cli('operators', 'ls', ...common);

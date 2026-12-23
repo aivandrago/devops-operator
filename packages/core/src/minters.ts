@@ -119,9 +119,15 @@ export function githubApp(fetchFn: FetchFn, api = 'https://api.github.com'): Min
         // a short-lived listing token, revoked at once, to expand the globs
         const tmp = (await call('POST', `/app/installations/${inst}/access_tokens`, jwt, { permissions: { metadata: 'read' } })) as { token: string };
         try {
-          const repos = (await call('GET', '/installation/repositories?per_page=100', `token ${tmp.token}`)) as { repositories: { name: string }[] };
+          // GitHub gives at most 100 a page: read every page, or a glob misses repositories past the first hundred
+          const all: { name: string }[] = [];
+          for (let page = 1; page <= 50; page++) {
+            const r = (await call('GET', `/installation/repositories?per_page=100${page > 1 ? `&page=${page}` : ''}`, `token ${tmp.token}`)) as { total_count?: number; repositories: { name: string }[] };
+            all.push(...r.repositories);
+            if (r.repositories.length < 100 || all.length >= (r.total_count ?? 0)) break;
+          }
           const res = spec.repositories.filter((r) => r.includes('*')).map((r) => glob(r.split('/').pop()!));
-          names = [...new Set([...names, ...repos.repositories.map((r) => r.name).filter((n) => res.some((re) => re.test(n)))])];
+          names = [...new Set([...names, ...all.map((r) => r.name).filter((n) => res.some((re) => re.test(n)))])];
         } finally {
           await call('DELETE', '/installation/token', `token ${tmp.token}`).catch(() => undefined);
         }
@@ -143,4 +149,85 @@ export function githubApp(fetchFn: FetchFn, api = 'https://api.github.com'): Min
       return 'installation token deleted';
     },
   };
+}
+
+// ---------------------------------------------------------------- git hosts: GitHub (token), Bitbucket, any other
+
+/** Git reads `git/credentials` for this host only. Several git credentials of one agent are merged in the grant. */
+function gitAccess(host: string, username: string, password: string): { env: Record<string, string>; files: Record<string, string> } {
+  return {
+    env: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `credential.https://${host}.helper`, GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials', GIT_TERMINAL_PROMPT: '0' },
+    files: { 'git/credentials': `https://${encodeURIComponent(username)}:${encodeURIComponent(password)}@${host}\n` },
+  };
+}
+
+/** A token a person made cannot be narrowed or revoked by us: it leaves the worker with the task. */
+const STATIC_NOTE = 'the worker and its copy are gone; a token made by a person stays valid until they revoke it';
+const staticLease = (ctx: MintContext) => ctx.now() + ttlSeconds(ctx.spec.ttl, 12 * 3600) * 1000;
+
+/** github-token: a personal access token for git and gh. Prefer github-app: one hour, only the listed repositories. */
+export function githubToken(): Minter {
+  return {
+    type: 'github-token',
+    async mint(ctx) {
+      const token = (await ctx.root()).trim();
+      const g = gitAccess('github.com', 'x-access-token', token);
+      return { env: { ...g.env, GH_TOKEN: token, GITHUB_TOKEN: token }, files: g.files, secrets: [token], expiresAt: staticLease(ctx) };
+    },
+    async revoke() { return STATIC_NOTE; },
+  };
+}
+
+/** Root of bitbucket-token: JSON `{ "email"?, "token" }`, or the bare repository / workspace access token. */
+export function parseBitbucketRoot(root: string): { email?: string; token: string } {
+  const t = root.trim();
+  if (!t.startsWith('{')) return { token: t };
+  const j = JSON.parse(t) as { email?: string; token?: string };
+  if (!j.token) throw new Error('the bitbucket-token root needs a token');
+  return { token: j.token, ...(j.email ? { email: j.email } : {}) };
+}
+
+const curlQuote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/** bitbucket-token: git over HTTPS, and a curl config that the toolbox's `bb` reads, so the token is never an argument. */
+export function bitbucketToken(): Minter {
+  return {
+    type: 'bitbucket-token',
+    async mint(ctx) {
+      const { email, token } = parseBitbucketRoot(await ctx.root());
+      const g = gitAccess('bitbucket.org', email ? 'x-bitbucket-api-token-auth' : 'x-token-auth', token);
+      const curl = email ? `user = ${curlQuote(`${email}:${token}`)}\n` : `header = ${curlQuote(`Authorization: Bearer ${token}`)}\n`;
+      return {
+        env: g.env, files: { ...g.files, 'bitbucket/curlrc': curl },
+        secrets: [token, encodeURIComponent(token), ...(email ? [Buffer.from(`${email}:${token}`).toString('base64')] : [])], expiresAt: staticLease(ctx),
+      };
+    },
+    async revoke() { return STATIC_NOTE; },
+  };
+}
+
+/** git-https: user name and token for one Git host (GitLab, Gitea, your own). Root: JSON `{ host, username, token }`. */
+export function gitHttps(): Minter {
+  return {
+    type: 'git-https',
+    async mint(ctx) {
+      let j: { host?: string; username?: string; token?: string };
+      try { j = JSON.parse(await ctx.root()) as typeof j; } catch { throw new Error(`${ctx.name}: the git-https root is JSON with host, username and token`); }
+      if (!j.host || !j.username || !j.token || !/^[A-Za-z0-9.-]+(:\d+)?$/.test(j.host)) throw new Error(`${ctx.name}: the git-https root needs host, username and token`);
+      return { ...gitAccess(j.host, j.username, j.token), secrets: [j.token, encodeURIComponent(j.token)], expiresAt: staticLease(ctx) };
+    },
+    async revoke() { return STATIC_NOTE; },
+  };
+}
+
+/** Add one credential's env and files to a grant: git settings of several hosts are kept side by side, not overwritten. */
+export function mergeGrant(into: { env: Record<string, string>; files: Record<string, string> }, env: Record<string, string>, files: Record<string, string>): void {
+  const { GIT_CONFIG_COUNT: count, ...rest } = env;
+  const base = Number(into.env.GIT_CONFIG_COUNT ?? 0);
+  for (const [k, v] of Object.entries(rest)) {
+    const m = /^(GIT_CONFIG_(?:KEY|VALUE)_)(\d+)$/.exec(k);
+    into.env[m ? `${m[1]}${base + Number(m[2])}` : k] = v;
+  }
+  if (count) into.env.GIT_CONFIG_COUNT = String(base + Number(count));
+  for (const [k, v] of Object.entries(files)) into.files[k] = k === 'git/credentials' ? (into.files[k] ?? '') + v : v;
 }

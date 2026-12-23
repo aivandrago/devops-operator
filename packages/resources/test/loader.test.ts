@@ -61,13 +61,13 @@ describe('schema errors', () => {
   const one = (yaml: string) => parseResources(yaml, 'x.yaml')[0]!;
 
   it('rejects an unknown field with its path', () => {
-    const e = one('apiVersion: devops-operator/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {}, autonmy: auto }\n');
+    const e = one('apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {}, autonmy: auto }\n');
     expect(e.status).toBe('Invalid');
     expect(e.errors.join()).toContain('/spec: unknown field "autonmy"');
   });
 
   it('Slack intake: channels auto or a list, team-group mentions', () => {
-    const intake = (spec: string) => one(`apiVersion: devops-operator/v1alpha1\nkind: Intake\nmetadata: { name: s }\nspec: { type: slack, coordinator: c, ${spec} }\n`);
+    const intake = (spec: string) => one(`apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Intake\nmetadata: { name: s }\nspec: { type: slack, coordinator: c, ${spec} }\n`);
     expect(intake('channels: auto, mentions: ["@sre", "@devops"], excludeChannels: ["#random"]').errors).toEqual([]);
     expect(intake('channels: ["#platform"]').errors).toEqual([]);
     expect(intake('channels: everything').status).toBe('Invalid');
@@ -81,12 +81,12 @@ describe('schema errors', () => {
   });
 
   it('lists the allowed values of a union', () => {
-    const e = one('apiVersion: devops-operator/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {}, autonomy: yolo }\n');
+    const e = one('apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {}, autonomy: yolo }\n');
     expect(e.errors.join()).toContain('must be one of "dry-run", "assisted", "auto"');
   });
 
   it('refuses W0 auto for W1: W1 always needs a person', () => {
-    const e = one('apiVersion: devops-operator/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: { dev: { W0: auto, W1: auto } } }\n');
+    const e = one('apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: { dev: { W0: auto, W1: auto } } }\n');
     expect(e.status).toBe('Invalid');
   });
 
@@ -95,13 +95,13 @@ describe('schema errors', () => {
   });
 
   it('ignores an empty trailing document', () => {
-    expect(parseResources('apiVersion: devops-operator/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {} }\n---\n', 'x.yaml')).toHaveLength(1);
+    expect(parseResources('apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {} }\n---\n', 'x.yaml')).toHaveLength(1);
   });
 });
 
 describe('reference checks', () => {
   it('an agent with a missing model is invalid', () => {
-    const dir = examplesWith('agents/task-default.yaml', `apiVersion: devops-operator/v1alpha1
+    const dir = examplesWith('agents/task-default.yaml', `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Agent
 metadata: { name: task-default }
 spec: { role: task, model: nope, instructions: prompts/task.md }
@@ -110,7 +110,7 @@ spec: { role: task, model: nope, instructions: prompts/task.md }
   });
 
   it('an allow entry that matches no tool is invalid', () => {
-    const dir = examplesWith('agents/task-default.yaml', `apiVersion: devops-operator/v1alpha1
+    const dir = examplesWith('agents/task-default.yaml', `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Agent
 metadata: { name: task-default }
 spec:
@@ -123,7 +123,7 @@ spec:
   });
 
   it('a core-only credential cannot be given to an agent', () => {
-    const dir = examplesWith('agents/task-default.yaml', `apiVersion: devops-operator/v1alpha1
+    const dir = examplesWith('agents/task-default.yaml', `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Agent
 metadata: { name: task-default }
 spec: { role: task, model: sonnet-exec, instructions: prompts/task.md, credentials: [atlassian-bot] }
@@ -132,7 +132,7 @@ spec: { role: task, model: sonnet-exec, instructions: prompts/task.md, credentia
   });
 
   it('a missing instruction file is invalid', () => {
-    const dir = examplesWith('agents/task-default.yaml', `apiVersion: devops-operator/v1alpha1
+    const dir = examplesWith('agents/task-default.yaml', `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Agent
 metadata: { name: task-default }
 spec: { role: task, model: sonnet-exec, instructions: prompts/missing.md }
@@ -141,22 +141,22 @@ spec: { role: task, model: sonnet-exec, instructions: prompts/missing.md }
   });
 
   it('a workspace resource cannot reach another workspace', () => {
-    const dir = examplesWith('intake.yaml', `apiVersion: devops-operator/v1alpha1
+    const dir = examplesWith('intake.yaml', `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Intake
 metadata: { name: platform-jira }
 spec: { type: jira, site: https://example.atlassian.net, jql: x, coordinator: coordinator }
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Intake
 metadata: { name: devops-slack }
 spec: { type: slack, channels: ["#x"], coordinator: coordinator }
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Intake
 metadata: { name: globex-jira, workspace: globex }
 spec: { type: jira, site: https://globex.atlassian.net, jql: x, coordinator: coordinator }
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ModelConfig
 metadata: { name: leak, workspace: globex }
 spec: { model: claude-sonnet-5-5, route: api, credential: atlassian-bot }
@@ -167,17 +167,17 @@ spec: { model: claude-sonnet-5-5, route: api, credential: atlassian-bot }
 
   it('a credential type without its required fields is invalid', () => {
     const dir = folder({
-      'w.yaml': `apiVersion: devops-operator/v1alpha1
+      'w.yaml': `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Workspace
 metadata: { name: w }
 spec: { title: W, keychainPrefix: devops-operator/w/, policy: p }
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Policy
 metadata: { name: p }
 spec: { environments: {} }
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Credential
 metadata: { name: aws, workspace: w }
 spec: { type: aws-sts, source: { keychain: k } }
@@ -188,12 +188,12 @@ spec: { type: aws-sts, source: { keychain: k } }
 
   it('the keychain prefix must match the workspace name', () => {
     const dir = folder({
-      'w.yaml': `apiVersion: devops-operator/v1alpha1
+      'w.yaml': `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Workspace
 metadata: { name: w }
 spec: { title: W, keychainPrefix: devops-operator/other/, policy: p }
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Policy
 metadata: { name: p }
 spec: { environments: {} }
@@ -203,7 +203,7 @@ spec: { environments: {} }
   });
 
   it('duplicates are both invalid', () => {
-    const p = `apiVersion: devops-operator/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {} }\n`;
+    const p = `apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Policy\nmetadata: { name: p }\nspec: { environments: {} }\n`;
     const cat = loadCatalogue(folder({ 'a.yaml': p, 'b.yaml': p }));
     expect(cat.invalid).toHaveLength(2);
     expect(cat.invalid[0]!.errors.join()).toContain('duplicate Policy "p"');
@@ -219,7 +219,7 @@ spec: { environments: {} }
 describe('hot reload', () => {
   it('serves the last good version when the file turns invalid', () => {
     const good = loadCatalogue(EXAMPLES);
-    const broken = loadCatalogue(examplesWith('policy.yaml', 'apiVersion: devops-operator/v1alpha1\nkind: Policy\nmetadata: { name: default }\nspec: { environments: 3 }\n'));
+    const broken = loadCatalogue(examplesWith('policy.yaml', 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Policy\nmetadata: { name: default }\nspec: { environments: 3 }\n'));
     expect(broken.find('Policy', 'default')).toBeUndefined();
     const served = keepLastGood(good, broken);
     const p = served.entries.find((e) => e.kind === 'Policy' && e.name === 'default')!;
@@ -237,4 +237,20 @@ describe('glob', () => {
     ['(filter|get)-*', 'put-log-events', false],
     ['a.b', 'axb', false],
   ])('%s ~ %s = %s', (g, v, want) => expect(globMatch(g, v)).toBe(want));
+});
+
+describe('a core run may work in a folder inside the checkout', async () => {
+  const { PlaybookSchema } = await import('../src/kinds.js');
+  const find = (o: unknown): string | undefined => {
+    if (!o || typeof o !== 'object') return undefined;
+    const r = o as Record<string, unknown>;
+    if (r.properties && (r.properties as Record<string, unknown>).planFile) return ((r.properties as Record<string, { pattern?: string }>).dir)!.pattern;
+    for (const v of Object.values(r)) { const p = find(v); if (p) return p; }
+    return undefined;
+  };
+  const re = new RegExp(find(PlaybookSchema)!);
+  it('repo/infra is a folder; .. never is', () => {
+    for (const ok of ['repo', 'repo/infra', 'repo/envs/prod']) expect(re.test(ok), ok).toBe(true);
+    for (const bad of ['../x', 'repo/../x', 'repo/..', '/etc', 'repo/./x', '']) expect(re.test(bad), bad).toBe(false);
+  });
 });

@@ -1,0 +1,36 @@
+[
+  {
+    "annotations": { "summary": "Filesystem /var on node-a will be full within 24 hours" },
+    "endsAt": "2026-12-18T10:04:00.000Z",
+    "fingerprint": "6f1c2a9d0e4b7a31",
+    "receivers": [{ "name": "default" }],
+    "startsAt": "2026-12-18T08:12:00.000Z",
+    "status": { "inhibitedBy": [], "silencedBy": [], "state": "active" },
+    "updatedAt": "2026-12-18T10:00:00.000Z",
+    "generatorURL": "http://prometheus.example:9090/graph?g0.expr=predict_linear",
+    "labels": {
+      "alertname": "DiskWillFillIn24h", "severity": "warning", "host": "node-a", "instance": "node-a:9100", "job": "node",
+      "mountpoint": "/var", "role": "web", "device": "/dev/sda1", "fstype": "ext4"
+    }
+  },
+  {
+    "annotations": { "summary": "node-b does not answer", "description": "The node exporter of node-b has been down for 5 minutes.", "runbook_url": "https://runbooks.example.com/node-down" },
+    "endsAt": "2026-12-18T10:04:00.000Z",
+    "fingerprint": "a2b3c4d5e6f70812",
+    "receivers": [{ "name": "default" }],
+    "startsAt": "2026-12-18T09:55:00.000Z",
+    "status": { "inhibitedBy": [], "silencedBy": [], "state": "active" },
+    "updatedAt": "2026-12-18T10:00:00.000Z",
+    "labels": { "alertname": "NodeDown", "severity": "critical", "instance": "node-b:9100", "job": "node" }
+  },
+  {
+    "annotations": { "summary": "Alerting pipeline is alive", "runbook_url": "http://runbooks.example.com/watchdog" },
+    "endsAt": "2026-12-18T10:04:00.000Z",
+    "fingerprint": "00000000000000aa",
+    "receivers": [{ "name": "null" }],
+    "startsAt": "2026-12-18T00:00:00.000Z",
+    "status": { "inhibitedBy": [], "silencedBy": [], "state": "active" },
+    "updatedAt": "2026-12-18T10:00:00.000Z",
+    "labels": { "alertname": "Watchdog", "severity": "none" }
+  }
+]

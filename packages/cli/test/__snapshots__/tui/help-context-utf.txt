@@ -1,0 +1,40 @@
+ dop  acme                                                                          dop.example.com
+ 1 Inbox 4  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge
+ anna in acme
+ context acme-prod · https://dop.example.com · another: dop use <name> (dop contexts)
+
+ Keys
+
+   1 … 8          Inbox · Our development · Tasks · Sources · Fleet · Proposals · Audit · Knowledge
+   ← →            previous / next screen
+   ↑ ↓  j k       move; PgUp PgDn Space a page; g G Home End first / last
+   Enter          open the row
+   Esc            back; clears the search
+   /              search the screen (Enter keeps it, Esc clears it)
+   Tab            Fleet: clusters, servers, findings
+   m t x          a finding: mute (why, how long), ticket (in its service's repository), fix (a dop…
+   r              load the screen again (it also follows live events)
+   i              Inbox and Sources: the exact numbers next to the bars
+   !              stop everything in this workspace (asks a reason); while stopped: turn it off
+   P              switch profile: the profiles you are signed in to, what needs you there; the scre…
+   Ctrl-L         draw the whole screen again
+   q  Ctrl-C      quit
+
+ In an open row
+
+   1 … 4          a decision: answer with that option
+   t c o n        a decision: write an answer · change it · reopen · not needed
+   a x            an approval or a proposal: approve · reject (asks why: a reject needs a comment)
+   s r            a task: stop · retry the blocked step
+   Enter  o       Sources: unfold a feed · turn it on or off (with a reason)
+
+ Knowledge (8): quick answers
+
+   1 … 9          answer the question with that answer (sent after 10 s); the recommended one is fi…
+   s e u          skip for 7 days · edit the item in the web (the address is shown) · undo the last…
+   ← →  Esc       other screens · back to the Inbox (the answer that waits is sent)
+
+ Everything here is done as you, with the same rules as the dashboard. Your own W1 change (solo own…
+ needs the typed name and a fresh one-time code. End this terminal in Settings → Devices, or: dop l…
+
+ ↑↓ Space scroll · any other key closes the help

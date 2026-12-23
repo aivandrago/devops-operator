@@ -12,6 +12,7 @@
 import type { Intake } from '@devops-operator/resources';
 import type { Ask, AskDraft, AskReply, StateStore } from '@devops-operator/state';
 import type { ModelPort } from './model.js';
+import { recordUsage } from './usage.js';
 import type { SlackWeb } from './slack.js';
 
 export type ReplyMode = 'manual' | 'suggest' | 'auto';
@@ -28,6 +29,10 @@ export interface SlackReplierOptions {
   /** Channel id -> name, from SlackIntake.watched(). */
   channelName?: (id: string) => string | undefined;
   now?: () => number;
+  /** False in dry-run: nothing is posted, changed or deleted in Slack. */
+  writes?: () => boolean;
+  /** Why no model may be called now (the daily budget): the card stays without a draft. */
+  blocked?: () => string | undefined;
 }
 
 export interface HandleResult {
@@ -65,7 +70,7 @@ Decide what the team should do with the ask:
 Never invent facts about the company's systems; when unsure, say what the team needs to know and lower the confidence.
 Never include secrets, tokens or passwords, even if they appear in the thread.`;
 
-const words = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9][a-z0-9._-]{2,}/g) ?? []);
+const words = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}._-]{2,}/gu) ?? []);
 
 export class SlackReplier {
   private team?: { at: number; users: Set<string>; groupIds: Map<string, string> };
@@ -86,6 +91,8 @@ export class SlackReplier {
   async handle(ask: Ask, opts: { dm?: boolean } = {}): Promise<HandleResult> {
     const mode = this.modeFor(ask.channel, opts.dm);
     if (mode === 'manual' || ask.status !== 'open') return { mode };
+    const blocked = this.o.blocked?.();
+    if (blocked) return { mode, held: blocked };
     const draft = await this.draft(ask);
     if (mode === 'suggest') return { mode, draft };
     const held = await this.holdAuto(ask, draft);
@@ -106,6 +113,7 @@ export class SlackReplier {
 
   /** Why auto mode must not answer, or undefined when it may. */
   private async holdAuto(ask: Ask, d: AskDraft): Promise<string | undefined> {
+    if (this.o.writes?.() === false) return 'this profile is in dry-run: nothing is posted';
     if (d.recommend !== 'reply') return `the draft recommends ${d.recommend === 'ticket' ? 'a ticket' : 'not ours'}: a person decides`;
     if (!d.informational) return 'the reply would promise or ask for work: a person sends it';
     const min = this.o.spec.autoConfidence ?? 0.85;
@@ -130,7 +138,8 @@ export class SlackReplier {
       similar.length ? `Closed tasks of the team that look related:\n${similar.map((s) => `- ${s.key} ${s.title}: ${s.summary}`).join('\n')}` : 'No closed task of the team looks related.',
       regenerate && ask.draft ? `A person asked for another draft than this one:\n${ask.draft.text}` : '',
     ].filter(Boolean).join('\n');
-    const r = await this.o.model.structured<Omit<AskDraft, 'sources' | 'at'>>({ role: 'triage', model: this.o.modelId, system: SYSTEM, prompt, schema: DRAFT_SCHEMA, maxBudgetUsd: 0.2 });
+    const r = await this.o.model.structured<Omit<AskDraft, 'sources' | 'at'>>({ role: 'triage', use: 'slack-reply', model: this.o.modelId, system: SYSTEM, prompt, schema: DRAFT_SCHEMA, maxBudgetUsd: 0.2 });
+    recordUsage(this.o.store, r.usage, 'slack-reply');
     const v = r.value;
     const draft: AskDraft = {
       text: v.text.slice(0, 1200), recommend: v.recommend, confidence: Math.max(0, Math.min(1, v.confidence)), informational: v.informational,
@@ -143,6 +152,10 @@ export class SlackReplier {
     return draft;
   }
 
+  private mayWrite(): void {
+    if (this.o.writes?.() === false) throw new Error('this profile is in dry-run: nothing is posted to Slack (Policy autonomy)');
+  }
+
   /** Suggest mode: a person sends the draft (or their edit of it) in one click. */
   async send(askId: number, by: string, text?: string): Promise<AskReply> {
     const ask = this.o.store.getAsk(askId);
@@ -150,6 +163,7 @@ export class SlackReplier {
     if (ask.status !== 'open') throw new Error(`ask ${askId} is ${ask.status}`);
     const body = (text ?? ask.draft?.text ?? '').trim();
     if (!body) throw new Error('nothing to send: no draft and no text');
+    this.mayWrite();
     const r = await this.o.web.call<{ ts: string }>('chat.postMessage', { channel: ask.channel, thread_ts: ask.thread, text: body, unfurl_links: false });
     const reply: AskReply = { ts: r.ts, text: body, by, auto: false, at: this.now() };
     this.o.store.setAskReply(askId, reply);
@@ -163,6 +177,7 @@ export class SlackReplier {
     if (!ask?.reply?.auto) throw new Error(`ask ${askId} has no automatic reply`);
     if (ask.reply.review?.verdict === 'deleted') throw new Error(`the reply to ask ${askId} was deleted`);
     let reply: AskReply = { ...ask.reply };
+    if (verdict !== 'good') this.mayWrite();
     if (verdict === 'corrected') {
       if (!text?.trim()) throw new Error('a correction needs the new text');
       await this.o.web.call('chat.update', { channel: ask.channel, ts: ask.reply.ts, text: text.trim() });
@@ -217,7 +232,7 @@ export class SlackReplier {
     const scored = done.map((t) => ({ t, n: [...words(t.title)].filter((x) => w.has(x)).length })).filter((x) => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 5);
     if (!scored.length) return [];
     const reports = new Map<string, string>();
-    for (const r of this.o.store.auditRows(1, 1_000_000)) if (r.kind === 'report' && r.task) reports.set(r.task, String((r.data as { summary?: string }).summary ?? ''));
+    for (const r of this.o.store.auditOf(['report'])) if (r.task) reports.set(r.task, String((r.data as { summary?: string }).summary ?? ''));
     return scored.map(({ t }) => ({ key: t.key, title: t.title, summary: (reports.get(t.key) ?? '').slice(0, 400) }));
   }
 }

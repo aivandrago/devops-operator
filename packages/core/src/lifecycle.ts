@@ -15,7 +15,7 @@ export const TRANSITIONS: Record<TaskState, TaskState[]> = {
   Executing: ['AwaitingApproval', 'Verifying', 'Planned', 'Blocked', 'Failed'],
   Verifying: ['Done', 'Executing', 'Blocked', 'Failed'],
   Done: [],
-  Blocked: ['Triaged', 'Planned', 'Failed'],
+  Blocked: ['New', 'Triaged', 'Planned', 'Failed'],   // New: triage again, when it blocked before a plan
   Failed: [],
 };
 
@@ -40,5 +40,7 @@ export function move(store: StateStore, key: string, to: TaskState, actor: strin
   if (!canMove(t.state, to)) throw new TransitionError(t.state, to, key);
   const out = store.setTaskState(key, to);
   store.audit({ task: key, actor, kind: 'task.state', data: { from: t.state, to, reason } });
+  // the time per state, for the estimates (SPEC §5.10.18): a figure, never a reason for the move to fail
+  try { store.taskTimeMove(key, t.state, to, reason.startsWith('stopped by') ? { stopped: true } : {}); } catch { /* the estimate misses one sample */ }
   return out;
 }

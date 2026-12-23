@@ -1,0 +1,25 @@
+# A service is down on a server: diagnose with read-only commands, restart it after a person approves (W1), verify.
+# The restart step names the host and the exact command: that text is what the person approves, and only that runs.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: A service is down on a server
+  match:
+    labels: [service-down, linux]
+    hints: ["service down", "is down", "not running", "failed unit", "systemd", "502", "connection refused"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: host, required: true, about: "the host name in the ssh tool server, e.g. web-1" }
+    - { name: unit, required: true, about: "the systemd unit, e.g. nginx" }
+  steps:
+    - { id: diagnose, do: "on {{host}}: systemctl status {{unit}} --no-pager, journalctl -u {{unit}} -n 200 --no-pager, df -h and free -m; say why {{unit}} is down, with the log lines", tier: R }
+    - { id: restart, do: "on {{host}} run exactly: systemctl restart {{unit}}", tier: W1 }
+    - { id: verify, do: "on {{host}}: systemctl is-active {{unit}} and journalctl -u {{unit}} -n 50 --no-pager; say whether it is up and stays up", tier: R }
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [access, owner]
+  preflight: read-only
+  verify: ["the unit is active and its log shows no new errors"]
+  rollback: "nothing to undo: a restart changes no files; if it does not come up, the diagnosis says what to fix"
+  manualMinutes: 20

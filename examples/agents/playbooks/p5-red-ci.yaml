@@ -1,4 +1,4 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Playbook
 metadata: { name: p5-red-ci }
 spec:
@@ -8,15 +8,19 @@ spec:
     hints: ["red", "failing", "build failed", "pipeline", "CI", "check", "flaky", "workflow"]
   agent: ci-fixer
   inputs:
-    - { name: repo,   required: true }
+    - { name: repo,   required: true }    # owner/name
     - { name: run,    required: false }   # the failing run or check URL; the latest red run on the branch otherwise
     - { name: branch, required: false }
   steps:
-    - { id: logs,    do: "read the failing run's logs and find the first real error (not its consequences)", tier: R }
-    - { id: cause,   do: "write the root cause in the ticket: the error lines as evidence, why it fails, what changed (commit, dependency, runner, secret)", tier: W0 }
-    - { id: fix,     do: "make the smallest fix on a branch; for a flaky test, say so and fix the test, never skip it", tier: W0 }
-    - { id: pr,      do: "open the PR with the cause and the fix, link the ticket", tier: W0 }
-    - { id: checks,  do: "wait for the PR's checks (wait_for github-checks) and report green or the next error", tier: R }
+    - { id: logs,   do: "read the failing run's logs and find the first real error (not its consequences); compare with the last green run", tier: R }
+    # core posts the comment; the agent drafts it with ticket_comment
+    - { id: cause,  do: "write the root cause in the ticket: the error lines as evidence, why it fails, what changed (commit, dependency, runner, secret), and the fix you will make", tier: W0, output: { kind: comment } }
+    # core makes the branch, commits the staged files and opens the PR; nobody merges but a person
+    - id: fix
+      do: "make the smallest fix (for a flaky test, say so and fix the test, never skip it) and open the PR with the cause and the fix, linking the ticket"
+      tier: W0
+      output: { kind: pull-request, host: github, credential: gh-app, repo: "{{repo}}" }
+    - { id: checks, do: "wait for the PR's checks (wait_for github-checks) and report green or the next error", tier: R }
   verify: ["the PR's checks are green", "the original failure does not appear in the new run"]
-  rollback: "close the PR; nothing else was changed"
+  rollback: "close the PR and delete its branch; nothing else was changed"
   manualMinutes: 60   # a person by hand: find the log, read it, fix, PR, wait

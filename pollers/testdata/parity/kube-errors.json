@@ -1,0 +1,183 @@
+{
+ "name": "kube-errors",
+ "about": "operator sources that cannot be read: not installed, no rights, a 500, an API that does not answer",
+ "now": 1797933600000,
+ "step": 60000,
+ "cycles": 1,
+ "groups": [
+  "sources"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [],
+   "sources": [
+    {
+     "id": "source:subnet-cluster",
+     "source": "subnet-cluster",
+     "everyMs": 300000,
+     "mark": "m",
+     "kube": {
+      "title": "Subnet Operator",
+      "group": "network.hypersurgery.dev",
+      "version": "v1",
+      "plurals": [
+       "networkscopes",
+       "networks"
+      ],
+      "optional": []
+     }
+    },
+    {
+     "id": "source:subnet-two",
+     "source": "subnet-two",
+     "everyMs": 300000,
+     "mark": "m",
+     "kube": {
+      "title": "Subnet Operator",
+      "group": "other.hypersurgery.dev",
+      "version": "v1",
+      "plurals": [
+       "networkscopes",
+       "networks"
+      ],
+      "optional": []
+     }
+    },
+    {
+     "id": "source:subnet-three",
+     "source": "subnet-three",
+     "everyMs": 300000,
+     "mark": "m",
+     "kube": {
+      "title": "Subnet Operator",
+      "group": "third.hypersurgery.dev",
+      "version": "v1",
+      "plurals": [
+       "networkscopes",
+       "networks"
+      ],
+      "optional": []
+     }
+    },
+    {
+     "id": "source:down",
+     "source": "down",
+     "everyMs": 300000,
+     "mark": "m",
+     "kube": {
+      "title": "Subnet Operator",
+      "group": "down.hypersurgery.dev",
+      "version": "v1",
+      "plurals": [
+       "networkscopes",
+       "networks"
+      ],
+      "optional": []
+     }
+    }
+   ],
+   "checks": []
+  }
+ ],
+ "services": [
+  {
+   "method": "GET",
+   "url": "kube:/apis/network.hypersurgery.dev/v1/networkscopes?limit=500",
+   "status": 404,
+   "json": {
+    "code": 404
+   }
+  },
+  {
+   "method": "GET",
+   "url": "kube:/apis/other.hypersurgery.dev/v1/networkscopes?limit=500",
+   "status": 200,
+   "json": {
+    "apiVersion": "v1",
+    "kind": "List",
+    "metadata": {
+     "resourceVersion": "123"
+    },
+    "items": []
+   }
+  },
+  {
+   "method": "GET",
+   "url": "kube:/apis/other.hypersurgery.dev/v1/networks?limit=500",
+   "status": 403,
+   "json": {
+    "code": 403
+   }
+  },
+  {
+   "method": "GET",
+   "url": "kube:/apis/third.hypersurgery.dev/v1/networkscopes?limit=500",
+   "status": 500,
+   "json": {
+    "code": 500
+   }
+  },
+  {
+   "method": "GET",
+   "url": "kube:/apis/down.hypersurgery.dev/v1/networkscopes?limit=500",
+   "status": 200,
+   "error": {
+    "message": "the Kubernetes API did not answer in 20 s"
+   }
+  }
+ ],
+ "dns": {},
+ "kube": true,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:subnet-cluster",
+      "kind": "error",
+      "error": "Subnet Operator is not installed in this cluster"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:subnet-two",
+      "kind": "error",
+      "error": "this poller pod may not read networks.other.hypersurgery.dev: apply the output of \"dop operators access\""
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:subnet-three",
+      "kind": "error",
+      "error": "the Kubernetes API answered 500 for networkscopes"
+     },
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "source:down",
+      "kind": "error",
+      "error": "the Kubernetes API did not answer in 20 s"
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "source:subnet-cluster",
+     "source:subnet-two",
+     "source:subnet-three",
+     "source:down"
+    ]
+   }
+  ],
+  "calls": [
+   "GET kube:/apis/network.hypersurgery.dev/v1/networkscopes?limit=500",
+   "GET kube:/apis/other.hypersurgery.dev/v1/networkscopes?limit=500",
+   "GET kube:/apis/other.hypersurgery.dev/v1/networks?limit=500",
+   "GET kube:/apis/third.hypersurgery.dev/v1/networkscopes?limit=500",
+   "GET kube:/apis/down.hypersurgery.dev/v1/networkscopes?limit=500"
+  ],
+  "log": [
+   "assignment: source:down,source:subnet-cluster,source:subnet-three,source:subnet-two"
+  ]
+ }
+}

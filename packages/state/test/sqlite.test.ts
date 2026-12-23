@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore, openWorkspaceState } from '../src/index.js';
+import { STATE_SCHEMA, SqliteStateStore, openWorkspaceState } from '../src/index.js';
 import { stateStoreContract } from './contract.js';
 
 stateStoreContract('sqlite :memory:', (clock) => new SqliteStateStore(':memory:', { now: () => clock.t }));
@@ -98,5 +98,110 @@ describe('sqlite specifics', () => {
     expect(results.filter((r) => r.won)).toHaveLength(1);
     a.close();
     b.close();
+  });
+});
+
+describe('resolved findings', () => {
+  it('an open one becomes resolved and reopens on the next upsert; a filed one keeps its status; a resolved one can be closed', () => {
+    const s = new SqliteStateStore(':memory:');
+    const f = (key: string) => s.upsertFinding({ workspace: 'w', key, kind: 'alert', title: key, figure: 2, data: { state: 'firing' }, proposal: 'look', hours: null }).finding;
+    const a = f('a');
+    expect(s.resolveFinding(a.id, { state: 'resolved' })).toMatchObject({ status: 'resolved', data: { state: 'resolved' } });
+    expect(s.listFindings({ workspace: 'w', status: 'resolved' }).map((x) => x.key)).toEqual(['a']);
+    expect(s.upsertFinding({ workspace: 'w', key: 'a', kind: 'alert', title: 'a', figure: 2, data: { state: 'firing' }, proposal: 'look', hours: null })).toMatchObject({ change: 'reopened', finding: { id: a.id, status: 'open' } });
+    const b = f('b');
+    s.ticketFinding(b.id, 'OPS-1');
+    expect(s.resolveFinding(b.id, { state: 'resolved' })).toMatchObject({ status: 'ticketed', data: { state: 'resolved' } });
+    s.resolveFinding(a.id, { state: 'resolved' });
+    s.closeFinding(a.id);
+    s.closeFinding(b.id);
+    expect(s.listFindings({ workspace: 'w' }).map((x) => x.key)).toEqual(['b']);
+    expect(() => s.db.exec("UPDATE findings SET status = 'gone'")).toThrow();
+  });
+
+  it('a state file of the version before keeps its findings', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dop-state-')), 'state.db');
+    new SqliteStateStore(file).close();
+    const raw = new DatabaseSync(file);
+    raw.exec(`DROP TABLE findings;
+      CREATE TABLE findings (id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+        figure REAL NOT NULL, data TEXT NOT NULL, proposal TEXT NOT NULL, hours REAL, first INTEGER NOT NULL, last INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL CHECK (status IN ('open','dismissed','ticketed')), dismissed_at INTEGER, dismissed_by TEXT, dismissed_figure REAL, ticket TEXT, ticket_url TEXT,
+        filing TEXT, filing_at INTEGER, ticket_by TEXT,
+        UNIQUE (workspace, key));
+      INSERT INTO findings (workspace, key, kind, title, figure, data, proposal, hours, first, last, seen, status, ticket, ticket_url, ticket_by)
+        VALUES ('w', 'k', 'source', 't', 1, '{}', 'p', NULL, 1, 2, 3, 'ticketed', 'OPS-2', 'https://tracker.example.com/OPS-2', 'auto');
+      INSERT INTO findings (workspace, key, kind, title, figure, data, proposal, hours, first, last, seen, status, filing, filing_at)
+        VALUES ('w', 'f', 'bottleneck', 't', 1, '{}', 'p', NULL, 1, 2, 1, 'open', 'core-1234', 5);
+      PRAGMA user_version = 12;`);
+    raw.close();
+    // the file is at user_version 12 (migrations up to the one numbered 10, poller_day); the rebuild (numbered 11, the
+    // 13th) keeps the columns of 8 (ticket_url) and 9 (filing, filing_at, ticket_by); then 12 (poller_hour, poller_run, the 14th)
+    // and 13 (chat_about, the 15th), 14 (chat_tags, the 16th), 15 (outbox, the 17th), 16 (knowledge, the 18th), 17 (sessions, the 19th)
+    const s = new SqliteStateStore(file);
+    expect(Number((s.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)).toBe(STATE_SCHEMA);
+    expect(s.listFindings({ workspace: 'w' }).find((x) => x.key === 'k')).toMatchObject({ seen: 3, status: 'ticketed', ticket: 'OPS-2', ticketUrl: 'https://tracker.example.com/OPS-2', ticketBy: 'auto' });
+    expect(s.listFindings({ workspace: 'w' }).find((x) => x.key === 'f')).toMatchObject({ status: 'open', filing: { by: 'core-1234', at: 5 } });
+    expect(s.claimFindingTicket(s.listFindings({ workspace: 'w' }).find((x) => x.key === 'f')!.id, 'core-other')).toBe(false);   // still taken
+    s.close();
+  });
+});
+
+describe('what a chat is about', () => {
+  it('one conversation per person and context, any number of questions; unread answers; a chat made before is a read question', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dop-state-')), 'state.db');
+    new SqliteStateStore(file).close();
+    const raw = new DatabaseSync(file);
+    // a file of the version before (14): a chat without a context
+    raw.exec(`DROP TABLE chat_about; PRAGMA user_version = 14;
+      INSERT INTO chat (workspace, chat, by, role, at, text) VALUES ('w', 'old', 'anna', 'person', 1, 'old question'), ('w', 'old', 'anna', 'agent', 2, 'old answer');`);
+    raw.close();
+    const s = new SqliteStateStore(file);
+    expect(Number((s.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)).toBe(STATE_SCHEMA);
+    expect(s.listChats('w', 'anna')).toEqual([{ id: 'old', title: 'old question', at: 2, context: 'question', unread: 0 }]);
+    const m = s.addChatMessage({ workspace: 'w', chat: 't1', by: 'anna', role: 'person', text: 'why blocked?' });
+    s.setChatContext('w', 't1', 'anna', 'task:OPS-1');
+    s.markChatSeen('w', 't1', m.id);
+    s.setChatContext('w', 't1', 'anna', 'task:OPS-2');   // a conversation keeps its first context
+    expect(s.chatContext('w', 't1')).toBe('task:OPS-1');
+    expect(s.chatAbout('w', 'anna', 'task:OPS-1')).toBe('t1');
+    expect(s.chatAbout('w', 'ben', 'task:OPS-1')).toBeUndefined();
+    expect(() => s.db.prepare("INSERT INTO chat_about (workspace, chat, by, context) VALUES ('w', 't2', 'anna', 'task:OPS-1')").run()).toThrow();
+    s.setChatContext('w', 'q1', 'anna', 'question');
+    s.setChatContext('w', 'q2', 'anna', 'question');
+    expect(s.chatContext('w', 'q2')).toBe('question');
+    const a = s.addChatMessage({ workspace: 'w', chat: 't1', by: 'anna', role: 'agent', text: 'an approval waits' });
+    expect(s.listChats('w', 'anna').find((c) => c.id === 't1')).toMatchObject({ context: 'task:OPS-1', unread: 1 });
+    s.markChatSeen('w', 't1', a.id);
+    s.markChatSeen('w', 't1', m.id);   // never back
+    expect(s.listChats('w', 'anna').find((c) => c.id === 't1')).toMatchObject({ unread: 0 });
+    s.close();
+  });
+});
+
+describe('the outbox', () => {
+  it('a once key is drafted once; one claim wins; a person sends or discards a draft, never both', () => {
+    let now = 1000;
+    const s = new SqliteStateStore(':memory:', { now: () => now });
+    const input = { workspace: 'w', once: 'OPS-1:report:7', target: 'jira', where: { via: 'comment' as const, source: 'jira:j', label: 'OPS-1' }, kind: 'summary' as const, task: 'OPS-1', facts: { summary: 'done' }, text: 'Done.', lang: 'en', source: 'template' as const, author: 'reporter' };
+    const a = s.addOutbox(input);
+    expect(a.created).toBe(true);
+    expect(s.addOutbox({ ...input, text: 'other' })).toMatchObject({ created: false, draft: { id: a.draft.id, text: 'Done.' } });
+    expect(s.setOutboxText(a.draft.id, { text: 'Done, thanks.', source: 'person', versions: [{ text: 'Done.', by: 'core', source: 'template', at: 1000 }] })).toMatchObject({ text: 'Done, thanks.', source: 'person' });
+    expect(s.listOutbox({ workspace: 'w', status: 'draft', task: 'OPS-1' })).toHaveLength(1);
+    expect(s.claimOutbox(a.draft.id)).toBe(true);
+    expect(s.claimOutbox(a.draft.id)).toBe(false);
+    expect(s.settleOutbox(a.draft.id, { status: 'discarded', by: 'ann' })).toBeUndefined();   // being sent: no discard
+    expect(s.settleOutbox(a.draft.id, { status: 'draft', error: 'Jira 503' })).toMatchObject({ status: 'draft', error: 'Jira 503' });
+    expect(s.claimOutbox(a.draft.id)).toBe(true);
+    now += 11 * 60_000;
+    expect(s.claimOutbox(a.draft.id)).toBe(true);   // a send a crash cut short is taken again
+    expect(s.settleOutbox(a.draft.id, { status: 'sent', by: 'ann', text: 'Done, thanks.' })).toMatchObject({ status: 'sent', sentBy: 'ann', sentText: 'Done, thanks.', sentAt: now });
+    expect(s.setOutboxText(a.draft.id, { text: 'x', source: 'person', versions: [] })).toBeUndefined();
+    expect(s.claimOutbox(a.draft.id)).toBe(false);
+    const b = s.addOutbox({ ...input, once: 'OPS-1:report:8' }).draft;
+    expect(s.settleOutbox(b.id, { status: 'discarded', by: 'ann' })).toMatchObject({ status: 'discarded', discardedBy: 'ann' });
+    expect(s.claimOutbox(b.id)).toBe(false);
+    s.close();
   });
 });

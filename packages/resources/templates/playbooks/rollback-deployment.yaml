@@ -1,0 +1,28 @@
+# Roll a deployment back to its previous revision. Core runs the rollback after approval (W1); a change in the cluster
+# always needs two people, and production follows the Policy's four-eyes rule as well.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Roll back a deployment
+  match:
+    labels: [rollback]
+    hints: ["roll back", "rollback", "revert the deploy", "previous version", "bad release"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: namespace,  required: true }
+    - { name: deployment, required: true }
+  steps:
+    - { id: check, do: "read the rollout history and the current and previous revision (images, config); say what goes back and whether a migration or a config change makes going back unsafe", tier: R }
+    - id: rollback
+      do: "core rolls the deployment back to the previous revision"
+      tier: W1
+      change: { action: rollout-undo, kind: deployment, namespace: "{{namespace}}", name: "{{deployment}}", server: "${{ changes }}" }
+    - { id: verify, do: "check the rollout completes, pods are Ready and errors drop; report what you see", tier: R }
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [deploy-method, rollback-method, owner]
+  preflight: read-only
+  verify: ["the deployment runs the previous revision, all pods Ready"]
+  rollback: "roll forward again with the next deploy, after the cause is fixed"
+  manualMinutes: 20

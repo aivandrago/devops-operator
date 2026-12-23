@@ -1,0 +1,7 @@
+# Kernel findings of the SKT operator in this cluster.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Source
+metadata: { name: "${{ name }}" }
+spec:
+  type: skt
+  inCluster: true

@@ -14,6 +14,8 @@ import type { Agent, Catalogue, Credential, Playbook } from '@devops-operator/re
 import type { Lease, StateStore } from '@devops-operator/state';
 import type { Redactor } from './redact.js';
 import { diagnose } from './diagnose.js';
+import { sameWorkspace } from './profile-rename.js';
+import { auditKinds } from './audit-scan.js';
 
 export type KeyringErrorCode = 'locked' | 'not-allowed' | 'not-found' | 'bad-request' | 'unavailable' | 'backend' | 'allow-file';
 
@@ -96,15 +98,19 @@ export interface CredentialProbe {
   note?: string;
 }
 
-/** The last probe of each credential, from the audit (for Health and `devops-operator audit`). */
-export function credentialHealth(store: StateStore, workspace: string): CredentialProbe[] {
+/** The last probe of each credential, from the audit (for Health and `dop admin audit`); with exists, only credentials that still exist. */
+export function credentialHealth(store: StateStore, workspace: string, exists?: (credential: string) => boolean): CredentialProbe[] {
   const last = new Map<string, CredentialProbe>();
-  for (const r of store.auditRows(1, 1_000_000)) {
+  for (const r of auditKinds(store).of(['cred.probe'])) {
     const d = r.data as CredentialProbe & { workspace?: string };
-    if (r.kind === 'cred.probe' && d.workspace === workspace) last.set(d.credential, d);
+    // a deleted credential keeps its old probes in the audit, but is no longer shown as failing
+    if ( sameWorkspace(workspace, d.workspace) && (!exists || exists(d.credential))) last.set(d.credential, d);
   }
   return [...last.values()].sort((a, b) => a.credential.localeCompare(b.credential));
 }
+
+/** Root secrets stored as connections in the workspace's config.db (connections.ts). */
+export interface ConnectionSecrets { secret(name: string, type: Credential['spec']['type'], usedFor: string): string }
 
 export class BrokerError extends Error {
   constructor(readonly code: 'refused' | 'locked' | 'unsupported' | 'unavailable', message: string) {
@@ -119,11 +125,15 @@ export interface Minted {
   files?: Record<string, string>;
   /** Every secret value in env/files, so the redactor can strip them. */
   secrets: string[];
+  /** Hosts the worker may reach through the egress proxy while it holds this credential (an in-cluster kubeconfig: the API server). */
+  egress?: string[];
   expiresAt: number;
   /** Non-secret data needed to revoke later (stored with the lease). */
   revoke?: unknown;
   /** Secret data needed to revoke (kept in memory only; lost on restart, then the credential just expires). */
   revokeSecret?: string;
+  /** The lease core recorded for it (set by the broker, not by a minter). */
+  lease?: number;
 }
 
 export interface MintContext {
@@ -149,10 +159,35 @@ export interface BrokerOptions {
   store: StateStore;
   catalogue: Catalogue;
   workspace: string;
-  keyring: KeyringPort;
+  /** The OS keychain bridge; absent when none runs. */
+  keyring?: KeyringPort;
+  /** The stored connections of this workspace. */
+  connections?: ConnectionSecrets;
   minters: Minter[];
   redact: Redactor;
   now?: () => number;
+  /** The host helper (host-helper.ts): host-config credentials sent as a header to an mcp-http server. */
+  hostHeader?: (ref: NonNullable<Credential['spec']['fromHostConfig']>) => Promise<string>;
+}
+
+/** Credentials core may send as a header to an MCP server over HTTP: single static tokens. */
+export const HEADER_TYPES: Credential['spec']['type'][] = ['github-token', 'linear-token', 'gitea-token', 'atlassian-token', 'jenkins-token', 'host-config'];
+
+/** The Authorization header for a static token, from its root secret as connections.ts stores it. */
+export function headerOf(type: Credential['spec']['type'], root: string): string {
+  const json = (): Record<string, string> => { try { return JSON.parse(root) as Record<string, string>; } catch { return {}; } };
+  switch (type) {
+    case 'atlassian-token': return `Basic ${Buffer.from(root.trim()).toString('base64')}`; // email:token
+    case 'gitea-token': { const t = json().token; if (!t) throw new BrokerError('refused', 'the gitea-token has no token'); return `Bearer ${t}`; }
+    case 'jenkins-token': {
+      const j = json();
+      const user = j.user ?? j.username;
+      if (user && j.token) return `Basic ${Buffer.from(`${user}:${j.token}`).toString('base64')}`;
+      if (!j.token && root.trim().startsWith('{')) throw new BrokerError('refused', 'the jenkins-token has no token');
+      return `Bearer ${j.token ?? root.trim()}`;
+    }
+    default: return `Bearer ${root.trim()}`;
+  }
 }
 
 export class Broker {
@@ -205,6 +240,93 @@ export class Broker {
     return this.issue(taskKey, name, step, cred.spec, (dep) => this.mint(taskKey, dep, step));
   }
 
+  /**
+   * Mint the credential of a step core runs itself (`runBy: core` with `run`, SPEC §8.2): the playbook's step must name
+   * this credential, not the agent; for one command only, the caller revokes the lease after it (revokeLease).
+   */
+  async mintForCoreStep(taskKey: string, name: string, step: string): Promise<Minted> {
+    const { store } = this.o;
+    const t = store.getTask(taskKey);
+    if (!t) throw new BrokerError('refused', `task ${taskKey} not found`);
+    if (t.workspace !== this.o.workspace) this.refuse(taskKey, name, `task belongs to workspace ${t.workspace}, this broker serves ${this.o.workspace}`);
+    const deny = store.isDenied([`task:${taskKey}`, `workspace:${this.o.workspace}`]);
+    if (deny) this.refuse(taskKey, name, `stopped: ${deny.reason}`);
+    const cred = this.spec<Credential['spec']>('Credential', name);
+    if (!cred || cred.workspace !== this.o.workspace) this.refuse(taskKey, name, `no credential ${name} in workspace ${this.o.workspace}`);
+    if (cred.spec.heldBy === 'core') this.refuse(taskKey, name, 'held by core only: workers never get it');
+    const pb = t.playbook ? this.spec<Playbook['spec']>('Playbook', t.playbook) : undefined;
+    const s = pb?.spec.steps.find((x) => x.id === step);
+    if (!s || s.runBy !== 'core' || !s.run || s.credential !== name) this.refuse(taskKey, name, `step ${step} of the task's playbook is not run by core with this credential`);
+    if (s.tier === 'W1' || cred.spec.mintTier === 'W1') {
+      const plan = store.getPlan(taskKey);
+      const a = plan ? store.getApproval(taskKey, step, plan.version) : undefined;
+      if (a?.decision !== 'approved') this.refuse(taskKey, name, `minting needs step ${step} approved`);
+    }
+    // a credential it is minted from (a role chained from another) belongs to the workspace too
+    const dependency = (dep: string): Promise<Minted> => {
+      const d = this.spec<Credential['spec']>('Credential', dep);
+      if (!d || d.workspace !== this.o.workspace) this.refuse(taskKey, dep, `no credential ${dep} in workspace ${this.o.workspace}`);
+      return this.issue(taskKey, dep, step, d.spec, dependency);
+    };
+    return this.issue(taskKey, name, step, cred.spec, dependency);
+  }
+
+  /** End one lease now (a credential core delivered for one command). Errors are recorded, never thrown. */
+  async revokeLease(task: string, id: number, why: string): Promise<void> {
+    const l = this.o.store.listLeases({ task, status: 'active' }).find((x) => x.id === id);
+    if (l) await this.end(l, why);
+  }
+
+  /**
+   * The Authorization header core itself sends to one tool server of the task's agent (an mcp-http ToolServer that
+   * names a credential). The value never reaches a worker or the model; it is redacted from everything from now on.
+   * Only a static token can be sent this way; `mintTier: W1` needs the step approved, like a mint.
+   */
+  async authorization(taskKey: string, name: string, step: string, server: string): Promise<string> {
+    const { store } = this.o;
+    const t = store.getTask(taskKey);
+    if (!t) throw new BrokerError('refused', `task ${taskKey} not found`);
+    if (t.workspace !== this.o.workspace) this.refuse(taskKey, name, `task belongs to workspace ${t.workspace}, this broker serves ${this.o.workspace}`);
+    const deny = store.isDenied([`task:${taskKey}`, `workspace:${this.o.workspace}`]);
+    if (deny) this.refuse(taskKey, name, `stopped: ${deny.reason}`);
+    const cred = this.spec<Credential['spec']>('Credential', name);
+    if (!cred || cred.workspace !== this.o.workspace) this.refuse(taskKey, name, `no credential ${name} in workspace ${this.o.workspace}`);
+    if (!HEADER_TYPES.includes(cred.spec.type)) this.refuse(taskKey, name, `a ${cred.spec.type} credential cannot be sent to a tool server (one of ${HEADER_TYPES.join(', ')})`);
+    const pb = t.playbook ? this.spec<Playbook['spec']>('Playbook', t.playbook) : undefined;
+    const agent = pb ? this.spec<Agent['spec']>('Agent', pb.spec.agent) : undefined;
+    if (!agent?.spec.tools?.some((x) => x.server === server)) this.refuse(taskKey, name, `tool server ${server} is not granted to the task's agent`);
+    if (cred.spec.mintTier === 'W1') {
+      const plan = store.getPlan(taskKey);
+      const a = plan ? store.getApproval(taskKey, step, plan.version) : undefined;
+      if (a?.decision !== 'approved') this.refuse(taskKey, name, `using it needs step ${step} approved (mintTier W1)`);
+    }
+    if (cred.spec.type === 'host-config') {
+      // a reference to the person's own file (docs/discover.md): read now, through the host helper, for this call only
+      if (!cred.spec.fromHostConfig || !this.o.hostHeader) this.refuse(taskKey, name, 'no host helper runs here for a host-config credential');
+      let header: string;
+      try { header = await this.o.hostHeader(cred.spec.fromHostConfig); } catch (e) {
+        store.audit({ task: taskKey, actor: 'broker', kind: 'cred.failed', data: { credential: name, type: cred.spec.type, step, error: this.o.redact((e as Error).message) } });
+        throw new BrokerError('unavailable', this.o.redact((e as Error).message));
+      }
+      this.o.redact.add(header, header.replace(/^\S+\s+/, ''));
+      store.audit({ task: taskKey, actor: 'broker', kind: 'cred.used', data: { credential: name, type: cred.spec.type, step, by: 'core', for: `ToolServer ${server}` } });
+      return header;
+    }
+    if (!cred.spec.source) this.refuse(taskKey, name, 'no source');
+    let root: string;
+    try {
+      root = await this.root(cred.spec, taskKey);
+    } catch (e) {
+      store.audit({ task: taskKey, actor: 'broker', kind: 'cred.failed', data: { credential: name, type: cred.spec.type, step, error: this.o.redact((e as Error).message) } });
+      if (e instanceof KeyringError && e.code === 'locked') throw new BrokerError('locked', 'the keychain is locked: the tool server waits until it is unlocked');
+      throw e;
+    }
+    const header = headerOf(cred.spec.type, root);
+    this.o.redact.add(header, header.replace(/^\S+\s+/, ''));
+    store.audit({ task: taskKey, actor: 'broker', kind: 'cred.used', data: { credential: name, type: cred.spec.type, step, by: 'core', for: `ToolServer ${server}` } });
+    return header;
+  }
+
   /** Mint after the checks: the root through the keyring, the lease, the audit. */
   private async issue(taskKey: string, name: string, step: string, spec: Credential['spec'], dependency: (name: string) => Promise<Minted>): Promise<Minted> {
     const { store } = this.o;
@@ -213,7 +335,6 @@ export class Broker {
     const minter = this.minters.get(cred.spec.type);
     if (!minter) throw new BrokerError('unsupported', `${cred.spec.type} credentials cannot be minted yet`);
 
-    const source = cred.spec.source?.keychain;
     const ctx: MintContext = {
       task: taskKey, workspace: ws, name, spec: cred.spec, now: this.now,
       dependency: (dep: string) => {
@@ -221,11 +342,9 @@ export class Broker {
         return dependency(dep);
       },
       root: async () => {
-        if (!source) throw new BrokerError('refused', `${name} has no keychain source`);
+        if (!cred.spec.source) throw new BrokerError('refused', `${name} has no source`);
         try {
-          const v = await this.o.keyring.get(ws, source, taskKey);
-          this.o.redact.add(...secretParts(v));
-          return v;
+          return await this.root(cred.spec, taskKey);
         } catch (e) {
           if (e instanceof KeyringError && e.code === 'locked') throw new BrokerError('locked', 'the keychain is locked: minting waits until it is unlocked');
           if (e instanceof KeyringError) throw new BrokerError(e.code === 'unavailable' ? 'unavailable' : 'refused', e.message);
@@ -243,8 +362,24 @@ export class Broker {
     this.o.redact.add(...m.secrets);
     const lease = store.addLease({ task: taskKey, workspace: ws, credential: name, type: cred.spec.type, expires: m.expiresAt, ...(m.revoke !== undefined ? { revoke: m.revoke } : {}) });
     if (m.revokeSecret) { this.secrets.set(lease.id, m.revokeSecret); this.o.redact.add(m.revokeSecret); }
+    m.lease = lease.id;
     store.audit({ task: taskKey, actor: 'broker', kind: 'cred.minted', data: { lease: lease.id, credential: name, type: cred.spec.type, step, expiresAt: m.expiresAt, env: Object.keys(m.env ?? {}), files: Object.keys(m.files ?? {}) } });
     return m;
+  }
+
+  /** Read a credential's root secret from where its source says; every part of it is redacted from now on. */
+  private async root(spec: Credential['spec'], task: string): Promise<string> {
+    const { keychain, store } = spec.source ?? {};
+    let v: string;
+    if (store) {
+      if (!this.o.connections) throw new BrokerError('unavailable', 'this install has no credential store');
+      try { v = this.o.connections.secret(store, spec.type, task); } catch (e) { throw new BrokerError('unavailable', (e as Error).message); }
+    } else if (keychain) {
+      if (!this.o.keyring) throw new KeyringError('unavailable', 'no keyring bridge is running');
+      v = await this.o.keyring.get(this.o.workspace, keychain, task);
+    } else throw new BrokerError('refused', 'no source');
+    this.o.redact.add(...secretParts(v));
+    return v;
   }
 
   private async end(l: Lease, why: string): Promise<void> {
@@ -257,12 +392,9 @@ export class Broker {
     } else {
       try {
         const cred = this.spec<Credential['spec']>('Credential', l.credential);
-        const item = cred?.spec.source?.keychain;
         const root = async () => {
-          if (!item) throw new Error(`${l.credential} has no keychain source`);
-          const v = await this.o.keyring.get(this.o.workspace, item, l.task);
-          this.o.redact.add(...secretParts(v));
-          return v;
+          if (!cred?.spec.source) throw new Error(`${l.credential} has no source`);
+          return this.root(cred.spec, l.task);
         };
         const note = await minter.revoke(l, secret, root);
         this.o.store.endLease(l.id, 'revoked', note ? `${why}; ${note}` : why);
@@ -293,10 +425,8 @@ export class Broker {
     const task = `probe:${name}`;
     try {
       if (cred.spec.mintTier === 'W1' || !this.minters.get(cred.spec.type)) {
-        const source = cred.spec.source?.keychain;
-        if (!source) return done({ ok: true, checked: 'none', note: 'nothing to check without a keychain source' });
-        const v = await this.o.keyring.get(this.o.workspace, source, task);
-        this.o.redact.add(...secretParts(v));
+        if (!cred.spec.source) return done({ ok: true, checked: 'none', note: 'nothing to check without a source' });
+        await this.root(cred.spec, task);
         return done({ ok: true, checked: 'root', note: cred.spec.mintTier === 'W1' ? 'minted only for an approved W1 step: root secret read, not minted' : `${cred.spec.type} cannot be minted yet: root secret read` });
       }
       const probeDep = async (dep: string): Promise<Minted> => {
@@ -315,9 +445,18 @@ export class Broker {
     }
   }
 
+  /** Without a keyring bridge, a keychain credential (or one made from it) is not a failure to report every half hour. */
+  private probeable(name: string, seen = new Set<string>()): boolean {
+    const c = this.spec<Credential['spec']>('Credential', name)?.spec;
+    if (!c || seen.has(name)) return true;
+    seen.add(name);
+    if (c.source?.keychain && !this.o.keyring) return false;
+    return c.via ? this.probeable(c.via, seen) : true;
+  }
+
   /** Probe every credential of the workspace, one after another. */
   async probeAll(): Promise<CredentialProbe[]> {
-    const names = this.o.catalogue.ofKind('Credential').filter((e) => e.workspace === this.o.workspace).map((e) => e.name);
+    const names = this.o.catalogue.ofKind('Credential').filter((e) => e.workspace === this.o.workspace && this.probeable(e.name)).map((e) => e.name);
     const out: CredentialProbe[] = [];
     for (const n of names) out.push(await this.probe(n));
     return out;

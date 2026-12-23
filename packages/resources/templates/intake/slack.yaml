@@ -1,0 +1,11 @@
+# Asks for the team in Slack channels, with drafted replies a person sends.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Intake
+metadata: { name: "${{ name }}" }
+spec:
+  type: slack
+  mode: socket
+  channels: "${{ channels }}"
+  reply: suggest
+  credential: "${{ credential }}"
+  coordinator: "${{ coordinator }}"

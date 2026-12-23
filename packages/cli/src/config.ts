@@ -1,5 +1,5 @@
 /**
- * `devops-operator config`: the resource editor on the command line (SPEC §5.10.6). Versions go to config.db with
+ * `dop admin config`: the resource editor on the command line (SPEC §5.10.6). Versions go to config.db with
  * who and why; W1 changes (Policy, Credential, widening an Agent or a ToolServer, a new Source connection) wait for a
  * second person.
  */
@@ -7,20 +7,22 @@ import { readFileSync, statSync } from 'node:fs';
 import type { Io } from './commands.js';
 import { open, parse } from './task.js';
 
-export const CONFIG_HELP = `devops-operator config: edit resources; every save is a version in config.db
+export const CONFIG_HELP = `dop admin config: edit resources; every save is a version in config.db
 
 usage:
   config ls                                         every resource of the workspace and where its version comes from
   config show <Kind/name> [--shared]                its YAML, history and what waits
   config apply -f <file|dir> --by <you> [--why t]   check and save each document (W1 changes wait for a second person)
-  config apply -f <file|dir> --dry-run              check only: errors, what it breaks, tier, changes, diff
+  config apply -f <file|dir> --dry-run              check only: errors, what it breaks, tier, changes, defaults, diff
   config history <Kind/name> [--shared]             also of a deleted resource
   config revert <Kind/name> <version> --by <you> [--shared]   also restores a deleted one
   config delete <Kind/name> --by <you> [--why t] [--shared]   refused while other resources use it
   config import                                     make config.db the source of truth (new stores do this on start)
   config approve <id> --by <you> [--roles a,b]      approve a proposal (never your own); reject with operators reject
 
---shared addresses a shared resource (no metadata.workspace).
+--shared addresses a shared resource (no metadata.workspace). A new resource from a file belongs to this
+workspace unless it says another one or --shared is given; a folder keeps its meaning (no workspace = shared).
+Left-out fields get their defaults (docs/settings.md); config show lists them.
 common flags: --agents <dir> --data <dir> --ws <name>`;
 
 const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
@@ -67,24 +69,26 @@ export async function config(args: string[], io: Io): Promise<number> {
       const { parseMany, loadCatalogue } = await import('@devops-operator/resources');
       // a folder: every resource in it (the same files validate reads); a file: its documents
       const docs = statSync(file).isDirectory()
-        ? loadCatalogue(file).entries.filter((e) => !e.workspace || e.workspace === w.ws).map((e) => (e.resource ? { doc: e.resource as unknown as Record<string, unknown> } : { error: `${e.kind}/${e.name}: ${e.errors.join('; ')}` }))
-        : parseMany(readFileSync(file, 'utf8'));
+        // a folder keeps its own meaning: no metadata.workspace is shared
+        ? loadCatalogue(file).entries.filter((e) => !e.workspace || e.workspace === w.ws).map((e) => (e.resource ? { doc: e.resource as unknown as Record<string, unknown>, shared: true } : { error: `${e.kind}/${e.name}: ${e.errors.join('; ')}`, shared: true }))
+        : parseMany(readFileSync(file, 'utf8')).map((d) => ({ ...d, shared: fl.f.shared !== undefined }));
       const dry = fl.f['dry-run'] !== undefined;
       if (!dry && !fl.f.by) { io.err('--by <you> is needed: every save is recorded with who did it'); return 2; }
       let bad = 0;
       for (const d of docs) {
         if (d.error) { io.out(`error: ${d.error}`); bad++; continue; }
-        const c = s.check({ doc: d.doc! });
+        const c = s.check({ doc: d.doc!, shared: d.shared });
         const id = `${c.kind ?? '?'}/${c.name ?? '?'}`;
         if (!c.ok) { io.out(`${id}: refused\n${[...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].map((e) => `  ${e}`).join('\n')}`); bad++; continue; }
         if (c.unchanged) { io.out(`${id}: unchanged`); continue; }
         if (dry) {
           io.out(`${id}: ${c.isNew ? 'new' : 'changed'}, ${c.tier === 'W1' ? `W1 (${c.why.join('; ')})` : 'in force at once'}`);
           for (const x of c.changes) io.out(`  ${x}`);
+          for (const x of c.defaults) io.out(`  default ${x.path}: ${JSON.stringify(x.value)} (${x.why})`);
           for (const l of c.diff.filter((x) => x.op !== ' ')) io.out(`  ${l.op} ${l.text}`);
           continue;
         }
-        const r = s.save({ doc: d.doc! }, fl.f.by!, fl.f.why);
+        const r = s.save({ doc: d.doc!, shared: d.shared }, fl.f.by!, fl.f.why);
         io.out(r.status === 'proposed'
           ? `${id}: W1 (${r.why.join('; ')}): proposal #${r.id} waits for a second person${r.approvers.length ? ` (${r.approvers.join(', ')})` : ''}`
           : `${id}: v${r.version} in force`);
@@ -96,7 +100,7 @@ export async function config(args: string[], io: Io): Promise<number> {
     if (sub === 'delete') {
       if (!fl.f.by) { io.err('--by <you> is needed'); return 2; }
       const r = s.remove(t[0], t[1], ws, fl.f.by, fl.f.why);
-      io.out(`${t[0]}/${t[1]} deleted (v${r.version}); restore it with: devops-operator config revert ${t[0]}/${t[1]} ${r.version - 1}${ws ? '' : ' --shared'} --by <you>`);
+      io.out(`${t[0]}/${t[1]} deleted (v${r.version}); restore it with: dop admin config revert ${t[0]}/${t[1]} ${r.version - 1}${ws ? '' : ' --shared'} --by <you>`);
       return 0;
     }
     if (sub === 'history') {
@@ -116,6 +120,10 @@ export async function config(args: string[], io: Io): Promise<number> {
     io.out(`# ${t[0]}/${t[1]} from ${v.origin}${v.status === 'Invalid' ? `  INVALID: ${v.errors.join('; ')}` : ''}`);
     if (v.secret) io.out(`# secret ${v.secret.item}: ${v.secret.set === null ? 'unknown' : v.secret.set ? 'set' : 'missing'}; set it with: ${v.secret.command}`);
     if (v.pending) io.out(`# proposal #${v.pending.id} by ${v.pending.by} waits: ${v.pending.why}`);
+    if (v.defaults.length) {
+      io.out('# filled in by default (not written in the saved version):');
+      for (const x of v.defaults) io.out(`#   ${x.path}: ${JSON.stringify(x.value)}  (${x.why})`);
+    }
     io.out(v.yaml.trimEnd());
     return 0;
   } catch (e) {

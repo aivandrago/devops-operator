@@ -12,7 +12,7 @@ const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 function folder(): string {
   const dir = mkdtempSync(join(tmpdir(), 'dop-settings-'));
   cpSync(EXAMPLES, dir, { recursive: true });
-  writeFileSync(join(dir, 'sources-extra.yaml'), `apiVersion: devops-operator/v1alpha1
+  writeFileSync(join(dir, 'sources-extra.yaml'), `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Source
 metadata: { name: cost-tools, workspace: acme }
 spec:
@@ -50,26 +50,26 @@ function world() {
 describe('Source resources', () => {
   it('a source is read from clusters or an endpoint, with kubeconfig clusters', () => {
     const dir = folder();
-    writeFileSync(join(dir, 'bad.yaml'), `apiVersion: devops-operator/v1alpha1
+    writeFileSync(join(dir, 'bad.yaml'), `apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Source
 metadata: { name: bad-one, workspace: acme }
 spec: { type: skt }
 ---
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Source
 metadata: { name: bad-two, workspace: acme }
 spec: { type: subnet, clusters: [aws-prod], toolServers: [nope] }
 `);
     const cat = loadCatalogue(dir);
     const err = (n: string) => cat.entries.find((e) => e.name === n)!.errors.join('; ');
-    expect(err('bad-one')).toContain('clusters or an endpoint');
+    expect(err('bad-one')).toContain('clusters, an endpoint, the own cluster');
     expect(err('bad-two')).toContain('"aws-prod" is not a kubeconfig credential');
     expect(err('bad-two')).toContain('ToolServer "nope" not found');
-    expect(parseResources('apiVersion: devops-operator/v1alpha1\nkind: Source\nmetadata: { name: x }\nspec: { type: vpn, endpoint: "https://x" }', 'x.yaml')[0]!.status).toBe('Invalid');
+    expect(parseResources('apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: x }\nspec: { type: vpn, endpoint: "https://x" }', 'x.yaml')[0]!.status).toBe('Invalid');
   });
 
   it('a config.db version replaces the folder document and keeps its file for relative paths', () => {
-    const cat = loadCatalogue(EXAMPLES, { overrides: [{ kind: 'Source', workspace: 'acme', name: 'skt-staging', label: 'config.db (v1)', doc: { apiVersion: 'devops-operator/v1alpha1', kind: 'Source', metadata: { name: 'skt-staging', workspace: 'acme' }, spec: { type: 'skt', clusters: ['eks-staging'], enabled: false } } }] });
+    const cat = loadCatalogue(EXAMPLES, { overrides: [{ kind: 'Source', workspace: 'acme', name: 'skt-staging', label: 'config.db (v1)', doc: { apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Source', metadata: { name: 'skt-staging', workspace: 'acme' }, spec: { type: 'skt', clusters: ['eks-staging'], enabled: false } } }] });
     expect(cat.ok).toBe(true);
     const e = cat.entries.filter((x) => x.name === 'skt-staging');
     expect(e).toHaveLength(1);
@@ -165,5 +165,44 @@ describe('Settings → Operators', () => {
     settings.set('Intake', 'platform-jira', false, 'anna');
     await daemon.tick();
     expect(polls).toBe(1);
+  });
+});
+
+describe('Settings → defaults', () => {
+  it('a new resource with only its required fields: this profile, defaults listed, saved as written', () => {
+    const { settings, config } = world();
+    const doc = { kind: 'Intake', metadata: { name: 'issues' }, spec: { type: 'gitea', repository: 'platform/infra', labels: ['devops'] } };
+    const c = settings.check({ doc });
+    expect(c.errors).toEqual([]);
+    expect(c.workspace).toBe('acme');
+    expect(c.defaults.map((d) => d.path)).toEqual(['apiVersion', 'metadata.workspace', 'spec.coordinator']);
+    expect(c.diff.map((l) => l.text).join('\n')).toContain('coordinator: coordinator');
+    const r = settings.save({ doc }, 'anna');
+    expect(r.status).toBe('running');
+    // the version keeps what was written; the default is filled when it loads
+    expect((config.current('Intake', 'acme', 'issues')!.doc.spec as Record<string, unknown>).coordinator).toBeUndefined();
+    const res = settings.resource('Intake', 'issues', 'acme');
+    expect(res.defaults.map((d) => d.path)).toEqual(['spec.coordinator']);
+    expect(res.yaml).toContain('coordinator: coordinator');
+    // saving the shown YAML again changes nothing in force
+    expect(settings.check({ yaml: res.yaml }).unchanged).toBe(true);
+  });
+
+  it('shared on purpose stays shared; an existing shared resource is edited in place', () => {
+    const { settings } = world();
+    expect(settings.check({ doc: { kind: 'Intake', metadata: { name: 'issues' }, spec: { type: 'gitea', repository: 'o/r', labels: ['x'] } }, shared: true }).workspace).toBeNull();
+    const pb = settings.check({ doc: { kind: 'Playbook', metadata: { name: 'p6-terraform-change' }, spec: { title: 'x', steps: [{ id: 'a', do: 'b' }] } } });
+    expect(pb.workspace).toBeNull();
+    expect(pb.isNew).toBe(false);
+  });
+
+  it('a defaulted tier never hides a widening: an agent that gets a write tool is still W1', () => {
+    const { settings } = world();
+    const r = settings.resource('Agent', 'terraform-specialist');
+    const doc = structuredClone(r.doc) as { spec: Record<string, unknown> };
+    delete doc.spec.role; // the default is the same role
+    (doc.spec.tools as { allow: string[] }[])[0]!.allow.push('apply');
+    const c = settings.check({ doc: doc as unknown as Record<string, unknown> });
+    expect(c.tier).toBe('W1');
   });
 });

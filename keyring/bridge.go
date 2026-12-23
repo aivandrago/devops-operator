@@ -1,7 +1,7 @@
 // Package main is devops-operator-keyring: the only process that reads root secrets from the OS keychain (SPEC §9.1.2).
 //
 // It answers one question on a unix socket, "the value of devops-operator/<workspace>/<item>", and only for items
-// whose names are in the allow file that `devops-operator secret set` maintains. It has no list and no write call.
+// whose names are in the allow file that `dop admin secret set` maintains. It has no list and no write call.
 // Every get is logged with the task key; values never are.
 package main
 

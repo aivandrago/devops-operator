@@ -4,10 +4,11 @@
  * what the task was given: the minted credentials as files in a tmpfs and env per command. It is removed when the task
  * ends, is stopped or fails, and on core start for any container left from a crash.
  */
-import type { DockerPort } from './docker.js';
+import type { AttachedExec, DockerPort } from './docker.js';
 import { AgentRelay, RELAY_SOCK } from './ssh-relay.js';
 import type { Redactor } from './redact.js';
 import type { RunResult } from './run.js';
+import type { CommandSink } from './sessions.js';
 
 export const LABEL_TASK = 'devops-operator.task';
 export const LABEL_WS = 'devops-operator.workspace';
@@ -71,9 +72,16 @@ export class WorkerPool {
   /** Per task: file -> content already in the worker, so an unchanged grant is not written again. */
   private readonly written = new Map<string, Map<string, string>>();
   private readonly relays = new Map<string, AgentRelay>();
+  private readonly started: ((task: string, name: string) => void)[] = [];
   constructor(private readonly o: WorkerOptions) {}
 
+  /** Called with the container's (or pod's) name each time a task's worker starts: the session screen shows it. */
+  onStart(cb: (task: string, name: string) => void): void { this.started.push(cb); }
+
   private labels(task: string) { return { [LABEL_TASK]: task, [LABEL_WS]: this.o.workspace }; }
+
+  /** Has the task a worker now (started, or starting)? */
+  has(task: string): boolean { return this.ids.has(task); }
 
   /** The task's container, created and started on first use. */
   ensure(task: string): Promise<string> {
@@ -98,6 +106,11 @@ export class WorkerPool {
           pidsLimit: this.o.pids ?? 256,
         });
         await d.start(id);
+        // a pod's id is its name (in the workers namespace); a Docker container's id is a hash, its name the one given
+        const base = (this.o.docker as { namespace?: string }).namespace ? id : containerName(this.o.workspace, task);
+        const pool = this.o.docker.poolOf?.(id);
+        const shown = pool && pool !== 'local' ? `${base} (${pool})` : base;
+        for (const cb of this.started) { try { cb(task, shown); } catch { /* the screen only */ } }
         return id;
       })();
       this.ids.set(task, p);
@@ -121,8 +134,36 @@ export class WorkerPool {
     this.written.set(task, done);
   }
 
+  /**
+   * Start a long-running process in the task's container with stdin and stdout open (an MCP server over stdio). It gets
+   * the task's grant like a command (env, files, egress through the proxy) and ends with the container at the latest.
+   */
+  async attach(task: string, argv: string[], opts: { redact: Redactor; grant?: Grant }): Promise<AttachedExec> {
+    if (!argv.length) throw new Error('empty argv');
+    if (!this.o.docker.attach) throw new Error('this worker endpoint cannot attach to a process: stdio tool servers need it');
+    const g = opts.grant ?? {};
+    for (const s of g.secrets ?? []) opts.redact.add(s);
+    const id = await this.ensure(task);
+    if (g.files && Object.keys(g.files).length) await this.put(task, g.files);
+    const env = Object.entries({ HOME, DOP_FILES: FILES_DIR, ...(g.env ?? {}), ...this.proxyEnv(task, g, opts.redact, id) }).map(([k, v]) => `${k}=${v.replace(/(^|=)~\//g, `$1${HOME}/`)}`);
+    return this.o.docker.attach(id, { argv, env, workdir: HOME, user: this.o.user ?? '10001:10001' });
+  }
+
+  /** The egress proxy settings of a task: its own token, so the proxy lets it reach only its hosts. */
+  private proxyEnv(task: string, g: Grant, redact: Redactor, id?: string): Record<string, string> {
+    if (!this.o.egress) return {};
+    const token = this.o.egress.proxy.grant({ task, workspace: this.o.workspace, hosts: g.egress ?? [] });
+    redact.add(token);
+    // a worker in a remote pool reaches the same proxy at another address
+    const u = new URL((id ? this.o.docker.egressUrl?.(id) : undefined) ?? this.o.egress.url);
+    u.username = encodeURIComponent(task);
+    u.password = token;
+    const url = u.toString().replace(/\/$/, '');
+    return { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '', no_proxy: '' };
+  }
+
   /** Run one argv in the task's container, like runArgv on the host: capped, redacted, a timeout, no shell. */
-  async run(task: string, argv: string[], opts: { redact: Redactor; signal?: AbortSignal; grant?: Grant; dir?: string }): Promise<RunResult> {
+  async run(task: string, argv: string[], opts: { redact: Redactor; signal?: AbortSignal; grant?: Grant; dir?: string; /** Overrides the pool's per-command timeout. */ timeoutSec?: number; /** The session screen: the output as it comes, redacted there. */ session?: CommandSink }): Promise<RunResult> {
     if (!argv.length) throw new Error('empty argv');
     const workdir = opts.dir ? workPath(opts.dir) : HOME;
     const t0 = (this.o.now ?? Date.now)();
@@ -139,18 +180,10 @@ export class WorkerPool {
       }
       proxyEnv.SSH_AUTH_SOCK = RELAY_SOCK;
     }
-    if (this.o.egress) {
-      // the task's own token: the proxy lets it reach only its hosts; without a grant it reaches nothing
-      const token = this.o.egress.proxy.grant({ task, workspace: this.o.workspace, hosts: g.egress ?? [] });
-      opts.redact.add(token);
-      const u = new URL(this.o.egress.url);
-      u.username = encodeURIComponent(task);
-      u.password = token;
-      const url = u.toString().replace(/\/$/, '');
-      Object.assign(proxyEnv, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '', no_proxy: '' });
-    }
+    // the task's own token: the proxy lets it reach only its hosts; without a grant it reaches nothing
+    Object.assign(proxyEnv, this.proxyEnv(task, g, opts.redact, id));
     const env = Object.entries({ HOME, DOP_FILES: FILES_DIR, ...(g.env ?? {}), ...proxyEnv }).map(([k, v]) => `${k}=${v.replace(/(^|=)~\//g, `$1${HOME}/`)}`); // "~/" at the start or after "=" is the worker's home
-    const secs = this.o.timeoutSec ?? 600;
+    const secs = opts.timeoutSec ?? this.o.timeoutSec ?? 600;
     const max = this.o.maxBytes ?? 64 * 1024;
     let truncated = false;
     const cap = (b: Buffer) => {
@@ -158,8 +191,14 @@ export class WorkerPool {
       truncated = true;
       return `${b.subarray(0, max).toString('utf8')}\n… [output cut at ${max} bytes]`;
     };
+    // the screen never shows the env's values (credentials, the proxy's token), whatever the command prints
+    opts.session?.hide([...Object.values(g.env ?? {}), ...Object.values(proxyEnv)]);
+    let streamed = false;
+    const onOutput = opts.session ? (stream: 'stdout' | 'stderr', b: Buffer) => { streamed = true; opts.session!.out(stream, b); } : undefined;
     try {
-      const r = await this.o.docker.exec(id, { argv: ['timeout', '-s', 'TERM', '-k', '10', String(secs), ...argv], env, workdir, ...(opts.signal ? { signal: opts.signal } : {}) });
+      const r = await this.o.docker.exec(id, { argv: ['timeout', '-s', 'TERM', '-k', '10', String(secs), ...argv], env, workdir, ...(opts.signal ? { signal: opts.signal } : {}), ...(onOutput ? { onOutput } : {}) });
+      // a port that does not stream gives the output at the end
+      if (opts.session && !streamed) { opts.session.out('stdout', r.stdout); opts.session.out('stderr', r.stderr); }
       return {
         code: r.code,
         signal: null,
@@ -193,6 +232,55 @@ export class WorkerPool {
     const path = workPath(rel);
     const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', `mkdir -p "$(dirname "$1")" && ${INSIDE} && cat > "$p"`, 'write', path], stdin: content, user: this.o.user ?? '10001:10001' });
     if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot write ${rel}`);
+  }
+
+  /**
+   * Replace a folder of the work folder with the files of a tar core made itself (a checkout): through stdin, extracted
+   * by `tar` as the worker's user. Nothing else goes with it: no env, no argv but the folder.
+   */
+  async putTree(task: string, rel: string, tar: Buffer): Promise<void> {
+    const path = workPath(rel);
+    if (path === HOME) throw new Error('a checkout goes into a folder of the work folder, not the work folder itself');
+    const id = await this.ensure(task);
+    const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', 'rm -rf -- "$1" && mkdir -p -- "$1" && tar -x -f - -C "$1"', 'checkout', path], stdin: tar, user: this.o.user ?? '10001:10001' });
+    if (r.code !== 0) throw new Error(`could not write ${rel} in the worker: ${r.stderr.toString('utf8').trim().slice(0, 300)}`);
+  }
+
+  /** The sha256 of a file of the work folder (a saved plan), or undefined when there is no such file. */
+  async hashFile(task: string, rel: string): Promise<string | undefined> {
+    const id = await this.ensure(task);
+    const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', `${INSIDE}; [ -f "$p" ] || exit 4; sha256sum -- "$p"`, 'hash', workPath(rel)], user: this.o.user ?? '10001:10001' });
+    if (r.code === 4) return undefined;
+    if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot read ${rel}`);
+    const m = /^([0-9a-f]{64})\b/.exec(r.stdout.toString('utf8'));
+    if (!m) throw new Error(`cannot hash ${rel}`);
+    return m[1];
+  }
+
+  /** Remove credential files written for one command (a grant core delivered for that exec only). */
+  async removeFiles(task: string, rels: string[]): Promise<void> {
+    if (!rels.length || !this.ids.has(task)) return;
+    const id = await this.ensure(task);
+    const paths = rels.filter((r) => !r.startsWith('/') && !r.split('/').includes('..')).map((r) => `${FILES_DIR}/${r}`);
+    const done = this.written.get(task);
+    for (const r of rels) done?.delete(r);
+    if (paths.length) await this.o.docker.exec(id, { argv: ['rm', '-f', '--', ...paths] });
+  }
+
+  /**
+   * Lines of the files under a path of the work folder (a file or a folder) that hold `text`, ignoring case: grep -n
+   * output ("path:line:text"), at most 20 hits a file and `max` lines in all. Never .git, node_modules or the
+   * credentials folder; binary files are skipped; links met inside a folder are not followed.
+   */
+  async searchFiles(task: string, rel: string, text: string, max = 200): Promise<string> {
+    if (!text) throw new Error('nothing to search for');
+    if (text.length > 500) throw new Error('the text to find is at most 500 characters');
+    const id = await this.ensure(task);
+    const script = `${INSIDE}; grep -r -H -n -I -i -F -m 20 --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.dop -e "$2" -- "$p" | head -n "$3"`;
+    const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', script, 'find', workPath(rel), text, String(max + 1)], user: this.o.user ?? '10001:10001' });
+    const err = r.stderr.toString('utf8').trim();
+    if (r.code !== 0 || (err && !r.stdout.length)) throw new Error(err || `cannot search ${rel}`);
+    return r.stdout.toString('utf8');
   }
 
   /** The files under a folder of the work folder, two levels deep, without .git and the credentials folder. */

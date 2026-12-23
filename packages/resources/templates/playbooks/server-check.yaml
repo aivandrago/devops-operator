@@ -1,0 +1,27 @@
+# A problem on a server or a cluster that no repository keeps (an alert: a full disk, a node under pressure, a unit that
+# fails): the playbook of an ops task (Fix on such a finding). Read-only diagnosis, the cause with its evidence, then
+# each change as one exact command a person approves in the task chat (W1), measured after. No pull request.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Check a server or a cluster
+  match:
+    labels: [ops, alert, linux]
+    hints: ["alert", "disk", "memory", "load", "node", "unit failed", "not ready", "pressure", "server", "host"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: host, required: false, about: "the server (the host name in the ssh tool server) or the cluster the alert is about" }
+  steps:
+    - { id: diagnose, do: "on {{host}}: read-only commands only (uptime, free -m, df -h, df -i, systemctl --failed, journalctl -p err -n 200, docker system df; on a cluster get, describe, logs, events); find what the alert is about", tier: R }
+    - { id: cause, do: "say the cause in one sentence with the output lines as evidence, and what happens if nothing is done", tier: R }
+    - { id: propose, do: "propose the changes, each as one exact command with what it frees or fixes and its risk (for a disk: journalctl --vacuum-size, docker image prune, crictl rmi --prune, named old files); nothing runs here", tier: R }
+    - { id: apply, do: "on {{host}}, one proposed command at a time with ssh_run: each is a card a person approves in the task chat; measure after each before the next", tier: W1 }
+    - { id: verify, do: "measure again and say what changed; if the lasting fix is in a repository (a config, a chart, a rule), name it and stop", tier: R }
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [access, owner, change-window]
+  preflight: read-only
+  verify: ["the alert's condition is gone, or a person decided what to do"]
+  rollback: "only commands a person approved ran; each was shown with its effect before"
+  manualMinutes: 30

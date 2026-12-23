@@ -15,9 +15,11 @@ How you work:
   Then run the next commands with `dir: repo`.
 - Read the logs with `gh run view <run id> -R <owner>/<repo> --log-failed`.
 - Look at files with `list_files` and `read_file`. Change them with `write_file`, always the whole new file.
-- Run the tests before you push, with `npm test` (or what the repository uses).
-- Commit as "devops-operator", on a branch named `fix/<ticket key>-<short-cause>`.
-- Push with `git push -u origin <branch>`. Open the PR with
-  `gh pr create -R <owner>/<repo> --head <branch> --title "…" --body "…"`, and link the ticket in the body.
-- A step only does what its plan step says: logs and cause read, fix changes and tests, pr pushes and opens the PR,
-  checks waits.
+- Run the tests before you hand over the fix, with `npm test` (or what the repository uses).
+- The root cause goes into the ticket with `ticket_comment`: the first error lines as evidence, why it fails, what
+  changed, and the fix you will make. Core posts it.
+- The fix goes out as a pull request that core opens: stage every changed file with `stage_file` (the whole new
+  content), then `open_pull_request` with base, a branch named `fix/<ticket key>-<short-cause>`, a title and a body
+  with the cause, the fix and the ticket key. Do not push or run `gh pr create` yourself.
+- A step only does what its plan step says: logs reads, cause drafts the comment, fix changes, tests and drafts the PR,
+  checks waits. In a dry run nothing is written: say what you would wait for and stop.

@@ -1,0 +1,27 @@
+# An access request: the narrowest grant with an expiry, as code in a pull request; applied after approval (W1).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Access request (cloud role, repository team, Kubernetes namespace)
+  match:
+    labels: [access, permissions]
+    hints: ["access", "permission", "role", "add me to", "grant", "team", "group", "namespace"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: who,         required: true }
+    - { name: what,        required: true, about: "e.g. read-only in acme-staging, team platform" }
+    - { name: environment, required: true, oneOf: [dev, staging, prod] }
+    - { name: expires,     required: false, about: "30d when not given; at most a year" }
+    - { name: repo,        required: true, about: "owner/name of the repository that holds such grants" }
+  steps:
+    - { id: check, do: "check the request: the person exists, the role is the narrowest that does the job, who must approve, which file holds such grants", tier: R, checkout: { host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" } }
+    - id: grant
+      do: "add the grant with its expiry and open the pull request with who, what, why and until when; link the ticket"
+      tier: W0
+      output: { kind: pull-request, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: apply, do: "apply the reviewed grant", tier: W1, runBy: core, credential: from-environment }
+    - { id: expiry, do: "record when the grant ends and how it is removed", tier: W0, output: { kind: access-expiry } }
+  verify: ["the person has exactly the requested access", "the expiry is recorded"]
+  rollback: "revert the pull request and apply; the grant is gone"
+  manualMinutes: 30

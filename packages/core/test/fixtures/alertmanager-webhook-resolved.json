@@ -1,0 +1,62 @@
+{
+  "version": "4",
+  "groupKey": "{}/{job=\"node\"}:{alertname=\"DiskWillFillIn24h\"}",
+  "truncatedAlerts": 0,
+  "status": "firing",
+  "receiver": "devops-operator",
+  "groupLabels": {
+    "alertname": "DiskWillFillIn24h"
+  },
+  "commonLabels": {
+    "alertname": "DiskWillFillIn24h",
+    "severity": "warning",
+    "job": "node",
+    "role": "db"
+  },
+  "commonAnnotations": {},
+  "externalURL": "https://alertmanager.example.com",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "DiskWillFillIn24h",
+        "severity": "warning",
+        "host": "node-a",
+        "instance": "node-a:9100",
+        "job": "node",
+        "mountpoint": "/",
+        "device": "/dev/md2",
+        "fstype": "ext4",
+        "role": "db"
+      },
+      "annotations": {
+        "summary": "Filesystem / on node-a will fill up within 24 hours"
+      },
+      "startsAt": "2026-12-18T08:12:00.000Z",
+      "endsAt": "2026-12-18T11:02:00.000Z",
+      "generatorURL": "http://prometheus.example:9090/graph?g0.expr=predict_linear",
+      "fingerprint": "4b8e6d2a91c3f705"
+    },
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "DiskWillFillIn24h",
+        "severity": "warning",
+        "host": "node-b",
+        "instance": "node-b:9100",
+        "job": "node",
+        "mountpoint": "/",
+        "device": "/dev/sda1",
+        "fstype": "xfs",
+        "role": "db"
+      },
+      "annotations": {
+        "summary": "Filesystem / on node-b will fill up within 24 hours"
+      },
+      "startsAt": "2026-12-18T08:20:00.000Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus.example:9090/graph?g0.expr=predict_linear",
+      "fingerprint": "9a0c1e3b5d7f2468"
+    }
+  ]
+}

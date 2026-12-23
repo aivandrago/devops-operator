@@ -1,0 +1,23 @@
+# The AWS CLI in the task's worker with the agent's aws-sts session: describe, list and get at R (also Cost Explorer,
+# aws ce get-*), logs at R, any other
+# call W1. Organisation, IAM deletes and stopping CloudTrail are never offered.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: cli
+  image: dop-toolbox
+  egress: ["*.amazonaws.com"]
+  tools:
+    - { name: describe, match: "aws * describe-* | aws * list-* | aws * get-*", tier: R }
+    - { name: logs,     match: "aws logs (filter|get|describe)-* | aws logs tail *", tier: R }
+    - { name: write,    match: "aws *",                                       tier: W1 }
+  deny:
+    - "aws organizations *"
+    - "aws iam delete-*"
+    - "aws iam create-access-key *"
+    - "aws cloudtrail stop-logging *"
+    - "aws cloudtrail delete-trail *"
+    - "aws secretsmanager get-secret-value *"
+    - "aws ssm get-parameter* --with-decryption*"
+    - "aws kms decrypt *"

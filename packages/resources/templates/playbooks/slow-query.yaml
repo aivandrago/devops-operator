@@ -1,0 +1,21 @@
+# A slow query: find it, read its plan, and propose an index (a migration pull request, or an approved CREATE INDEX).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: A slow query
+  match:
+    labels: [database, performance]
+    hints: ["slow query", "query is slow", "pg_stat_statements", "slow log", "seq scan", "missing index", "high database CPU", "timeout from the database"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: query, required: false, about: "the query, the endpoint or the table that is slow" }
+  steps:
+    - { id: find, do: "find the slow statements: pg_stat_statements (mean and total time, calls) or performance_schema / the slow log; quote the top ones", tier: R }
+    - { id: plan, do: "EXPLAIN the worst one (EXPLAIN ANALYZE only when it is a SELECT); read the table and index sizes and the existing indexes; name the scan or sort that costs", tier: R }
+    - { id: findings, do: "write the findings in the ticket: the statement, the plan lines that cost, the sizes, the index you propose and what it costs to build and keep", tier: W0, output: { kind: comment } }
+    - { id: propose, do: "with a migration tool in the repository: the index as a migration file in the checkout (staged for a pull request). Without one: propose the exact CREATE INDEX (CONCURRENTLY on PostgreSQL) with sql_query, which waits for approval", tier: R }
+  verify: ["after the index exists, EXPLAIN shows it used and the statement's mean time went down"]
+  rollback: "DROP INDEX (CONCURRENTLY) of the new index, proposed the same way"
+  manualMinutes: 60

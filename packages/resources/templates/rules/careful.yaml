@@ -1,0 +1,18 @@
+# Careful: every write waits for a person (also W0), production needs two people. Plans run, nothing is done unasked.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Policy
+metadata: { name: "${{ name }}" }
+spec:
+  autonomy: assisted
+  environments:
+    dev:     { W0: approve, W1: approve }
+    staging: { W0: approve, W1: approve }
+    prod:    { W0: approve, W1: approve, fourEyes: true }
+  approvers: { W1: "${{ approvers }}" }
+  never:
+    - "delete an account, project, cluster or database"
+    - "disable audit logging or MFA"
+    - "change the bot's own permissions"
+    - "force-push to a default branch"
+  budgets: { usdPerTask: 5, usdPerDay: 30 }
+  wip: 3

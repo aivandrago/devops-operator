@@ -1,0 +1,21 @@
+# A database is growing out of its disk: what grows, the bloat, and a cleanup a person approves.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: A database disk is filling up
+  match:
+    labels: [database, storage]
+    hints: ["database disk", "database size", "table bloat", "disk full on the database", "pg_database_size", "innodb", "VACUUM", "autovacuum"]
+  providers: []
+  agent: "${{ agent }}"
+  inputs:
+    - { name: database, required: false, about: "the database or the alert" }
+  steps:
+    - { id: sizes, do: "read the database, table and index sizes, the largest first (pg_total_relation_size, information_schema.tables), and how they grew if a history exists", tier: R }
+    - { id: bloat, do: "estimate bloat and dead rows (pg_stat_user_tables n_dead_tup, last autovacuum; data_free in MySQL), unused indexes (idx_scan = 0), old partitions or log tables", tier: R }
+    - { id: findings, do: "write the findings in the ticket: what grows and why, with the queries and numbers", tier: W0, output: { kind: comment } }
+    - { id: cleanup, do: "propose the cleanup with sql_query, one statement at a time and only what the findings justify (VACUUM, DROP INDEX of an unused index, DELETE of old rows with a bounded WHERE and expectRows); each waits for approval", tier: R }
+  verify: ["the sizes read again after the approved cleanup are smaller, and nothing the service reads was removed"]
+  rollback: "a dropped index is made again; deleted rows come back only from a backup: say so in the proposal"
+  manualMinutes: 45

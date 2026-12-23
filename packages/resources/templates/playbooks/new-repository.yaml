@@ -1,0 +1,22 @@
+# A new repository from a template with branch protection and its pipeline; each write after approval (W1).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: New repository with a CI pipeline from the template
+  match:
+    labels: [new-repo]
+    hints: ["new repo", "new repository", "create a repo", "pipeline from template", "bootstrap"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: repo,     required: true, about: "owner/name of the new repository" }
+    - { name: template, required: true, about: "owner/name of the template repository" }
+    - { name: team,     required: true }
+  steps:
+    - { id: check,      do: "check the name is free and follows the naming rules, the template exists, and which checks its pipeline reports", tier: R }
+    - { id: create,     do: "create the repository from the template, owned by the team", tier: W1, output: { kind: repository, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" } }
+    - { id: protection, do: "protect the default branch: reviews, the template's required checks, no force push, no deletion", tier: W1, output: { kind: branch-protection, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" } }
+    - { id: pipeline,   do: "add the CI pipeline file from the template as a pull request", tier: W1, output: { kind: pull-request, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" } }
+  verify: ["the first pipeline run is green", "branch protection is on"]
+  rollback: "archive the repository"
+  manualMinutes: 120

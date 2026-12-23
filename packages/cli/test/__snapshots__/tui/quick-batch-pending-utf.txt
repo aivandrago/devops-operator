@@ -1,0 +1,30 @@
+ dop  acme                                                                   dop.example.com ● live
+ 1 Inbox 5  2 Our development  3 Tasks  4 Sources  5 Fleet  6 Proposals  7 Audit  8 Knowledge 3
+ Quick answers                                       2 of 3  █████▍░░░░░░░░░░  under a minute left
+
+ Several at once
+ Accept all 3 learned facts from task globex/billing#25?
+   · F7: The CI cache lives in /var/cache/ci on the runner.
+   · F8: CI jobs time out after 30 minutes.
+   · F9: CI images come from the local registry mirror.
+
+   1   Yes, accept all 3   Recommended
+       Why: All learned from the same work, each at least 92% sure.
+   2   One by one
+   3   No, drop all 3
+   4   Not sure — skip     5   Edit in the web…
+
+ Sources: task globex/billing#25
+
+ ✓ Kept one · sent in N s · u undo
+
+
+
+
+
+
+
+
+
+
+ 1-5 answer · s skip · e edit in the web · u undo · ← → screens · Esc Inbox · ? help · q quit

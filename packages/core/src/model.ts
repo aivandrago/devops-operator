@@ -4,18 +4,38 @@
  * - `agent`: an agent loop with tools; every tool call goes through `gate` before it runs.
  * Adapters: Agent SDK (agent-sdk.ts) for real runs, ScriptedModel (testing.ts) for tests and demos.
  */
-import type { Decision } from '@devops-operator/policy';
+import type { Call, Decision } from '@devops-operator/policy';
 
-export type Role = 'triage' | 'plan' | 'execute' | 'verify' | 'report';
+export type Role = 'triage' | 'plan' | 'execute' | 'verify' | 'report' | 'chat';
 
 export interface Usage {
   costUsd: number;
+  /** Read at the full price, cached tokens not included. */
   inputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   outputTokens?: number;
   model?: string;
+  /** An own model (SPEC §5.1.1): the ModelProvider that answered, and whether it runs in your network. */
+  provider?: string;
+  local?: boolean;
+  /** The time the own model worked on the call, when its GPU hours are priced. */
+  gpuSeconds?: number;
+  /** Models tried before this one that did not answer, with why. */
+  fellBack?: { model: string; why: string }[];
 }
 
-export interface StructuredRequest {
+/**
+ * What a call is for, so the router (model-router.ts) can send it to the model set for that use, agent or playbook:
+ * a stage of a task (the role) or one of the small jobs without tools.
+ */
+export interface Routing {
+  use?: 'learn' | 'wording' | 'review' | 'suggest' | 'outbox' | 'slack-sort' | 'slack-reply' | 'issue' | 'second-opinion' | 'arbiter' | 'knowledge-chat';
+  agent?: string;
+  playbook?: string;
+}
+
+export interface StructuredRequest extends Routing {
   role: Role;
   model: string;
   system: string;
@@ -42,9 +62,9 @@ export interface AgentTool {
   run: (input: Record<string, string>, signal: AbortSignal) => Promise<{ text: string; isError?: boolean }>;
 }
 
-export type Gate = (call: { server: string; kind: 'cli'; command: string } | { server: string; kind: 'mcp'; tool: string }) => Decision;
+export type Gate = (call: Call) => Decision;
 
-export interface AgentRequest {
+export interface AgentRequest extends Routing {
   role: Role;
   model: string;
   system: string;
@@ -56,7 +76,11 @@ export interface AgentRequest {
   /** Continue an earlier session of the same task agent (paused for approval or quota). */
   resume?: string;
   signal?: AbortSignal;
+  /** What the agent does as it goes, for the session screen: its visible text (never hidden reasoning) and refused calls. */
+  onEvent?: (e: AgentEvent) => void;
 }
+
+export type AgentEvent = { kind: 'text'; text: string } | { kind: 'denied'; tool: string; reason: string };
 
 export interface AgentResult {
   ok: boolean;

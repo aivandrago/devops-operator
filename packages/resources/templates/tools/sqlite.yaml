@@ -1,0 +1,13 @@
+# A sqlite file in the task's checkout (e.g. a fixture or a small app database in the repository): read with
+# sqlite3 -readonly -safe in the task's worker; changes only as proposals a person approves (W1).
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: ToolServer
+metadata: { name: "${{ name }}" }
+spec:
+  type: sqlite
+  db:
+    file: "${{ file }}"
+    production: "${{ production }}"
+  tools:
+    - { name: read, tier: R }
+    - { _if: "${{ writes }}", name: write, tier: W1 }

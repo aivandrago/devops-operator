@@ -6,9 +6,10 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import { parseAllDocuments } from 'yaml';
-import { API_VERSION, KINDS, SCHEMAS, type Kind, type Resource } from './kinds.js';
+import { API_VERSION, KINDS, LEGACY_API_VERSIONS, SCHEMAS, type Kind, type Resource } from './kinds.js';
 import { canonicalJson, sha256 } from './hash.js';
 import { checkReferences } from './refs.js';
+import { applyDefaults, type DefaultsContext, type Filled } from './defaults.js';
 
 export type Status = 'Ready' | 'Invalid' | 'Degraded';
 
@@ -32,13 +33,38 @@ export interface Entry {
   stale?: boolean;
   /** Set when the version comes from config.db rather than the folder, e.g. "config.db (v3)". */
   source?: string;
+  /** Fields the person left out that were filled in by default (defaults.ts); the resource holds the filled values. */
+  defaults?: Filled[];
 }
 
-const ajv = new Ajv({ allErrors: true, strict: true, allowUnionTypes: true });
+const ajv = new Ajv({ allErrors: true, strict: true, allowUnionTypes: true, verbose: true });
+
+/** Plain words for a field that is missing, so the message says what to do rather than which property. */
+const HINTS: Record<string, string> = {
+  tier: 'say how much the tool may do: R reads, W0 makes small changes, W1 needs a second person (there is no default: guessing could let a tool write)',
+  type: 'say which type it is',
+  instructions: 'the file with the agent\'s instructions, relative to the resource folder, e.g. prompts/task.md, or the instructions themselves in several lines',
+  name: 'give it a name: lower case letters, digits and dashes',
+  do: 'say what the step does, in words',
+  id: 'give the step a short id, e.g. look',
+  steps: 'add at least one step',
+  repository: 'owner/name of the repository',
+  tools: 'list the tools of the server, each with a name and a tier',
+  model: 'name a ModelConfig; by default the workspace\'s model is used, and this workspace names none (Workspace spec.model)',
+};
 const validators = new Map<string, ValidateFunction>(KINDS.map((k) => [k, ajv.compile(SCHEMAS[k])]));
 
 export function formatAjvError(e: ErrorObject): string {
   const at = e.instancePath || '/';
+  if (e.keyword === 'required') {
+    const f = (e.params as { missingProperty: string }).missingProperty;
+    const path = `${e.instancePath}/${f}`.replace(/^\//, '').replace(/\/(\d+)/g, '[$1]').replace(/\//g, '.');
+    return `${path}: required${HINTS[f] ? `: ${HINTS[f]}` : ''}`;
+  }
+  if (e.keyword === 'pattern') {
+    const d = (e.parentSchema as { description?: string } | undefined)?.description;
+    return `${at}: does not look right (${d ?? `it must match ${(e.params as { pattern: string }).pattern}`})`;
+  }
   if (e.keyword === 'additionalProperties') return `${at}: unknown field "${(e.params as { additionalProperty: string }).additionalProperty}"`;
   if (e.keyword === 'enum' || e.keyword === 'const') return `${at}: ${e.message} (${JSON.stringify((e.params as { allowedValues?: unknown; allowedValue?: unknown }).allowedValues ?? (e.params as { allowedValue?: unknown }).allowedValue)})`;
   return `${at}: ${e.message}`;
@@ -77,8 +103,8 @@ export function entryKey(kind: string, name: string, workspace?: string): string
   return `${kind}/${workspace ?? '_shared'}/${name}`;
 }
 
-/** Parse and schema-check one YAML text. `file` is used for messages only. */
-export function parseResources(text: string, file: string): Entry[] {
+/** Parse and schema-check one YAML text. `file` is used for messages only; `ctx` lets defaults use other resources. */
+export function parseResources(text: string, file: string, ctx: DefaultsContext = {}): Entry[] {
   const entries: Entry[] = [];
   const docs = parseAllDocuments(text);
   docs.forEach((d, i) => {
@@ -89,11 +115,15 @@ export function parseResources(text: string, file: string): Entry[] {
     }
     const obj = d.toJS() as Record<string, unknown> | null;
     if (obj === null || obj === undefined) return; // empty document (e.g. a trailing ---)
+    // the old apiVersion is read as the current one, so it hashes, compares and exports the same (docs/cli.md)
+    if (typeof obj.apiVersion === 'string' && LEGACY_API_VERSIONS.includes(obj.apiVersion)) obj.apiVersion = API_VERSION;
     const meta = (obj.metadata ?? {}) as { name?: unknown; workspace?: unknown };
     const kind = typeof obj.kind === 'string' ? obj.kind : '?';
     const name = typeof meta.name === 'string' ? meta.name : '?';
     const workspace = typeof meta.workspace === 'string' ? meta.workspace : undefined;
     const e: Entry = { ...base, kind, name, workspace, status: 'Invalid', errors: [] };
+    const filled = applyDefaults(obj, ctx);
+    if (filled.length) e.defaults = filled;
     if (obj.apiVersion !== API_VERSION) e.errors.push(`/apiVersion: must be "${API_VERSION}"`);
     const v = validators.get(kind);
     if (!v) e.errors.push(`/kind: unknown kind "${kind}" (one of ${KINDS.join(', ')})`);
@@ -200,12 +230,9 @@ export function loadCatalogue(root: string, opts: LoadOptions = {}): Catalogue {
     try { return readFileSync(p, 'utf8'); } catch { return undefined; }
   });
   const entries: Entry[] = [];
-  if (opts.folder !== false) {
-    for (const f of listYaml(root)) {
-      const rel = relative(root, f).split(sep).join('/');
-      entries.push(...parseResources(readText(f) ?? '', rel));
-    }
-  }
+  const files = opts.folder !== false ? listYaml(root).map((f) => ({ rel: relative(root, f).split(sep).join('/'), text: readText(f) ?? '' })) : [];
+  const ctx = defaultsContext(files.map((f) => f.text), opts.overrides ?? []);
+  for (const f of files) entries.push(...parseResources(f.text, f.rel, ctx));
   for (const o of opts.overrides ?? []) {
     const key = entryKey(o.kind, o.name, o.workspace || undefined);
     const at = entries.findIndex((e) => entryKey(e.kind, e.name, e.workspace) === key);
@@ -215,7 +242,7 @@ export function loadCatalogue(root: string, opts: LoadOptions = {}): Catalogue {
     }
     // the folder's file stays the base for relative paths (an agent's instructions)
     const file = at >= 0 ? entries[at]!.file : o.file ?? o.label;
-    const parsed = parseResources(JSON.stringify(o.doc), file).map((e) => ({ ...e, source: o.label }));
+    const parsed = parseResources(JSON.stringify(o.doc), file, ctx).map((e) => ({ ...e, source: o.label }));
     if (at >= 0) entries.splice(at, 1, ...parsed);
     else entries.push(...parsed);
   }
@@ -233,8 +260,32 @@ export function loadCatalogue(root: string, opts: LoadOptions = {}): Catalogue {
     } else seen.set(k, e);
   }
   const cat = new Catalogue(root, entries);
-  checkReferences(cat, (rel) => readText(join(root, rel)));
+  checkReferences(cat, (rel) => readText(join(root, rel)), opts.folder === false);
   return cat;
+}
+
+/** What defaults need from the other resources: the default model of each workspace (overrides win over the folder). */
+function defaultsContext(texts: string[], overrides: Override[]): DefaultsContext {
+  const models = new Map<string, string | undefined>();
+  const take = (d: unknown) => {
+    const o = d as { kind?: unknown; metadata?: { name?: unknown }; spec?: { model?: unknown }; deleted?: unknown } | null;
+    if (!o || o.kind !== 'Workspace' || typeof o.metadata?.name !== 'string') return;
+    if (o.deleted === true) { models.delete(o.metadata.name); return; }
+    models.set(o.metadata.name, typeof o.spec?.model === 'string' ? o.spec.model : undefined);
+  };
+  for (const t of texts) {
+    if (!t.includes('Workspace')) continue;
+    for (const d of parseAllDocuments(t)) if (!d.errors.length) { try { take(d.toJS()); } catch { /* reported by the real parse */ } }
+  }
+  for (const o of overrides) if (o.kind === 'Workspace') take(o.doc);
+  return {
+    workspaceModel: (ws) => {
+      if (ws) return models.get(ws);
+      // a shared resource: only when every workspace has the same default model
+      const all = new Set(models.values());
+      return all.size === 1 ? [...all][0] : undefined;
+    },
+  };
 }
 
 /**

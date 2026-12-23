@@ -1,9 +1,9 @@
-apiVersion: devops-operator/v1alpha1
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ToolServer
 metadata: { name: terraform-cli }
 spec:
   type: cli
-  image: devops-operator-toolbox
+  image: dop-toolbox
   egress: ["registry.terraform.io", "releases.hashicorp.com", "*.amazonaws.com", "*.googleapis.com"]
   tools:
     - { name: fmt,      match: "terraform fmt *",              tier: R }

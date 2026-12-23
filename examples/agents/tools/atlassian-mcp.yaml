@@ -1,9 +1,12 @@
-apiVersion: devops-operator/v1alpha1
+# An MCP server over Streamable HTTP, reached by core. Its credential comes from the broker and is sent as the
+# Authorization header to this address only (atlassian-token: Basic email:token); redirects are never followed.
+# Tools it lists but this file does not declare are never offered; each declared tool keeps its tier.
+apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ToolServer
 metadata: { name: atlassian-mcp }
 spec:
   type: mcp-http
-  url: https://mcp.atlassian.com/v1/sse
+  url: https://mcp.atlassian.com/v1/mcp   # Streamable HTTP; the old /sse transport is not supported
   credential: atlassian-bot
   runsIn: core                 # posts as the bot through core; task agents ask core, they do not hold the token
   tools:

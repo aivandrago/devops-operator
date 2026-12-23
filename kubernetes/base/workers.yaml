@@ -1,0 +1,77 @@
+# Workers as pods (SPEC §5.10.4): one pod per task in hypersurgery-workers; sql_query's db-runner pods, one per
+# database call, run here too (SPEC §5.10.13).
+# Core (namespace devops-operator, service account devops-operator, pods labelled app: dop-core) creates them,
+# execs into them and deletes them; nothing cluster-wide. The pods reach only core's egress proxy (3128) and DNS.
+# Apply before core runs with DOP_WORKERS=kubernetes:  kubectl apply -f kubernetes/base/workers.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hypersurgery-workers
+  labels:
+    # the worker pod spec meets "restricted"; the API server refuses any pod here that does not
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: hypersurgery-workers, namespace: hypersurgery-workers }
+rules:
+  - { apiGroups: [""], resources: [pods], verbs: [create, get, list, watch, delete] }
+  # exec over a WebSocket is a GET upgrade: older API servers check "get", newer ones "create"
+  - { apiGroups: [""], resources: [pods/exec], verbs: [create, get] }
+  # list, for doctor: is the NetworkPolicy below in place. create and delete: sql_query's db-runner pod gets one
+  # NetworkPolicy per run (its egress to the database's address and port only), deleted with the pod
+  - { apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [list, create, delete] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: hypersurgery-workers, namespace: hypersurgery-workers }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: hypersurgery-workers }
+subjects: [{ kind: ServiceAccount, name: dop-core, namespace: hypersurgery }]
+---
+# at most this many workers at once (serve --wip is 3 by default), and no Services or volumes claims here
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: workers, namespace: hypersurgery-workers }
+spec:
+  hard: { pods: "10", requests.cpu: "2", requests.memory: 4Gi, limits.cpu: "10", limits.memory: 12Gi, services: "0", persistentvolumeclaims: "0" }
+---
+# worker pods: no ingress at all; egress only to core's egress proxy and to cluster DNS
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: workers-egress-only, namespace: hypersurgery-workers }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: hypersurgery } }, podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 3128 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    # No rule for the Kubernetes API: a step that holds an in-cluster kubeconfig Credential reaches
+    # https://kubernetes.default.svc through core's egress proxy above (its grant has that host while it holds the
+    # credential). Core reaches the API server (443, or 6443 on the node behind the Service) as it does for its own
+    # calls; if core's pods have an egress NetworkPolicy of their own, it must allow that. Only for a setup where
+    # workers would talk to the API server directly (not recommended), a rule like:
+    # - to: [{ ipBlock: { cidr: <API server address>/32 } }]
+    #   ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 6443 }]
+---
+# core's side: its egress proxy is reachable from the worker pods only (dop-core-from-the-node keeps the dashboard to the node)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-egress-from-workers, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-core } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: hypersurgery-workers } } }]
+      ports: [{ protocol: TCP, port: 3128 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: dop-egress, namespace: hypersurgery }
+spec:
+  type: ClusterIP
+  selector: { app: dop-core }
+  ports: [{ name: egress, port: 3128, targetPort: 3128 }]

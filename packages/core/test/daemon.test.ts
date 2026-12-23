@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
-import { Daemon, JiraClient, JiraPoster, Operator, ScriptedModel, type FetchLike, type Runner, type Script } from '../src/index.js';
+import { Daemon, JiraClient, JiraPoster, Operator, ScriptedModel, type FetchLike, type Runner, type Script, autoOutbox } from '../src/index.js';
 
 function autoCatalogue() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-cat-'));
@@ -62,9 +62,29 @@ function core(db: string, f: FetchLike) {
   const store = new SqliteStateStore(db);
   const operator = new Operator({ store, catalogue: autoCatalogue(), model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'core-1' });
   const client = new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'bot@acme.example:tok', fetch: f, sleep: async () => {} });
-  const daemon = new Daemon({ operator, store, jira: { client, poster: new JiraPoster(client, store), jql: 'labels = devops-operator', source: 'jira:platform-jira', doneStatus: 'Done' } });
+  const daemon = new Daemon({ operator, store, outbox: autoOutbox(store), jira: { client, poster: new JiraPoster(client, store), jql: 'labels = devops-operator', source: 'jira:platform-jira', doneStatus: 'Done' } });
   return { store, operator, daemon };
 }
+
+describe('licence read-only', () => {
+  it('a paused daemon picks nothing up and says why once', async () => {
+    const db = join(mkdtempSync(join(tmpdir(), 'dop-daemon-')), 'state.db');
+    const { j, f } = fakeJira();
+    const store = new SqliteStateStore(db);
+    const operator = new Operator({ store, catalogue: autoCatalogue(), model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'core-1' });
+    const client = new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'bot@acme.example:tok', fetch: f, sleep: async () => {} });
+    const said: string[] = [];
+    let paused: string | undefined = 'read-only: the trial ended on 2027-01-31';
+    const daemon = new Daemon({ operator, store, log: (m: string) => said.push(m), paused: () => paused, jira: { client, poster: new JiraPoster(client, store), jql: 'labels = devops-operator', source: 'jira:platform-jira', doneStatus: 'Done' } });
+    expect((await daemon.tick()).picked).toEqual([]);
+    await daemon.tick();
+    expect(said.filter((m) => m.includes('no new work'))).toHaveLength(1);
+    expect(j.comments).toHaveLength(0);
+    paused = undefined;
+    expect((await daemon.tick()).picked).toEqual(['PLAT-1']);
+    store.close();
+  });
+});
 
 describe('M4 acceptance', () => {
   it('a labelled Jira ticket is picked up once and answered once, even across restarts', async () => {
@@ -77,7 +97,7 @@ describe('M4 acceptance', () => {
     expect(t1.picked).toEqual(['PLAT-1']);
     expect(t1.ran).toEqual({ 'PLAT-1': 'AwaitingApproval' });
     expect(j.comments).toHaveLength(1);
-    expect(j.comments[0]!.text).toContain('needs approval from @platform-lead');
+    expect(j.comments[0]!.text).toContain('waiting for a go-ahead from platform lead');
     expect((await c.daemon.tick()).posted).toEqual([]); // nothing new: no second pickup, no second comment
 
     // 2. approved; the task finishes, the report goes out, but the connection breaks right after Jira stored it

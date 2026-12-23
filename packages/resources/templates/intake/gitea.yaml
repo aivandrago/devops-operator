@@ -1,0 +1,10 @@
+# Open issues of one Gitea repository with one of these labels become tickets.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Intake
+metadata: { name: "${{ name }}" }
+spec:
+  type: gitea
+  repository: "${{ repository }}"
+  labels: "${{ labels }}"
+  credential: "${{ credential }}"
+  coordinator: "${{ coordinator }}"

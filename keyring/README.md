@@ -5,7 +5,7 @@ This small host process is the only part of devops-operator that reads root secr
 - **One call.** Core asks for `devops-operator/<workspace>/<item>` with a JSON line on a unix socket:
   `{"op":"get","workspace":"acme","item":"aws-source","task":"PLAT-7"}` → `{"ok":true,"value":"…"}`
   A failure looks like `{"ok":false,"error":"not-allowed"}`. The other errors are `locked`, `not-found` and `bad-request`.
-- **Allowed items only.** The bridge answers only for items listed in its allow file, one `<workspace>/<item>` per line. That file holds names, never values. `devops-operator secret set` maintains it.
+- **Allowed items only.** The bridge answers only for items listed in its allow file, one `<workspace>/<item>` per line. That file holds names, never values. `dop admin secret set` maintains it.
 - **No list call and no write call.** An agent, or core itself, cannot discover or add secrets through the bridge.
 - **Owner-only socket.** The socket is mode 0600 in a folder with mode 0700. On Linux the peer must also be the same user (`SO_PEERCRED`).
 - **Logging.** Every get is logged with the task key. Values are never logged.

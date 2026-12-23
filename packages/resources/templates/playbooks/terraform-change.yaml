@@ -1,0 +1,53 @@
+# A Terraform change from the ticket to a pull request with the plan; core applies exactly the approved plan file.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: "${{ name }}" }
+spec:
+  title: Terraform change (bump, variable, resize)
+  match:
+    labels: [terraform, infra]
+    hints: ["terraform", "bump", "resize", "instance type", "node pool", "provider version", "module version", "variable"]
+  agent: "${{ agent }}"
+  inputs:
+    - { name: repo,   required: true, about: "owner/name of the Terraform repository" }
+    - { name: change, required: true, about: "what to change, in words" }
+    - { name: environment, required: true, oneOf: [dev, staging, prod] }
+  steps:
+    - id: checkout
+      do: "read the checkout and find where the change goes (versions, variables, modules, the environment's folder)"
+      tier: R
+      checkout: { host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - { id: change, do: "make the change in repo/ with write_file, only the files it needs, then terraform fmt", tier: R }
+    - { id: plan, do: "terraform init -backend=false, validate and plan where possible; write the plan summary (add, change, destroy and each resource)", tier: R }
+    - id: pr
+      do: "stage the changed files and open the pull request with the change, the ticket key and the plan summary"
+      tier: W0
+      output: { kind: pull-request, host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}" }
+    - id: plan-pr
+      do: "core plans the pull request's branch and saves the plan file"
+      tier: R
+      runBy: core
+      credential: from-environment
+      checkout: { host: "${{ host }}", credential: "${{ codeCredential }}", repo: "{{repo}}", pullRequest: true }
+      run:
+        server: "${{ terraform }}"
+        commands: ["terraform init -input=false -no-color", "terraform plan -input=false -no-color -out=tfplan"]
+        planFile: repo/tfplan
+        timeout: 15m
+    - id: apply
+      do: "core applies the approved plan file"
+      tier: W1
+      runBy: core
+      credential: from-environment
+      run:
+        server: "${{ terraform }}"
+        commands: ["terraform apply -input=false -no-color tfplan"]
+        plan: plan-pr
+        verify: ["terraform plan -input=false -no-color -detailed-exitcode"]
+        timeout: 30m
+  # what the task must know before it starts (SPEC §5.6.13): what the knowledge lacks is one "Before I start" question
+  needs: [repo, owner, change-window]
+  preflight: read-only
+  verify: ["terraform plan shows no changes after apply"]
+  rollback: "close the pull request; after an apply, revert the pull request and apply the previous code (W1)"
+  manualMinutes: 90
