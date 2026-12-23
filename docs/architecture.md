@@ -9,7 +9,7 @@ together, first as one picture and then in four smaller diagrams. The full text 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="img/architecture.svg">
-  <img alt="DOP Operator architecture: people, the dop core, pollers, workers, read-only sources and the services outside" src="img/architecture.svg">
+  <img alt="DOP Operator: tickets, chat and alerts come in; Claude agents in dop core work each ticket; the policy engine sorts every step into R, W0, W1 or X and a person signs W1; allowed steps run in isolated workers and change your clouds, git hosts, servers and databases" src="img/architecture.svg">
 </picture>
 
 | Part | What it is | More |

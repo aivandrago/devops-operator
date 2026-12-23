@@ -33,7 +33,7 @@ Live dashboard concept (made-up data): https://hypersurgery.dev/dop/dashboard/
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/img/architecture.svg">
-  <img alt="DOP Operator architecture: people, the dop core, pollers, workers, read-only sources and the services outside" src="docs/img/architecture.svg">
+  <img alt="DOP Operator: tickets, chat and alerts come in; Claude agents in dop core work each ticket; the policy engine sorts every step into R, W0, W1 or X and a person signs W1; allowed steps run in isolated workers and change your clouds, git hosts, servers and databases" src="docs/img/architecture.svg">
 </picture>
 
 - **One core you run yourself.** It serves the dashboard, the API and the MCP server, and it is the only writer of its
