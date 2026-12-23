@@ -1,5 +1,10 @@
 # devops-operator
 
+[![CI](https://github.com/aivandrago/devops-operator/actions/workflows/ci.yml/badge.svg)](https://github.com/aivandrago/devops-operator/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/aivandrago/devops-operator/actions/workflows/codeql.yml/badge.svg)](https://github.com/aivandrago/devops-operator/actions/workflows/codeql.yml)
+[![gitleaks](https://github.com/aivandrago/devops-operator/actions/workflows/gitleaks.yml/badge.svg)](https://github.com/aivandrago/devops-operator/actions/workflows/gitleaks.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/aivandrago/devops-operator/badge)](https://scorecard.dev/viewer/?uri=github.com/aivandrago/devops-operator)
+
 An AI DevOps engineer, **powered by Claude**, that runs on your own machine (`docker compose up`) and does
 routine DevOps work end to end, so a human is no longer the "meat proxy" between Jira, Slack and the cloud consoles.
 
