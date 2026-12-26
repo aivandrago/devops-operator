@@ -1,14 +1,14 @@
 /**
  * An issue from the chat (SPEC §5.10.14): a person turns a conversation into an issue in Gitea (or Jira, Linear) without
  * leaving the Inbox. The chat model drafts its title and body from the conversation; the person edits them, picks the
- * repository, the labels ("Let dop take it" adds the label a gitea intake takes, so dop works on it as a task) and an
+ * repository, the labels ("Create — dop takes it" adds the label a gitea intake takes, so dop works on it as a task) and an
  * assignee, and presses Create.
  *
  * Nothing new writes to a tracker here: the draft becomes an outbox message (`chat-issue`, kind new-ticket) and goes out
  * through the outbox like every other write, with the person's click as its Send. The Gitea issue is filed by the
  * same client as the intake's (GiteaIssues), Jira and Linear by their intake's filer. The Policy decides the tier:
  * `spec.outbox.issueTier` W0 (default) files it at once; W1 makes an approval card that an approver of W1 other than
- * the person approves (the solo owner may approve their own, typing the repository). Dry-run and the kill switch file
+ * the person approves (the solo owner may approve their own: one button in the dashboard, typing the repository from a terminal). Dry-run and the kill switch file
  * nothing. Every step is audited: who, where, the issue's number and the conversation it came from.
  *
  * The chat agent may only suggest one (a card "Create an issue?"); it never files anything itself.
@@ -18,7 +18,7 @@ import type { Catalogue, Intake, Policy, Workspace } from '@devops-operator/reso
 import type { OutboxDraft, StateStore } from '@devops-operator/state';
 import { splitTicketText } from './autofile.js';
 import type { ChatService } from './chat.js';
-import type { GiteaIssues } from './gitea-intake.js';
+import type { GiteaAssignee, GiteaIssues } from './gitea-intake.js';
 import { chatLink, findingLink, taskLink } from './links.js';
 import type { ModelPort } from './model.js';
 import { Outbox, OutboxError, outboxPolicy } from './outbox.js';
@@ -44,10 +44,20 @@ export interface IssueTarget {
   pattern?: boolean;
   /** The intake that reads it: an issue with its label becomes a task of dop. */
   intake?: string;
-  /** The label "Let dop take it" adds: the first label the intake takes, else `dop`. */
+  /** The label "Create — dop takes it" adds: the first label the intake takes, else `dop`. */
   dopLabel: string;
   /** Labels and an assignee are known only for Gitea. */
   assignee: boolean;
+  /** Why dop would not take an issue filed here (no intake of this profile reads it): `unreadReason`. */
+  unread?: string;
+}
+
+/**
+ * Why dop would not take an issue filed in this place, or undefined when an intake of this profile reads it: the
+ * dashboard's "Create — dop takes it" and the voice tool `create_issue` with `take` say the same.
+ */
+export function unreadReason(t: Pick<IssueTarget, 'intake' | 'label' | 'dopLabel'>): string | undefined {
+  return t.intake ? undefined : `No intake of this profile reads ${t.label}: dop would not see the label “${t.dopLabel}”.`;
 }
 
 /** A W1 issue that waits for an approver: the card in the conversation and in the Inbox of the approvers. */
@@ -106,6 +116,8 @@ export interface ChatIssueOptions {
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const LOGIN = /^[A-Za-z0-9_.-]{1,40}$/;
 const LABEL = /^[^\n\r,]{1,60}$/;
+/** How long the people who can be assigned in a repository are kept before Gitea is asked again. */
+const ASSIGNEES_TTL = 5 * 60_000;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 const SYSTEM = `You write a new issue for a DevOps team's tracker from a conversation between a person and an assistant.
@@ -124,6 +136,8 @@ const SCHEMA = {
 export class ChatIssues {
   private readonly redact = makeRedactor();
   private readonly now: () => number;
+  /** Per repository (lower case): who can be assigned there, and when Gitea said so. */
+  private readonly assigneeCache = new Map<string, { at: number; list: GiteaAssignee[] }>();
   constructor(private readonly o: ChatIssueOptions) {
     this.now = o.now ?? Date.now;
     o.outbox.handle('chat-issue', {
@@ -158,7 +172,9 @@ export class ChatIssues {
     const out: IssueTarget[] = [];
     for (const r of this.o.gitea?.repos() ?? []) {
       const pattern = r.repo.endsWith('/*');
-      out.push({ id: `gitea:${r.repo}`, provider: 'gitea', label: `Gitea ${r.repo}`, repo: r.repo, ...(pattern ? { pattern: true } : {}), ...(r.intake ? { intake: r.intake } : {}), dopLabel: r.labels?.[0] ?? 'dop', assignee: true });
+      const t: IssueTarget = { id: `gitea:${r.repo}`, provider: 'gitea', label: `Gitea ${r.repo}`, repo: r.repo, ...(pattern ? { pattern: true } : {}), ...(r.intake ? { intake: r.intake } : {}), dopLabel: r.labels?.[0] ?? 'dop', assignee: true };
+      const unread = unreadReason(t);
+      out.push(unread ? { ...t, unread } : t);
     }
     for (const t of this.o.trackers()) {
       if (t.name === 'Gitea' || !t.filer || !(t.enabled?.() ?? true)) continue;
@@ -183,7 +199,10 @@ export class ChatIssues {
       const owner = name.split('/')[0]!.toLowerCase();
       const pat = all.find((t) => t.pattern && t.repo!.toLowerCase() === `${owner}/*`);
       if (!pat) throw new ChatIssueError(403, `this profile may not write to ${name}: no gitea intake or credential lists it`);
-      return { ...pat, id: `gitea:${name}`, label: `Gitea ${name}`, repo: name, pattern: false };
+      const { unread: _pattern, ...base } = pat;
+      const t: IssueTarget = { ...base, id: `gitea:${name}`, label: `Gitea ${name}`, repo: name, pattern: false };
+      const unread = unreadReason(t);
+      return unread ? { ...t, unread } : t;
     }
     throw new ChatIssueError(404, `no such place to file an issue: ${id}`);
   }
@@ -223,6 +242,30 @@ export class ChatIssues {
     const c = this.o.gitea?.issues(t.repo!);
     if (!c) throw new ChatIssueError(409, `${t.repo}: no connection may write there`);
     try { return await c.labelNames(); } catch (e) { throw new ChatIssueError(502, (e as Error).message); }
+  }
+
+  /**
+   * Who an issue in a Gitea repository may be assigned to (login, full name, avatar; no e-mail), through the same
+   * connection and allow-list as the labels, kept 5 minutes per repository; none for Jira and Linear.
+   */
+  async assignees(target: string, repo?: string): Promise<GiteaAssignee[]> {
+    const t = this.resolve(target, repo);
+    if (t.provider !== 'gitea') return [];
+    return this.assigneesOf(t.repo!, false);
+  }
+
+  private async assigneesOf(repo: string, fresh: boolean): Promise<GiteaAssignee[]> {
+    const k = repo.toLowerCase();
+    const hit = this.assigneeCache.get(k);
+    if (!fresh && hit && this.now() - hit.at < ASSIGNEES_TTL) return hit.list;
+    const c = this.o.gitea?.issues(repo);
+    if (!c) throw new ChatIssueError(409, `${repo}: no connection may write there`);
+    let list: GiteaAssignee[];
+    try { list = await c.assignees(); } catch (e) { throw new ChatIssueError(502, (e as Error).message); }
+    this.assigneeCache.delete(k);
+    this.assigneeCache.set(k, { at: this.now(), list });
+    if (this.assigneeCache.size > 200) this.assigneeCache.delete(this.assigneeCache.keys().next().value!);
+    return list;
   }
 
   /** The links an issue body ends with: the conversation, and its task or finding, when the Workspace names the dashboard's address. */
@@ -314,12 +357,19 @@ export class ChatIssues {
     const t = this.resolve(String(i.target ?? ''), i.repo);
     const labels = [...new Set([...(Array.isArray(i.labels) ? i.labels : []).map((l) => String(l).trim()).filter(Boolean), ...(i.dop ? [t.dopLabel] : [])])];
     if (labels.length > 10 || labels.some((l) => !LABEL.test(l))) throw new ChatIssueError(400, 'at most 10 labels, each one line without commas');
-    const assignee = i.assignee?.trim() || undefined;
+    let assignee = i.assignee?.trim() || undefined;
     if (assignee && (!t.assignee || !LOGIN.test(assignee))) throw new ChatIssueError(400, t.assignee ? 'the assignee is a login' : `${t.label}: no assignee from here`);
     const no = this.mayCreate(by, roles);
     if (no) throw new ChatIssueError(403, `${by} ${no}`);
     const why = this.blocked();
     if (why) throw new ChatIssueError(409, `nothing is filed: ${why}`);
+    if (assignee) {
+      // only someone Gitea lists for that repository: the kept list, else asked again (just given access)
+      const find = (l: GiteaAssignee[]) => l.find((a) => a.login.toLowerCase() === assignee!.toLowerCase());
+      const who = find(await this.assigneesOf(t.repo!, false)) ?? find(await this.assigneesOf(t.repo!, true));
+      if (!who) throw new ChatIssueError(400, `${assignee} cannot be assigned in ${t.repo}: pick someone from the list`);
+      assignee = who.login;
+    }
     const tier = this.tier();
     const card = tier === 'W1' ? randomUUID() : undefined;
     const task = /^task:(.+)$/.exec(c.context)?.[1];

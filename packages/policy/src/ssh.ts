@@ -297,9 +297,9 @@ export function decideSsh(i: SshDecideInput): Decision & { host?: string; user?:
   const perm = permissionFor(policy.permissions, server.ssh, host, call.argv);
   const permission = perm ? { id: perm.rule.id, effect: perm.effect, command: perm.rule.command } : undefined;
   if (perm?.effect === 'deny') return { ...deny(perm.why, { tool: 'run', tier: 'X', argv: c.argv }), ...where, permission };
-  // a production host: with the two-person rule a second person approves; without it one person, who types the host name
+  // a production host: with the two-person rule a second person approves; without it one person, who confirms the host by name (a button that names it, or the typed name)
   const prodNote = host.production && c.tier !== 'R'
-    ? (twoPerson ? `; ${host.name} is production${c.tier === 'W0' ? ', so W0 is W1' : ''}: a second person approves (two-person rule on)` : `; ${host.name} is production${c.tier === 'W0' ? ', so W0 is W1' : ''}: one person approves and types ${host.name} to confirm (two-person rule off)`)
+    ? (twoPerson ? `; ${host.name} is production${c.tier === 'W0' ? ', so W0 is W1' : ''}: a second person approves (two-person rule on)` : `; ${host.name} is production${c.tier === 'W0' ? ', so W0 is W1' : ''}: one person approves and confirms ${host.name} by name (two-person rule off)`)
     : '';
   const prod = (d: Omit<Decision, 'server'>) => (d.verdict === 'ask' ? { fourEyes: twoPerson && ((d.fourEyes ?? false) || ht.fourEyes), ...(host.production && !twoPerson ? { confirm: host.name } : {}) } : {});
   const granted = perm?.effect === 'once' && !!i.granted?.(perm.rule.id);

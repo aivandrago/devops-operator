@@ -3,6 +3,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { profileFile } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { defaultGateways, serve } from '../src/serve.js';
 import { localHost, stepAt, totp } from '@devops-operator/core';
@@ -51,7 +52,7 @@ describe('sign-in by environment', () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get('set-cookie')).toMatch(/HttpOnly; SameSite=Strict; .*; Secure$/);
     await s.stop();
-    for (const f of readdirSync(join(s.data, 'acme'))) expect(readFileSync(join(s.data, 'acme', f)).includes(token), f).toBe(false);
+    for (const f of readdirSync(join(s.data, 'acme'), { recursive: true, withFileTypes: true }).filter((e) => e.isFile())) expect(readFileSync(join(f.parentPath, f.name)).includes(token), f.name).toBe(false);
   }, 20_000);
 
   it('without DOP_TOKEN and without anyone set up, each start makes a long token and prints it once', async () => {
@@ -227,7 +228,7 @@ describe('machine tokens', () => {
     const token = ok.out.split('\n')[0]!;
     expect(token).toMatch(/^dop_/);
     expect(ok.out).toContain('/w/acme/api/skt/report');
-    expect(readFileSync(join(dir, 'data', 'acme', 'machine-tokens.json'), 'utf8')).not.toContain(token);
+    expect(profileFile(join(dir, 'data', 'acme', 'machine-tokens.json')).read()).not.toContain(token);
     expect((await cli('api', 'machine', 'ls', ...common)).out).toContain('servers.web-1');
     expect((await cli('api', 'machine', 'add', 'skt-staging', 'web-1', ...common)).err).toContain('no skt source "skt-staging" with machines: true');
     expect((await cli('api', 'machine', 'rm', 'servers', 'web-1', ...common)).code).toBe(0);
@@ -246,7 +247,7 @@ describe('source tokens (pushed Alertmanager)', () => {
     expect(first).toMatch(/^dopam_/);
     expect(made.out).toContain('/api/sources/infra-alerts/alertmanager');
     expect(made.out).toContain('credentials_file: /etc/alertmanager/devops-operator.token');
-    expect(readFileSync(join(dir, 'data', 'acme', 'source-tokens.json'), 'utf8')).not.toContain(first);
+    expect(profileFile(join(dir, 'data', 'acme', 'source-tokens.json')).read()).not.toContain(first);
     // it is not printed again: only its hash is kept
     const again = await cli('source', 'token', 'infra-alerts', ...common);
     expect(again).toMatchObject({ code: 1, err: expect.stringContaining('--rotate') });

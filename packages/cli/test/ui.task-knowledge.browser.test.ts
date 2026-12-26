@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { addAsk, makeRedactor } from '@devops-operator/core';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
@@ -34,7 +34,7 @@ async function world() {
   const out: string[] = [];
   await run(['api', 'token', 'add', 'anna', '--roles', 'platform-lead', '--ws', 'acme', ...common], { out: (s) => out.push(s), err: () => undefined });
   const anna = out.join('\n').split('\n')[0]!;
-  const st = openWorkspaceState(join(dir, 'data'), 'acme');
+  const st = openProfileState(join(dir, 'data'), 'acme');
   const k = st.knowledge('acme');
   const dep = k.addFact({ node: 'service:billing', text: 'Billing is deployed by the Argo CD app billing-prod.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
   st.upsertTask({ key: 'PAY-7', workspace: 'acme', title: 'Raise the billing worker memory', state: 'Done' });

@@ -60,6 +60,11 @@ const READ_TOOLS: Partial<Record<ToolServer['spec']['type'], string[]>> = {
   gitea: ['repos', 'pulls', 'pull', 'issues', 'issue', 'ci', 'ci_log', 'file', 'commits'],
   monitoring: ['query', 'range', 'logs', 'dashboards', 'annotations'],
 };
+/** The tools that write, with their lowest tier (core gitea.ts GITEA_WRITE_TIERS; also defaults.ts). */
+const WRITE_TOOLS: Partial<Record<ToolServer['spec']['type'], Record<string, 'W0' | 'W1'>>> = {
+  gitea: { comment: 'W0', labels: 'W0', issue_state: 'W1' },
+};
+const TIER_RANK = { R: 0, W0: 1, W1: 2, X: 3 } as const;
 
 /** The credential an intake signs in with, by its type. */
 const INTAKE_CREDENTIAL: Record<Intake['spec']['type'], Credential['spec']['type']> = { jira: 'atlassian-token', linear: 'linear-token', gitea: 'gitea-token', slack: 'slack-bot' };
@@ -246,8 +251,12 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         }
         const reads = READ_TOOLS[t.spec.type];
         if (reads) {
+          const writes = WRITE_TOOLS[t.spec.type] ?? {};
           for (const x of t.spec.tools) {
-            if (!reads.includes(x.name)) e.errors.push(`spec.tools: a ${t.spec.type} server has ${reads.join(', ')}, not "${x.name}"`);
+            const least = writes[x.name];
+            // a write is never R: it would run at once, wherever R runs without a person
+            if (least) { if (TIER_RANK[x.tier] < TIER_RANK[least]) e.errors.push(`spec.tools: ${x.name} writes, so its tier is ${least} or higher, not ${x.tier}`); }
+            else if (!reads.includes(x.name)) e.errors.push(`spec.tools: a ${t.spec.type} server has ${[...reads, ...Object.keys(writes)].join(', ')}, not "${x.name}"`);
             else if (x.tier !== 'R') e.errors.push(`spec.tools: ${x.name} only reads, so its tier is R`);
           }
         }
@@ -319,7 +328,12 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         if (c.spec.type === 'gitea-token') {
           if (c.spec.source && !c.spec.source.store) e.errors.push('spec.source: a gitea-token comes from a stored connection (source.store)');
           for (const r of c.spec.repositories ?? []) if (!/^[A-Za-z0-9_.-]+\/(\*|[A-Za-z0-9_.-]+)$/.test(r)) e.errors.push(`spec.repositories: "${r}" is not owner/name or owner/*`);
-        }
+          for (const r of c.spec.writeRepositories ?? []) {
+            if (!/^[A-Za-z0-9_.-]+\/(\*|[A-Za-z0-9_.-]+)$/.test(r)) e.errors.push(`spec.writeRepositories: "${r}" is not owner/name or owner/*`);
+            // owner/* is within the list only when the list has owner/* too
+            else if (!(c.spec.repositories ?? []).some((x) => x.toLowerCase() === r.toLowerCase()) && !(!r.endsWith('/*') && listed(c.spec.repositories ?? [], r))) e.errors.push(`spec.writeRepositories: "${r}" is not in spec.repositories: a repository written in is also one read`);
+          }
+        } else if (c.spec.writeRepositories) e.errors.push('spec.writeRepositories: only for type gitea-token');
         if (c.spec.type === 'kubeconfig') {
           if (c.spec.cluster === 'in-cluster') {
             if (!c.spec.kubeServiceAccount) e.errors.push('spec.kubeServiceAccount: required for cluster in-cluster (<namespace>/<name>)');

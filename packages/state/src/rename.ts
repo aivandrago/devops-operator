@@ -11,7 +11,8 @@
  * - Nothing else changes: a repository, a Policy or an environment that happens to share the old name keeps it.
  */
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from './sqlite-load.js';
 import { canonicalJson, sha256 } from './hash.js';
 
 type Row = Record<string, string | number | null | Uint8Array>;
@@ -53,7 +54,7 @@ const hasColumn = (db: DatabaseSync, table: string, column: string) => has(db, t
 /** Moves the rows of state.db that name the profile `from` to `to`. Safe to run again: a second run changes nothing. */
 export function renameInStateDb(path: string, from: string, to: string): RenameCounts {
   check(from, to);
-  const db = new DatabaseSync(path);
+  const db = openSqlite(path);
   try {
     db.exec('PRAGMA busy_timeout = 5000;');
     return tx(db, () => {
@@ -130,7 +131,7 @@ export interface ConfigRenameOptions {
  */
 export function renameInConfigDb(path: string, from: string, to: string, o: ConfigRenameOptions = {}): RenameCounts {
   check(from, to);
-  const db = new DatabaseSync(path);
+  const db = openSqlite(path);
   const now = o.now ?? Date.now;
   try {
     db.exec('PRAGMA busy_timeout = 5000;');

@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -41,7 +41,7 @@ const fits = (page: Page) => page.evaluate(() => document.documentElement.scroll
 
 /** Sample review items: a conflict, a duplicate, sure learned facts of one task, an unsure one, a proposal. */
 function seed(data: string) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const now = Date.now();
   st.upsertTask({ key: 'globex/billing#25', workspace: 'acme', title: 'Move CI to the new runner', state: 'Done' });
@@ -59,7 +59,7 @@ function seed(data: string) {
 
 /** As the second opinion would leave it: a disagreement with a suggested answer on one decision of a batch. */
 function opine(data: string, batch: string, n: number) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const d = know.getDraft<any>(`X:${batch}`)!.draft;
   const x = d.decisions.find((y: { n: number }) => y.n === n);
@@ -74,7 +74,7 @@ function opine(data: string, batch: string, n: number) {
 
 /** Changes a decision's opinion in place (what a Check again would leave). */
 function setOpinion(data: string, batch: string, n: number, patch: Record<string, unknown>) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const d = know.getDraft<any>(`X:${batch}`)!.draft;
   const x = d.decisions.find((y: { n: number }) => y.n === n);
@@ -85,7 +85,7 @@ function setOpinion(data: string, batch: string, n: number, patch: Record<string
 
 /** Points a decision at another item (one still on the review desk), as if it had been about that one. */
 function pointAt(data: string, batch: string, n: number, ref: string) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const d = know.getDraft<any>(`X:${batch}`)!.draft;
   d.decisions.find((y: { n: number }) => y.n === n).refs = [ref];
@@ -145,7 +145,7 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       await page.waitForSelector('#toast.on');
       expect(await page.textContent('#toast')).toMatch(/Applied 6 recommendations/);
       await expect.poll(async () => (await w.call('GET', '/api/knowledge/quick/recommended')).body.total, { timeout: 5000 }).toBe(0);
-      const st = openWorkspaceState(w.data, 'acme');
+      const st = openProfileState(w.data, 'acme');
       expect(st.knowledge('acme').getFact(id.batch[0]!)).toMatchObject({ status: 'confirmed', decidedBy: 'anna' });
       expect(st.knowledge('acme').getFact(id.ciA)!.status).toBe('retired');
       st.close();
@@ -160,11 +160,18 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       // Undo all: everything waits again
       await page.click('[data-batch-undo]');
       await expect.poll(async () => (await w.call('GET', '/api/knowledge/quick/recommended')).body.total, { timeout: 5000 }).toBe(6);
-      // again, then one item alone
-      await page.waitForSelector('[data-accept-all="6"]');
-      await page.click('[data-accept-all]');
+      // again, this time from the Inbox line: its Accept all opens the list right there (not the review page), then one item alone
+      await page.goto(`${w.url}/#inbox/needs`);
+      await page.waitForSelector('[data-inbox-accept-all]');
+      await page.click('[data-inbox-accept-all]');
+      await page.waitForSelector('[data-accept-dialog]');
+      expect(await page.$$eval('[data-accept-item]', (xs) => xs.length)).toBe(6);
+      expect(await page.evaluate(() => location.hash)).toMatch(/^#inbox/);
       await page.click('[data-accept-confirm]');
+      await page.waitForSelector('#toast.on');
       await expect.poll(async () => (await w.call('GET', '/api/knowledge/quick/recommended')).body.total, { timeout: 5000 }).toBe(0);
+      await page.goto(`${w.url}/#knowledge/review`);
+      await page.waitForSelector('[data-batches-fold] > summary');
       const batches = (await w.call('GET', '/api/knowledge/quick/recommended')).body.batches;
       const last = batches[0];
       const unsureKey = last.decisions.find((d: { id: string }) => d.id === `F${id.unsure}`).key;

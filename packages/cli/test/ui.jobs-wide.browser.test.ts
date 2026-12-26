@@ -1,7 +1,8 @@
 /**
  * Inbox → Jobs, the expanded list (owner 2026-12-22) in a real browser: ⤢ gives the jobs the full width with the
  * columns that do not fit beside the session (status, step, running for, cost, waiting on, last update); the same
- * button, Esc or a click on a job folds it (the job opens in the split); #inbox/jobs?wide[&f=…][&q=…] survives a reload
+ * button, Esc or a click on a job folds it (the job opens in the split); #inbox/jobs opens it, the chat on the right, until
+ * the person folds it (⤡ or Esc keep dop-jobs-fold, ⤢ clears it; owner 2026-12-24); #inbox/jobs?wide[&f=…][&q=…] survives a reload
  * and Back/Forward; its chips count as the list's own chips do (one number everywhere); live redraws keep the mode,
  * the filter, the words and the focus; a phone has no button. A real serve with a scripted model, sample data only.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the preview (1440, dusk).
@@ -11,7 +12,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
@@ -36,7 +37,7 @@ async function world() {
   await run(['task', 'new', 'PLAT-7', 'Resize staging node group', ...common], quiet);
   await run(['task', 'new', 'PLAT-8', 'Rotate the bastion key', ...common], quiet);
   // PLAT-8 could not use its Credential: the job shows the access card instead of failing
-  const st = openWorkspaceState(join(dir, 'data'), 'acme');
+  const st = openProfileState(join(dir, 'data'), 'acme');
   st.audit({ task: 'PLAT-8', actor: 'broker', kind: 'cred.failed', data: { credential: 'ssh-bastion', error: 'no connection "ssh-bastion" in workspace acme' } });
   st.close();
   process.env.DOP_TWO_PERSON = 'false';
@@ -50,7 +51,7 @@ async function world() {
     const r = await fetch(`${url}${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, json: await r.json().catch(() => null) as unknown };
   };
-  return { url, token, call, audit: (kinds: string[]) => { const s = openWorkspaceState(join(dir, 'data'), 'acme'); try { return s.auditOf(kinds, {}); } finally { s.close(); } }, stop: async () => { ac.abort(); await done; } };
+  return { url, token, call, audit: (kinds: string[]) => { const s = openProfileState(join(dir, 'data'), 'acme'); try { return s.auditOf(kinds, {}); } finally { s.close(); } }, stop: async () => { ac.abort(); await done; } };
 }
 
 const now = Date.now();
@@ -129,54 +130,90 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     return page;
   };
 
-  it('⤢ expands the list to the full width; the same button, Esc and a click on a job fold it', async () => {
+  it('#inbox/jobs opens the expanded list with the chat on the right; ⤡ and Esc fold it and the fold is kept, ⤢ clears it; a click on a job folds it', async () => {
     const page = await fresh();
+    const fold = () => page.evaluate(() => localStorage.getItem('dop-jobs-fold'));
+    const chatW = () => page.evaluate(() => document.querySelector('[data-chatpanel]')!.getBoundingClientRect().width);
+    // Needs you: the chat column's width, the same on every Inbox tab (owner 2026-12-24)
+    await page.goto(`${w.url}/#inbox/needs`);
+    await page.waitForSelector('[data-needs-top]');
+    await page.waitForSelector('[data-chatpanel] #chatbox', { state: 'visible' });
+    const needsChat = await chatW();
+    expect(needsChat).toBeGreaterThanOrEqual(360);
+    // #inbox/jobs: the expanded list (the address replaced, no history entry), its columns, the chat on the right
+    const len = await page.evaluate(() => history.length);
     await page.goto(`${w.url}/#inbox/jobs`);
-    await page.waitForSelector('[data-jobs-list] [data-job-row="PLAT-7"]');
-    const btn = '[data-jobs-expand]';
-    expect(await page.getAttribute(btn, 'aria-label')).toBe('Expand jobs');
-    expect(await page.getAttribute(btn, 'title')).toBeTruthy();
-    expect(await page.textContent(btn)).toBe('⤢');
-    const narrow = await listWidth(page);
-    expect(await visible(page, '[data-chatpanel]')).toBe(true);
-    // pressed: the list on the full width, its columns; the session and the chat step aside
-    await page.click(btn);
     await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
-    await page.waitForSelector('[data-jobs-wide=all] [data-jw-head]');
+    await page.waitForSelector('[data-jobs-wide=all] [data-jgroup]');
+    const btn = '[data-jobs-expand]';
     expect(await page.getAttribute(btn, 'aria-label')).toBe('Collapse jobs');
     expect(await page.getAttribute(btn, 'aria-pressed')).toBe('true');
+    expect(await page.getAttribute(btn, 'title')).toBeTruthy();
+    expect(await page.textContent(btn)).toBe('⤡');
     expect(await page.$('[data-job-detail]')).toBeNull();
-    expect(await visible(page, '[data-chatpanel]')).toBe(false);
+    expect(await visible(page, '[data-chatpanel]')).toBe(true);
+    await page.waitForSelector('[data-chatpanel] #chatbox', { state: 'visible' });
+    expect(Math.abs((await chatW()) - needsChat)).toBeLessThanOrEqual(1);
+    const geo = await page.evaluate(() => {
+      const l = document.querySelector('[data-jobs-list]')!.getBoundingClientRect(), c = document.querySelector('[data-chatpanel]')!.getBoundingClientRect();
+      return { listRight: l.right, chatLeft: c.left, scroll: document.documentElement.scrollWidth - innerWidth };
+    });
+    expect(geo.listRight).toBeLessThanOrEqual(geo.chatLeft + 1);
+    expect(geo.scroll).toBeLessThanOrEqual(0);
+    expect(await page.evaluate(() => history.length)).toBeLessThanOrEqual(len + 1);
+    expect(await fold()).toBeNull();
     const wide = await listWidth(page);
-    expect(wide).toBeGreaterThan(Math.max(1000, narrow * 2.5));
-    expect(await page.$$eval('[data-jw-head] span', (xs) => xs.map((x) => x.textContent))).toEqual(['Job', 'Status', 'Step · progress', 'Running for', 'Cost', 'Waiting on', 'Last update']);
+    // the rows of Needs you (owner 2026-12-25), in three groups: Waits for you, Running, Done (with its period)
+    expect(await page.$$eval('[data-jgroup]', (xs) => xs.map((x) => x.getAttribute('data-jgroup')))).toEqual(['you', 'running', 'done']);
     const api = page.locator('[data-job-row="acme/api#41"]');
-    expect(await api.locator('[data-job-chip]').textContent()).toBeTruthy();
-    expect(await api.locator('[data-jw-step]').textContent()).toMatch(/stage 5 of 6/);
-    expect(await api.locator('[data-jw-for]').textContent()).toMatch(/^1 h 3\d min$/);
-    expect(await api.locator('[data-jw-cost]').textContent()).toBe('$0.42');
-    expect(await api.locator('[data-jw-on]').textContent()).toBe('agent');
-    expect(await page.textContent('[data-job-row="PLAT-7"] [data-jw-on]')).toBe('you');
-    expect(await page.textContent('[data-job-row="OPS-120"] [data-jw-on]')).toBe('you');
-    expect(await page.textContent('[data-job-row="OPS-121"] [data-jw-on]')).toBe('—');
-    expect(await page.textContent('[data-job-row="OPS-121"] [data-jw-for]')).toMatch(/^took 2 h 0 min$/);
-    // the last update on the 24-hour clock of the viewer's zone (a day before today: the day too)
-    for (const [id, at] of await page.$$eval('[data-jw-at]', (xs) => xs.map((x) => [x.closest('[data-job-row]')!.getAttribute('data-job-row'), x.textContent]))) {
-      expect(at, id!).toMatch(/^([A-Za-z]{3} \d{1,2} )?([01]\d|2[0-3]):[0-5]\d$/);
-    }
-    expect(await page.textContent('[data-job-row="OPS-99"] [data-jw-at]')).toMatch(/^[A-Za-z]{3} \d{1,2} \d\d:\d\d$/);
+    expect(await api.getAttribute('class')).toMatch(/\bnrow\b/);
+    expect(await api.locator('.nkind').textContent()).toBeTruthy();
+    expect(await api.locator('.nmeta').textContent()).toMatch(/stage 5 of 6.*\$0\.42/);
+    expect(await api.getAttribute('data-jw-wait')).toBe('agent');
+    expect(await api.getAttribute('data-jg')).toBe('running');
+    for (const id of ['PLAT-7', 'OPS-120']) expect(await page.getAttribute(`[data-job-row="${id}"]`, 'data-jg'), id).toBe('you');
+    expect(await page.getAttribute('[data-job-row="OPS-121"]', 'data-jg')).toBe('done');
+    // the age: started for a running job, ended for a done one
+    expect(await page.getAttribute('[data-job-row="OPS-121"] .nage', 'title')).toMatch(/^ended /);
+    expect(await api.locator('.nage').getAttribute('title')).toMatch(/^started /);
+    // Done shows today by default: the job that ended two days ago waits behind 7 days
+    expect(await page.$('[data-job-row="OPS-99"]')).toBeNull();
+    expect(await page.getAttribute('[data-jobs-p=today]', 'aria-pressed')).toBe('true');
     if (SHOTS) {
       mkdirSync(SHOTS, { recursive: true });
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(SHOTS, 'jobs-wide-1440-dusk.png') });
     }
-    // the same button folds it
+    // the same button (⤡) folds it, and the fold is kept: #inbox/jobs opens the list beside the session from then on
     await page.click(btn);
     await page.waitForFunction(() => location.hash === '#inbox/jobs');
     await page.waitForSelector('[data-job-detail]');
     expect(await page.getAttribute(btn, 'aria-label')).toBe('Expand jobs');
+    expect(await page.textContent(btn)).toBe('⤢');
     expect(await visible(page, '[data-chatpanel]')).toBe(true);
+    expect(Math.abs((await chatW()) - needsChat)).toBeLessThanOrEqual(1);
+    expect(await fold()).toBe('1');
+    const narrow = await listWidth(page);
+    expect(wide).toBeGreaterThan(narrow * 1.8);
+    await page.goto(`${w.url}/#settings/infrastructure/servers`);
+    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.waitForSelector('[data-job-detail]');
+    await page.waitForTimeout(300);
+    expect(await hash(page)).toBe('#inbox/jobs');
+    // ⤢ clears it: #inbox/jobs opens expanded again
+    await page.click(btn);
+    await page.waitForSelector('[data-jobs-wide]');
+    expect(await fold()).toBeNull();
+    await page.goto(`${w.url}/#settings/infrastructure/servers`);
+    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
+    await page.waitForSelector('[data-jobs-wide]');
+    // Esc folds it and keeps the fold too
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForSelector('[data-job-detail]');
+    expect(await fold()).toBe('1');
     // Esc folds it (not while the search has words: Esc clears those first, as the field does)
     await page.click(btn);
     await page.waitForSelector('[data-jobs-wide]');
@@ -191,7 +228,7 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     // a click on a job: the split again, with its session and its conversation
     await page.click(btn);
     await page.waitForSelector('[data-jobs-wide] [data-job-row="PLAT-7"]');
-    await page.click('[data-jobs-wide] [data-job-row="PLAT-7"]');
+    await page.click('[data-jobs-wide] [data-job-row="PLAT-7"] .nti');
     await page.waitForFunction(() => location.hash === '#inbox/jobs/PLAT-7');
     await page.waitForSelector('[data-job-detail="PLAT-7"]');
     expect(await page.$('[data-jobs-wide]')).toBeNull();
@@ -204,7 +241,7 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
   it('the address: ?wide with its filter and words survives a reload, Back and Forward step through it', async () => {
     const page = await fresh(1440, 900, '#inbox/jobs?wide&f=running&q=api');
     await page.waitForSelector('[data-jobs-wide=running]');
-    expect(await page.getAttribute('[data-jobs-wf=running]', 'aria-pressed')).toBe('true');
+    expect(await page.getAttribute('[data-jobs-f=running]', 'aria-pressed')).toBe('true');
     expect(await page.inputValue('[data-jobs-search]')).toBe('api');
     expect(await rows(page)).toEqual(['acme/api#41']);
     await page.reload();
@@ -218,14 +255,14 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     expect(await page.evaluate(() => history.length)).toBe(len);
     // a chip is an entry: Back and Forward come through it
     await page.fill('[data-jobs-search]', '');
-    await page.click('[data-jobs-wf=you]');
+    await page.click('[data-jobs-f=you]');
     await page.waitForSelector('[data-jobs-wide=you]');
     expect(await hash(page)).toBe('#inbox/jobs?wide&f=you');
-    await page.click('[data-jobs-wf=done]');
+    await page.click('[data-jobs-f=done]');
     await page.waitForSelector('[data-jobs-wide=done]');
     await page.goBack();
     await page.waitForSelector('[data-jobs-wide=you]');
-    expect(await page.getAttribute('[data-jobs-wf=you]', 'aria-pressed')).toBe('true');
+    expect(await page.getAttribute('[data-jobs-f=you]', 'aria-pressed')).toBe('true');
     await page.goBack();
     await page.waitForSelector('[data-jobs-wide=running]');
     await page.goForward();
@@ -244,42 +281,40 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
 
   it('the chips count as the list and the summary line do: one number everywhere', async () => {
     const page = await fresh();
+    await page.evaluate(() => localStorage.setItem('dop-jobs-fold', '1')); // the list beside the session first
     await page.goto(`${w.url}/#inbox/jobs`);
     await page.waitForSelector('[data-jobs-f=running] b');
     const chip = async (sel: string) => Number(await page.textContent(`${sel} b`));
     const run = await chip('[data-jobs-f=running]');
     const all = await chip('[data-jobs-f=all]');
-    const waiting = await chip('[data-jobs-f=waiting]');
-    // the summary line counts the same jobs: open = running + waiting, and the running ones, on every tab of the Inbox
-    for (const tab of ['jobs', 'needs', 'history']) {
+    const you = await chip('[data-jobs-f=you]');
+    expect(await page.$$eval('[data-jobs-f]', (xs) => xs.map((x) => x.firstChild!.textContent))).toEqual(['All', 'Waits for you', 'Running', 'Done', 'Ours']);
+    // the summary line counts the same jobs: open = waiting for you + running, on both tabs of the Inbox
+    for (const tab of ['jobs', 'needs']) {
       await page.goto(`${w.url}/#inbox/${tab}`);
       await page.waitForSelector(`[data-itab=${tab}][aria-selected=true]`);
       await page.waitForSelector('[data-ist=jobs]');
-      expect(await page.textContent('[data-ist=jobs]'), tab).toBe(`${run + waiting} open job${run + waiting === 1 ? '' : 's'}${run ? ` · ${run} running` : ''}`);
+      expect(await page.textContent('[data-ist=jobs]'), tab).toMatch(new RegExp(`^${run + you} open job`));
     }
     await page.goto(`${w.url}/#inbox/jobs`);
     await page.waitForSelector('[data-jobs-f=running] b');
-    await page.click('[data-jobs-f=today]');
-    await page.waitForSelector('[data-jobs-f=today][aria-pressed=true]');
     const endedToday = await page.$$eval('[data-jobs-list] [data-job-row][data-jstate=ended]', (xs) => xs.length);
-    const grp = await page.$('[data-jgroup=ended]');
-    if (grp) expect(await grp.textContent()).toBe(`Ended today · ${endedToday}`);
+    expect(await page.textContent('[data-jgroup=done] > span')).toBe(`Done · ${endedToday}`);
     await page.click('[data-jobs-expand]');
     await page.waitForSelector('[data-jobs-wide]');
-    expect(await chip('[data-jobs-wf=running]')).toBe(run);
-    expect(await chip('[data-jobs-wf=all]')).toBe(all);
-    expect(await chip('[data-jobs-wf=done]')).toBe(endedToday);
-    expect(await page.$$eval('[data-jobs-wf]', (xs) => xs.map((x) => x.firstChild!.textContent))).toEqual(['Running', 'Waiting for you', 'Done today', 'All']);
-    // every jobs waiting for you is one Needs you lists or one that asks you
+    expect(await chip('[data-jobs-f=running]')).toBe(run);
+    expect(await chip('[data-jobs-f=all]')).toBe(all);
+    expect(await chip('[data-jobs-f=done]')).toBe(endedToday);
+    // every job waiting for you is one Needs you lists or one that asks you
     await page.waitForSelector('[data-jobs-wide=all]');
-    const you = await page.$$eval('[data-job-row][data-jw-wait=you]', (xs) => xs.map((x) => x.getAttribute('data-job-row')));
-    expect(you).toEqual(expect.arrayContaining(['PLAT-7', 'OPS-120']));
-    expect(await chip('[data-jobs-wf=you]')).toBe(you.length);
+    const yours = await page.$$eval('[data-job-row][data-jw-wait=you]', (xs) => xs.map((x) => x.getAttribute('data-job-row')));
+    expect(yours).toEqual(expect.arrayContaining(['PLAT-7', 'OPS-120']));
+    expect(await chip('[data-jobs-f=you]')).toBe(yours.length);
     // each chip shows as many rows as it says
-    for (const k of ['running', 'you', 'done', 'all']) {
-      await page.click(`[data-jobs-wf=${k}]`);
+    for (const k of ['running', 'you', 'done', 'ours', 'all']) {
+      await page.click(`[data-jobs-f=${k}]`);
       await page.waitForSelector(`[data-jobs-wide=${k}]`);
-      expect((await rows(page)).length, k).toBe(await chip(`[data-jobs-wf=${k}]`));
+      expect((await rows(page)).length, k).toBe(await chip(`[data-jobs-f=${k}]`));
     }
     expect(errors).toEqual([]);
     await page.close();
@@ -302,10 +337,10 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     expect(await rows(page)).toEqual(['OPS-121']);
     // the filter too
     await page.fill('[data-jobs-search]', '');
-    await page.click('[data-jobs-wf=running]');
+    await page.click('[data-jobs-f=running]');
     await page.waitForSelector('[data-jobs-wide=running]');
     await burst(page);
-    expect(await page.getAttribute('[data-jobs-wf=running]', 'aria-pressed')).toBe('true');
+    expect(await page.getAttribute('[data-jobs-f=running]', 'aria-pressed')).toBe('true');
     expect(await page.$('[data-jobs-wide=running]')).not.toBeNull();
     expect(errors).toEqual([]);
     await page.close();

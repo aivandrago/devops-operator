@@ -28,7 +28,7 @@ describe('dashboard links', () => {
     expect(cat.invalid.flatMap((e) => e.errors)).toEqual([]);
     expect(dashboardUrl(cat, 'acme')).toBe('https://ops.example.com');
     expect(taskLink(cat, 'acme', 'PLAT-1')).toBe('https://ops.example.com/w/acme/#task/PLAT-1');
-    expect(findingLink(cat, 'acme', 'theme:vpn issues')).toBe('https://ops.example.com/w/acme/#fleet/findings/theme%3Avpn%20issues');
+    expect(findingLink(cat, 'acme', 'theme:vpn issues')).toBe('https://ops.example.com/w/acme/#inbox/findings/theme%3Avpn%20issues');
     // another workspace without an address: no link
     expect(taskLink(cat, 'globex', 'OPS-1')).toBeUndefined();
 
@@ -42,10 +42,10 @@ describe('dashboard links', () => {
     }
   });
 
-  it('an automatically filed ticket ends with its finding on Fleet → Findings', () => {
+  it('an automatically filed ticket ends with its finding on Inbox → Findings', () => {
     const f = { id: 1, key: 'approval-wait', kind: 'bottleneck', title: 'Approvals wait', figure: 9, data: {}, proposal: 'add an approver', hours: null, first: Date.parse('2026-12-01'), last: Date.parse('2026-12-17'), seen: 3, status: 'open', workspace: 'acme' } as unknown as Finding;
     const link = findingLink(catalogue('https://ops.example.com'), 'acme', f.key);
-    expect(autoTicketDraft(f, 'default', link).description.split('\n').at(-1)).toBe('Findings: https://ops.example.com/w/acme/#fleet/findings/approval-wait');
+    expect(autoTicketDraft(f, 'default', link).description.split('\n').at(-1)).toBe('Findings: https://ops.example.com/w/acme/#inbox/findings/approval-wait');
     expect(autoTicketDraft(f, 'default', undefined).description).not.toContain('Patterns:');
   });
 

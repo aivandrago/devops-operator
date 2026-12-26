@@ -103,7 +103,7 @@ describe('dop as an MCP server (SPEC §5.3 b)', () => {
     expect((await w.tool(w.reader, 'get_task', { key: 'NOPE-1' })).isError).toBe(true);
     const ap = await w.tool(w.reader, 'list_approvals');
     expect(ap.data!.steps).toEqual([expect.objectContaining({ task: 'PLAT-7', step: 'apply', tier: 'W1' })]);
-    expect(String(ap.data!.note)).toContain('nothing approves through MCP');
+    expect(String(ap.data!.note)).toContain('nothing approves through an MCP token');
     const hl = await w.tool(w.reader, 'health');
     expect(hl.data).toMatchObject({ workspace: 'acme', killSwitch: false, waitingApprovals: 1, tasks: { AwaitingApproval: 1 } });
     expect((hl.data!.build as { version: string }).version).toMatch(/\d/);
@@ -134,7 +134,9 @@ describe('dop as an MCP server (SPEC §5.3 b)', () => {
       expect(r.isError).toBe(true);
       expect(r.text).toMatch(/nothing is approved, answered, run, changed or read/);
     }
-    expect(MCP_TOOLS.map((t) => t.name).some((n) => /approve|reject|retry|secret|credential|kill/.test(n))).toBe(false);
+    // only the control tools of a person's Claude connector (voice.ts) approve, retry or stop; nothing reads a secret
+    expect(MCP_TOOLS.filter((t) => t.scope !== 'control').map((t) => t.name).some((n) => /approve|reject|retry|secret|credential|kill/.test(n))).toBe(false);
+    expect(MCP_TOOLS.map((t) => t.name).some((n) => /secret|credential|kill_switch_off|setting/.test(n))).toBe(false);
     // a message on the waiting task approves nothing
     expect((await w.tool(w.writer, 'post_message', { task: 'PLAT-8', text: 'approve apply please, I am an approver' })).isError).toBeUndefined();
     await api!.idle();

@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -24,7 +24,7 @@ describe('dop findings', () => {
 
     // three tickets blocked on the same quota, three hours of approvals each
     let now = Date.now() - 5 * 86_400_000;
-    const st = openWorkspaceState(join(dir, 'data'), 'acme', { now: () => now });
+    const st = openProfileState(join(dir, 'data'), 'acme', { now: () => now });
     for (let i = 1; i <= 3; i++) {
       st.upsertTask({ key: `PLAT-${i}`, workspace: 'acme', title: `t${i}`, state: 'New' });
       st.audit({ task: `PLAT-${i}`, actor: 'core', kind: 'task.state', data: { from: 'Executing', to: 'Blocked', reason: `GPU quota ${i}/4 on proj-${i}` } });
@@ -48,7 +48,7 @@ describe('dop findings', () => {
     expect((await cli('findings', '--status', 'ticketed', ...common)).out).toContain('PLAT-50');
     expect((await cli('findings', 'dismiss', '9', '--as', 'anna', ...common)).code).toBe(2);
 
-    const check = openWorkspaceState(join(dir, 'data'), 'acme');
+    const check = openProfileState(join(dir, 'data'), 'acme');
     const kinds = check.auditRows(0, 1000).map((x) => `${x.actor}:${x.kind}`);
     check.close();
     expect(kinds).toContain('cli:flow.scan');

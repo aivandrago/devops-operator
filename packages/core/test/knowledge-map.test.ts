@@ -126,8 +126,8 @@ describe('the knowledge map', () => {
   });
 
   it('another profile has its own map: its tree only, none of acme\'s facts or use', () => {
-    const { store, cat } = world();
-    const g = new KnowledgeView({ store, know: store.knowledge('globex'), catalogue: () => cat, workspace: 'globex' });
+    const { store, cat, now } = world();
+    const g = new KnowledgeView({ store, know: store.knowledge('globex'), catalogue: () => cat, workspace: 'globex', now });
     const m = g.map();
     expect(m.nodes.map((n) => n.id).sort()).toEqual(['org:globex-co', 'service:billing']);
     const billing = m.nodes.find((n) => n.id === 'service:billing') as Record<string, any>;

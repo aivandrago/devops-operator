@@ -53,9 +53,18 @@ const follow = (page: Page, hash: string) => page.evaluate((x) => {
   a.click();
 }, hash);
 
-/** What reads as a way back on the page: "← …" links and buttons (not the in-panel ones: a chat's "← All", the map's groups), "Back to". */
-const backs = (page: Page) => page.$$eval('main a, main button', (xs) => xs.filter((x) => (x as HTMLElement).offsetParent !== null && !x.matches('[data-chatback], [data-map-groups], [data-cv-back]')
+/** What reads as a way back on the page: "← …" links and buttons (the panels' own too: a chat, the map, the Canvas card), "Back to". */
+const backs = (page: Page) => page.$$eval('main a, main button', (xs) => xs.filter((x) => (x as HTMLElement).offsetParent !== null
   && (/^\s*←/.test(x.textContent || '') || /Back to/.test(x.textContent || ''))).map((x) => x.textContent!.trim()));
+/** Any "←" a person sees in what `sel` matches (visible elements only). */
+const arrows = (page: Page, sel: string) => page.$$eval(sel, (xs) => xs.filter((x) => (x as HTMLElement).offsetParent !== null || getComputedStyle(x).position === 'fixed')
+  .flatMap((x) => [...x.querySelectorAll('a, button, span, b, p, h2, h3')].filter((y) => (y as HTMLElement).offsetParent !== null && /←/.test(y.textContent || '')).map((y) => y.textContent!.trim())));
+/** The text of the breadcrumb a person sees in `sel`. */
+const crumbOf = (page: Page, sel: string) => page.$$eval(`${sel} [data-panel-crumb]`, (xs) => xs.filter((x) => (x as HTMLElement).offsetParent !== null).map((x) => x.textContent));
+/** SAMPLE: 70 places on the map (past 60 its groups fold into a list in the side panel). */
+const now = Date.now();
+const MAP_OP = { kind: 'Source', name: 'tuning', type: 'skt', enabled: true, waiting: [], read: { ok: true, at: now, objects: 70, findings: 0,
+  points: Array.from({ length: 70 }, (_, i) => { const c = i < 35 ? 'eu-1' : 'us-1'; const n = `${c}-node-${String(i + 1).padStart(2, '0')}`; return { id: `node:${n}`, name: n, cluster: c, clusterLabel: `Cluster ${c}`, kind: 'node', operator: 'skt', state: 'ok', facts: [['Kernel', '6.8']] }; }) } };
 
 describe.runIf(!!PW)('back links', () => {
   it('no "← Back to …" on any route of the menu, its tabs, Settings or a deep page; deep pages show a breadcrumb', async () => {
@@ -81,12 +90,12 @@ describe.runIf(!!PW)('back links', () => {
         tabs.push(...await page.$$eval('main [role=tablist] a[href^="#"], main .tabs a[href^="#"], main [data-itab][href^="#"]', (xs) => xs.map((x) => x.getAttribute('href')!)));
       }
       const deep = ['#inbox/jobs/PLAT-7', '#task/PLAT-7', '#config/Credential/gh-app', '#config/Agent/ci-fixer/shared/edit', '#config/new', '#config/new/pack', '#connection/new', '#knowledge/tree',
-        '#settings/deleted', '#settings/access/sign-ins/cloud', '#settings/access/tokens/mcp', '#settings/ai/agents/ci-fixer'];
+        '#settings/deleted', '#settings/access/credentials/cloud', '#settings/access/tokens/mcp', '#settings/ai/agents/ci-fixer'];
       const all = [...new Set([...top, ...tabs, ...settings, ...deep])];
       expect(all.length).toBeGreaterThan(30);
       for (const at of all) {
         // arrived from another screen by a click: the case that used to add "← Back to …"
-        await page.goto(`${w.url}/${at.startsWith('#inbox') ? '#fleet' : '#inbox/jobs'}`);
+        await page.goto(`${w.url}/${at.startsWith('#inbox') ? '#settings/infrastructure/servers' : '#inbox/jobs'}`);
         await page.waitForTimeout(400);
         await follow(page, at);
         await page.waitForTimeout(900);
@@ -101,8 +110,8 @@ describe.runIf(!!PW)('back links', () => {
       expect(await page.textContent('[data-crumbs]')).toBe('Inbox›Jobs›PLAT-7');
       await page.goto(`${w.url}/#config/Credential/gh-app`);
       await page.waitForSelector('[data-crumbs] [data-kind-home]');
-      expect(await page.textContent('[data-crumbs]')).toBe('Settings›Sign-ins›gh-app');
-      expect(await page.getAttribute('[data-kind-home]', 'href')).toBe('#settings/access/sign-ins');
+      expect(await page.textContent('[data-crumbs]')).toBe('Settings›Credentials›gh-app');
+      expect(await page.getAttribute('[data-kind-home]', 'href')).toBe('#settings/access/credentials');
       await shot(page, 'resource-page-1440-dusk');
       await page.goto(`${w.url}/#connection/new`);
       await page.waitForSelector('[data-conn-back]');
@@ -114,6 +123,63 @@ describe.runIf(!!PW)('back links', () => {
       await page.waitForSelector('[data-crumbs]');
       await page.goBack();
       await page.waitForFunction(() => location.hash === '#settings/access/tokens');
+      expect(errors).toEqual([]);
+    } finally {
+      await b.close();
+      await w.stop();
+    }
+  }, 300_000);
+
+  it('the panels say where they sit: a conversation, a place on the map, a Canvas card; their step up (and Esc) goes back; no "←" at 1440 or 390', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = await world();
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    try {
+      for (const width of [1440, 390]) {
+        const ctx = await b.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
+        const page = await ctx.newPage();
+        page.setDefaultTimeout(20_000);
+        page.on('pageerror', (e) => { errors.push(e.message); console.error('pageerror', e.message); });
+        await page.route('**/api/fleet', async (r) => { const res = await r.fetch(); const j = await res.json(); j.operators.push(MAP_OP); return r.fulfill({ response: res, json: j }); });
+        expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
+        // ---- the chat beside the Inbox: a conversation is "Chats › <its title>"; Chats shows the list again
+        await page.goto(`${w.url}/#inbox`);
+        await page.waitForSelector('[data-chatpanel] [data-chatnew]', { state: 'attached' });
+        if (await page.isVisible('[data-chat-sheet]')) await page.click('[data-chat-sheet]');
+        else if (await page.isVisible('[data-chattoggle]')) await page.click('[data-chattoggle]');
+        await page.waitForSelector('[data-chatpanel] [data-chatnew]', { state: 'visible' });
+        expect(await page.textContent('[data-chattitle]'), `${width}`).toBe('Conversations');
+        expect(await page.isVisible('[data-chatcrumb]')).toBe(false);
+        await page.click('[data-chatpanel] [data-chatnew]');
+        await page.waitForSelector('[data-chatcrumb]', { state: 'visible' });
+        expect([await page.textContent('[data-chatcrumb]'), await page.textContent('[data-chattitle]')]).toEqual(['Chats›', 'New question']);
+        expect(await arrows(page, '[data-chatpanel]'), `${width} chat`).toEqual([]);
+        if (width === 1440) await shot(page, 'after-1440-dusk');
+        await page.click('[data-chatback]');
+        await page.waitForSelector('[data-chatcrumb]', { state: 'hidden' });
+        expect(await page.textContent('[data-chattitle]')).toBe('Conversations');
+        // (the Fleet map of 70 places is gone with Fleet, owner 2026-12-26: the map is Knowledge's alone)
+        // ---- the Canvas: a card in the rail's (on a phone the sheet's) place is "Needs you › <what it is>"; the step up or Esc goes back
+        await page.goto(`${w.url}/#settings/appearance`);
+        await page.click('[data-canvas-choice=on]');
+        await page.goto(`${w.url}/#canvas`);
+        await page.waitForSelector('[data-canvas] .cv-core', { state: 'attached' });
+        await page.$eval('[data-canvas] .cv-core', (x) => (x as HTMLElement).click());
+        await expect.poll(() => crumbOf(page, '[data-canvas]')).toEqual(['Needs you›dop core']);
+        expect(await arrows(page, '[data-canvas] .cv-rail, [data-canvas] .cv-sheet'), `${width} canvas`).toEqual([]);
+        await page.$$eval('[data-canvas] [data-cv-back]', (xs) => { const x = xs.find((y) => (y as HTMLElement).offsetParent !== null) as HTMLElement; x.click(); });
+        await expect.poll(() => page.locator('[data-cv-inspector]').count()).toBe(0);
+        expect(await crumbOf(page, '[data-canvas]')).toEqual([]);
+        await page.$eval('[data-canvas] .cv-core', (x) => (x as HTMLElement).click());
+        await expect.poll(() => crumbOf(page, '[data-canvas]')).toEqual(['Needs you›dop core']);
+        // Esc on the map (the stage; the live page may move the focus while it redraws, so the key is sent to the stage itself)
+        await page.$eval('[data-canvas] .cv-stage', (x) => x.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        await expect.poll(() => crumbOf(page, '[data-canvas]')).toEqual([]);
+        await page.goto(`${w.url}/#settings/appearance`);
+        await page.click('[data-canvas-choice=default]');
+        await ctx.close();
+      }
       expect(errors).toEqual([]);
     } finally {
       await b.close();

@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
@@ -22,7 +22,7 @@ const SHOTS = process.env.DOP_SHOTS;
 type Page = import('playwright-core').Page;
 const DAY = 86_400_000;
 
-async function world() {
+async function world(extra = false) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-ui-knode-'));
   const agents = join(dir, 'agents');
   cpSync(EXAMPLES, agents, { recursive: true });
@@ -44,10 +44,10 @@ async function world() {
   const anna = out.join('\n').split('\n')[0]!;
   // what is known: people's facts, one learned from a task, one an agent proposed, one not changed for 120 days
   const now = Date.now();
-  const old = openWorkspaceState(join(dir, 'data'), 'acme', { now: () => now - 120 * DAY });
+  const old = openProfileState(join(dir, 'data'), 'acme', { now: () => now - 120 * DAY });
   old.knowledge('acme').addFact({ node: 'service:billing', text: 'Billing deploys through Argo CD from the main branch.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
   old.close();
-  const st = openWorkspaceState(join(dir, 'data'), 'acme');
+  const st = openProfileState(join(dir, 'data'), 'acme');
   const k = st.knowledge('acme');
   const anna_ = { kind: 'person' as const, by: 'anna' };
   k.addFact({ node: 'org:acme-co', text: 'Every prod change needs a ticket and an approval.', status: 'confirmed', source: { ...anna_, topic: 'rule' }, always: true });
@@ -64,6 +64,9 @@ async function world() {
   k.addFact({ node: 'service:billing', text: 'The billing node group takes about ten minutes to roll.', status: 'proposed', source: { kind: 'agent', by: 'terraform-specialist', task: 'PAY-1' } });
   k.addFact({ node: 'service:ledger', text: 'Ledger is append-only; never delete rows.', status: 'confirmed', source: anna_ });
   k.addFact({ node: 'service:gateway', text: 'The gateway terminates TLS for every public host.', status: 'confirmed', source: anna_ });
+  // for the tabs: a section with more than three facts (it folds in All)
+  if (extra) for (const t of ['To scale billing, raise the replicas in the values file and merge.', 'To roll billing back, run argocd app rollback billing.', 'To rotate the billing keys, run the rotate-keys job.'])
+    k.addFact({ node: 'service:billing', text: t, status: 'confirmed', source: { ...anna_, topic: 'howto' } });
   k.putFile({ service: 'billing', repo: 'gitea:acme/billing', path: 'docs/runbook.md', sha: 's1', commit: '4f1c2e9a7b', bytes: 900, chunks: [{ heading: 'Restart', text: 'kubectl rollout restart' }, { heading: 'Scale', text: 'kubectl scale' }] });
   k.setRepo({ service: 'billing', repo: 'gitea:acme/billing', commit: '4f1c2e9a7b', at: now - 3_600_000, ok: true, files: 1, chunks: 2, skipped: [], errors: [] });
   const src = { kind: 'task' as const, ref: 'PAY-1', title: 'Slow deploy of billing', at: now - DAY };
@@ -259,6 +262,17 @@ describe.runIf(!!PW)('the page of one entity of the knowledge tree', () => {
       await page.waitForSelector('[data-knode-link="service:billing"]');
       expect(await page.getAttribute('[data-knode-link="service:billing"]', 'href')).toBe('#knowledge/node/service/billing');
       expect(await page.getAttribute('[data-service-link=billing]', 'href')).toBe('#knowledge/service/billing');
+      // the title keeps a readable width when the buttons do not fit (owner 2026-12-26: "Hypersurgery" one letter a line)
+      for (const [hash, width] of [['#knowledge/tree/service%3Abilling', 1280], ['#knowledge/tree/service%3Abilling', 1024], ['#knowledge/node/service/billing', 700], ['#knowledge/node/service/billing', 390]] as const) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`${w.url}/${hash}`);
+        await page.waitForSelector('.knode-h h1');
+        await page.waitForTimeout(300); // a live redraw may replace the header right after the first draw
+        const r = await page.locator('.knode-h h1').first().evaluate((e) => { const b = e.getBoundingClientRect(); return { w: b.width, h: b.height, lh: parseFloat(getComputedStyle(e).lineHeight) || 30 }; });
+        expect(r.w, `${hash} @${width}`).toBeGreaterThan(120);
+        expect(r.h, `${hash} @${width}`).toBeLessThan(r.lh * 2.2);
+      }
+      await page.setViewportSize({ width: 1440, height: 1000 });
 
       // ---- contrast of the new parts, both themes
       for (const theme of ['light', 'dark']) {
@@ -314,4 +328,222 @@ describe.runIf(!!PW)('the page of one entity of the knowledge tree', () => {
       expect(errors, errors.join(' | ')).toEqual([]);
     } finally { await b.close(); await w.stop(); }
   }, 120_000);
+
+  it('tabs: Facts · Findings · Tasks · Docs, sections, the fold, the address, redraws, Back/Forward, the pane, a phone, contrast', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = await world(true);
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    try {
+      const page = await b.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.route(/\/api\/knowledge\/node\/service\/billing(\?.*)?$/, safeRoute(async (r) => {
+        const real = await (await r.fetch()).json() as Record<string, any>;
+        await r.fulfill({ json: { ...real, findings: [FINDING], counts: { ...real.counts, findings: 1 } } });
+      }));
+      await page.goto(`${w.url}/`);
+      await page.fill('input[aria-label="API token"]', w.anna);
+      await page.click('button:has-text("Sign in")');
+      await page.waitForSelector('[data-profile-switcher] .psw-btn');
+      const tabs = () => page.$$eval('[data-knode-tab]:not([hidden])', (xs) => xs.map((x) => [x.getAttribute('data-knode-tab'), x.getAttribute('aria-selected'), x.textContent]));
+      const panel = () => page.getAttribute('[data-knode-tabbox]', 'data-tab');
+      const visibleFacts = (g?: string) => page.$$eval(`${g ? `[data-knode-group="${g}"] ` : ''}[data-knode-fact]`, (xs) => xs.filter((x) => (x as HTMLElement).offsetParent).length);
+
+      // ---- an old link without ?tab: Facts; the counts on the tabs; a dot where something waits for a person
+      await page.goto(`${w.url}/#knowledge/node/service/billing`);
+      await page.waitForSelector('[data-knode="service:billing"] [data-knode-tabs]');
+      const t0 = await tabs();
+      expect(t0.map((x) => x[0])).toEqual(['facts', 'findings', 'tasks', 'docs']);
+      expect(t0[0]).toEqual(['facts', 'true', 'Facts(12)']);
+      expect(t0[1]![2]).toBe('Findings(1)');
+      expect(t0[2]![2]).toMatch(/^Tasks\(\d+\)$/);
+      expect(await page.locator('[data-knode-tab-dot]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-knode-tab-dot')))).toEqual(['facts', 'findings']);
+      expect(await panel()).toBe('facts');
+      expect(await page.isVisible('[data-knode-panel=findings]')).toBe(false);
+      // section chips with counts; in All a section with more than three facts shows three and "1 more →"
+      const chips = await page.$$eval('[data-knode-sec]', (xs) => xs.map((x) => [x.getAttribute('data-knode-sec'), x.textContent]));
+      expect(chips[0]).toEqual(['all', 'All12']);
+      expect(chips.map((x) => x[0])).toEqual(['all', 'identity', 'architecture', 'runbook', 'environments', 'decisions', 'learned']);
+      const nRun = Number(/(\d+)$/.exec(chips[3]![1]!)![1]);
+      expect(chips[3]![1]).toBe(`Runbooks and how-to${nRun}`);
+      expect(nRun).toBeGreaterThan(3);
+      expect(await visibleFacts('runbook')).toBe(3);
+      expect(await page.textContent('[data-knode-fold=runbook]')).toBe(`${nRun - 3} more →`);
+      // groups of three or fewer have no fold
+      expect(await page.locator('[data-knode-fold]').count()).toBe(chips.slice(1).filter((x) => Number(/(\d+)$/.exec(x[1]!)![1]) > 3).length);
+      await page.click('[data-knode-fold=runbook]');
+      expect(await visibleFacts('runbook')).toBe(nRun);
+      expect(await page.$('[data-knode-fold=runbook]')).toBeNull();
+      expect(page.url()).toMatch(/#knowledge\/node\/service\/billing$/);
+      // a chip shows one section whole; its address; All again
+      await page.click('[data-knode-sec=decisions]');
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-knode-group]')].map((x) => x.getAttribute('data-knode-group')).join() === 'decisions');
+      expect(page.url()).toMatch(/#knowledge\/node\/service\/billing\?tab=facts&sec=decisions$/);
+      expect(await page.getAttribute('[data-knode-sec=decisions]', 'aria-pressed')).toBe('true');
+      expect(await page.locator('[data-knode-fact]').count()).toBe(Number(/(\d+)$/.exec(chips[5]![1]!)![1]));
+      // the status filters still work inside a section
+      await page.click('[data-knode-sec=learned]');
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-knode-group]')].map((x) => x.getAttribute('data-knode-group')).join() === 'learned');
+      await page.click('[data-knode-filter=proposed]');
+      await page.waitForFunction(() => document.querySelectorAll('[data-knode-fact]').length === 2);
+      await page.click('[data-knode-filter=all]');
+      await page.click('[data-knode-sec=all]');
+      await page.waitForFunction(() => document.querySelectorAll('[data-knode-group]').length === 6);
+      expect(await visibleFacts('runbook')).toBe(nRun); // opened once, it stays open
+
+      // ---- each tab and its address
+      await page.click('[data-knode-tab=findings]');
+      expect(page.url()).toMatch(/\?tab=findings$/);
+      expect(await panel()).toBe('findings');
+      expect(await page.isVisible('[data-knode-panel=facts]')).toBe(false);
+      expect(await page.$$eval('[data-knode-panel=findings] [data-flist=knode] [data-fact] .btn', (xs) => xs.map((x) => x.textContent))).toEqual(['Mute', 'Ticket', 'Fix']);
+      // "All findings →" opens Inbox → Findings (Fleet → Findings until 2026-12-26); Back returns to this tab
+      expect(await page.getAttribute('[data-knode-allfindings]', 'href')).toBe('#inbox/findings');
+      await page.click('[data-knode-allfindings]');
+      await page.waitForSelector('[data-itab=findings][aria-selected=true]');
+      await page.waitForSelector('[data-fd-views]');
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('[data-knode-tabbox]')?.getAttribute('data-tab') === 'findings');
+      await page.click('[data-knode-tab=tasks]');
+      expect(page.url()).toMatch(/\?tab=tasks$/);
+      expect(await page.isVisible('[data-knode-tasks]')).toBe(true);
+      expect(await page.textContent('[data-knode-tasks]')).toContain('PAY-1');
+      await page.click('[data-knode-tab=docs]');
+      expect(page.url()).toMatch(/\?tab=docs$/);
+      expect(await page.isVisible('[data-knode-docs]')).toBe(true);
+      expect(await page.textContent('[data-knode-docs]')).toContain('docs/runbook.md');
+      await page.click('[data-ksrc-docs="service:billing"]');
+      await page.waitForSelector('[data-knode-panel=docs] [data-ksrc-panel]');
+      await page.click('[data-ksrc-panel] [data-ksrc-close]');
+      // a live redraw (new data) keeps the tab
+      const before = await page.evaluate(() => { (document.querySelector('[data-knode]') as HTMLElement & { old?: boolean }).old = true; const k = eval('knode'); k.last = ''; eval('refresh')(true); return true; });
+      expect(before).toBe(true);
+      await page.waitForFunction(() => !(document.querySelector('[data-knode]') as HTMLElement & { old?: boolean } | null)?.old);
+      expect(await panel()).toBe('docs');
+      // Back and Forward walk the tabs
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('[data-knode-tabbox]')?.getAttribute('data-tab') === 'tasks');
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('[data-knode-tabbox]')?.getAttribute('data-tab') === 'findings');
+      await page.goForward();
+      await page.waitForFunction(() => document.querySelector('[data-knode-tabbox]')?.getAttribute('data-tab') === 'tasks');
+      // ← and → move between the tabs
+      await page.focus('[data-knode-tab=tasks]');
+      await page.keyboard.press('ArrowRight');
+      expect(await panel()).toBe('docs');
+      await page.keyboard.press('ArrowLeft');
+      expect(await panel()).toBe('tasks');
+      // an address with a tab opens it; a section from the address; a link into a folded fact opens Facts, unfolded
+      await page.goto(`${w.url}/#knowledge/node/service/billing?tab=docs`);
+      await page.reload();
+      await page.waitForSelector('[data-knode-tabbox][data-tab=docs]');
+      await page.goto(`${w.url}/#knowledge/node/service/billing?tab=facts&sec=runbook`);
+      await page.reload();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-knode-group]')].map((x) => x.getAttribute('data-knode-group')).join() === 'runbook');
+      const ids = await page.$$eval('[data-knode-group=runbook] [data-knode-fact]', (xs) => xs.map((x) => x.getAttribute('data-knode-fact')));
+      await page.goto(`${w.url}/#knowledge/node/service/billing?tab=docs&fact=${ids[3]}`);
+      await page.reload();
+      await page.waitForSelector(`[data-knode-fact="${ids[3]}"].kfocus`);
+      expect(await panel()).toBe('facts');
+      expect(await page.isVisible(`[data-knode-fact="${ids[3]}"]`)).toBe(true);
+      // an empty tab is hidden (ledger has no finding, no task, no doc); asked for, it opens Facts
+      await page.goto(`${w.url}/#knowledge/node/service/ledger?tab=findings`);
+      await page.waitForSelector('[data-knode="service:ledger"] [data-knode-tabbox]');
+      expect((await tabs()).map((x) => x[0])).toEqual(['facts']);
+      expect(await panel()).toBe('facts');
+
+      // ---- contrast of the tabs, the chips and the fold, both themes
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
+        await page.goto(`${w.url}/#knowledge/node/service/billing`);
+        await page.reload();
+        await page.waitForSelector('[data-knode-fold]');
+        const ratios = await page.evaluate(contrastOf('.ktabs a, .ktabs .ktn, [data-knode-sec], [data-knode-sec] b, .kmore')) as number[];
+        expect(ratios.length).toBeGreaterThan(10);
+        expect(Math.min(...ratios), theme).toBeGreaterThanOrEqual(4.5);
+      }
+      await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
+
+      // ---- beside the Tree: the same tabs in the pane, their address, Back, another node opens on Facts
+      for (const width of [1024, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const tab of ['facts', 'findings', 'tasks', 'docs']) {
+          await page.goto(`${w.url}/#knowledge/tree/service%3Abilling?tab=${tab}`);
+          await page.waitForSelector(`[data-tree-pane] [data-knode="service:billing"] [data-knode-tabbox][data-tab=${tab}]`);
+          expect(await fits(page), `pane ${tab} @${width}`).toBe(true);
+          const box = await page.locator('[data-tree-pane] [data-knode-tabbox]').evaluate((e) => e.scrollWidth <= e.clientWidth + 1);
+          expect(box, `pane ${tab} @${width}`).toBe(true);
+        }
+      }
+      await page.goto(`${w.url}/#knowledge/tree/service%3Abilling`);
+      await page.waitForSelector('[data-tree-pane] [data-knode="service:billing"] [data-knode-tabbox][data-tab=facts]');
+      await page.click('[data-tree-pane] [data-knode-tab=findings]');
+      expect(page.url()).toMatch(/#knowledge\/tree\/service%3Abilling\?.*tab=findings/);
+      await page.click('[data-tree-pane] [data-knode-tab=docs]');
+      await page.waitForTimeout(300); // the tree's own redraw of the same address
+      expect(await page.getAttribute('[data-tree-pane] [data-knode-tabbox]', 'data-tab')).toBe('docs');
+      expect(page.url()).toMatch(/tab=docs/);
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('[data-tree-pane] [data-knode-tabbox]')?.getAttribute('data-tab') === 'findings');
+      // a section in the pane
+      await page.click('[data-tree-pane] [data-knode-tab=facts]');
+      await page.click('[data-tree-pane] [data-knode-sec=runbook]');
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-tree-pane] [data-knode-group]')].map((x) => x.getAttribute('data-knode-group')).join() === 'runbook');
+      expect(page.url()).toMatch(/tab=facts&sec=runbook/);
+      await page.click('[data-node="service:ledger"] .kt-ic');
+      await page.waitForSelector('[data-tree-pane] [data-knode="service:ledger"]');
+      expect(page.url()).not.toMatch(/tab=/);
+      expect(await page.getAttribute('[data-tree-pane] [data-knode-tabbox]', 'data-tab')).toBe('facts');
+      await page.setViewportSize({ width: 1440, height: 1000 });
+
+      // ---- previews: the page and the pane, each tab, dusk and light; a phone
+      if (SHOTS) {
+        await page.evaluate(() => { for (const t of document.querySelectorAll('.toast')) { t.classList.remove('on'); (t as HTMLElement).style.display = 'none'; } });
+        for (const theme of ['dark', 'light']) {
+          await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
+          for (const tab of ['facts', 'findings', 'tasks', 'docs']) {
+            await page.setViewportSize({ width: 1440, height: 1000 });
+            await page.goto(`${w.url}/#knowledge/node/service/billing?tab=${tab}`);
+            await page.reload();
+            await page.waitForSelector(`[data-knode-tabbox][data-tab=${tab}]`);
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: join(SHOTS, `knode-tabs-page-${tab}-1440-${theme === 'dark' ? 'dusk' : 'light'}.png`), fullPage: true });
+            await page.setViewportSize({ width: 1280, height: 900 });
+            await page.goto(`${w.url}/#knowledge/tree/service%3Abilling?tab=${tab}`);
+            await page.waitForSelector(`[data-tree-pane] [data-knode-tabbox][data-tab=${tab}]`);
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: join(SHOTS, `knode-tabs-tree-${tab}-1280-${theme === 'dark' ? 'dusk' : 'light'}.png`) });
+          }
+        }
+        await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
+        await page.setViewportSize({ width: 1440, height: 1000 });
+      }
+
+      // ---- a phone: the tab row scrolls sideways, nothing wider than the screen, on every tab
+      const phone = await b.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+      phone.on('pageerror', (e) => errors.push(e.message));
+      await phone.route(/\/api\/knowledge\/node\/service\/billing(\?.*)?$/, safeRoute(async (r) => {
+        const real = await (await r.fetch()).json() as Record<string, any>;
+        await r.fulfill({ json: { ...real, findings: [FINDING], counts: { ...real.counts, findings: 1 } } });
+      }));
+      await phone.goto(`${w.url}/`);
+      await phone.fill('input[aria-label="API token"]', w.anna);
+      await phone.click('button:has-text("Sign in")');
+      await phone.waitForSelector('[data-profile-switcher] .psw-btn');
+      await phone.goto(`${w.url}/#knowledge/node/service/billing`);
+      await phone.waitForSelector('[data-knode-tabs]');
+      expect(await phone.$eval('[data-knode-tabs]', (e) => [getComputedStyle(e).flexWrap, getComputedStyle(e).overflowX])).toEqual(['nowrap', 'auto']);
+      for (const tab of ['facts', 'findings', 'tasks', 'docs']) {
+        await phone.click(`[data-knode-tab=${tab}]`);
+        await phone.waitForSelector(`[data-knode-tabbox][data-tab=${tab}]`);
+        expect(await fits(phone), `phone ${tab}`).toBe(true);
+        if (SHOTS) for (const theme of ['dark', 'light']) {
+          await phone.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.setAttribute('data-theme', t); }, theme);
+          await phone.waitForTimeout(150);
+          await phone.screenshot({ path: join(SHOTS, `knode-tabs-phone-${tab}-390-${theme === 'dark' ? 'dusk' : 'light'}.png`), fullPage: true });
+        }
+      }
+      expect(errors, errors.join(' | ')).toEqual([]);
+    } finally { await b.close(); await w.stop(); }
+  }, 180_000);
 });

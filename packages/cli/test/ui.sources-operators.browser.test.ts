@@ -1,10 +1,9 @@
 /**
- * Sources → Operators and alerts (owner 2026-12-22: "operators across the whole width look bad, make it nice and
- * interactive"; "the Operators and alerts block below is the same, merge them") in a real browser: ONE section of
+ * Sources → Operators and alerts (owner 2026-12-22) in a real browser: ONE section of
  * compact tiles (no second list below); a tile has its kind, version and update, health, feed state, alerts, clusters,
  * objects, last read, an events sparkline with its numbers on hover, CPU and memory "—" with where they would come
  * from; a click opens the drawer: alerts, events newest first with a Warnings filter, objects, controller pods, the
- * feed with its switch, links; Esc closes and gives the focus back; #fleet/operators/<name> opens it (the old #sources/operators/<name> lands there); Sources keeps one line; past 12 tiles a
+ * feed with its switch, links; Esc closes and gives the focus back; #settings/infrastructure/operators/<name> opens it (the old #sources/operators/<name> lands there); Sources keeps one line; past 12 tiles a
  * search box and folding groups by kind or by cluster; contrast in both themes; a 390 px phone (one column, the drawer
  * full screen). GET /api/operators/summary is checked unstubbed first, then stubbed with sample data in the shape core
  * sends. With DOP_SHOTS=<dir> it writes the previews. Runs only with DOP_PLAYWRIGHT=<path to playwright-core>.
@@ -80,12 +79,12 @@ const MANY = [...SUMMARY.operators, ...Array.from({ length: 14 }, (_, i) => {
 })];
 
 const contrastOf = (sel: string) => `(() => {
-  const lum = (c) => { const m = c.match(/[\\d.]+/g).map(Number); const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]); };
+  const lum = (c) => { const m = c.match(/[\\d.]+/g).map((v, i) => (c.startsWith('color(srgb') && i < 3 ? Number(v) * 255 : Number(v))); const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]); };
   const bgOf = (e) => { for (let x = e; x; x = x.parentElement) { const b = getComputedStyle(x).backgroundColor; const a = b.match(/[\\d.]+/g); if (a && (a.length < 4 || Number(a[3]) > 0.9)) return b; } return 'rgb(255,255,255)'; };
   return [...document.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.offsetParent && e.textContent.trim() && !e.closest('.off')).map((e) => { const a = lum(getComputedStyle(e).color), b = lum(bgOf(e)); return { r: Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100, t: e.className + ' ' + e.textContent.slice(0, 30) }; });
 })()`;
 
-describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles with a drawer; one line on Sources', () => {
+describe.runIf(!!PW)('Settings → Infrastructure → Operators: the operators and alerts as tiles with a drawer; one line on Sources', () => {
   it('API summary, tiles, merged block, drawer, events filter, alerts, Esc, address, scale groups and search, contrast, 390', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
@@ -123,9 +122,9 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       await page.waitForSelector('[data-ops-failing]');
       expect(await page.locator('[data-op-tile], [data-op-block], [data-feed-summary], [data-jobs-line], [data-rail-workers], [data-src-rail]').count()).toBe(0);
       expect(await page.getAttribute('[data-ops-failing]', 'data-ops-failing')).toBe('1');
-      expect(await page.getAttribute('[data-ops-failing] [data-op-failing=subnet-aws-org]', 'href')).toBe('#fleet/operators/subnet-aws-org');
-      expect(await page.getAttribute('[data-ops-failing] [data-ops-fleet]', 'href')).toBe('#fleet/operators');
-      expect((await page.textContent('[data-ops-failing]'))!.replace(/\s+/g, ' ')).toBe('subnet-aws-org is failing — Fleet → Operators →');
+      expect(await page.getAttribute('[data-ops-failing] [data-op-failing=subnet-aws-org]', 'href')).toBe('#settings/infrastructure/operators/subnet-aws-org');
+      expect(await page.getAttribute('[data-ops-failing] [data-ops-fleet]', 'href')).toBe('#settings/infrastructure/operators');
+      expect((await page.textContent('[data-ops-failing]'))!.replace(/\s+/g, ' ')).toBe('subnet-aws-org is failing — Settings → Operators →');
       // Systems right under it; the 24 h numbers as one line under Systems, the chart and tiles folded inside
       await page.waitForSelector('#systems');
       const order = await page.evaluate(() => ['[data-ops-failing]', '#systems', '[data-src-fold]'].map((q) => { const e = document.querySelector(q); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : -1; }));
@@ -140,14 +139,14 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       await page.click('[data-ops-failing] [data-op-failing=subnet-aws-org]');
       await page.waitForSelector('[data-op-drawer].open');
       expect(await page.textContent('#opd-title')).toBe('subnet-aws-org');
-      expect(page.url()).toMatch(/#fleet\/operators\/subnet-aws-org$/);
+      expect(page.url()).toMatch(/#settings\/infrastructure\/operators\/subnet-aws-org$/);
       await page.keyboard.press('Escape');
-      await page.waitForFunction(() => location.hash === '#fleet/operators');
+      await page.waitForFunction(() => location.hash === '#settings/infrastructure/operators');
 
-      await page.goto(`${w.url}/#fleet/operators`);
+      await page.goto(`${w.url}/#settings/infrastructure/operators`);
       await page.reload();
       await page.waitForSelector('[data-op-block] [data-op-tile=ward-security]');
-      expect(await page.getAttribute('[data-fleet-tab=operators]', 'aria-selected')).toBe('true');
+      expect(await page.getAttribute('[data-set-item="infrastructure/operators"]', 'aria-current')).toBe('page');
       // dop itself: "dop", its kind "dop core"
       expect(await page.textContent('[data-op-tile=devops] [data-op-open]')).toBe('dop');
       expect(await page.textContent('[data-op-tile=devops] .opt-t small')).toBe('dop core');
@@ -179,9 +178,9 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       expect(await page.textContent(`${t} [data-op-feedchip]`)).toBe('feed off');
       // CPU and memory: no row of "—" on the tiles until there are numbers (the drawer says where they would come from)
       expect(await page.locator('[data-op-tile] [data-op-res]').count()).toBe(0);
-      // a tile is as tall as its content: no blank half-tile
+      // every tile of the grid one height (owner 2026-12-25), dop core's short one too
       const dh = await page.$eval('[data-op-tile=devops]', (x) => x.getBoundingClientRect().height);
-      expect(dh).toBeLessThan(await page.$eval(t, (x) => x.getBoundingClientRect().height));
+      expect(dh).toBe(await page.$eval(t, (x) => x.getBoundingClientRect().height));
       expect(await page.locator('[data-all-connected]').count()).toBe(0);
       // the sparkline gives the hour's count on hover
       const sp = page.locator(`${t} svg.spk`);
@@ -243,36 +242,37 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       // ---- an Alertmanager: its alerts in the drawer; from the old address of Sources, which lands on Fleet
       await page.goto(`${w.url}/#sources/operators/am-main`);
       await page.waitForSelector('[data-op-drawer].open [data-op-alerts=alertmanager]');
-      expect(page.url()).toMatch(/#fleet\/operators\/am-main$/);
+      expect(page.url()).toMatch(/#settings\/infrastructure\/operators\/am-main$/);
       expect(await page.$$eval('[data-op-drawer] [data-op-alert]', (xs) => xs.map((x) => x.getAttribute('data-op-alert')))).toEqual(['NodeDiskFull', 'HighLatency']);
-      // its findings are on Fleet → Findings, its group picked (owner 2026-12-22)
+      // its findings are on Inbox → Findings (Fleet → Findings until 2026-12-26), its group picked
       expect(await page.textContent('[data-op-drawer] [data-op-findings-link]')).toBe('Findings (3) →');
       expect(await page.textContent('[data-op-drawer]')).not.toContain('null');
-      expect(await page.getAttribute('[data-op-drawer] [data-op-findings-link]', 'href')).toBe('#fleet/findings?group=alertmanager');
+      expect(await page.getAttribute('[data-op-drawer] [data-op-findings-link]', 'href')).toBe('#inbox/findings?group=alertmanager');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'new-fleet-1440-dusk-drawer-alerts.png') });
       await page.click('[data-op-drawer] [data-op-findings-link]');
-      await page.waitForSelector('[data-fleet-tab=findings][aria-selected=true]');
-      expect(page.url()).toMatch(/#fleet\/findings\?group=alertmanager$/);
+      await page.waitForSelector('[data-itab=findings][aria-selected=true]');
+      expect(page.url()).toMatch(/#inbox\/findings\?group=alertmanager$/);
       await page.waitForSelector('[data-op-drawer]:not(.open)', { state: 'attached' });
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'new-fleet-findings-1440-dusk.png') });
-      await page.goto(`${w.url}/#fleet/operators/am-main`);
+      await page.goto(`${w.url}/#settings/infrastructure/operators/am-main`);
       await page.waitForSelector('[data-op-drawer].open');
       await page.keyboard.press('Escape');
       // another page closes it
-      await page.evaluate(() => { location.hash = '#fleet/operators/ward-security'; });
+      await page.evaluate(() => { location.hash = '#settings/infrastructure/operators/ward-security'; });
       await page.waitForSelector('[data-op-drawer].open');
-      await page.evaluate(() => { location.hash = '#fleet/all'; });
+      await page.evaluate(() => { location.hash = '#settings/infrastructure/servers'; });
       await page.waitForSelector('[data-op-drawer]:not(.open)', { state: 'attached' });
 
-      // ---- its dashboard: a button right on its icon, on every tile (owner 2026-12-23, as the Fleet cards had it):
-      // dop's own page of the operator; no address set by hand, no dashboard link in the drawer's header
-      await page.goto(`${w.url}/#fleet/operators`);
+      // ---- its dashboard: the icon itself and the glass "Dashboard" button at the bottom, on every tile (owner 2026-12-23,
+      // 2026-12-25): dop's own page of the operator; no address set by hand, no dashboard link in the drawer's header
+      await page.goto(`${w.url}/#settings/infrastructure/operators`);
       await page.reload();
       await page.waitForSelector('[data-op-tile=ward-security] [data-op-dashbtn]');
       const dash = await page.$$eval('[data-op-tile]', (xs) => xs.map((x) => { const b = x.querySelector('.opt-h > a[data-op-dashbtn]') as HTMLAnchorElement | null;
-        return b && [x.getAttribute('data-op-tile'), b.getAttribute('href'), b.getAttribute('aria-label'), b.querySelector('.ob')?.textContent, b.textContent!.endsWith('Dashboard'), b.tabIndex, b.target]; }));
-      expect(dash).toEqual([['devops', '#fleet/overview', 'Open dop dashboard', 'DO', true, 0, ''],
-        ...SOURCES.map((x) => [x.name, `#op/${x.type}/${x.name}`, `Open ${x.name} dashboard`, ({ skt: 'SK', subnet: 'SN', alert: 'AL', alertmanager: 'AM', finops: 'FO', ward: 'WD' } as Record<string, string>)[x.type], true, 0, ''])]);
+        const c = x.querySelector('.opt-ft > a[data-op-dashctl]') as HTMLAnchorElement | null;
+        return b && [x.getAttribute('data-op-tile'), b.getAttribute('href'), b.getAttribute('aria-label'), b.querySelector('.ob')?.getAttribute('data-op-glyph'), !!b.querySelector('.ob svg'), c && c.getAttribute('href') === b.getAttribute('href') && c.textContent === 'Dashboard', b.tabIndex, b.target]; }));
+      expect(dash).toEqual([['devops', '#settings/infrastructure/health', 'Open dop dashboard', 'DO', true, true, 0, ''],
+        ...SOURCES.map((x) => [x.name, `#op/${x.type}/${x.name}`, `Open ${x.name} dashboard`, ({ skt: 'SK', subnet: 'SN', alert: 'AL', alertmanager: 'AM', finops: 'FO', ward: 'WD' } as Record<string, string>)[x.type], true, true, 0, ''])]);
       expect(await page.locator('[data-op-dash-add], [data-op-dash-open], [data-op-dash-field], [data-opd=dash], .opt-dash').count()).toBe(0);
       await page.click('[data-op-tile=ward-security] .opt-why');
       await page.waitForSelector('[data-op-drawer].open [data-op-page]');
@@ -286,7 +286,7 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       await page.waitForSelector('[data-op-dash=ward]');
       expect(page.url()).toMatch(/#op\/ward\/ward-security$/);
       // a click on the icon opens dop's page of it
-      await page.goto(`${w.url}/#fleet/operators`);
+      await page.goto(`${w.url}/#settings/infrastructure/operators`);
       await page.waitForSelector('[data-op-tile=finops-cost] [data-op-dashbtn]');
       await page.click('[data-op-tile=finops-cost] [data-op-dashbtn]');
       await page.waitForSelector('[data-op-dash=finops]');
@@ -296,13 +296,13 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       // ---- contrast, both themes: body 7:1 where it is text to read, the small labels AA
       for (const theme of ['dark', 'light']) {
         await page.evaluate((x) => localStorage.setItem('dop-theme', x), theme);
-        await page.goto(`${w.url}/#fleet/operators/ward-security`);
+        await page.goto(`${w.url}/#settings/infrastructure/operators/ward-security`);
         await page.reload();
         await page.waitForSelector('[data-op-drawer].open [data-op-event]');
         const body = await page.evaluate(contrastOf('.opt-n, .opt-why, .opd-evm, .opd-crt, .opd-kv dd, #opd-title')) as { r: number; t: string }[];
         expect(body.length).toBeGreaterThan(15);
         expect(body.filter((x) => x.r < 7), `${theme} body`).toEqual([]);
-        const small = await page.evaluate(contrastOf('.opt-ibl, .opt-t small, .opt-s, .opt-v, .opt-c, .opt-f span, [data-op-drawer] .opr-l, [data-op-drawer] .opr-v, .opd-ev time, .opd-kv dt, .pill, [data-op-drawer] .muted')) as { r: number; t: string }[];
+        const small = await page.evaluate(contrastOf('.opt-bl, .opt-t small, .opt-s, .opt-v, .opt-c, .opt-f span, [data-op-drawer] .opr-l, [data-op-drawer] .opr-v, .opd-ev time, .opd-kv dt, .pill, [data-op-drawer] .muted')) as { r: number; t: string }[];
         expect(small.length).toBeGreaterThan(20);
         expect(small.filter((x) => x.r < 4.5), `${theme} small`).toEqual([]);
       }
@@ -312,7 +312,7 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       if (SHOTS) {
         for (const theme of ['dark', 'light']) {
           await page.evaluate((x) => localStorage.setItem('dop-theme', x), theme);
-          await page.goto(`${w.url}/#fleet/operators`);
+          await page.goto(`${w.url}/#settings/infrastructure/operators`);
           await page.reload();
           await page.waitForSelector('[data-op-tile=ward-security]');
           await page.screenshot({ path: join(SHOTS, `new-fleet-1440-${theme === 'dark' ? 'dusk' : 'day'}.png`) });
@@ -327,7 +327,7 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       // ---- past 12: a search box and groups by kind, folding; by cluster
       summary = { ...SUMMARY, operators: MANY };
       sources = MANY.map((o) => ({ kind: 'Source', name: String(o.source), type: String(o.type), enabled: true, shared: false, waiting: [] }));
-      await page.goto(`${w.url}/#fleet/operators`);
+      await page.goto(`${w.url}/#settings/infrastructure/operators`);
       await page.reload();
       await page.waitForSelector('[data-op-search]');
       expect(await page.$$eval('[data-op-group]', (xs) => xs.map((x) => x.getAttribute('data-op-group')))).toEqual(['Alert Operator', 'Alertmanager', 'dop core', 'FinOps Operator', 'SKT Operator', 'Subnet Operator', 'Ward Operator'].sort((a, b) => a.localeCompare(b)));
@@ -352,7 +352,7 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
       summary = SUMMARY;
       sources = SOURCES;
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${w.url}/#fleet/operators`);
+      await page.goto(`${w.url}/#settings/infrastructure/operators`);
       await page.reload();
       await page.waitForSelector('[data-op-tile=ward-security]');
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -377,7 +377,7 @@ describe.runIf(!!PW)('Fleet → Operators: the operators and alerts as tiles wit
     const b = await chromium.launch();
     try {
       const page = await b.newPage({ viewport: { width: 1440, height: 1000 } });
-      await page.goto(`${w.url}/#fleet/operators/skt-staging`);
+      await page.goto(`${w.url}/#settings/infrastructure/operators/skt-staging`);
       await page.fill('input[aria-label="API token"]', w.anna);
       await page.click('button:has-text("Sign in")');
       const row = '[data-op-drawer].open [data-op="Source/skt-staging"]';

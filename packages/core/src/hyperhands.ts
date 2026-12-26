@@ -14,7 +14,8 @@
  * - The client disconnects at any time: the key is forgotten whatever the service answers. Everything is audited.
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify, type KeyObject } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { profileFile } from '@devops-operator/state';
 import { dirname } from 'node:path';
 import type { ConnectionStore, StateStore, Task, TaskState } from '@devops-operator/state';
 import { findingSeverity } from './autofile.js';
@@ -143,16 +144,14 @@ export class HyperhandsLink {
   // ---------------------------------------------------------------- state
   private readState(): LinkState {
     let s: Partial<LinkState> = {};
-    if (existsSync(this.o.statePath)) { try { s = JSON.parse(readFileSync(this.o.statePath, 'utf8')) as Partial<LinkState>; } catch { /* a broken file starts again */ } }
+    const text = profileFile(this.o.statePath).read();
+    if (text !== undefined) { try { s = JSON.parse(text) as Partial<LinkState>; } catch { /* a broken file starts again */ } }
     return { instance: s.instance ?? randomUUID(), cursor: s.cursor ?? 0, seen: s.seen ?? [], made: s.made ?? {}, sent: s.sent ?? { tasks: {}, findings: {}, approvals: {} }, ...(s.seat ? { seat: s.seat } : {}), ...(s.state ? { state: s.state } : {}), ...(s.lastOk ? { lastOk: s.lastOk } : {}), ...(s.lastError ? { lastError: s.lastError } : {}), ...(s.ended ? { ended: s.ended } : {}) };
   }
 
   private writeState(s: LinkState): void {
     mkdirSync(dirname(this.o.statePath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.o.statePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.o.statePath);
+    profileFile(this.o.statePath).write(JSON.stringify(s));
   }
 
   private edit(f: (s: LinkState) => void): LinkState { const s = this.readState(); f(s); this.writeState(s); return s; }

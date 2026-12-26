@@ -1,5 +1,5 @@
 /**
- * Sources → Systems: the system icons (owner 2026-12-22: "make the Sources icons more interactive, nice on hover") in a
+ * Sources → Systems: the system icons (owner 2026-12-22) in a
  * real browser: a glyph per kind of system on its accent (the two-letter tile for a kind without one), a ring in the
  * colour of the state (works, not checked yet, failing), a tip with the state in words ("Jira · failing: 401
  * Unauthorized · last check 9m ago"; a failing intake names its own reason) on hover and on keyboard focus, the card lifts and the icon grows; with reduced

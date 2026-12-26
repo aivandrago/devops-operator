@@ -14,7 +14,18 @@ dop admin api user add anna --roles platform-lead
 ```
 
 - Prints an `otpauth://` link once. Add it to an authenticator app (1Password, Google Authenticator, …).
-- Anna signs in with her name and the 6-digit code. A session lasts 12 hours.
+- Anna signs in with her name and the 6-digit code. That browser stays signed in **30 days after its last use**, 90 days
+  at most from the sign-in, also over a restart of core (owner 2026-12-25: the code once a month per browser, not per
+  approval). `DOP_CODE_SESSION_DAYS=<1–90>` in the environment of `serve` changes the 30. A browser signed in with a
+  token stays signed in 12 hours, and a token never approves as a person; entering the person's code in that browser
+  (the dashboard asks where a person approves) turns it into a 30-day code session.
+- The sessions are kept in `data/browser-sessions.json` (600), with only the SHA-256 of each session id; the person
+  or token is checked again on every request, with the roles they have then.
+- **Ending it:** Sign out (the user menu) ends this browser in every profile at once; Settings → Access → Devices →
+  **Sign out my other browsers** ends every other browser signed in with your code (`POST /api/session/others`);
+  `api user rm anna` (or removing her in Settings → People) ends all of hers at once.
+- One cookie holds a sign-in per profile: signing in to a second profile on the same address keeps the first one's,
+  and a token valid in several profiles never replaces a profile where the browser is signed in with a code.
 - A code counts once; five wrong codes in ten minutes lock the name for ten minutes.
 - `api user add` for an existing name makes a new seed (a lost phone); `api user rm anna` removes her;
   `api user ls` lists names and roles, never seeds.

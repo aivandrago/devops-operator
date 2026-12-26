@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { serve } from '../src/serve.js';
 
 type Page = import('playwright-core').Page;
@@ -101,7 +101,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
     }));
     const common = ['--agents', agents, '--data', join(dir, 'data'), '--ws', 'acme', '--model', `scripted:${script}`];
     const token = (await cli('api', 'token', 'add', 'platform-lead', ...common)).out.split('\n')[0]!;
-    const st = openWorkspaceState(join(dir, 'data'), 'acme');
+    const st = openProfileState(join(dir, 'data'), 'acme');
     const k = st.knowledge('acme');
     const anna = { kind: 'person' as const, by: 'anna' };
     const top = k.addFact({ node: 'org:acme-co', text: 'Every prod change needs a ticket and an approval.', status: 'confirmed', source: anna, always: true });

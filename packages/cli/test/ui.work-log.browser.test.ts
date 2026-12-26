@@ -61,7 +61,8 @@ describe.skipIf(!PW)('work item Terminal', () => {
       page.on('pageerror', (e) => errors.push(e.message));
       page.context().setDefaultTimeout(60_000);
       await page.goto(`${base}/`);
-      await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.setItem('dop-jobs-f', 'ours'); });
+      // the list beside the session (#inbox/jobs opens the expanded list until the person folds it)
+      await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.setItem('dop-jobs-f', 'ours'); localStorage.setItem('dop-jobs-fold', '1'); });
       await page.goto(`${base}/#inbox/jobs`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
@@ -70,7 +71,7 @@ describe.skipIf(!PW)('work item Terminal', () => {
       const row = `[data-job-row="work-${id}"] [data-job-log="${id}"]`;
       expect(await page.textContent(row)).toBe('$ Run the targeted tests · bash ci/targeted.sh');
       expect(await page.$eval(row, (e) => { const s = getComputedStyle(e); return [s.whiteSpace, s.textOverflow, s.overflow]; })).toEqual(['nowrap', 'ellipsis', 'hidden']);
-      await page.click(`[data-job-row="work-${id}"]`);
+      await page.click(`[data-job-row="work-${id}"] .nti`);
       await page.waitForSelector(`[data-job-detail="work-${id}"] [data-work-history="${id}"][open]`);
       await page.waitForSelector(`[data-term="${id}"][data-loaded="1"]`);
       // the Timeline is above the Terminal

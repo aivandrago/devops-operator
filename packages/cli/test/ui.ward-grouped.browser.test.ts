@@ -1,10 +1,10 @@
 /**
- * The Ward page grouped (owner 2026-12-22 "group them by server, more compact") in a real browser: one flip tile per
+ * The Ward page grouped (owner 2026-12-22) in a real browser: one flip tile per
  * cluster (score with its trend, the severities as a segmented bar, the last scan); the findings grouped cluster → node
  * or namespace → workload, a one-line header each with its counts and its worst severity on the left edge, open only
  * when it holds a critical or high finding; Expand all / Collapse all; one-line rows that open to why, how to fix, the
  * evidence and Mute · Ticket · Fix; bulk actions inside one group; filter chips and the open groups kept in the address;
- * a "Muted (n)" fold per group; Fleet's card back with the same bar and a link to the page on that cluster; contrast in
+ * a "Muted (n)" fold per group; the cluster's Status tab with the same bar and a link to the page on that cluster; contrast in
  * both themes (body 7:1); a 390 px phone. The answers of core are stubbed with page.route in the shape core sends; the
  * rest is a real serve. Sample data only. With DOP_SHOTS=<dir> it also writes the previews (1440 and 390, dusk and day).
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>.
@@ -110,7 +110,7 @@ const contrastOf = (sel: string) => `(() => {
 })()`;
 
 describe.runIf(!!PW)('the Ward page grouped by cluster, node or namespace, and workload', () => {
-  it('tiles, groups and their defaults, rows, filters in the address, bulk in a group, muted fold, Fleet, contrast, 390', async () => {
+  it('tiles, groups and their defaults, rows, filters in the address, bulk in a group, muted fold, the Status tab, contrast, 390', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -273,12 +273,11 @@ describe.runIf(!!PW)('the Ward page grouped by cluster, node or namespace, and w
       expect((await shownRows()).length).toBe(0); // medium-only groups start folded
       expect(await page.$$eval('[data-ward-groups] [data-ward-cluster=dop-workers] .wg.d1', (xs) => xs.length)).toBe(5);
 
-      // ---- Fleet: the card's back has the same bar and pills, and opens this page on its cluster
-      await page.goto(`${w.url}/#fleet/clusters`);
-      await page.click('[data-cluster=own] [data-flip-btn=front]');
-      await page.waitForSelector('[data-cluster=own] [data-cluster-ward] [data-ward-seg="2,1,8,10"]');
-      expect(await page.getAttribute('[data-cluster=own] [data-cluster-ward-link]', 'href')).toBe(`#op/ward/${SRC}?cluster=own`);
-      await page.click('[data-cluster=own] [data-cluster-ward-link]');
+      // ---- the cluster's Status tab (Fleet's card until 2026-12-26): the same bar and pills, and it opens this page on its cluster
+      await page.goto(`${w.url}/#knowledge/node/cluster/own?tab=status`);
+      await page.waitForSelector('[data-cluster-page=own] [data-cluster-ward] [data-ward-seg="2,1,8,10"]');
+      expect(await page.getAttribute('[data-cluster-page=own] [data-cluster-ward-link]', 'href')).toBe(`#op/ward/${SRC}?cluster=own`);
+      await page.click('[data-cluster-page=own] [data-cluster-ward-link]');
       await page.waitForSelector('[data-ward-groups]');
       expect(await page.$$eval('[data-ward-groups] [data-ward-cluster]', (xs) => xs.map((x) => x.getAttribute('data-ward-cluster')))).toEqual(['dop']);
 

@@ -1,7 +1,8 @@
-import { cpSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { cpSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { profileFile } from '@devops-operator/state';
 import { loadCatalogue } from '@devops-operator/resources';
 import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
 import { ApiServer, ApiTokens, ApiUsers, DeviceLogins, Operator, ScriptedModel, Settings, stepAt, totp, DEVICE_ACCESS_MS, DEVICE_REQUEST_MS, DEVICE_REFRESH_MS, DEVICE_MAX_MS, type Script } from '../src/index.js';
@@ -41,8 +42,9 @@ describe('device sign-in: the requests and sessions', () => {
     expect(d.verify(ok.refresh)).toBeUndefined();
     // hashes only, mode 600
     const file = join(dir, 'device-sessions.json');
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    const raw = readFileSync(file, 'utf8');
+    // a file beside state.db, or the profile's record in the record mode (profile-files.ts)
+    if (profileFile(file).where === 'disk') expect(statSync(file).mode & 0o777).toBe(0o600);
+    const raw = profileFile(file).read() ?? '';
     expect(raw).not.toContain(ok.access);
     expect(raw).not.toContain(ok.refresh);
     expect(audit.map((a) => a.kind)).toEqual(['device.approved', 'device.signin']);
@@ -282,6 +284,8 @@ describe('device sign-in: the API', () => {
     expect(noCode.json.error).toContain('fresh one-time code');
     expect((await w.call('POST', path, { token: t.access, body: { solo: true, confirm: 'alert-prom-staging', totp: '000000' } })).json.error).toContain('wrong one-time code');
     expect((await w.call('POST', path, { token: t.access, body: { solo: true, confirm: 'wrong-name', totp: w.code('anna') } })).json.error).toContain('to confirm');
+    // the dashboard's one button is the dashboard's only: a terminal still types the name (owner 2026-12-25)
+    expect((await w.call('POST', path, { token: t.access, body: { solo: true, totp: w.code('anna') } })).json.error).toContain('type "alert-prom-staging"');
     // the API token of the same name never self-approves, code or not
     expect((await w.call('POST', path, { token: w.service, body: { solo: true, confirm: 'alert-prom-staging', totp: w.code('anna') } })).json.error).toContain('not a token');
     const ok = await w.call('POST', path, { token: t.access, body: { solo: true, confirm: 'alert-prom-staging', totp: w.code('anna') } });

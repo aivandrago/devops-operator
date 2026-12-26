@@ -4,18 +4,21 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
-import { ChatIssues, ChatService, GiteaIssues, Outbox, ScriptedModel, type AgentRequest, type GiteaHttp, type SoloState, type Tracker } from '../src/index.js';
+import { ApiServer, ApiTokens, ChatIssues, ChatService, GiteaIssues, Operator, Outbox, ScriptedModel, unreadReason, type AgentRequest, type GiteaHttp, type SoloState, type Tracker } from '../src/index.js';
 
 const LOGIN = JSON.stringify({ url: 'https://git.example.com', token: 'c'.repeat(40) });
 
 /** Gitea as an issue made from the chat uses it: the labels of a repository and its organisation, and new issues. */
 function fakeGitea() {
-  const g = { posts: [] as { path: string; body: Record<string, unknown> }[], labels: [{ id: 1, name: 'bug' }, { id: 2, name: 'dop' }], org: [{ id: 9, name: 'ops' }], refuse: 0 };
+  const g = { posts: [] as { path: string; body: Record<string, unknown> }[], labels: [{ id: 1, name: 'bug' }, { id: 2, name: 'dop' }], org: [{ id: 9, name: 'ops' }], refuse: 0,
+    assignees: [{ id: 3, login: 'anna', full_name: 'Anna Berg', email: 'anna@example.com', avatar_url: 'https://git.example.com/avatars/3' }, { id: 4, login: 'bob', full_name: '', email: 'bob@example.com', avatar_url: 'javascript:alert(1)' }, { id: 5, login: 'carl', full_name: '  Carl   Dahl ', email: '' }] as Record<string, unknown>[],
+    assigneeGets: [] as string[] };
   const ok = (json: unknown, status = 200) => ({ status, headers: { get: () => null }, text: async () => JSON.stringify(json) });
   const f: GiteaHttp = async (url, init) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
     if (init.method === 'GET' && /^\/repos\/(acme|tools)\/[a-z]+\/labels$/.test(path)) return ok(g.labels);
     if (init.method === 'GET' && path === '/orgs/acme/labels') return ok(g.org);
+    if (init.method === 'GET' && /^\/repos\/(acme|tools)\/[a-z]+\/assignees$/.test(path)) { g.assigneeGets.push(path); return g.assignees === null ? ok({ message: 'forbidden' }, 403) : ok(g.assignees); }
     if (init.method === 'POST' && /^\/repos\/(acme|tools)\/[a-z]+\/issues$/.test(path)) {
       if (g.refuse) { g.refuse--; return ok({ message: 'user does not exist [name: ghost]' }, 422); }
       const body = JSON.parse(init.body!) as Record<string, unknown>;
@@ -33,6 +36,7 @@ const CHAT_AGENT = (r: AgentRequest) => (r.prompt.includes('issue please')
   : { calls: [], text: 'web-1 runs out of memory: its limit is 256Mi and it was OOMKilled 7 times. token=abcdef1234567890' });
 
 function world(o: { tier?: 'W1'; writes?: boolean; dashboard?: boolean; trackers?: Tracker[] } = {}) {
+  const clock = { t: Date.now() };
   const dir = mkdtempSync(join(tmpdir(), 'dop-chat-issue-'));
   cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
   if (o.tier) writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('  wip: 3\n', '  wip: 3\n  outbox: { issueTier: W1 }\n'));
@@ -53,14 +57,14 @@ function world(o: { tier?: 'W1'; writes?: boolean; dashboard?: boolean; trackers
   const chat = new ChatService({ store, workspace: 'acme', catalogue: () => cat, model, issues: () => !!issues?.targets().length });
   const outbox = new Outbox({ store, workspace: 'acme' });
   issues = new ChatIssues({
-    store, workspace: 'acme', catalogue: () => cat, chat, outbox, model, writes: () => o.writes ?? true, trackers: () => o.trackers ?? [],
+    store, workspace: 'acme', catalogue: () => cat, chat, outbox, model, writes: () => o.writes ?? true, trackers: () => o.trackers ?? [], now: () => clock.t,
     gitea: {
       repos: () => [{ repo: 'acme/infra', intake: 'gitea-issues', labels: ['dop'] }, { repo: 'acme/web', credential: 'gitea-write' }, { repo: 'tools/*', credential: 'gitea-write' }],
       issues: (repo) => (/^(acme\/(infra|web)|tools\/[a-z]+)$/.test(repo) ? new GiteaIssues({ repository: repo, auth: async () => LOGIN, fetch: f }) : undefined),
     },
   });
   const talk = async (by: string, text: string, id?: string, context?: string) => { const r = chat.ask(by, text, id, context); await chat.idle(); return r.id; };
-  return { store, chat, issues, outbox, g, prompts, talk, model };
+  return { store, chat, issues, outbox, g, prompts, talk, model, clock, dir, cat };
 }
 
 describe('an issue from the chat', () => {
@@ -100,6 +104,9 @@ describe('an issue from the chat', () => {
     const opts = w.issues.options('platform-lead', id);
     expect(opts).toMatchObject({ tier: 'W0', default: 'gitea:acme/infra', blocked: null });
     expect(opts.targets.map((t) => [t.id, t.dopLabel, t.intake ?? null, !!t.pattern])).toEqual([['gitea:acme/infra', 'dop', 'gitea-issues', false], ['gitea:acme/web', 'dop', null, false], ['gitea:tools/*', 'dop', null, true]]);
+    // why dop would not take it: one text for the dashboard's button and the voice tool's take
+    expect(opts.targets.map((t) => t.unread ?? null)).toEqual([null, 'No intake of this profile reads Gitea acme/web: dop would not see the label “dop”.', 'No intake of this profile reads Gitea tools/*: dop would not see the label “dop”.']);
+    expect(unreadReason({ intake: 'gitea-issues', label: 'Gitea acme/infra', dopLabel: 'dop' })).toBeUndefined();
     expect(await w.issues.labels('gitea:acme/infra')).toEqual(['bug', 'dop', 'ops']);
     const input = { chat: id, once: 'card-0001-aaaa', target: 'gitea:acme/infra', title: 'Raise the memory limit of web', body: '## What\n\nRaise it.\n\npassword: hunter2hunter2', labels: ['bug'], dop: true, assignee: 'anna' };
     const r = await w.issues.create('platform-lead', [], input);
@@ -198,7 +205,7 @@ describe('an issue from the chat', () => {
     await expect(w.issues.create('platform-lead', [], { ...b2, once: 'card-0007-gggg', labels: ['a,b'] })).rejects.toThrow('labels');
     // Gitea refuses (a 4xx): the message is discarded, the card says why
     w.g.refuse = 1;
-    await expect(w.issues.create('platform-lead', [], { ...b2, once: 'card-0008-hhhh', assignee: 'ghost' })).rejects.toThrow('422');
+    await expect(w.issues.create('platform-lead', [], { ...b2, once: 'card-0008-hhhh', assignee: 'anna' })).rejects.toThrow('422');
     expect(w.outbox.list({ status: 'draft' })).toEqual([]);
     w.store.addDeny('workspace:acme', 'kill switch');
     await expect(w.issues.create('platform-lead', [], { ...b2, once: 'card-0009-iiii' })).rejects.toThrow('kill switch');
@@ -224,5 +231,75 @@ describe('an issue from the chat', () => {
     expect(msgs.find((m) => m.data?.issueSuggest)?.data).toMatchObject({ issueSuggest: { title: 'Raise the memory limit of web', why: expect.stringContaining('7 times') } });
     expect(w.g.posts).toEqual([]);
     expect(w.store.auditOf(['chat.issue.suggested'])).toHaveLength(1);
+  });
+  it('who can be assigned: Gitea\'s assignees of the repository, mapped (no e-mail, only http avatars), kept 5 minutes per repository, same allow-list as labels', async () => {
+    const w = world();
+    const list = await w.issues.assignees('gitea:acme/infra');
+    expect(list).toEqual([
+      { login: 'anna', fullName: 'Anna Berg', avatarUrl: 'https://git.example.com/avatars/3' },
+      { login: 'bob', fullName: '' },
+      { login: 'carl', fullName: 'Carl Dahl' },
+    ]);
+    expect(JSON.stringify(list)).not.toContain('@example.com');
+    expect(w.g.assigneeGets).toEqual(['/repos/acme/infra/assignees']);
+    // kept: a second read and another case of the name do not ask Gitea; another repository does
+    await w.issues.assignees('gitea:acme/infra');
+    expect(w.g.assigneeGets).toHaveLength(1);
+    await w.issues.assignees('gitea:tools/*', 'tools/ci');
+    expect(w.g.assigneeGets).toEqual(['/repos/acme/infra/assignees', '/repos/tools/ci/assignees']);
+    // after 5 minutes Gitea is asked again
+    w.clock.t += 5 * 60_000 + 1;
+    await w.issues.assignees('gitea:acme/infra');
+    expect(w.g.assigneeGets).toHaveLength(3);
+    // the allow-list: a repository no intake or credential lists, a pattern without a repository; Jira and Linear none
+    await expect(w.issues.assignees('gitea:other/repo')).rejects.toThrow('may not write to other/repo');
+    await expect(w.issues.assignees('gitea:tools/*')).rejects.toThrow('name the repository');
+    expect(w.g.assigneeGets).toHaveLength(3);
+    // Gitea refuses: a plain error (502), nothing kept; an answer that is not a list: nobody
+    w.g.assignees = null as unknown as Record<string, unknown>[];
+    await expect(w.issues.assignees('gitea:acme/web')).rejects.toMatchObject({ status: 502, message: expect.stringContaining('Gitea GET /repos/acme/web/assignees: 403') });
+    w.g.assignees = 'nope' as unknown as Record<string, unknown>[];
+    expect(await w.issues.assignees('gitea:acme/web')).toEqual([]);
+  });
+
+  it('Create refuses an assignee Gitea does not list for that repository; one given access since is found by asking again', async () => {
+    const w = world();
+    const id = await w.talk('platform-lead', 'why does web-1 restart?');
+    const base = { chat: id, target: 'gitea:acme/infra', title: 'Raise the limit', body: 'b', labels: [] };
+    await w.issues.assignees('gitea:acme/infra');
+    await expect(w.issues.create('platform-lead', [], { ...base, once: 'card-0011-kkkk', assignee: 'mallory' })).rejects.toThrow('mallory cannot be assigned in acme/infra: pick someone from the list');
+    expect(w.g.posts).toEqual([]);
+    expect(w.g.assigneeGets).toHaveLength(2); // the kept list did not have it: asked once more
+    // given access a moment ago: the kept list is old, the fresh one has her
+    w.g.assignees = [...w.g.assignees, { login: 'Dana', full_name: 'Dana Ek' }];
+    expect(await w.issues.create('platform-lead', [], { ...base, once: 'card-0012-llll', assignee: 'dana' })).toMatchObject({ state: 'created' });
+    expect(w.g.posts[0]!.body).toMatchObject({ assignees: ['Dana'] }); // Gitea's own spelling of the login
+    // one in the kept list: Gitea is not asked again
+    const n = w.g.assigneeGets.length;
+    await w.issues.create('platform-lead', [], { ...base, once: 'card-0013-mmmm', assignee: 'anna' });
+    expect(w.g.assigneeGets).toHaveLength(n);
+    expect(w.g.posts[1]!.body).toMatchObject({ assignees: ['anna'] });
+  });
+
+  it('GET /api/chat/issue/assignees: signed in only, the same allow-list, errors plain', async () => {
+    const w = world();
+    const tokens = new ApiTokens(join(w.dir, 'api-tokens.json'));
+    const lee = tokens.add('platform-lead');
+    const op = new Operator({ store: w.store, catalogue: w.cat, model: w.model, workspace: 'acme', owner: 't' });
+    const api = new ApiServer({ store: w.store, operator: op, catalogue: w.cat, workspace: 'acme', tokens, chat: w.chat, chatIssues: w.issues, outbox: w.outbox, trackersWrite: () => true } as ConstructorParameters<typeof ApiServer>[0]);
+    const { port } = await api.listen(0);
+    try {
+      const get = async (path: string, token?: string) => { const r = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { 'X-DOP': '1', ...(token ? { Authorization: `Bearer ${token}` } : {}) } }); return { status: r.status, body: await r.json() as Record<string, any> }; };
+      expect((await get('/api/chat/issue/assignees?target=gitea:acme/infra')).status).toBe(401);
+      expect((await get('/api/chat/issue/assignees?target=gitea:acme/infra', 'x'.repeat(40))).status).toBe(401);
+      expect(w.g.assigneeGets).toEqual([]);
+      const ok = await get('/api/chat/issue/assignees?target=gitea:acme/infra', lee);
+      expect(ok.status).toBe(200);
+      expect(ok.body.assignees.map((a: { login: string }) => a.login)).toEqual(['anna', 'bob', 'carl']);
+      expect(JSON.stringify(ok.body)).not.toContain('email');
+      expect(await get(`/api/chat/issue/assignees?target=${encodeURIComponent('gitea:tools/*')}&repo=tools/ci`, lee)).toMatchObject({ status: 200 });
+      expect(await get('/api/chat/issue/assignees?target=gitea:other/repo', lee)).toMatchObject({ status: 403, body: { error: expect.stringContaining('may not write to other/repo') } });
+      expect(await get(`/api/chat/issue/assignees?target=${encodeURIComponent('gitea:tools/*')}`, lee)).toMatchObject({ status: 400, body: { error: 'name the repository: owner/name' } });
+    } finally { await api.close(); }
   });
 });

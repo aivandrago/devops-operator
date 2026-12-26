@@ -8,7 +8,7 @@
  */
 import { decideTier } from '@devops-operator/policy';
 import { API_VERSION, withCurrentApiVersion, DEFAULTED, OPTIONAL_DEFAULTS, entryKey, jsonSchemas, parseOne, toYaml, type Catalogue, type Entry, type Filled, type Kind, type Override, type Policy, type Workspace } from '@devops-operator/resources';
-import { canonicalJson, type ConfigStore, type ConfigVersion, type StateStore } from '@devops-operator/state';
+import { canonicalJson, type ConfigStoreApi, type ConfigVersion, type StateStore } from '@devops-operator/state';
 import { changesFor, configTier, lineDiff, type DiffLine } from './editor.js';
 import { checkSolo, type SoloApproval } from './solo.js';
 import { openAudit } from './two-person.js';
@@ -16,7 +16,7 @@ import { sameWorkspace } from './profile-rename.js';
 import { refuseSeat } from './seats.js';
 
 export interface SettingsOptions {
-  config: ConfigStore;
+  config: ConfigStoreApi;
   store: StateStore;
   workspace: string;
   /** The resource folder with these config.db versions laid over it. */

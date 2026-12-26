@@ -27,7 +27,7 @@ async function client(...argv: string[]) {
 describe('the command tree', () => {
   it('has the groups and the top-level commands of docs/cli.md', () => {
     expect(Object.keys(SERVER).sort()).toEqual(['docker-proxy', 'egress-relay', 'host-helper', 'poller', 'receiver', 'serve', 'toolbox']);
-    expect(Object.keys(ADMIN).sort()).toEqual(['api', 'audit', 'backup', 'config', 'doctor', 'licence', 'mcp', 'migrate-resources', 'migrate-store', 'restore', 'schema', 'secret', 'validate']);
+    expect(Object.keys(ADMIN).sort()).toEqual(['api', 'audit', 'backup', 'config', 'doctor', 'licence', 'mcp', 'migrate-resources', 'migrate-store', 'restore', 'schema', 'secret', 'store', 'validate']);
     expect(Object.keys(LOCAL)).toEqual(['up', 'down', 'ps', 'logs', 'admin', 'run', 'compose', 'dir']);
     for (const c of ['login', 'logout', 'whoami', 'tui', 'contexts', 'use', 'profile', 'cluster', 'version', 'discover', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings']) expect(Object.keys(TOP)).toContain(c);
     // no name in two places

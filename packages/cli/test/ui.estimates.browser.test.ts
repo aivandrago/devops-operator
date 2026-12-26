@@ -131,8 +131,9 @@ describe.skipIf(!PW)('Estimates', () => {
     expect(await chip(page, 'OPS-122').textContent()).toBe('running long');
     expect(await chip(page, 'OPS-122').getAttribute('data-eta')).toBe('long');
     expect(await chip(page, 'OPS-122').getAttribute('class')).toContain('long');
-    expect(await chip(page, 'OPS-121').textContent()).toBe('took 31 min');
-    expect(await chip(page, 'OPS-121').getAttribute('title')).toContain('estimated 25 min (p80 38 min) from 11 runs');
+    // an ended row: what it took against its estimate (was History's line)
+    expect(await page.textContent('[data-job-row="OPS-121"] [data-done-eta]')).toBe(' · took 31 min, est. 25 min (×1.24)');
+    expect(await page.getAttribute('[data-job-row="OPS-121"] [data-done-eta]', 'title')).toContain('estimated 25 min (p80 38 min)');
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'jobs-list-1440-dusk.png') });
     expect(errors).toEqual([]);
     await page.close();
@@ -169,17 +170,18 @@ describe.skipIf(!PW)('Estimates', () => {
     await page.close();
   }, 120_000);
 
-  it('Needs you: how long it waited for you and what is left after the answer; History: estimate against actual', async () => {
+  it('Needs you: how long it waited for you and what is left after the answer; Done in Jobs: estimate against actual', async () => {
     const page = await fresh();
     await page.goto(`${w.url}/#inbox/needs`);
     await page.waitForSelector('[data-need-eta="OPS-120"]');
     expect(await page.textContent('[data-need-eta="OPS-120"]')).toBe('waiting for you 40 min; the rest takes ~8 min after you answer');
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'needs-you-1440-dusk.png') });
+    // the old History lands on Done in Jobs: an ended row says how its estimate did
     await page.goto(`${w.url}/#inbox/history`);
-    await page.waitForSelector('[data-hist-job="OPS-121"]');
-    expect(await page.getAttribute('[data-hist-eta]', 'data-hist-eta')).toBe('1.24');
-    expect(await page.textContent('[data-hist-eta]')).toBe(' · took 31 min, est. 25 min (×1.24)');
-    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'history-1440-dusk.png') });
+    await page.waitForSelector('[data-job-row="OPS-121"] [data-done-eta]');
+    expect(await page.getAttribute('[data-job-row="OPS-121"] [data-done-eta]', 'data-done-eta')).toBe('1.24');
+    expect(await page.textContent('[data-job-row="OPS-121"] [data-done-eta]')).toBe(' · took 31 min, est. 25 min (×1.24)');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'jobs-done-1440-dusk.png') });
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);
@@ -214,7 +216,7 @@ describe.skipIf(!PW)('Estimates', () => {
     expect(await page.isVisible('[data-job-row="acme/infra#41"] [data-eta]')).toBe(true);
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'jobs-list-390-dusk.png') });
-    await page.click('[data-job-row="acme/infra#41"]');
+    await page.click('[data-job-row="acme/infra#41"] .nti');
     await page.waitForSelector('[data-job-detail="acme/infra#41"] [data-eta-progress]');
     expect(await page.isVisible('[data-job-detail="acme/infra#41"] [data-eta-progress] .etabar')).toBe(true);
     const bar = await page.locator('[data-job-detail="acme/infra#41"] .etabar').boundingBox();

@@ -13,6 +13,8 @@ import { doctor } from '../src/doctor.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const SECRET = 'jira-secret-value-that-must-never-be-copied';
+// the profile's state: state.db, or the record's store files (DOP_STORE=kurwa-embedded)
+const STATE_FILE = process.env.DOP_STORE === 'kurwa-embedded' ? 'kurwa' : 'state.db';
 
 describe('Settings → Profiles', () => {
   let stop: (() => Promise<unknown>) | undefined;
@@ -91,7 +93,8 @@ describe('Settings → Profiles', () => {
     const conns = (await s.call(t.anna, 'GET', '/w/lab/api/connections')).body as { connections: unknown[]; placeholders: { name: string }[] };
     expect(conns.connections).toEqual([]);
     expect(conns.placeholders.map((x) => x.name)).toEqual(['jira-main']);
-    for (const f of readdirSync(join(dir, 'data', 'lab'))) expect(readFileSync(join(dir, 'data', 'lab', f)).includes(SECRET), f).toBe(false);
+    // every file of the profile, the record's store files too
+    for (const f of readdirSync(join(dir, 'data', 'lab'), { recursive: true, withFileTypes: true }).filter((e) => e.isFile())) expect(readFileSync(join(f.parentPath, f.name)).includes(SECRET), f.name).toBe(false);
     const list = (await s.call(t.anna, 'GET', '/api/profiles/manage')).body as { profiles: { name: string; title: string; colour: string; origin: string; counts: Record<string, number>; connections: { set: number; missing: string[] }; autonomy: string; archived: unknown }[] };
     const lab = list.profiles.find((x) => x.name === 'lab')!;
     expect(lab).toMatchObject({ title: 'Lab', colour: '#0c8599', origin: 'created', autonomy: 'dry-run', archived: null, connections: { set: 0, missing: ['jira-main'] } });
@@ -124,7 +127,7 @@ describe('Settings → Profiles', () => {
     expect((await s.call(t.bob, 'POST', `/api/profiles/requests/${ar.body.id}/approve`, {})).status).toBe(200);
     expect((await s.call(t.anna, 'GET', '/w/lab/api/me')).status).toBe(404);
     expect(s.err()).toContain('lab: profile archived: its loop and pollers stopped');
-    expect(existsSync(join(dir, 'data', 'lab', 'state.db'))).toBe(true);
+    expect(existsSync(join(dir, 'data', 'lab', STATE_FILE))).toBe(true);
     const arch = (await s.call(t.anna, 'GET', '/api/profiles/manage')).body as { profiles: { name: string; archived: unknown; running: boolean }[] };
     expect(arch.profiles.find((x) => x.name === 'lab')).toMatchObject({ archived: expect.objectContaining({ by: 'bob' }), running: false });
     expect(((await s.call(t.anna, 'GET', '/api/profiles')).body as unknown as { name: string }[]).map((x) => x.name)).toEqual(['acme']);
@@ -151,7 +154,7 @@ describe('Settings → Profiles', () => {
     expect(existsSync(join(dir, 'data', 'lab'))).toBe(false);
     const trash = readdirSync(join(dir, 'data', '.trash'));
     expect(trash).toEqual([expect.stringMatching(/^\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d-lab$/)]);
-    expect(existsSync(join(dir, 'data', '.trash', trash[0]!, 'state.db'))).toBe(true);
+    expect(existsSync(join(dir, 'data', '.trash', trash[0]!, STATE_FILE))).toBe(true);
     expect(JSON.parse(readFileSync(join(dir, 'data', 'profiles.json'), 'utf8')).profiles).toEqual([]);
   }, 60_000);
 

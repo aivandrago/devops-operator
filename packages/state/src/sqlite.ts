@@ -6,21 +6,32 @@
  */
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { openSqlite } from './sqlite-load.js';
+import { GENESIS_HASH, auditRowHash } from './record-util.js';
 import { canonicalJson, sha256 } from './hash.js';
 import { KnowledgeStore } from './knowledge.js';
-import { EmbeddedKnowledgeStore, embeddedOn, openEmbeddedFor, type EmbeddedChainRow, type EmbeddedStore } from './embedded-store.js';
+import { KurwaKnowledgeStore, kurwaOn, openKurwaFor, type KurwaChainRow, type KurwaStore } from './kurwa.js';
 import { DualKnowledgeStore } from './knowledge-dual.js';
-import { StoreMirror, dualParts, removeDual, type MigrationReport, type StorePart } from './store-mirror.js';
+import { StoreMirror, chainKeys, clusterChainKeys, dualParts, readParts, removeDual, type MigrationReport, type StorePart } from './store-mirror.js';
+import { clusterDual, openClusterFor, type MirrorCluster } from './kurwa-cluster.js';
+import { RowMirror, dirKey, registerRowsHost, removeRows, rowParts, unregisterRowsHost, type RowsReport } from './store-rows.js';
 import {
   StateError, TTL,
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
   type Ask, type AskDraft, type OutboxDraft, type OutboxInput, type OutboxStatus, type Finding, type FindingInput, type FindingMute, type FindingLink, type ChatMessage, type ChatSummary, type ChatTags, type FindingStatus, type AskReply, type AskStatus, type Lease, type LeaseStatus, type PollerBucket, type PollerRunInput, type PollerRunRow, type PollerStats, type SessionEvent, type SessionEventInput, type SessionSummary, type StateStore, type StepRecord, type Task, type TaskState, type TaskTimes, type TaskEstimateRecord, type Watch, type WatchStatus,
-  type DecisionRecord, type DecisionEvent, type DecisionInput, type DecisionStatus, type StoreHealthView,
+  type DecisionRecord, type DecisionEvent, type DecisionInput, type DecisionStatus, type StoreHealthView, type StoreMetricsView,
   type WorkItem, type WorkInput, type WorkChange, type WorkEvent, type WorkLink, type WorkStatus, type WorkLogInput, type WorkLogLine, type WorkLogStream, type WorkMessage, WORK_FINISHED, mergeLinks,
 } from './store.js';
 
-export const GENESIS = '0'.repeat(64);
+export const GENESIS = GENESIS_HASH;
+
+/** The store module keeps bodies on disk (`coldBodies`, newer than step 0): the rows parts keep theirs there. */
+function cold(kv: KurwaStore): boolean {
+  const lean = (kv as { leanSessions?: unknown }).leanSessions;
+  if (typeof lean === 'boolean') return lean;
+  return typeof kv.chainCheckpoint === 'function';
+}
 
 /** A migration is SQL, or a function for a step that must look first (a column that may be there already). */
 const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
@@ -381,7 +392,7 @@ const YEAR = 365 * 86_400_000;
 export interface SqliteOptions {
   /** Clock in ms; tests inject a fake one. */
   now?: () => number;
-  /** Environment for the store switches (DOP_STORE, DOP_STORE_DUAL, DOP_EMBEDDED_ADDON, DOP_EMBED_MODEL); process.env by default. */
+  /** Environment for the store switches (DOP_STORE, DOP_STORE_DUAL, DOP_KURWA_ADDON, DOP_EMBED_MODEL); process.env by default. */
   env?: NodeJS.ProcessEnv;
   /** Double write: how often a kind of read is compared at most (ms; 0: every read). Default 2000. */
   shadowMs?: number;
@@ -389,6 +400,10 @@ export interface SqliteOptions {
   log?: (s: string) => void;
   /** false: open the embedded store but do not copy or follow (`migrate-store` decides, a dry run writes nothing). */
   dualStart?: boolean;
+  /** Cluster mode: how long a pause of the mirror lasts before the next try (ms; default 30 000). */
+  resumeMs?: number;
+  /** Cluster mode: opens the cluster for this file (tests: an in-process stand-in); default the cluster client. */
+  clusterOpen?: (statePath: string) => { kv: MirrorCluster; vectors: boolean };
 }
 
 type Row = Record<string, SQLInputValue>;
@@ -409,7 +424,7 @@ export class SqliteStateStore implements StateStore {
     this.now = opts.now ?? Date.now;
     this.env = opts.env ?? process.env;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
+    this.db = openSqlite(path);
     this.db.exec('PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     this.refuseNewer(); // before anything that writes, the journal mode included
     if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
@@ -426,11 +441,13 @@ export class SqliteStateStore implements StateStore {
     this.db.exec('CREATE INDEX IF NOT EXISTS audit_kind ON audit (kind, seq)');
   }
 
-  /** The embedded store beside SQLite (DOP_STORE=embedded-dual); undefined: off, or not available in this process. */
+  /** The embedded store beside SQLite (DOP_STORE=kurwa-dual); undefined: off, or not available in this process. */
   private mirror?: StoreMirror;
   private dual?: { parts: Set<StorePart>; error?: string };
   /** What copying each part reported when this process opened the file. */
   migrations: MigrationReport[] = [];
+  /** The same for the parts rows and config. */
+  rowMigrations: RowsReport[] = [];
 
   private openDual(opts: SqliteOptions): void {
     if (this.path === ':memory:') return;
@@ -443,25 +460,41 @@ export class SqliteStateStore implements StateStore {
     }
     this.dual = { parts };
     removeDual(this.db, parts);
+    const rows = rowParts(this.env);
+    if (!rows.has('rows') && this.get("SELECT 1 FROM sqlite_master WHERE name = 'rec_outbox'")) removeRows(this.db, 'rows');
+    const cluster = clusterDual(this.env);
     try {
       const rss = process.memoryUsage().rss;
-      const kv = openEmbeddedFor(join(dirname(this.path), 'embedded'), this.env);
+      // the cluster (DOP_STORE=kurwa-cluster-dual): the same mirror over the network, written under its lease
+      const kv: { kv: KurwaStore; vectors: boolean } | undefined = cluster ? (opts.clusterOpen ?? ((p: string) => openClusterFor(p, this.env)))(this.path) : openKurwaFor(join(dirname(this.path), 'kurwa'), this.env);
       if (!kv) { this.dual.error = 'the embedded store is held by another dop process: this one reads and writes SQLite only (its changes reach the store through the outbox)'; return; }
-      this.mirror = new StoreMirror(this.db, kv.kv, parts, { dir: join(dirname(this.path), 'embedded'), vectors: kv.vectors, now: this.now, log, ...(opts.shadowMs !== undefined ? { shadowMs: opts.shadowMs } : {}) });
+      this.mirror = new StoreMirror(this.db, kv.kv, parts, { dir: cluster ? '' : join(dirname(this.path), 'kurwa'), vectors: kv.vectors, now: this.now, log, read: readParts(this.env, parts), statePath: this.path, env: this.env, ...(cluster ? { cluster: kv.kv as MirrorCluster, ...(opts.resumeMs !== undefined ? { resumeMs: opts.resumeMs } : {}) } : {}), ...(parts.has('sessions') ? { chainKeys: cluster ? clusterChainKeys(kv.kv as MirrorCluster) : chainKeys(this.env), ...(Number(this.env.DOP_STORE_CHAIN_KEEP) > 0 ? { chainKeep: Number(this.env.DOP_STORE_CHAIN_KEEP) } : {}) } : {}), ...(opts.shadowMs !== undefined ? { shadowMs: opts.shadowMs } : {}) });
+      if (rows.size) {
+        // parts rows and config: every table of this file and of config.db as rows (store-rows.ts), over the same store
+        const ro = { now: this.now, log, cluster: cluster, cold: !!kv.kv.schemaSet && cold(kv.kv), ...(opts.resumeMs !== undefined ? { resumeMs: opts.resumeMs } : {}) };
+        if (rows.has('rows')) this.mirror.attachRows(new RowMirror(this.db, this.mirror.kv, 'rows', ro));
+        registerRowsHost(dirKey(this.path), this.mirror, rows, ro);
+      }
       if (opts.dualStart === false) return;
       this.migrations = this.mirror.start();
+      this.rowMigrations = this.mirror.rowReports;
       // a copy pages in much of the model and leaves free heap behind: give both back before measuring
       kv.kv.trim?.();
       this.mirror.setAddedAtOpen(Math.round(((process.memoryUsage().rss - rss) / 1048576) * 10) / 10);
-      for (const m of this.migrations) {
+      for (const m of [...this.migrations, ...this.rowMigrations]) {
         if (m.result === 'already') continue;
-        this.audit({ actor: 'core', kind: 'store.migrate', data: { part: m.part, result: m.result, ok: m.ok, counts: m.counts, ms: m.ms, ...(m.searches ? { searches: { compared: m.searches.compared, same: m.searches.same } } : {}), ...(m.problems.length ? { problems: m.problems } : {}) } });
+        this.audit({ actor: 'core', kind: 'store.migrate', data: { part: m.part, result: m.result, ok: m.ok, counts: m.counts, ms: m.ms, ...('searches' in m && m.searches ? { searches: { compared: m.searches.compared, same: m.searches.same } } : {}), ...(m.problems.length ? { problems: m.problems } : {}) } });
       }
     } catch (e) {
-      this.dual.error = `the embedded store cannot be opened: ${String((e as Error).message).split('\n')[0]}; dop runs on SQLite alone`;
+      this.dual.error = `the ${cluster ? 'store cluster' : 'embedded store'} cannot be opened: ${String((e as Error).message).split('\n')[0]}; dop runs on SQLite alone`;
       log(`dop: ${this.dual.error}`);
     }
   }
+
+  /** The mirror of the double write (the seed check and core's placement look use it); undefined when off. */
+  storeMirror(): StoreMirror | undefined { return this.mirror; }
+
+  setStorePlacement(p: { pods: number; ready: number; nodes: number; error?: string }): void { if (this.mirror) this.mirror.placement = p; }
 
   /** The double write in Health: undefined when the switch is off. */
   storeHealth(): StoreHealthView | undefined {
@@ -470,9 +503,16 @@ export class SqliteStateStore implements StateStore {
     return { mode: 'dual', parts: [...this.dual.parts], open: false, error: this.dual.error ?? 'not open' };
   }
 
+  /** The KurwaDB page (GET /api/store/metrics): undefined when the double write is off. */
+  storeMetrics(range: '24h' | '7d' = '24h', o: { series?: boolean } = {}): StoreMetricsView | undefined {
+    if (!this.dual) return undefined;
+    if (this.mirror) return this.mirror.metrics(range, o);
+    return { mode: 'dual', parts: [...this.dual.parts], open: false, status: 'off', error: this.dual.error ?? 'not open', why: this.dual.error ?? 'not open' };
+  }
+
   /** `dop admin migrate-store`: copy (or with dryRun only look at) the parts again, verify, record in audit. */
   migrateStore(o: { dryRun?: boolean; parts?: StorePart[]; force?: boolean } = {}): MigrationReport[] {
-    if (!this.mirror) throw new StateError(this.dual ? this.dual.error ?? 'the embedded store is not open' : 'the double write is off: set DOP_STORE=embedded-dual (and DOP_STORE_DUAL)', 'invalid');
+    if (!this.mirror) throw new StateError(this.dual ? this.dual.error ?? 'the embedded store is not open' : 'the double write is off: set DOP_STORE=kurwa-dual or kurwa-cluster-dual (and DOP_STORE_DUAL)', 'invalid');
     const out: MigrationReport[] = [];
     for (const p of o.parts ?? [...this.mirror.parts]) {
       const m = this.mirror.migrate(p, { ...(o.dryRun ? { dryRun: true } : {}), ...(o.force ? { force: true } : {}) });
@@ -483,18 +523,18 @@ export class SqliteStateStore implements StateStore {
   }
 
   private know?: KnowledgeStore;
-  /** The embedded index and answer cache next to this file (DOP_STORE=embedded); null: not available in this process. */
-  private embedded?: { kv: EmbeddedStore; vectors: boolean } | null;
+  /** The embedded index and answer cache next to this file (DOP_STORE=kurwa); null: not available in this process. */
+  private kurwa?: { kv: KurwaStore; vectors: boolean } | null;
   /**
    * The knowledge of this profile (SPEC §5.6): facts and document chunks in this file, never in another profile's.
-   * With DOP_STORE=embedded its search and drafts go through the embedded store in `<dir>/embedded` (see embedded.ts).
+   * With DOP_STORE=kurwa its search and drafts go through the embedded store in `<dir>/kurwa` (see kurwa.ts).
    */
   knowledge(workspace: string): KnowledgeStore {
     if (this.know && this.know.workspace === workspace) return this.know;
     if (this.mirror) return (this.know = new DualKnowledgeStore(this.db, workspace, this.mirror, { now: this.now }));
-    if (embeddedOn(this.env) && this.path !== ':memory:') {
-      if (this.embedded === undefined) this.embedded = openEmbeddedFor(join(dirname(this.path), 'embedded'), this.env) ?? null;
-      if (this.embedded) return (this.know = new EmbeddedKnowledgeStore(this.db, workspace, this.embedded.kv, { now: this.now, vectors: this.embedded.vectors }));
+    if (kurwaOn(this.env) && this.path !== ':memory:') {
+      if (this.kurwa === undefined) this.kurwa = openKurwaFor(join(dirname(this.path), 'kurwa'), this.env) ?? null;
+      if (this.kurwa) return (this.know = new KurwaKnowledgeStore(this.db, workspace, this.kurwa.kv, { now: this.now, vectors: this.kurwa.vectors }));
     }
     return (this.know = new KnowledgeStore(this.db, workspace, { now: this.now }));
   }
@@ -521,10 +561,13 @@ export class SqliteStateStore implements StateStore {
 
   /** BEGIN IMMEDIATE: takes the write lock first, so read-then-write decisions are made by exactly one writer. */
   private tx<T>(fn: () => T): T {
+    const t0 = this.mirror ? process.hrtime.bigint() : 0n;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const out = fn();
       this.db.exec('COMMIT');
+      // SQLite's write against the store's (the KurwaDB page): the whole transaction, its outbox rows included
+      if (this.mirror) { this.mirror.sqliteWrite(Number(process.hrtime.bigint() - t0) / 1000); this.mirror.afterWrite(); }
       return out;
     } catch (e) {
       try { this.db.exec('ROLLBACK'); } catch { /* the transaction is already gone */ }
@@ -555,7 +598,11 @@ export class SqliteStateStore implements StateStore {
   }
 
   hasSeen(source: string, id: string): boolean {
-    return !!this.get('SELECT 1 AS x FROM seen WHERE source = ? AND id = ? AND expires > ?', source, id, this.now());
+    const now = this.now();
+    const sqlite = () => !!this.get('SELECT 1 AS x FROM seen WHERE source = ? AND id = ? AND expires > ?', source, id, now);
+    const m = this.mirror;
+    if (!m?.liveRead('dedup')) return sqlite();
+    return m.serve('dedup', 'seen', `${source}/${id}`, sqlite, () => m.seenAt(source, id, now));
   }
 
   markPosted(key: string, ttlMs: number = TTL.oncePost): boolean {
@@ -635,8 +682,13 @@ export class SqliteStateStore implements StateStore {
   }
   isDenied(keys: string[]) {
     if (!keys.length) return undefined;
-    const r = this.get(`SELECT key, reason FROM deny WHERE key IN (${keys.map(() => '?').join(',')}) ORDER BY key LIMIT 1`, ...keys);
-    return r ? { key: String(r.key), reason: String(r.reason) } : undefined;
+    const sqlite = () => {
+      const r = this.get(`SELECT key, reason FROM deny WHERE key IN (${keys.map(() => '?').join(',')}) ORDER BY key LIMIT 1`, ...keys);
+      return r ? { key: String(r.key), reason: String(r.reason) } : undefined;
+    };
+    const m = this.mirror;
+    if (!m?.liveRead('dedup')) return sqlite();
+    return m.serve('dedup', 'deny', keys.join(',').slice(0, 120), sqlite, () => m.deniedOf(keys));
   }
 
   // ------------------------------------------------------------------ tasks, plans, steps
@@ -816,7 +868,7 @@ export class SqliteStateStore implements StateStore {
 
   // ------------------------------------------------------------------ audit (hash chain)
   static rowHash(r: Omit<AuditRow, 'hash'>): string {
-    return sha256(canonicalJson({ seq: r.seq, at: r.at, task: r.task, actor: r.actor, kind: r.kind, data: r.data, prev: r.prev }));
+    return auditRowHash(r);
   }
 
   audit(e: AuditInput): AuditRow {
@@ -835,16 +887,16 @@ export class SqliteStateStore implements StateStore {
     return out;
   }
 
-  private chainAudit(r: EmbeddedChainRow): AuditRow {
+  private chainAudit(r: KurwaChainRow): AuditRow {
     return { seq: r.seq, at: r.at, task: r.task ?? null, actor: r.actor, kind: r.kind, data: JSON.parse(r.data), prev: r.prev, hash: r.hash };
   }
 
   /** The newest n rows, oldest first: read from the end, not by walking the chain. */
   auditTail(n: number): AuditRow[] {
-    const rows = this.all('SELECT * FROM audit ORDER BY seq DESC LIMIT ?', n).reverse().map((r) => this.toAudit(r));
+    const sqlite = () => this.all('SELECT * FROM audit ORDER BY seq DESC LIMIT ?', n).reverse().map((r) => this.toAudit(r));
     const m = this.mirror;
-    if (m?.live('audit')) m.compare('audit', 'audit-tail', String(n), () => rows, () => m.auditTail(n).map((r) => this.chainAudit(r)));
-    return rows;
+    if (!m?.liveRead('audit')) return sqlite();
+    return m.serve('audit', 'audit-tail', String(n), sqlite, () => m.auditTail(n).map((r) => this.chainAudit(r)));
   }
 
   private toAudit(r: Row): AuditRow {
@@ -860,11 +912,11 @@ export class SqliteStateStore implements StateStore {
   }
 
   auditRows(fromSeq = 1, limit = 1000): AuditRow[] {
-    const rows = this.all('SELECT * FROM audit WHERE seq >= ? ORDER BY seq LIMIT ?', fromSeq, limit).map((r) => this.toAudit(r));
-    // pages are compared; a read of the whole chain is not (it is costly twice, and the tail and pages cover it)
+    const sqlite = () => this.all('SELECT * FROM audit WHERE seq >= ? ORDER BY seq LIMIT ?', fromSeq, limit).map((r) => this.toAudit(r));
+    // pages are compared (and, switched, answered by the store); a read of the whole chain is not: costly twice
     const m = this.mirror;
-    if (m?.live('audit') && limit <= 1000) m.compare('audit', 'audit-rows', `${fromSeq}+${limit}`, () => rows, () => m.auditFrom(Math.max(1, fromSeq), limit).map((r) => this.chainAudit(r)));
-    return rows;
+    if (!m?.liveRead('audit') || limit > 1000) return sqlite();
+    return m.serve('audit', 'audit-rows', `${fromSeq}+${limit}`, sqlite, () => m.auditFrom(Math.max(1, fromSeq), limit).map((r) => this.chainAudit(r)));
   }
 
   auditOf(kinds: string[], o: { sinceMs?: number; task?: string } = {}): AuditRow[] {
@@ -960,6 +1012,16 @@ export class SqliteStateStore implements StateStore {
   }
 
   spent(task?: string): { task: number; day: number } {
+    const m = this.mirror;
+    if (m?.reading('spend')) {
+      // the store answers: counters in micro-dollars, each (task, day) row rounded as the counters add it
+      const d = this.day();
+      const micro = (sql: string, k: string) => this.all(sql, k).reduce((a, r) => a + Math.round(Number(r.usd) * 1e6), 0);
+      const r = m.serve('spend', 'spent', `${task ?? ''}@${d}`, () => ({ day: micro('SELECT usd FROM spend WHERE day = ?', d), ...(task === undefined ? {} : { task: micro('SELECT usd FROM spend WHERE task = ?', task) }) }),
+        () => ({ day: m.counter(`spend:day:${d}`), ...(task === undefined ? {} : { task: m.counter(`spend:task:${task}`) }) }));
+      return { task: (r.task ?? 0) / 1e6, day: r.day / 1e6 };
+    }
+    m?.liveRead('spend');
     const day = Number(this.get('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE day = ?', this.day())?.s ?? 0);
     const t = task === undefined ? 0 : Number(this.get('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE task = ?', task)?.s ?? 0);
     if (this.mirror?.live('spend')) {
@@ -1178,17 +1240,24 @@ export class SqliteStateStore implements StateStore {
   }
 
   listMachines(workspace: string, source: string): { node: string; at: number; report: Record<string, unknown> }[] {
-    return (this.db.prepare('SELECT node, at, report FROM machines WHERE workspace = ? AND source = ? ORDER BY node').all(workspace, source) as Row[])
-      .map((x) => ({ node: String(x.node), at: Number(x.at), report: JSON.parse(String(x.report)) as Record<string, unknown> }));
+    const out = (rows: Row[]) => rows.map((x) => ({ node: String(x.node), at: Number(x.at), report: JSON.parse(String(x.report)) as Record<string, unknown> }));
+    const sqlite = () => out(this.db.prepare('SELECT * FROM machines WHERE workspace = ? AND source = ? ORDER BY node').all(workspace, source) as Row[]);
+    const m = this.mirror;
+    if (!m?.liveRead('fleet')) return sqlite();
+    return m.serve('fleet', 'machines', `${workspace}/${source}`, sqlite, () => out(m.machineRows(workspace, source)));
   }
 
   machineHistory(workspace: string, source: string, node: string, since: number): { events: { at: number; reason: string; message: string }[]; gauge: { at: number; improvement: number }[] } {
-    return {
-      events: (this.db.prepare('SELECT at, reason, message FROM machine_events WHERE workspace = ? AND source = ? AND node = ? AND at >= ? ORDER BY at DESC LIMIT 200').all(workspace, source, node, since) as Row[])
-        .map((x) => ({ at: Number(x.at), reason: String(x.reason), message: String(x.message) })),
-      gauge: (this.db.prepare('SELECT slot, improvement FROM machine_gauge WHERE workspace = ? AND source = ? AND node = ? AND slot >= ? ORDER BY slot').all(workspace, source, node, since) as Row[])
-        .map((x) => ({ at: Number(x.slot), improvement: Number(x.improvement) })),
-    };
+    const out = (events: Row[], gauge: Row[]) => ({
+      events: events.map((x) => ({ at: Number(x.at), reason: String(x.reason), message: String(x.message) })),
+      gauge: gauge.map((x) => ({ at: Number(x.slot), improvement: Number(x.improvement) })),
+    });
+    // the newest 200 events; events of one time in the order they came (by id)
+    const sqlite = () => out(this.db.prepare('SELECT * FROM machine_events WHERE workspace = ? AND source = ? AND node = ? AND at >= ? ORDER BY at DESC, id DESC LIMIT 200').all(workspace, source, node, since) as Row[],
+      this.db.prepare('SELECT * FROM machine_gauge WHERE workspace = ? AND source = ? AND node = ? AND slot >= ? ORDER BY slot').all(workspace, source, node, since) as Row[]);
+    const m = this.mirror;
+    if (!m?.liveRead('fleet')) return sqlite();
+    return m.serve('fleet', 'machine-history', `${workspace}/${source}/${node}@${since}`, sqlite, () => out(m.machineEventRows(workspace, source, node, since, 200), m.machineGaugeRows(workspace, source, node, since)));
   }
 
   forgetMachine(workspace: string, source: string, node: string): void {
@@ -1656,7 +1725,7 @@ export class SqliteStateStore implements StateStore {
   // ------------------------------------------------------------------ worker sessions (SPEC §5.13)
   appendSession(e: SessionEventInput, o: { maxBytes?: number } = {}): SessionEvent {
     const max = o.maxBytes ?? 5 * 1024 * 1024;
-    return this.tx(() => {
+    const out = this.tx(() => {
       const now = this.now();
       const bytes = Buffer.byteLength(e.text);
       const cur = this.get('SELECT steps FROM sessions WHERE task = ?', e.task);
@@ -1693,6 +1762,9 @@ export class SqliteStateStore implements StateStore {
       const row = this.get('SELECT * FROM session_events WHERE seq = ?', seq)!;
       return this.sessionEvent(row);
     });
+    // the event goes into the store's chain now, while it has its text (old output is trimmed later)
+    if (this.mirror?.live('sessions')) this.mirror.drain();
+    return out;
   }
 
   private sessionEvent(r: Row): SessionEvent {
@@ -1735,17 +1807,27 @@ export class SqliteStateStore implements StateStore {
 
   sessionEvents(task: string, o: { after?: number; limit?: number; step?: string } = {}): SessionEvent[] {
     const limit = Math.max(1, Math.min(o.limit ?? 2000, 10_000));
-    return (o.step !== undefined
-      ? this.all('SELECT * FROM session_events WHERE task = ? AND seq > ? AND step = ? ORDER BY seq LIMIT ?', task, o.after ?? 0, o.step, limit)
-      : this.all('SELECT * FROM session_events WHERE task = ? AND seq > ? ORDER BY seq LIMIT ?', task, o.after ?? 0, limit)).map((r) => this.sessionEvent(r));
+    const after = o.after ?? 0;
+    const sqlite = () => (o.step !== undefined
+      ? this.all('SELECT * FROM session_events WHERE task = ? AND seq > ? AND step = ? ORDER BY seq LIMIT ?', task, after, o.step, limit)
+      : this.all('SELECT * FROM session_events WHERE task = ? AND seq > ? ORDER BY seq LIMIT ?', task, after, limit)).map((r) => this.sessionEvent(r));
+    const m = this.mirror;
+    if (!m?.liveRead('sessions')) return sqlite();
+    return m.serve('sessions', 'session-events', `${task}@${after}${o.step !== undefined ? `/${o.step}` : ''}`, sqlite, () => m.sessionEventRows(task, after, limit, o.step).map((r) => this.sessionEvent(r)));
   }
 
   sessionHeads(after: number): { task: string; seq: number }[] {
-    return this.all('SELECT task, MAX(seq) AS seq FROM session_events WHERE seq > ? GROUP BY task LIMIT 500', after).map((r) => ({ task: String(r.task), seq: Number(r.seq) }));
+    const sqlite = () => this.all('SELECT task, MAX(seq) AS seq FROM session_events WHERE seq > ? GROUP BY task ORDER BY task LIMIT 500', after).map((r) => ({ task: String(r.task), seq: Number(r.seq) }));
+    const m = this.mirror;
+    if (!m?.liveRead('sessions')) return sqlite();
+    return m.serve('sessions', 'session-heads', String(after), sqlite, () => m.sessionHeadRows(after));
   }
 
   lastSessionSeq(): number {
-    return Number(this.get('SELECT MAX(seq) AS seq FROM session_events')?.seq ?? 0);
+    const sqlite = () => Number(this.get('SELECT MAX(seq) AS seq FROM session_events')?.seq ?? 0);
+    const m = this.mirror;
+    if (!m?.liveRead('sessions')) return sqlite();
+    return m.serve('sessions', 'session-last', '', sqlite, () => m.sessionLastSeq());
   }
 
   sweepSessions(before: number, staleBefore?: number): number {
@@ -1787,33 +1869,52 @@ export class SqliteStateStore implements StateStore {
 
   pollerSeries(o: { from: number; step: 'hour' | 'day'; component?: string }): PollerBucket[] {
     const one = o.component !== undefined;
-    const rows = o.step === 'hour'
-      ? this.all(`SELECT component, hour AS at, runs, errors, read, by_code, by_model FROM poller_hour WHERE hour >= ?${one ? ' AND component = ?' : ''} ORDER BY hour, component`, o.from - (o.from % HOUR), ...(one ? [o.component] : []))
-      : this.all(`SELECT component, day, runs, errors, read, by_code, by_model FROM poller_day WHERE day >= ?${one ? ' AND component = ?' : ''} ORDER BY day, component`, new Date(o.from).toISOString().slice(0, 10), ...(one ? [o.component] : []));
-    return rows.map((x) => ({
-      component: String(x.component), at: o.step === 'hour' ? Number(x.at) : Date.parse(`${String(x.day)}T00:00:00Z`),
+    const from: string | number = o.step === 'hour' ? o.from - (o.from % HOUR) : new Date(o.from).toISOString().slice(0, 10);
+    const out = (rows: Row[]) => rows.map((x) => ({
+      component: String(x.component), at: o.step === 'hour' ? Number(x.hour) : Date.parse(`${String(x.day)}T00:00:00Z`),
       runs: Number(x.runs), errors: Number(x.errors), read: Number(x.read), byCode: Number(x.by_code), byModel: Number(x.by_model),
     }));
+    const sqlite = () => out(o.step === 'hour'
+      ? this.all(`SELECT * FROM poller_hour WHERE hour >= ?${one ? ' AND component = ?' : ''} ORDER BY hour, component`, from, ...(one ? [o.component!] : []))
+      : this.all(`SELECT * FROM poller_day WHERE day >= ?${one ? ' AND component = ?' : ''} ORDER BY day, component`, from, ...(one ? [o.component!] : [])));
+    const m = this.mirror;
+    if (!m?.liveRead('pollers')) return sqlite();
+    return m.serve('pollers', `poller-${o.step}s`, `${o.component ?? '*'}@${from}`, sqlite, () => out(m.pollerKeyRows(o.step, from, o.component)));
   }
 
   pollerRuns(component: string, limit = POLLER_RUNS): PollerRunRow[] {
-    return this.all('SELECT * FROM poller_run WHERE component = ? ORDER BY id DESC LIMIT ?', component, Math.min(limit, POLLER_RUNS)).map((x) => ({
+    const n = Math.min(limit, POLLER_RUNS);
+    const out = (rows: Row[]) => rows.map((x) => ({
       at: Number(x.at), ...(x.ms === null ? {} : { ms: Number(x.ms) }), ok: Number(x.ok) === 1, ...(x.error ? { error: String(x.error) } : {}),
       read: Number(x.read), byCode: Number(x.by_code), byModel: Number(x.by_model), run: Number(x.run) === 1,
     }));
+    const sqlite = () => out(this.all('SELECT * FROM poller_run WHERE component = ? ORDER BY id DESC LIMIT ?', component, n));
+    const m = this.mirror;
+    if (!m?.liveRead('pollers')) return sqlite();
+    return m.serve('pollers', 'poller-runs', component, sqlite, () => out(m.pollerRunRows(component, n)));
   }
 
   pollerStats(day: string): PollerStats[] {
-    const today = new Map((this.all('SELECT * FROM poller_day WHERE day = ?', day)).map((x) => [String(x.component), x]));
-    const last = this.all('SELECT p.* FROM poller_day p JOIN (SELECT component, MAX(last_at) AS m FROM poller_day GROUP BY component) q ON p.component = q.component AND p.last_at = q.m');
-    return last.map((l) => {
-      const t = today.get(String(l.component));
-      return {
-        component: String(l.component),
-        today: { runs: Number(t?.runs ?? 0), errors: Number(t?.errors ?? 0), read: Number(t?.read ?? 0), byCode: Number(t?.by_code ?? 0), byModel: Number(t?.by_model ?? 0) },
-        last: { at: Number(l.last_at), ok: Number(l.last_ok) === 1, read: Number(l.last_read), ...(l.last_error ? { error: String(l.last_error) } : {}) },
-      };
-    });
+    // the newest day of each component (by its last run), with today's counts; sorted by component
+    const out = (todayRows: Row[], all: Row[]) => {
+      const today = new Map(todayRows.map((x) => [String(x.component), x]));
+      const last = new Map<string, Row>();
+      for (const x of all) { const c = String(x.component); const l = last.get(c); if (!l || Number(x.last_at) > Number(l.last_at) || (Number(x.last_at) === Number(l.last_at) && String(x.day) > String(l.day))) last.set(c, x); }
+      return [...last.keys()].sort().map((c) => {
+        const l = last.get(c)!;
+        const t = today.get(c);
+        return {
+          component: c,
+          today: { runs: Number(t?.runs ?? 0), errors: Number(t?.errors ?? 0), read: Number(t?.read ?? 0), byCode: Number(t?.by_code ?? 0), byModel: Number(t?.by_model ?? 0) },
+          last: { at: Number(l.last_at), ok: Number(l.last_ok) === 1, read: Number(l.last_read), ...(l.last_error ? { error: String(l.last_error) } : {}) },
+        };
+      });
+    };
+    const sqlite = () => out(this.all('SELECT * FROM poller_day WHERE day = ?', day),
+      this.all('SELECT p.* FROM poller_day p JOIN (SELECT component, MAX(last_at) AS m FROM poller_day GROUP BY component) q ON p.component = q.component AND p.last_at = q.m'));
+    const m = this.mirror;
+    if (!m?.liveRead('pollers')) return sqlite();
+    return m.serve('pollers', 'poller-stats', day, sqlite, () => out(m.pollerDayRows(day), m.pollerLastRows()));
   }
 
   sweep(): number {
@@ -1841,9 +1942,9 @@ export class SqliteStateStore implements StateStore {
   }
 
   close(): void {
-    this.embedded?.kv.close();
-    this.embedded = undefined;
-    if (this.mirror) { this.mirror.close(); this.mirror.kv.close(); this.mirror = undefined; }
+    this.kurwa?.kv.close();
+    this.kurwa = undefined;
+    if (this.mirror) { unregisterRowsHost(dirKey(this.path), this.mirror); this.mirror.close(); this.mirror.kv.close(); this.mirror = undefined; }
     this.db.close();
   }
 }

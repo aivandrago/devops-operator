@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { doctor, podWorkerChecks } from '../src/doctor.js';
 import { defaultKeyringSocket, executionConfig, TOOLBOX_DEFAULT, workersConfigured } from '../src/execution.js';
 import { run } from '../src/main.js';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
@@ -124,7 +124,7 @@ describe('the execution path: workers, egress, keyring', () => {
     expect((await cli('task', 'new', 'PLAT-7', 'Resize', ...common)).out).toBe('PLAT-7: queued; serve picks it up on its next tick');
     const ran = await cli('task', 'run', 'PLAT-7', ...common);
     expect(ran.code).toBe(0);
-    const st = openWorkspaceState(join(dir, 'data'), 'acme');
+    const st = openProfileState(join(dir, 'data'), 'acme');
     const cmd = st.auditRows(0, 1000).find((x) => x.kind === 'run');
     st.close();
     expect(cmd?.data).toMatchObject({ argv: ['terraform', 'fmt', '-check', '.'], code: 126, error: 'commands run only in workers: let serve run this ticket' });
@@ -141,7 +141,7 @@ describe('the execution path: workers, egress, keyring', () => {
     process.env.DOP_WORKERS = 'kubernetes';
     expect((await cli('task', 'new', 'PLAT-8', 'Resize', ...common)).out).toBe('PLAT-8: queued; serve picks it up on its next tick');
     expect((await cli('task', 'run', 'PLAT-8', ...common)).code).toBe(0);
-    const st = openWorkspaceState(join(dir, 'data'), 'acme');
+    const st = openProfileState(join(dir, 'data'), 'acme');
     const cmd = st.auditRows(0, 1000).find((x) => x.kind === 'run');
     st.close();
     expect(cmd?.data).toMatchObject({ code: 126, error: 'commands run only in workers: let serve run this ticket' });

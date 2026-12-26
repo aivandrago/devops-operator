@@ -33,6 +33,11 @@ export interface FactSource {
   learnedKind?: 'howto' | 'pitfall' | 'command' | 'where' | 'rule';
   /** Why a learned fact waits for a person (low confidence, it contradicts F12). */
   why?: string;
+  /**
+   * A fact a knowledge import brought in (docs/knowledge-export.md): the batch, the profile and fact it came from, and
+   * what the file said of it (who wrote and confirmed it, when), so a later export gives them back.
+   */
+  imported?: { batch: string; from: string; ref: string; kind: FactSource['kind']; by: string; note?: string; status: FactStatus; confirmedBy?: string; confirmedAt?: number; created?: number; updated?: number; checked?: { at: number; by: string } };
 }
 
 /** The state of a review item kept by a combine (SPEC §5.6.6), so that it can be undone. */
@@ -70,8 +75,8 @@ export interface Combine {
   undone?: number;
   undoneBy?: string;
 }
-/** Where a learned item came from: a task, a chat with tool use, an item of the work board, or the inventory of a cluster agent (ref: the cluster). */
-export interface LearnedOrigin { kind: 'task' | 'chat' | 'work' | 'cluster'; ref: string; title: string; at: number }
+/** Where a learned item came from: a task, a chat with tool use, an item of the work board, the inventory of a cluster agent (ref: the cluster), or a knowledge import (ref: its batch, I3). */
+export interface LearnedOrigin { kind: 'task' | 'chat' | 'work' | 'cluster' | 'import'; ref: string; title: string; at: number }
 
 export type LearnedStatus = 'accepted' | 'review' | 'rejected';
 export type LearnedType = 'service' | 'host' | 'cluster' | 'runner' | 'team';

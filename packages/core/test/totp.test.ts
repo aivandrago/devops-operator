@@ -2,6 +2,7 @@ import { mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { profileFile } from '@devops-operator/state';
 import { ApiUsers, base32, stepAt, totp, unbase32 } from '../src/totp.js';
 
 describe('TOTP (RFC 6238)', () => {
@@ -25,7 +26,7 @@ describe('ApiUsers', () => {
     const u = new ApiUsers(path, () => now);
     const { secret, uri } = u.add('anna', ['platform-lead'], 'devops-operator acme');
     expect(uri).toBe(`otpauth://totp/devops-operator%20acme%3Aanna?secret=${secret}&issuer=devops-operator%20acme&algorithm=SHA1&digits=6&period=30`);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    if (profileFile(path).where === 'disk') expect(statSync(path).mode & 0o777).toBe(0o600);   // else in the profile's record
     expect(u.list()).toEqual([{ name: 'anna', roles: ['platform-lead'], created: now }]);
 
     const code = totp(secret, stepAt(now));

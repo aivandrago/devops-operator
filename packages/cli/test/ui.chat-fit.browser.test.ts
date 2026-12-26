@@ -1,5 +1,5 @@
 /**
- * A chat beside a page fits the window (owner 2026-12-22: "the chat on the right is too low, I have to scroll"): on the
+ * A chat beside a page fits the window (owner 2026-12-22): on the
  * Inbox, a job's page and the Knowledge chat drawer the chat sits under the top bar, its input on screen without
  * scrolling the page, at 1440×900 and 1280×720; the page can scroll under it and the input stays; on a phone the chat is
  * a full-screen sheet with the input at the bottom. Sample data only; the scripted model never leaves the machine.
@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { serve } from '../src/serve.js';
 
 type Page = import('playwright-core').Page;
@@ -58,7 +58,7 @@ describe.skipIf(!PW)('a chat fits the window', () => {
     }));
     const common = ['--agents', agents, '--data', join(dir, 'data'), '--ws', 'acme', '--model', `scripted:${script}`];
     const token = (await cli('api', 'token', 'add', 'platform-lead', ...common)).out.split('\n')[0]!;
-    const st = openWorkspaceState(join(dir, 'data'), 'acme');
+    const st = openProfileState(join(dir, 'data'), 'acme');
     st.knowledge('acme').addFact({ node: 'service:billing', text: 'Billing runs in two regions.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
     st.close();
     // a long page: many jobs, so the page is taller than the window
@@ -83,16 +83,21 @@ describe.skipIf(!PW)('a chat fits the window', () => {
 
       const pages: { name: string; hash: string; panel: string; open?: () => Promise<void> }[] = [
         { name: 'inbox', hash: '#inbox', panel: '[data-chatpanel=side]' },
+        { name: 'inbox-needs', hash: '#inbox/needs', panel: '[data-chatpanel=side]' },
+        // #inbox/jobs opens the expanded list, the chat on the right (owner 2026-12-24)
         { name: 'inbox-jobs', hash: '#inbox/jobs', panel: '[data-chatpanel=side]' },
         { name: 'job', hash: '#task/PAY-3', panel: '.taskdesk [data-chatpanel=side]' },
       ];
       for (const vp of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
         await page.setViewportSize(vp);
+        const chatW: Record<string, number> = {};
         for (const pg of pages) {
           await page.evaluate((x) => { location.hash = x; }, pg.hash);
+          if (pg.name === 'inbox-jobs') await page.waitForSelector('[data-jobs-wide]');
           await page.waitForSelector(`${pg.panel} #chatbox`, { state: 'visible' });
           await page.evaluate(() => scrollTo(0, 0));
           await page.waitForTimeout(150);
+          chatW[pg.name] = await page.evaluate((s) => document.querySelector(s)!.getBoundingClientRect().width, pg.panel);
           const at0 = await inputBox(page, pg.panel);
           if (SHOTS && vp.height === 900 && vp.width === 1440) await page.screenshot({ path: join(SHOTS, `chatfit-${pg.name}-1440x900.png`) });
           // the input is on screen without scrolling the page, and the chat starts under the top bar
@@ -110,6 +115,9 @@ describe.skipIf(!PW)('a chat fits the window', () => {
             await page.evaluate(() => scrollTo(0, 0));
           }
         }
+        // one chat width on every Inbox tab: Needs you and the expanded Jobs (owner 2026-12-24)
+        expect(Math.abs(chatW['inbox-needs']! - chatW['inbox-jobs']!), `${vp.width}: ${JSON.stringify(chatW)}`).toBeLessThanOrEqual(1);
+        expect(chatW['inbox-jobs']!, `${vp.width}`).toBeGreaterThanOrEqual(360);
       }
 
       // the Knowledge chat (a drawer from the right): under the bar, its input on screen

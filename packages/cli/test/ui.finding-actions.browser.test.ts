@@ -155,13 +155,14 @@ describe.runIf(!!PW)('finding actions in the browser', () => {
       // several at once
       await page.check('[data-secitem="11"] [data-fsel]');
       await page.check('[data-secitem="12"] [data-fsel]');
-      expect(await page.textContent('[data-fbulk]')).toContain('2 selected');
+      // a live redraw may land between the two ticks: both stay ticked and the bar counts them
+      await page.waitForFunction(() => /2 selected/.test(document.querySelector('[data-fbulk]')?.textContent || ''), undefined, { timeout: 10_000 });
       await page.click('[data-bulk-ticket]');
       await expect.poll(() => posted.length).toBe(4);
       expect(posted[3]).toEqual({ action: 'ticket', ids: [11, 12] });
 
-      // ---- Fleet → Findings: the same actions on every proposal; the Muted fold with who, why, until; Unmute
-      await page.goto(`${w.url}/#fleet/findings`);
+      // ---- Inbox → Findings: the same actions on every proposal; the Muted fold with who, why, until; Unmute
+      await page.goto(`${w.url}/#inbox/findings`);
       await page.waitForSelector('[data-findings] [data-finding="theme:certs"] [data-fact]').catch(async (e) => { throw new Error(`${e.message}\nURL ${page.url()}\nPAGE ${(await page.textContent('main'))?.slice(0, 300)}`); });
       // read again until it holds: a live redraw may replace the card between the wait and the read
       await expect.poll(() => page.$$eval('[data-findings] [data-finding="theme:certs"] [data-fact] .btn', (xs) => xs.map((x) => x.textContent)), { timeout: 10_000 }).toEqual(['Mute', 'Ticket', 'Fix']);
@@ -238,7 +239,8 @@ describe.runIf(!!PW)('finding actions in the browser', () => {
         expect(items.y).toBeLessThanOrEqual(needs.y);
         expect(chat.x).toBeGreaterThanOrEqual(items.right);
         expect(chat.w).toBeGreaterThanOrEqual(340);
-        expect(chat.w).toBeLessThanOrEqual(420);
+        // one third of the page beside two thirds of items (owner 2026-12-24)
+        expect(chat.w).toBeLessThanOrEqual(1440 / 3 + 20);
         expect(await page.isVisible('[data-chattoggle]')).toBe(false);
         expect(await page.isVisible('[data-chat-sheet]')).toBe(false);
         expect(await page.$eval('main', (m) => m.querySelector('.items .nrow, .items .card, .items .blk')?.closest('[data-needs-top]') !== null)).toBe(true);
@@ -311,7 +313,7 @@ describe.runIf(!!PW)('Fix on an infra finding in the browser', () => {
       await page.fill('input[aria-label="API token"]', w.anna);
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector('[data-profile-switcher] .psw-btn');
-      await page.goto(`${w.url}/#fleet/findings`);
+      await page.goto(`${w.url}/#inbox/findings`);
       await page.waitForSelector('[data-fa-fix="51"]');
       expect(await page.getAttribute('[data-fa-fix="51"]', 'data-fix-kind')).toBe('ops');
       expect(await page.getAttribute('[data-fa-fix="51"]', 'title')).toMatch(/^An ops task in dop now/);

@@ -3,7 +3,7 @@
  * red with the count and a pulse (none under reduced motion) while anything is wrong, amber for staging only; the panel
  * lists what, where, since, severity, a link and Discuss / Fix / Mute; the Needs you tab pins a red Production row; the
  * tab title gets "● " and the favicon a dot; on a phone the bell is in the first row next to Stop. Text contrast in
- * both themes; Fleet cards carry an environment chip and a choice on their back. /api/prod and the Fleet places are
+ * both themes; the rows of Servers & clusters carry an environment chip, the Status tab of a server or a cluster the choice. /api/prod and the Fleet places are
  * stubbed with page.route (the shape core sends); the rest is a real serve. Sample data only.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes previews.
  */
@@ -39,10 +39,10 @@ const problem = (o: Record<string, unknown>) => ({ env: 'production', severity: 
 const RED = {
   status: 'red', count: 3, staging: 1, pending: 0, since: now - 510e3, checkedAt: now - 8e3,
   problems: [
-    problem({ id: 'alert:a1', kind: 'alert', title: 'ApiErrorRate: 5xx above 4% for 5 min', where: 'server web-1', since: now - 600e3, link: '#fleet/server/web-1', finding: 41 }),
-    problem({ id: 'silent:cluster:eu-1', kind: 'silent', severity: 'critical', title: 'Its cluster agent is silent: the cluster cannot be read', where: 'cluster eu-1', since: now - 1500e3, link: '#fleet/cluster/eu-1', source: undefined }),
+    problem({ id: 'alert:a1', kind: 'alert', title: 'ApiErrorRate: 5xx above 4% for 5 min', where: 'server web-1', since: now - 600e3, link: '#knowledge/node/host/web-1?tab=status', finding: 41 }),
+    problem({ id: 'silent:cluster:eu-1', kind: 'silent', severity: 'critical', title: 'Its cluster agent is silent: the cluster cannot be read', where: 'cluster eu-1', since: now - 1500e3, link: '#knowledge/node/cluster/eu-1?tab=status', source: undefined }),
     problem({ id: 'task:OPS-12', kind: 'task', severity: 'high', title: 'dop task failed: Roll back the payments release', where: 'task OPS-12', since: now - 3000e3, link: '#task/OPS-12', task: 'OPS-12', source: undefined }),
-    problem({ id: 'alert:s1', kind: 'alert', env: 'staging', severity: 'warning', title: 'DiskFilling: /var at 87%', where: 'server stage-db', link: '#fleet/server/stage-db', finding: 42 }),
+    problem({ id: 'alert:s1', kind: 'alert', env: 'staging', severity: 'warning', title: 'DiskFilling: /var at 87%', where: 'server stage-db', link: '#knowledge/node/host/stage-db?tab=status', finding: 42 }),
   ],
   muted: [],
   production: [{ key: 'server:web-1', kind: 'server', name: 'web-1', from: 'alert labels env=production' }, { key: 'cluster:eu-1', kind: 'cluster', name: 'eu-1', from: 'node labels env=prod' }],
@@ -156,7 +156,7 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
     expect(await page.evaluate(() => document.activeElement?.id)).toBe('prodbell');
 
     cur = RED;
-    await page.goto(`${w.url}/#fleet/all`);
+    await page.goto(`${w.url}/#settings/infrastructure/servers`);
     await page.waitForSelector('[data-prod-bell=red][data-n="3"]');
     expect(await page.getAttribute('[data-prod-bell]', 'aria-label')).toBe('Production: 3 problems, staging: 1');
     expect(await page.title()).toBe('● dop');
@@ -180,6 +180,22 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
     expect(await page.$$eval('[data-prod-panel] [data-prod-item="silent:cluster:eu-1"] .pa > *', (xs) => xs.map((x) => x.textContent))).toEqual(['Open ↗', 'Mute']);
     expect(await page.getAttribute('[data-prod-panel] [data-prod-item="task:OPS-12"] [data-prod-discuss]', 'href')).toBe('#task/OPS-12');
     if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, 'prod-bell-red-panel-1440-day.png') }); }
+    // Discuss stays on the page (owner 2026-12-25): no side chat here, so the chat drawer opens over Servers & clusters
+    await page.click('[data-prod-panel] [data-prod-item="alert:a1"] [data-prod-discuss]');
+    await page.waitForSelector('[data-chatpanel=drawer]');
+    await page.waitForSelector('[data-prod-panel]', { state: 'detached' });
+    expect(await page.evaluate(() => location.hash)).toBe('#settings/infrastructure/servers');
+    // on the Inbox it opens in the chat column on the right, the page stays
+    await page.goto(`${w.url}/#inbox/needs`);
+    await page.waitForSelector('[data-chatpanel=side]');
+    await page.click('[data-prod-bell]');
+    await page.waitForSelector('[data-prod-panel=red]');
+    await page.click('[data-prod-panel] [data-prod-item="alert:a1"] [data-prod-discuss]');
+    await page.waitForFunction(() => document.querySelector('[data-chatpanel=side] [data-chatctx]:not([hidden])') !== null || (document.querySelector('[data-chatpanel=side]')?.textContent || '').includes('finding'), undefined, { timeout: 5000 });
+    expect(await page.evaluate(() => location.hash)).toBe('#inbox/needs');
+    expect(await page.$('[data-chatpanel=drawer]')).toBeNull();
+    await page.click('[data-prod-bell]');
+    await page.waitForSelector('[data-prod-panel=red]');
     // a press outside closes it
     await page.mouse.click(700, 600);
     await page.waitForSelector('[data-prod-panel]', { state: 'detached' });
@@ -215,8 +231,8 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    const disk = problem({ id: 'alert:d1', kind: 'alert', severity: 'warning', title: 'DiskSpaceHigh: web-1: disk 91% full', where: 'server web-1', since: now - 600e3, link: '#fleet/server/web-1', finding: 51, fixKind: 'ops' });
-    const svc = problem({ id: 'alert:l1', kind: 'alert', title: 'LedgerErrors: 5xx above 4%', where: 'cluster eu-1', since: now - 600e3, link: '#fleet/cluster/eu-1', finding: 52, fixKind: 'pr' });
+    const disk = problem({ id: 'alert:d1', kind: 'alert', severity: 'warning', title: 'DiskSpaceHigh: web-1: disk 91% full', where: 'server web-1', since: now - 600e3, link: '#knowledge/node/host/web-1?tab=status', finding: 51, fixKind: 'ops' });
+    const svc = problem({ id: 'alert:l1', kind: 'alert', title: 'LedgerErrors: 5xx above 4%', where: 'cluster eu-1', since: now - 600e3, link: '#knowledge/node/cluster/eu-1?tab=status', finding: 52, fixKind: 'pr' });
     let fixed = false;
     const cur = () => ({ ...RED, count: 2, problems: [fixed ? { ...disk, fixTask: 'OPS-1', fixTaskState: 'Triage' } : disk, svc] });
     await stubProd(page, cur);
@@ -280,7 +296,7 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
     // only production problems in the row
     expect(await page.$$eval('[data-prod-row] [data-prod-item]', (xs) => xs.map((x) => (x as HTMLElement).dataset.env))).toEqual(['production', 'production', 'production']);
     cur = GREY;
-    await page.goto(`${w.url}/#fleet/all`);
+    await page.goto(`${w.url}/#settings/infrastructure/servers`);
     await page.goto(`${w.url}/#inbox/needs`);
     await page.waitForSelector('[data-prod-bell=grey]');
     await page.waitForSelector('[data-needs-top]');
@@ -315,7 +331,7 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
     await page.close();
   }, 60_000);
 
-  it('contrast: the bell, the panel, the Needs you row and the Fleet chips meet WCAG AA in light and dark', async () => {
+  it('contrast: the bell, the panel, the Needs you row and the environment chips of Servers & clusters meet WCAG AA in light and dark', async () => {
     const found: string[] = [];
     for (const dark of [false, true]) {
       for (const cur of [RED, GREY, AMBER]) {
@@ -329,39 +345,41 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
         await page.click('[data-prod-bell]');
         await page.waitForSelector('[data-prod-panel]');
         found.push(...(await contrastIssues(page, '.top .bellw, .nrow.prodrow')).map((x) => `${dark ? 'dark' : 'light'} ${cur.status}: ${x}`));
-        await page.goto(`${w.url}/#fleet/all`);
+        await page.goto(`${w.url}/#settings/infrastructure/servers`);
         await page.waitForSelector('[data-env-chip]');
-        found.push(...(await contrastIssues(page, '.fch')).map((x) => `${dark ? 'dark' : 'light'} fleet: ${x}`));
+        found.push(...(await contrastIssues(page, '[data-infra-table=places]')).map((x) => `${dark ? 'dark' : 'light'} servers: ${x}`));
         await page.close();
       }
     }
     expect(found).toEqual([]);
   }, 180_000);
 
-  it('Fleet: an environment chip on each card; on its back where it was read and a person\'s choice, posted with why', async () => {
+  it('Servers & clusters: an environment chip on each row; on the Status tab where it was read and a person\'s choice, posted with why', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     const posts: { path: string; body: unknown }[] = [];
     await stubProd(page, () => RED, posts);
     await sampleFleet(page);
     await signIn(page, w, true);
-    await page.goto(`${w.url}/#fleet/all`);
+    await page.goto(`${w.url}/#settings/infrastructure/servers`);
     await page.waitForSelector('[data-env-chip]');
-    expect(await page.$$eval('[data-fleet-list] .fcard', (xs) => xs.map((x) => `${(x as HTMLElement).dataset.fkind}:${x.querySelector('h3')!.textContent}=${x.querySelector('[data-env-chip]')?.textContent ?? '-'}`).sort()))
+    expect(await page.$$eval('[data-infra-table=places] tr[data-place]', (xs) => xs.map((x) => `${(x as HTMLElement).dataset.kind}:${x.querySelector('[data-place-link]')!.textContent}=${x.querySelector('[data-env-chip]')?.textContent ?? '-'}`).sort()))
       .toEqual(['cluster:Cluster eu-1=prod', 'cluster:Cluster lab=dev', 'server:stage-db=staging', 'server:web-1=prod']);
     if (SHOTS) {
-      await page.screenshot({ path: join(SHOTS, 'fleet-env-chips-1440-dusk.png') });
+      await page.screenshot({ path: join(SHOTS, 'servers-env-chips-1440-dusk.png') });
       const p2 = await b.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
       await stubProd(p2, () => RED);
       await sampleFleet(p2);
       await signIn(p2, w, true);
-      await p2.goto(`${w.url}/#fleet/all`);
+      await p2.goto(`${w.url}/#settings/infrastructure/servers`);
       await p2.waitForSelector('[data-env-chip]');
-      await p2.screenshot({ path: join(SHOTS, 'fleet-env-chips-390-dusk.png') });
+      await p2.screenshot({ path: join(SHOTS, 'servers-env-chips-390-dusk.png') });
       await p2.close();
     }
-    const card = '[data-fkind=cluster][data-cluster="lab"]';
-    await page.click(`${card} [data-flip-btn=front]`);
-    await page.waitForSelector(`${card}[data-flipped=true] [data-env-box="cluster:lab"]`);
+    // the environment is chosen on the cluster's Status tab (its Knowledge node), the row's name leads there
+    expect(await page.getAttribute('[data-place="cluster:lab"] [data-place-link]', 'href')).toBe('#knowledge/node/cluster/lab?tab=status');
+    await page.click('[data-place="cluster:lab"] [data-place-link]');
+    const card = '[data-knode-panel=status]';
+    await page.waitForSelector(`${card} [data-env-box="cluster:lab"]`);
     expect(await page.textContent(`${card} [data-env-box] dd`)).toBe('dev · set by anna (“test bench”)');
     await page.selectOption(`${card} [data-env-select]`, 'staging');
     await page.fill(`${card} [data-env-why]`, 'it runs the stage now');

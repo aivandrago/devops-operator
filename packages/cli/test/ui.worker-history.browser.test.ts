@@ -1,5 +1,5 @@
 /**
- * Fleet → Worker history in a real browser: while no worker runs, its first line says when one last ran and how many
+ * Settings → Infrastructure → Workers, its history, in a real browser: while no worker runs, its first line says when one last ran and how many
  * tasks since then ended before a worker started; "why" lists them with the reason of their last move. The line
  * follows the store without a reload (the page's one event stream), times in the viewer's zone, 24 h.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> keeps the previews.
@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SessionLog, makeRedactor } from '@devops-operator/core';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -18,7 +18,7 @@ const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
 const SHOTS = process.env.DOP_SHOTS;
 
-describe.runIf(!!PW)('Fleet: worker history says what happened since the last worker', () => {
+describe.runIf(!!PW)('Settings → Workers: worker history says what happened since the last worker', () => {
   it('last run, tasks that ended before a worker with why, live without a reload, 24 h', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const dir = mkdtempSync(join(tmpdir(), 'dop-ui-wkhist-'));
@@ -34,7 +34,7 @@ describe.runIf(!!PW)('Fleet: worker history says what happened since the last wo
     const at = new Date(ran); at.setUTCHours(15, 0, 0, 0);
     // the store's clock: the afternoon two days ago while the worker runs, now after it
     let then: number | null = at.getTime();
-    const st = openWorkspaceState(join(dir, 'data'), 'acme', { now: () => then ?? Date.now() });
+    const st = openProfileState(join(dir, 'data'), 'acme', { now: () => then ?? Date.now() });
     const log = new SessionLog({ store: st, workspace: 'acme', redact: makeRedactor(), now: () => at.getTime(), flushMs: 1 });
     st.upsertTask({ key: 'PLAT-2', workspace: 'acme', title: 'resize', state: 'Done', created: at.getTime() - 60_000 });
     log.text('PLAT-2', 'plan', 'did it');
@@ -56,7 +56,7 @@ describe.runIf(!!PW)('Fleet: worker history says what happened since the last wo
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector('[data-itab]');
-      await page.goto(`http://127.0.0.1:${port}/#fleet/all`);
+      await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/workers`);
       const line = '[data-sessions-since] summary';
       await page.waitForSelector(line);
       const text = (await page.textContent(line))!;

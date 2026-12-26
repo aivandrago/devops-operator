@@ -140,6 +140,21 @@ describe('review help: duplicates', () => {
     expect(conflict).toMatchObject({ kind: 'conflict', keep: `F${c.id}`, safe: false });
   });
 
+  it('the duplicate pass reads the facts and learned nodes once, not one by one (each single read is a round trip on the store)', () => {
+    const w = world();
+    const a = w.fact('Billing deploys run on Fridays.', 'service:billing', 'confirmed', 'person');
+    w.fact('billing deploys run on fridays', 'service:billing', 'proposed', 'learned', { confidence: 0.7 });
+    w.know.addFact({ node: 'service:billing', text: 'Billing deploys run on Mondays since the freeze.', status: 'proposed', replaces: a.id, source: { kind: 'learned', by: 'core', confidence: 0.85 } });
+    w.know.upsertLearned({ kind: 'node', type: 'host', name: 'edge', title: 'edge host', node: 'host:edge', status: 'review', confidence: 0.7, source: { kind: 'task', ref: 'acme/billing#1', title: 't', at: 1 }, by: 'core' });
+    const before = JSON.stringify(w.reviewer.groups());
+    let singles = 0;
+    const gf = w.know.getFact.bind(w.know), gl = w.know.getLearned.bind(w.know);
+    w.know.getFact = (id) => { singles++; return gf(id); };
+    w.know.getLearned = (id) => { singles++; return gl(id); };
+    expect(JSON.stringify(w.reviewer.groups())).toBe(before);
+    expect(singles).toBe(0);
+  });
+
   it('the model pass: groups parsed (known ids only, sure enough), asked again only for parts that changed; Keep both is never asked again', async () => {
     const w = world({ dedupe: (r) => ({ groups: [
       { ids: ['F1', 'f2', 'F99'], kind: 'duplicate', merged: 'Changing the worker size replaces the nodes; plan before you apply.', keep: 'F2', why: 'both say a size change replaces nodes', confidence: 0.9 },

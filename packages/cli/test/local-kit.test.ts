@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseOne } from '@devops-operator/resources';
-import { RELEASE_REGISTRY, discoverInImage, isCheckout, local, localDir, releaseImages, type LocalCtx } from '../src/local-kit.js';
+import { RELEASE_REGISTRY, clientScan, discoverInImage, discoverOverride, isCheckout, local, localDir, releaseImages, type LocalCtx } from '../src/local-kit.js';
+import type { Capture } from '../src/container-engine.js';
 import { VERSION } from '../src/tui/remote.js';
 import { groupOf, run as cli } from '../src/main.js';
 
@@ -17,16 +18,19 @@ function world(o: { env?: Record<string, string>; cwd?: string; ready?: boolean;
   const home = tmp('dop-local-home-');
   const cwd = o.cwd ?? tmp('dop-local-cwd-');
   const calls: string[][] = [];
+  const probes: string[][] = [];
   const out: string[] = [], err: string[] = [];
   const env = { DOP_LOCAL_DIR: join(home, 'kit'), CLAUDE_CODE_OAUTH_TOKEN: 'x', ...o.env };
   const c: LocalCtx = {
     io: { out: (s) => out.push(s), err: (s) => err.push(s) },
-    run: (argv) => { calls.push(argv); return o.docker === false && argv[1] === 'compose' && argv[2] === 'version' ? 127 : 0; },
+    run: (argv) => { calls.push(argv); return 0; },
+    // Docker with compose, unless docker: false (nothing on PATH)
+    capture: (argv) => { probes.push(argv); return { code: o.docker === false ? 127 : 0, out: '', err: '' }; },
     env, cwd, home, uid: 1234, gid: 5678, platform: 'linux',
     now: () => new Date('2026-12-23T10:00:00Z'),
     ready: async () => o.ready ?? true, sleep: async () => {}, waitMs: 0,
   };
-  return { c, home, cwd, calls, out, err, dir: join(home, 'kit') };
+  return { c, home, cwd, calls, probes, out, err, dir: join(home, 'kit') };
 }
 
 const upCall = (calls: string[][]) => calls.find((x) => x.includes('up'))!;
@@ -41,7 +45,8 @@ describe('dop local up, the release way (no checkout)', () => {
     expect(y).toContain('"127.0.0.1:8770:8770"');
     expect(y).toMatch(/read_only: true[\s\S]*cap_drop: \[ALL\]/);
     expect(parseOne(y).error).toBeUndefined();
-    expect(w.calls[0]).toEqual(['docker', 'compose', 'version']);
+    expect(w.probes.slice(0, 2)).toEqual([['docker', 'version', '--format', '{{.Server.Version}}'], ['docker', 'compose', 'version']]);
+    expect(JSON.parse(readFileSync(join(w.dir, 'settings.json'), 'utf8')).engine).toBe('docker');
     expect(upCall(w.calls)).toEqual(['docker', 'compose', '--project-directory', w.dir, '-f', join(w.dir, 'compose.yaml'), 'up', '-d', '--pull', 'missing']);
     expect(w.out.join('\n')).toContain('dop is up: http://127.0.0.1:8770');
     expect(w.out.join('\n')).toContain('dop local admin api user add <you> --roles platform-lead');
@@ -113,7 +118,7 @@ describe('dop local up, the release way (no checkout)', () => {
     expect(w.err.join('\n')).toContain('needs a checkout');
     const n = world({ docker: false });
     expect(await local(['up'], n.c)).toBe(1);
-    expect(n.err.join('\n')).toContain('needs Docker with Compose v2');
+    expect(n.err.join('\n')).toContain('finds neither docker nor podman');
     expect(n.calls.some((x) => x.includes('up'))).toBe(false);
   });
 
@@ -221,5 +226,120 @@ describe('the command tree', () => {
     const out: string[] = [];
     expect(await cli(['local', 'dir'], { out: (s) => out.push(s), err: () => {} })).toBe(0);
     expect(out[0]).toBe(localDir());
+  });
+});
+
+describe('dop local with Podman', () => {
+  const SOCK = '/var/folders/ab/T/podman/podman-machine-default-api.sock';
+  /** A second macOS user: the main user's Docker refuses, Podman's own machine runs; compose via docker-compose. */
+  const podmanWorld = (o: { env?: Record<string, string>; cwd?: string } = {}) => {
+    const w = world(o);
+    const table: Record<string, string> = {
+      'podman version --format {{.Client.Version}}': '6.2.1',
+      'podman machine inspect --format {{.State}}|{{.ConnectionInfo.PodmanSocket.Path}}|{{.Rootful}}': `running|${SOCK}|false`,
+      'podman info --format {{.Version.Version}}': '6.2.1',
+      'docker-compose version': 'Docker Compose version v5.8.1',
+    };
+    const capture: Capture = (argv) => {
+      w.probes.push(argv);
+      const k = argv.join(' ');
+      if (k in table) return { code: 0, out: table[k]!, err: '' };
+      if (argv[0] === 'docker') return { code: 1, out: '', err: 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' };
+      return { code: 1, out: '', err: '' };
+    };
+    const envs: (Record<string, string | undefined> | undefined)[] = [];
+    w.c.capture = capture;
+    w.c.platform = 'darwin';
+    w.c.run = (argv, env) => { w.calls.push(argv); envs.push(env); return 0; };
+    return { ...w, envs };
+  };
+
+  it('up: docker-compose at the machine socket, the engine kept for down, logs and admin', async () => {
+    const w = podmanWorld();
+    expect(await local(['up', '--discover', '--solo-owner', 'test'], w.c)).toBe(0);
+    const files = ['--project-directory', w.dir, '-f', join(w.dir, 'compose.yaml'), '-f', join(w.dir, 'compose.discover.yaml')];
+    expect(upCall(w.calls)).toEqual(['docker-compose', ...files, 'up', '-d', '--pull', 'missing']);
+    expect(w.envs.at(-1)).toEqual({ DOCKER_HOST: `unix://${SOCK}` });
+    expect(w.out.join('\n')).toContain(`engine: Podman (rootless) (docker-compose at ${SOCK})`);
+    expect(JSON.parse(readFileSync(join(w.dir, 'settings.json'), 'utf8'))).toMatchObject({ engine: 'podman', soloOwner: 'test' });
+    // the socket volume shared under SELinux (:z), the helper still as you (the machine shares /Users as you)
+    const d = readFileSync(join(w.dir, 'compose.discover.yaml'), 'utf8');
+    expect(d.match(/- dop-host:\/run\/dop-host:z$/gm)).toHaveLength(2);
+    expect(d).toContain('user: "1234:5678"');
+    expect(d).not.toContain('label=disable');
+    expect(parseOne(d).error).toBeUndefined();
+    w.calls.length = 0; w.probes.length = 0;
+    expect(await local(['down', '-v'], w.c)).toBe(0);
+    expect(w.calls).toEqual([['docker-compose', ...files, 'down', '-v']]);
+    // the saved engine: Docker is not even asked
+    expect(w.probes.some((p) => p[0] === 'docker' && p[1] === 'version')).toBe(false);
+    expect(await local(['ps', '--engine', 'docker'], w.c)).toBe(1);
+    expect(w.err.at(-1)).toMatch(/^dop local ps: .*permission denied/);
+  });
+
+  it('--engine docker on a machine where only Podman works: Docker\'s own message, nothing started', async () => {
+    const w = podmanWorld();
+    expect(await local(['up', '--engine', 'docker'], w.c)).toBe(1);
+    expect(w.err.join('\n')).toContain("permission denied");
+    expect(w.calls).toEqual([]);
+    expect(await local(['up', '--engine', 'lxc'], w.c)).toBe(1);
+    expect(w.err.join('\n')).toContain('--engine: docker, podman or auto (got lxc)');
+  });
+
+  it('a stopped machine: up says podman machine start and runs nothing', async () => {
+    const w = podmanWorld({ env: { DOP_CONTAINER_ENGINE: 'podman' } });
+    const inner = w.c.capture!;
+    w.c.capture = (argv, env) => (argv[1] === 'machine' ? { code: 0, out: `stopped|${SOCK}|false`, err: '' } : inner(argv, env));
+    expect(await local(['up'], w.c)).toBe(1);
+    expect(w.err.join('\n')).toContain('podman machine start');
+    expect(w.calls).toEqual([]);
+  });
+
+  it('the source way with --engine podman; down --engine podman', async () => {
+    const cwd = tmp('dop-checkout-');
+    writeFileSync(join(cwd, 'compose.yaml'), 'services: {}\n');
+    mkdirSync(join(cwd, 'images', 'core'), { recursive: true });
+    writeFileSync(join(cwd, 'images', 'core', 'Dockerfile'), 'FROM scratch\n');
+    const w = podmanWorld({ cwd });
+    expect(await local(['up', '--engine', 'podman', '--dry-run'], w.c)).toBe(0);
+    expect(w.out.at(-1)).toBe(`podman compose -f ${join(cwd, 'compose.yaml')} up -d`);
+    expect(await local(['up', '--engine', 'podman'], w.c)).toBe(0);
+    expect(w.calls.at(-1)).toEqual(['docker-compose', '-f', join(cwd, 'compose.yaml'), 'up', '-d']);
+    expect(await local(['down', '--engine', 'podman'], w.c)).toBe(0);
+    expect(w.calls.at(-1)).toEqual(['docker-compose', '-f', join(cwd, 'compose.yaml'), 'down']);
+  });
+
+  it('an earlier compose.discover.yaml written for Docker: up on Podman says to write it again', async () => {
+    const w = podmanWorld();
+    mkdirSync(w.dir, { recursive: true });
+    writeFileSync(join(w.dir, 'compose.discover.yaml'), discoverOverride({ home: '/Users/a', uid: 1, gid: 2, mounts: [], at: 'x', platform: 'darwin' }));
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(w.err.join('\n')).toContain('was written for Docker: run dop local up --discover again');
+  });
+
+  it('rootless on Linux: the helper is uid 0 of its namespace (you), unlabelled for SELinux; the volume shared', () => {
+    const d = discoverOverride({ home: '/home/anna', uid: 1000, gid: 1000, mounts: [{ host: '/home/anna/.aws', container: '/host/root/home/anna/.aws' }], at: 'x', platform: 'linux', image: 'h:1', engine: { name: 'podman', rootless: true } });
+    expect(d).toContain('user: "0:0"');
+    expect(d).toContain('group_add: ["0"]');
+    expect(d).toContain('o: "uid=0,gid=0,mode=0770,size=1m"');
+    expect(d).toContain('security_opt: ["no-new-privileges:true", "label=disable"]');
+    expect(d.match(/:z$/gm)).toHaveLength(2);
+    expect(parseOne(d).error).toBeUndefined();
+    // rootful Podman on Linux: your uid as with Docker
+    const r = discoverOverride({ home: '/home/anna', uid: 1000, gid: 1000, mounts: [], at: 'x', platform: 'linux', engine: { name: 'podman', rootless: false } });
+    expect(r).toContain('user: "1000:1000"');
+    // Docker: as before, no :z, no label option
+    const k = discoverOverride({ home: '/home/anna', uid: 1000, gid: 1000, mounts: [], at: 'x', platform: 'linux', engine: { name: 'docker', rootless: false } });
+    expect(k).not.toMatch(/:z$|label=disable/m);
+    const a = discoverInImage({ home: '/home/anna', mounts: [], uid: 1000, gid: 1000, image: 'i', json: false, cli: 'podman', engine: { name: 'podman', rootless: true }, platform: 'linux' });
+    expect(a.join(' ')).toContain('--security-opt label=disable --user 0:0');
+  });
+
+  it("the client's scan runs with podman run", () => {
+    const w = podmanWorld();
+    mkdirSync(join(w.home, '.aws'));
+    writeFileSync(join(w.home, '.aws', 'config'), '[default]\n');
+    expect(clientScan({ home: w.home, json: false, extra: [] }, w.c)).toBe(0);
+    expect(w.calls.at(-1)!.slice(0, 3)).toEqual(['podman', 'run', '--rm']);
   });
 });

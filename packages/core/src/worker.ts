@@ -225,9 +225,12 @@ export class WorkerPool {
     return { text: b.subarray(0, max).toString('utf8'), truncated: b.length > max };
   }
 
-  /** Write a file of the task's work folder (a fix before it is committed); folders are made as needed. */
-  async writeFile(task: string, rel: string, content: string): Promise<void> {
-    if (Buffer.byteLength(content) > 1024 * 1024) throw new Error('a file is at most 1 MiB');
+  /**
+   * Write a file of the task's work folder (a fix before it is committed); folders are made as needed. At most `max`
+   * bytes: 1 MiB for a whole content the agent writes (write_file), more for a passage changed in a file (edit_file).
+   */
+  async writeFile(task: string, rel: string, content: string, max = 1024 * 1024): Promise<void> {
+    if (Buffer.byteLength(content) > max) throw new Error(`a file is at most ${max / 1024 / 1024} MiB`);
     const id = await this.ensure(task);
     const path = workPath(rel);
     const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', `mkdir -p "$(dirname "$1")" && ${INSIDE} && cat > "$p"`, 'write', path], stdin: content, user: this.o.user ?? '10001:10001' });

@@ -2,41 +2,42 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { KnowledgeStore, EmbeddedKnowledgeStore, SqliteStateStore, embeddedOn, loadEmbedded, openWorkspaceState } from '../src/index.js';
+import { KnowledgeStore, KurwaKnowledgeStore, SqliteStateStore, kurwaOn, loadKurwa, openWorkspaceState } from '../src/index.js';
 
-// The embedded store is a native module built elsewhere; these tests run when DOP_EMBEDDED_ADDON names it
+// The embedded store is a native module built elsewhere; these tests run when DOP_KURWA_ADDON names it
 // (DOP_EMBED_MODEL adds the vector tests), and are skipped otherwise.
-const ADDON = process.env.DOP_EMBEDDED_ADDON;
+const ADDON = process.env.DOP_KURWA_ADDON;
 const MODEL = process.env.DOP_EMBED_MODEL;
-const env = (more: Record<string, string> = {}) => ({ DOP_STORE: 'embedded', ...(ADDON ? { DOP_EMBEDDED_ADDON: ADDON } : {}), ...more });
+const env = (more: Record<string, string> = {}) => ({ DOP_STORE: 'kurwa-knowledge', ...(ADDON ? { DOP_KURWA_ADDON: ADDON } : {}), ...more });
 const person = { kind: 'person' as const, by: 'anna' };
-const dir = () => mkdtempSync(join(tmpdir(), 'dop-embedded-'));
+const dir = () => mkdtempSync(join(tmpdir(), 'dop-kurwa-'));
 
 describe('the store switch', () => {
-  it('is off unless DOP_STORE=embedded', () => {
-    expect(embeddedOn({})).toBe(false);
-    expect(embeddedOn({ DOP_STORE: 'sqlite' })).toBe(false);
-    expect(embeddedOn({ DOP_STORE: 'embedded' })).toBe(true);
+  it('is off unless DOP_STORE=kurwa-knowledge', () => {
+    expect(kurwaOn({})).toBe(false);
+    expect(kurwaOn({ DOP_STORE: 'sqlite' })).toBe(false);
+    expect(kurwaOn({ DOP_STORE: 'kurwa-knowledge' })).toBe(true);
+    expect(kurwaOn({ DOP_STORE: 'kurwa' })).toBe(false);
   });
   it('a missing module is an error that says what to do, not a silent fallback', () => {
-    expect(() => loadEmbedded({ DOP_EMBEDDED_ADDON: '/nonexistent/embedded' })).toThrow(/cannot be loaded.*unset DOP_STORE/);
-    const s = openWorkspaceState(dir(), 'acme', { env: { DOP_STORE: 'embedded', DOP_EMBEDDED_ADDON: '/nonexistent/embedded' } });
+    expect(() => loadKurwa({ DOP_KURWA_ADDON: '/nonexistent/kurwa' })).toThrow(/cannot be loaded.*unset DOP_STORE/);
+    const s = openWorkspaceState(dir(), 'acme', { env: { DOP_STORE: 'kurwa-knowledge', DOP_KURWA_ADDON: '/nonexistent/kurwa' } });
     expect(() => s.knowledge('acme')).toThrow(/cannot be loaded/);
     s.close();
   });
   it('without the switch the knowledge store is the SQLite one', () => {
     const s = openWorkspaceState(dir(), 'acme', { env: {} });
-    expect(s.knowledge('acme')).not.toBeInstanceOf(EmbeddedKnowledgeStore);
+    expect(s.knowledge('acme')).not.toBeInstanceOf(KurwaKnowledgeStore);
     s.close();
   });
 });
 
-describe.skipIf(!ADDON)('knowledge through the embedded store (DOP_STORE=embedded)', () => {
+describe.skipIf(!ADDON)('knowledge through the embedded store (DOP_STORE=kurwa-knowledge)', () => {
   it('search follows every change made in SQLite: add, edit, retire, expire, documents', () => {
     let t = 1_797_000_000_000;
     const s = openWorkspaceState(dir(), 'acme', { env: env(), now: () => t });
     const k = s.knowledge('acme');
-    expect(k).toBeInstanceOf(EmbeddedKnowledgeStore);
+    expect(k).toBeInstanceOf(KurwaKnowledgeStore);
     const a = k.addFact({ node: 'service:billing', text: 'Billing deploys only through Argo CD', status: 'confirmed', source: person });
     k.addFact({ node: 'service:web', text: 'The web tier runs on nginx behind the proxy', status: 'confirmed', source: person });
     const p = k.addFact({ node: 'service:billing', text: 'Billing invoices are sent at midnight', status: 'proposed', source: { kind: 'agent', by: 'dop' } });
@@ -93,7 +94,7 @@ describe.skipIf(!ADDON)('knowledge through the embedded store (DOP_STORE=embedde
     expect(k.search({ text: 'runners', nodes: ['service:ops'], limit: 5 })).toHaveLength(1);
     // a second store on the same file: the embedded directory is held, so it works on SQLite alone
     const other = openWorkspaceState(d, 'acme', { env: env() });
-    expect(other.knowledge('acme')).not.toBeInstanceOf(EmbeddedKnowledgeStore);
+    expect(other.knowledge('acme')).not.toBeInstanceOf(KurwaKnowledgeStore);
     expect(other.knowledge('acme')).toBeInstanceOf(KnowledgeStore);
     other.knowledge('acme').addFact({ node: 'service:ops', text: 'Second fact about runners', status: 'confirmed', source: person });
     other.close();

@@ -68,6 +68,8 @@ async function drive(d: Drive) {
   const systems: Record<string, string> = {};
   const offered: Record<string, string[]> = {};
   const denied: Record<string, { tool: string; reason: string }[]> = {};
+  /** What the agent's tools answered in each step (the scripted model joins their texts). */
+  const results: Record<string, string> = {};
   const runner: Runner = d.runner ?? (async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 }));
   const model = new ScriptedModel({
     structured: {
@@ -98,6 +100,7 @@ async function drive(d: Drive) {
     const r = await agent(req);
     const step = /^Plan step (\S+) \(/.exec(req.prompt)?.[1] ?? req.role;
     denied[step] = r.denied;
+    results[step] = r.text;
     return r;
   };
   const cat = d.cat ?? catalogue();
@@ -107,7 +110,7 @@ async function drive(d: Drive) {
   const first = await op.run('PLAT-1');
   const steps = () => Object.fromEntries(store.getSteps('PLAT-1').map((s) => [s.step, s.state]));
   const audit = (kind: string) => store.auditOf([kind], { task: 'PLAT-1' }).map((r) => r.data as Record<string, any>);
-  return { store, op, first, steps, audit, prompts, systems, offered, denied, agent: (cat.ofKind('Playbook').find((e) => e.name === d.playbook)!.resource!.spec as { agent: string }).agent };
+  return { store, op, first, steps, audit, prompts, systems, offered, denied, results, agent: (cat.ofKind('Playbook').find((e) => e.name === d.playbook)!.resource!.spec as { agent: string }).agent };
 }
 
 const LOG = [
@@ -314,8 +317,8 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     apply: [{ tool: 'run', input: { server: 'terraform-repo', command: 'terraform apply -auto-approve' } }],
   };
 
-  function setup(o: { repositories?: string[]; maxBytes?: number } = {}) {
-    const archive = repoArchive('dop-sandbox', { 'versions.tf': VERSIONS, 'main.tf': MAIN, 'terraform.tfvars': 'pet_length = 2\n', '.env': 'AWS_SECRET_ACCESS_KEY=never\n' });
+  function setup(o: { repositories?: string[]; maxBytes?: number; versions?: string } = {}) {
+    const archive = repoArchive('dop-sandbox', { 'versions.tf': o.versions ?? VERSIONS, 'main.tf': MAIN, 'terraform.tfvars': 'pet_length = 2\n', '.env': 'AWS_SECRET_ACCESS_KEY=never\n' });
     const branchArchive = repoArchive('dop-sandbox', { 'versions.tf': BUMPED, 'main.tf': MAIN, 'CHANGELOG.md': 'from the PR branch\n' });
     const ran: { argv: string[]; workdir: string }[] = [];
     const docker: ShellDocker = new ShellDocker((argv, workdir) => {
@@ -439,6 +442,62 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     expect(b.audit('repo.checkout')).toEqual([]);
     expect(b.steps()).toMatchObject({ checkout: 'failed' });
   });
+
+  // #334: a built file of a few MB (the dashboard page is ~1.6 MB) is changed by one passage and goes into the PR whole
+  const AWS_KEY = `AKIA${'Q'.repeat(16)}`;
+  const PAD = '# padding of a large generated file, line after line, so that the file is several MiB\n';
+  const large = (bytes: number) => {
+    const tail = `# key = "${AWS_KEY}"\n`;
+    const body = PAD.repeat(Math.ceil(bytes / PAD.length)).slice(0, bytes - VERSIONS.length - tail.length);
+    return VERSIONS + body + tail;
+  };
+  const LARGE_STEPS = (from: number): NonNullable<Drive['steps']> => ({
+    ...STEPS,
+    // deep into the file, past the first MiB: one bounded part is read
+    checkout: [{ tool: 'find_in_files', input: { path: 'repo', text: 'key = ' } }, { tool: 'read_file', input: { path: 'repo/versions.tf', from_line: String(from), lines: '5000' } }],
+    change: [{ tool: 'edit_file', input: { path: 'repo/versions.tf', old_text: 'version = "3.5.1"', new_text: 'version = "3.6.3"' } }],
+  });
+
+  it('a text file of ~2 MiB: read in a bounded part, one passage edited, staged without content, the PR holds the whole file redacted', async () => {
+    const big = large(2 * 1024 * 1024);
+    const lines = big.split('\n').length - 1;
+    const w = setup({ versions: big });
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump random to 3.6.3', inputs: INPUTS(), steps: LARGE_STEPS(lines - 20), cat: catalogue({ autonomy: 'auto', files: files() }), extra: w.extra });
+    expect(r.steps()).toMatchObject({ checkout: 'done', change: 'done', pr: 'done' });
+    // the model read one part: the last lines, the key in them redacted, far below the size of the file
+    expect(r.results.checkout).toContain('versions.tf:');
+    expect(r.results.checkout).toContain(`lines ${lines - 20}-${lines} of ${lines}`);
+    expect(r.results.checkout).not.toContain(AWS_KEY);
+    expect(r.results.checkout!.length).toBeLessThan(70_000);
+    expect(r.results.change).toContain('edited repo/versions.tf: one passage replaced');
+    const changed = big.replace('3.5.1', '3.6.3');
+    // the pull request carries the whole changed file, not a cut one, with the key redacted at its end
+    const put = w.host.writes().find((c) => c.path.endsWith('/contents/versions.tf'))!;
+    const sent = Buffer.from(put.body.content, 'base64').toString('utf8');
+    expect(sent.startsWith(changed.slice(0, changed.length - 100))).toBe(true);
+    expect(sent).not.toContain(AWS_KEY);
+    expect(sent.split('\n')).toHaveLength(changed.split('\n').length);
+    expect(r.audit('pr.opened')[0]).toMatchObject({ files: [{ path: 'versions.tf', bytes: Buffer.byteLength(sent) }] });
+  }, 60_000);
+
+  it('a text file over 4 MiB: edit_file and stage_file refuse it, naming the limit; write_file stays at 1 MiB; nothing is written to Gitea', async () => {
+    const over = large(4 * 1024 * 1024 + 1);
+    // the change step: the edit is refused, and a whole content over 1 MiB too, so the step fails
+    const w = setup({ versions: over });
+    const steps = LARGE_STEPS(1);
+    steps.change = [...(steps.change as ScriptedCall[]), { tool: 'write_file', input: { path: 'repo/new.tf', content: PAD.repeat(Math.ceil((1024 * 1024 + 1) / PAD.length)) } }];
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump random to 3.6.3', inputs: INPUTS(), steps, cat: catalogue({ autonomy: 'auto', files: files() }), extra: w.extra });
+    expect(r.results.change).toContain('refused: repo/versions.tf is larger than 4 MiB');
+    expect(r.results.change).toContain('refused: a file is at most 1 MiB');
+    expect(r.steps()).toMatchObject({ checkout: 'done', change: 'failed' });
+    expect(readFileSync(join(w.docker.dir(), 'repo/versions.tf'), 'utf8')).toBe(over);
+    // staged as it is in the checkout: refused, the pull request is not opened
+    const s = setup({ versions: over });
+    const r2 = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump random to 3.6.3', inputs: INPUTS(), steps: { ...STEPS, change: [], pr: [{ tool: 'stage_file', input: { path: 'versions.tf' } }] }, cat: catalogue({ autonomy: 'auto', files: files() }), extra: s.extra });
+    expect(r2.results.pr).toContain('refused: versions.tf is larger than 4 MiB');
+    expect(r2.steps().pr).not.toBe('done');
+    expect([...w.host.writes(), ...s.host.writes()].filter((c) => c.path.includes('/contents/'))).toEqual([]);
+  }, 60_000);
 });
 
 describe('P0 unknown ticket', () => {

@@ -68,8 +68,8 @@ describe.runIf(!!PW && !!SHOTS)('design screenshots', () => {
       }
       // the coloured page blocks, light and dark, and on a phone
       for (const theme of ['light', 'dark']) {
-        for (const [name, hash, sel, width] of [['patterns', '#fleet/findings', '[data-blk=proposals]', 1280], ['inbox', '#inbox', '[data-itab=needs]', 1280], ['fleet', '#fleet/all', '[data-blk=summary]', 1280],
-          ['settings', '#settings/access/rules', '[data-q=rules]', 1280], ['sources', '#sources', '[data-blk=services]', 1280], ['patterns-390', '#fleet/findings', '[data-blk=proposals]', 390], ['settings-390', '#settings/access/rules', '[data-q=rules]', 390],
+        for (const [name, hash, sel, width] of [['patterns', '#inbox/findings', '[data-blk=proposals]', 1280], ['inbox', '#inbox', '[data-itab=needs]', 1280], ['servers', '#settings/infrastructure/servers', '[data-infra-table=places]', 1280],
+          ['settings', '#settings/access/rules', '[data-q=rules]', 1280], ['sources', '#sources', '[data-blk=services]', 1280], ['patterns-390', '#inbox/findings', '[data-blk=proposals]', 390], ['settings-390', '#settings/access/rules', '[data-q=rules]', 390],
           ['inbox-390', '#inbox', '[data-sources-strip]', 390], ['sources-390', '#sources', '[data-blk=services]', 390]] as const) {
           if (width === 390 && theme === 'dark') continue;
           await page.setViewportSize({ width, height: 900 });

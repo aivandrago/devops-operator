@@ -1,15 +1,29 @@
 /**
- * Reading a Gitea server (ToolServer `type: gitea`, SPEC §5.10.9): repositories, pull requests, issues, CI runs and their
- * logs, files. Core makes the calls and holds the token; an agent never gets it. Only GET calls, and only to the
- * repositories its Credential lists. The answers are data written by others.
+ * A Gitea server (ToolServer `type: gitea`, SPEC §5.10.9). Reading: repositories, pull requests, issues, CI runs and
+ * their logs, files: GET calls only, and only to the repositories its Credential lists. Writing, only where the
+ * Credential's writeRepositories says (none when it is left out): a comment, closing or reopening an issue or pull
+ * request, adding and removing labels that exist. A write goes through the policy like any tool of its tier; in the
+ * chat it is an approval card. Core makes the calls and holds the token; an agent never gets it. The answers are data
+ * written by others.
  */
-import type { AgentTool } from './model.js';
+import type { Decision } from '@devops-operator/policy';
+import type { AgentTool, Gate } from './model.js';
 import { SECRET_FILE } from './outputs.js';
 
-export interface GiteaLogin { url: string; token: string; /** `owner/name` or `owner/*` */ repositories: string[] }
+export interface GiteaLogin {
+  url: string; token: string;
+  /** `owner/name` or `owner/*` */
+  repositories: string[];
+  /** The repositories it may write issues and comments in (a subset of repositories); none when left out. */
+  writeRepositories?: string[];
+}
 export type GiteaFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** The tools that only read. */
 export const GITEA_TOOLS = ['repos', 'pulls', 'pull', 'issues', 'issue', 'ci', 'ci_log', 'file', 'commits'];
+/** The tools that write (issues and pull requests of writeRepositories only), with their lowest tier. */
+export const GITEA_WRITE_TOOLS = ['comment', 'issue_state', 'labels'];
+export const GITEA_WRITE_TIERS: Record<string, 'W0' | 'W1'> = { comment: 'W0', labels: 'W0', issue_state: 'W1' };
 
 const MAX = 20_000;
 const MAX_BODY = 8 * 1024 * 1024;
@@ -40,33 +54,72 @@ async function bodyOf(r: Response, max: number, tail?: number): Promise<string> 
   return Buffer.concat(parts).toString('utf8');
 }
 
-export function giteaTools(o: { server: string; login: () => GiteaLogin; redact: (s: string) => string; fetch?: GiteaFetch }): AgentTool[] {
+/** A write tool, before it is made: what it does, in words for an approval card, and the doing. */
+interface Write { argv: string[]; run: () => Promise<string> }
+
+export interface GiteaToolsOptions {
+  server: string; login: () => GiteaLogin; redact: (s: string) => string; fetch?: GiteaFetch;
+  /** The write tools to offer (those the ToolServer declares and the agent may use); none when left out. */
+  writes?: string[];
+  /**
+   * Decides a write again inside the tool (the chat: the gate there lets the call through, so that the tool can make
+   * the card). Without it, the gate of the caller already decided the call.
+   */
+  gate?: Gate;
+  /** A write the gate asks a person about: make the approval card, return what the model is told. */
+  ask?: (tool: string, d: Decision, argv: string[], input: Record<string, string>) => string;
+}
+
+export function giteaTools(o: GiteaToolsOptions): AgentTool[] {
   const f: GiteaFetch = o.fetch ?? ((u, i) => fetch(u, i));
-  const request = async (l: GiteaLogin, path: string, signal: AbortSignal, accept: string): Promise<Response> => {
+  const request = async (l: GiteaLogin, path: string, signal: AbortSignal, accept: string, method = 'GET', body?: unknown): Promise<Response> => {
     let r: Response;
+    const headers: Record<string, string> = { Authorization: `token ${l.token}`, Accept: accept, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) };
     // a redirect is refused: it would carry the token, or a renamed repository, past the list
-    try { r = await f(`${l.url}/api/v1${path}`, { headers: { Authorization: `token ${l.token}`, Accept: accept }, redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) }); } catch { throw new Error('Gitea does not answer'); }
+    try { r = await f(`${l.url}/api/v1${path}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) }); } catch { throw new Error('Gitea does not answer'); }
     if (r.ok) return r;
     await r.body?.cancel();
     if (r.status === 401) throw new Error('Gitea refused the token');
-    if (r.status === 403) throw new Error('Gitea refused this: the token has no read scope for it, or its user has no access');
+    if (r.status === 403) throw new Error(method === 'GET' ? 'Gitea refused this: the token has no read scope for it, or its user has no access' : 'Gitea refused this: the token has no write scope for issues (write:issue), or its user may not write in this repository');
     if (r.status === 404) throw new Error('not found (or the user of the token may not see it)');
     throw new Error(r.status >= 300 && r.status < 400 ? 'Gitea answered with a redirect: the repository was renamed, or the address is wrong' : `Gitea answered ${r.status}`);
   };
-  type Ctx = { l: GiteaLogin; json: (p: string) => Promise<any>; text: (p: string, tail?: number) => Promise<string>; repo: string; at: string };
+  type Ctx = { l: GiteaLogin; json: (p: string) => Promise<any>; text: (p: string, tail?: number) => Promise<string>; send: (method: 'POST' | 'PATCH' | 'DELETE', p: string, body?: unknown) => Promise<any>; repo: string; at: string };
+  const ctx = (i: Record<string, string>, s: AgentTool['schema'], signal: AbortSignal, write: boolean): Ctx => {
+    const l = o.login();
+    const repo = i.repo?.trim() ?? '';
+    if ('repo' in s.properties) {
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split('/').some((x) => /^\.+$/.test(x))) throw new Error('repo is owner/name');
+      if (!repoAllowed(l.repositories, repo)) throw new Error(`${repo} is not in the repositories this workspace may read (${l.repositories.join(', ')})`);
+      if (write && !repoAllowed(l.writeRepositories ?? [], repo)) throw new Error(l.writeRepositories?.length ? `${repo} is not in the repositories this workspace may write in (${l.writeRepositories.join(', ')})` : `this workspace may not write in any repository (the credential has no writeRepositories)`);
+    }
+    const json = async (p: string) => { const t = await bodyOf(await request(l, p, signal, 'application/json'), MAX_BODY); try { return JSON.parse(t) as unknown; } catch { throw new Error('the answer of Gitea is not JSON'); } };
+    const text = async (p: string, tail?: number) => bodyOf(await request(l, p, signal, 'text/plain'), tail ? MAX_LOG : MAX_BODY, tail);
+    const send = async (method: 'POST' | 'PATCH' | 'DELETE', p: string, body?: unknown) => { const t = await bodyOf(await request(l, p, signal, 'application/json', method, body), MAX_BODY); try { return t.trim() ? JSON.parse(t) as unknown : {}; } catch { return {}; } };
+    return { l, json, text, send, repo, at: `/repos/${repo}` };
+  };
   const tool = (name: string, description: string, s: AgentTool['schema'], run: (i: Record<string, string>, c: Ctx) => Promise<string>): AgentTool => ({
     name: `gitea_${name}`, description, schema: s, toCall: () => ({ server: o.server, kind: 'mcp', tool: name }),
     run: async (i, signal) => {
+      try { return { text: cut(o.redact(await run(i, ctx(i, s, signal, false)))) }; } catch (e) { return { text: o.redact((e as Error).message), isError: true }; }
+    },
+  });
+  // a write: checked (repository, input, labels that exist) before the gate is asked and before anything is sent
+  const writeTool = (name: string, description: string, s: AgentTool['schema'], prepare: (i: Record<string, string>, c: Ctx) => Promise<Write>): AgentTool => ({
+    name: `gitea_${name}`, description, schema: s, toCall: () => ({ server: o.server, kind: 'mcp', tool: name }),
+    run: async (i, signal) => {
       try {
-        const l = o.login();
-        const repo = i.repo?.trim() ?? '';
-        if ('repo' in s.properties) {
-          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split('/').some((x) => /^\.+$/.test(x))) throw new Error('repo is owner/name');
-          if (!repoAllowed(l.repositories, repo)) throw new Error(`${repo} is not in the repositories this workspace may read (${l.repositories.join(', ')})`);
+        const w = await prepare(i, ctx(i, s, signal, true));
+        const argv = w.argv.map((x) => o.redact(x));
+        if (o.gate) {
+          const d = o.gate({ server: o.server, kind: 'mcp', tool: name });
+          if (d.verdict === 'deny') throw new Error(`refused: ${d.reason}`);
+          if (d.verdict === 'ask') {
+            if (!o.ask) throw new Error(`needs a person's approval (${d.reason})`);
+            return { text: o.ask(name, d, argv, i) };
+          }
         }
-        const json = async (p: string) => { const t = await bodyOf(await request(l, p, signal, 'application/json'), MAX_BODY); try { return JSON.parse(t) as unknown; } catch { throw new Error('the answer of Gitea is not JSON'); } };
-        const text = async (p: string, tail?: number) => bodyOf(await request(l, p, signal, 'text/plain'), tail ? MAX_LOG : MAX_BODY, tail);
-        return { text: cut(o.redact(await run(i, { l, json, text, repo, at: `/repos/${repo}` }))) };
+        return { text: cut(o.redact(await w.run())) };
       } catch (e) { return { text: o.redact((e as Error).message), isError: true }; }
     },
   });
@@ -87,8 +140,14 @@ export function giteaTools(o: { server: string; login: () => GiteaLogin; redact:
     return all.length ? `\n\nComments (${all.length}${all.length > 20 ? ', the last 20' : ''}):\n${all.slice(-20).map((x) => `- ${x.user?.login}, ${day(x.created_at)}: ${cut(String(x.body ?? ''), 1500)}`).join('\n')}` : '';
   };
   const R = { repo: 'owner/name' };
+  const words = (v: string | undefined, what: string) => {
+    const t = (v ?? '').trim();
+    if (!t) throw new Error(`${what} is empty`);
+    if (t.length > MAX) throw new Error(`${what} is longer than ${MAX} characters`);
+    return t;
+  };
 
-  return [
+  const reads: AgentTool[] = [
     tool('repos', 'The repositories you may read on the Gitea server, with their open pull requests and issues.', schema({}, []), async (_i, c) => {
       const all: J[] = [];
       for (let p = 1; p <= 20; p++) {
@@ -189,4 +248,56 @@ export function giteaTools(o: { server: string; login: () => GiteaLogin; redact:
       return ((await c.json(`${c.at}/commits?${q.toString()}`)) as J[]).map((x) => `${String(x.sha).slice(0, 10)} ${day(x.commit?.author?.date)} ${x.commit?.author?.name}: ${String(x.commit?.message ?? '').split('\n')[0]}`).join('\n') || 'none';
     }),
   ];
+  const writes: AgentTool[] = [
+    writeTool('comment', 'Write a comment on an issue or a pull request (only in the repositories this workspace may write in).', schema({ ...R, number: 'the number of the issue or pull request', body: 'the comment, Markdown, at most 20000 characters' }, ['repo', 'number', 'body']), async (i, c) => {
+      const n = num(i.number, 'number');
+      const body = words(i.body, 'body');
+      return { argv: ['comment', `${c.repo}#${n}`, body], run: async () => { const x = (await c.send('POST', `${c.at}/issues/${n}/comments`, { body: o.redact(body) })) as J; return `commented on ${c.repo}#${n}${x.html_url ? `: ${x.html_url}` : ''}`; } };
+    }),
+    writeTool('issue_state', 'Close or reopen an issue or a pull request, with a comment first when given (e.g. "duplicate of #12").', schema({ ...R, number: 'the number of the issue or pull request', state: 'closed or open', comment: 'a comment written before, at most 20000 characters' }, ['repo', 'number', 'state']), async (i, c) => {
+      const n = num(i.number, 'number');
+      if (i.state !== 'closed' && i.state !== 'open') throw new Error('state is closed or open');
+      const comment = i.comment?.trim() ? words(i.comment, 'comment') : undefined;
+      return {
+        argv: ['issue_state', `${c.repo}#${n}`, `state=${i.state}`, ...(comment ? [comment] : [])],
+        run: async () => {
+          if (comment) await c.send('POST', `${c.at}/issues/${n}/comments`, { body: o.redact(comment) });
+          const x = (await c.send('PATCH', `${c.at}/issues/${n}`, { state: i.state })) as J;
+          return `${c.repo}#${n} is ${x.state ?? i.state} now${comment ? ', with the comment' : ''}`;
+        },
+      };
+    }),
+    writeTool('labels', 'Add or remove labels of an issue or a pull request. Only labels the repository has: a label is never created.', schema({ ...R, number: 'the number of the issue or pull request', add: 'label names to add, separated by commas', remove: 'label names to remove, separated by commas' }, ['repo', 'number']), async (i, c) => {
+      const n = num(i.number, 'number');
+      const names = (v: string | undefined) => [...new Set((v ?? '').split(',').map((x) => x.trim()).filter(Boolean))];
+      const add = names(i.add);
+      const remove = names(i.remove);
+      if (!add.length && !remove.length) throw new Error('give add or remove: label names, separated by commas');
+      if (add.length + remove.length > 20) throw new Error('at most 20 labels at a time');
+      const both = add.find((x) => remove.some((y) => y.toLowerCase() === x.toLowerCase()));
+      if (both) throw new Error(`"${both}" is both added and removed`);
+      const all: J[] = [];
+      for (let p = 1; p <= 20; p++) {
+        const b = (await c.json(`${c.at}/labels?limit=50&page=${p}`)) as J[];
+        all.push(...b);
+        if (b.length < 50) break;
+      }
+      const id = (name: string): number => {
+        const hit = all.find((l) => String(l.name) === name) ?? all.find((l) => String(l.name).toLowerCase() === name.toLowerCase());
+        if (!hit) throw new Error(`${c.repo} has no label "${name}" (it has ${all.map((l) => l.name).join(', ') || 'none'}); a label is never created here`);
+        return Number(hit.id);
+      };
+      const addIds = add.map(id);
+      const removeIds = remove.map(id);
+      return {
+        argv: ['labels', `${c.repo}#${n}`, ...(add.length ? [`add=${add.join(',')}`] : []), ...(remove.length ? [`remove=${remove.join(',')}`] : [])],
+        run: async () => {
+          if (addIds.length) await c.send('POST', `${c.at}/issues/${n}/labels`, { labels: addIds });
+          for (const x of removeIds) await c.send('DELETE', `${c.at}/issues/${n}/labels/${x}`);
+          return `${c.repo}#${n}: ${[add.length ? `added ${add.join(', ')}` : '', remove.length ? `removed ${remove.join(', ')}` : ''].filter(Boolean).join('; ')}`;
+        },
+      };
+    }),
+  ];
+  return [...reads, ...writes.filter((t) => (o.writes ?? []).includes(t.name.slice('gitea_'.length)))];
 }

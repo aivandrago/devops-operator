@@ -1,9 +1,10 @@
 /** The tools core runs itself, for an agent: the ToolServers of type kubernetes, gitea, postgres, mysql, sqlite and monitoring that it was granted. */
-import type { Agent, ToolServer } from '@devops-operator/resources';
-import { giteaTools, type GiteaFetch, type GiteaLogin } from './gitea.js';
+import type { Decision } from '@devops-operator/policy';
+import { globMatch, type Agent, type ToolServer } from '@devops-operator/resources';
+import { GITEA_WRITE_TOOLS, giteaTools, type GiteaFetch, type GiteaLogin } from './gitea.js';
 import type { KubeApi } from './k8s.js';
 import { kubeTools, type KubeTarget } from './k8s-tools.js';
-import type { AgentTool } from './model.js';
+import type { AgentTool, Gate } from './model.js';
 import type { DbContext, DbService } from './db-service.js';
 import type { MonitoringService } from './monitoring.js';
 
@@ -21,7 +22,13 @@ export interface ReadDeps {
   monitoring?: MonitoringService;
 }
 
-export function readTools(agent: Agent['spec'], servers: Record<string, ToolServer['spec']>, deps: ReadDeps, redact: (s: string) => string, ctx?: DbContext): AgentTool[] {
+/**
+ * The chat: its gitea writes are decided again inside the tool (`gate`, strict) and a write that needs a person becomes
+ * an approval card (`ask`). Elsewhere the caller's gate decides the call.
+ */
+export interface ReadWrites { gate: Gate; ask: (server: string, tool: string, d: Decision, argv: string[], input: Record<string, string>) => string }
+
+export function readTools(agent: Agent['spec'], servers: Record<string, ToolServer['spec']>, deps: ReadDeps, redact: (s: string) => string, ctx?: DbContext, writes?: ReadWrites): AgentTool[] {
   const granted = (type: ToolServer['spec']['type']) => (agent.tools ?? []).map((t) => t.server).find((n) => servers[n]?.type === type);
   const kubes = [...new Set((agent.tools ?? []).map((t) => t.server).filter((n) => servers[n]?.type === 'kubernetes'))];
   const gitea = granted('gitea');
@@ -35,9 +42,17 @@ export function readTools(agent: Agent['spec'], servers: Record<string, ToolServ
     ...(targets.length ? kubeTools({ server: kubes[0]!, redact, targets }) : []),
     ...(gitea ? giteaTools({
       server: gitea, redact, ...(deps.giteaFetch ? { fetch: deps.giteaFetch } : {}),
+      writes: giteaWrites(agent, gitea, servers[gitea]!),
+      ...(writes ? { gate: writes.gate, ask: (tool: string, d: Decision, argv: string[], input: Record<string, string>) => writes.ask(gitea, tool, d, argv, input) } : {}),
       login: () => { if (!deps.gitea) throw new Error('this install has no stored connections'); return deps.gitea(servers[gitea]!.credential!, `ToolServer ${gitea}`); },
     }) : []),
     ...(deps.db && ctx ? deps.db.tools(agent, ctx) : []),
     ...(deps.monitoring ? deps.monitoring.tools(agent, ctx) : []),
   ];
+}
+
+/** The gitea write tools to offer: those the ToolServer declares and the agent's allow list selects. */
+export function giteaWrites(agent: Agent['spec'], server: string, spec: ToolServer['spec']): string[] {
+  const allow = (agent.tools ?? []).find((t) => t.server === server)?.allow ?? [];
+  return GITEA_WRITE_TOOLS.filter((n) => spec.tools.some((t) => t.name === n || globMatch(t.name, n)) && allow.some((a) => globMatch(a, n)));
 }

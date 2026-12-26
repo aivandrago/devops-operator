@@ -83,7 +83,7 @@ install, `dop local up` on this machine; the old `devops-operator` name works fo
 
 ## Quick start
 
-One `dop` binary (macOS, Linux) and Docker (OrbStack, Docker Desktop or Docker Engine with compose). Nothing is
+One `dop` binary (macOS, Linux) and Docker (OrbStack, Docker Desktop or Docker Engine with compose) or Podman. Nothing is
 built: the binary pulls dop's released images, public on `registry.hypersurgery.dev` (anonymous pull, signed with
 cosign: [docs/release.md](docs/release.md)). Claude runs through your subscription.
 
@@ -100,6 +100,15 @@ dop local run task new TEST-1 "Check what is visible in the cluster"
 Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Everything starts in dry-run: Claude
 triages and plans, and changes nothing. Step by step: [docs/quick-start.md](docs/quick-start.md) and
 [docs/laptop.md](docs/laptop.md).
+
+### Podman
+
+`dop local` runs on Podman too: `dop local up --engine podman` (or `DOP_CONTAINER_ENGINE=podman`), and the next
+`dop local` commands keep it; without either, `up` uses Docker when its daemon answers, else Podman. Compose stays
+Docker Compose v2, pointed at Podman's socket (`podman compose` with the docker-compose provider, or `docker-compose`
+itself); the Python `podman-compose` is refused. On a Mac this is the way for a second macOS user, who cannot use the
+OrbStack or Docker Desktop of the main user: Podman runs a machine per user, and installs without admin rights.
+Linux: rootless, with `systemctl --user enable --now podman.socket`. Steps: [docs/laptop.md](docs/laptop.md#podman).
 
 ### Docker compose from the install kit
 

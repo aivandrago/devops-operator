@@ -34,7 +34,7 @@ export class ShellDocker implements DockerPort {
     }
     const argv = req.argv.map((a) => a.replaceAll('/work', dir));
     try {
-      const out = execFileSync(argv[0]!, argv.slice(1), { ...(stdin ? { input: stdin } : {}), stdio: ['pipe', 'pipe', 'pipe'] });
+      const out = execFileSync(argv[0]!, argv.slice(1), { ...(stdin ? { input: stdin } : {}), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
       return { code: 0, stdout: Buffer.from(out.toString('utf8').replaceAll(dir, '/work')), stderr: Buffer.alloc(0) };
     } catch (e) {
       const x = e as { status?: number; stdout?: Buffer; stderr?: Buffer };
@@ -60,5 +60,5 @@ export function repoArchive(top: string, files: Record<string, string>, extra?: 
     writeFileSync(join(dir, top, p), c);
   }
   extra?.(join(dir, top));
-  return gzipSync(execFileSync('tar', ['-c', '-f', '-', '-C', dir, top]));
+  return gzipSync(execFileSync('tar', ['-c', '-f', '-', '-C', dir, top], { maxBuffer: 64 * 1024 * 1024 }));
 }

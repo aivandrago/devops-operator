@@ -16,6 +16,8 @@ async function cli(...argv: string[]) {
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 
+const RECORD = process.env.DOP_STORE === 'kurwa' || process.env.DOP_STORE === 'kurwa-embedded';   // the record mode: no SQLite files
+
 describe('cli', () => {
   it('validate passes on the examples', async () => {
     const r = await cli('validate', EXAMPLES);
@@ -44,12 +46,40 @@ describe('cli', () => {
     expect(JSON.parse(r.out).title).toBe('Credential');
   });
 
-  it('audit verify reports ok and broken chains', async () => {
+  // SQLite's own file, changed behind the triggers: the record's chain checks are the state package's
+  it.skipIf(RECORD)('audit verify reports ok and broken chains', async () => {
     const file = join(mkdtempSync(join(tmpdir(), 'dop-cli-')), 'state.db');
     const s = new SqliteStateStore(file);
     s.audit({ actor: 'core', kind: 'start' });
     s.close();
     expect(await cli('audit', 'verify', file)).toMatchObject({ code: 0, out: 'audit chain ok: 1 rows' });
+  });
+
+  it('store cluster-seed: names what is missing, and never opens the file with fewer parts than core has', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dop-cli-')), 'state.db');
+    new SqliteStateStore(file, { env: {} }).close();
+    const keep = { ...process.env };
+    try {
+      for (const k of Object.keys(process.env)) if (k.startsWith('DOP_STORE')) delete process.env[k];
+      expect(await cli('admin', 'store')).toMatchObject({ code: 2, err: expect.stringMatching(/cluster-seed <state.db>/) });
+      expect(await cli('admin', 'store', 'cluster-seed')).toMatchObject({ code: 2, err: expect.stringMatching(/usage/) });
+      expect(await cli('admin', 'store', 'cluster-seed', '/nowhere/state.db')).toMatchObject({ code: 2, err: expect.stringMatching(/no such file/) });
+      expect(await cli('admin', 'store', 'cluster-seed', file)).toMatchObject({ code: 2, err: expect.stringMatching(/DOP_STORE=kurwa-cluster-dual/) });
+      process.env.DOP_STORE = 'kurwa-cluster-dual';
+      expect(await cli('admin', 'store', 'cluster-seed', file)).toMatchObject({ code: 2, err: expect.stringMatching(/DOP_STORE_DUAL/) });
+      process.env.DOP_STORE_DUAL = 'audit';
+      expect(await cli('admin', 'store', 'cluster-seed', file, '--part', 'nope')).toMatchObject({ code: 2, err: expect.stringMatching(/--part: one of/) });
+      // no cluster configured: the reason, not a stack
+      const r = await cli('admin', 'store', 'cluster-seed', file, '--verify');
+      expect(r.code).toBe(1);
+      expect(r.err).toMatch(/DOP_STORE_CLUSTER|cluster/);
+      expect(await cli('admin', 'store', 'cluster-status')).toMatchObject({ code: 2, err: expect.stringMatching(/DOP_STORE_CLUSTER/) });
+      // --from compares a cluster with no prefixes only
+      expect(await cli('admin', 'store', 'cluster-seed', '--from', tmpdir())).toMatchObject({ code: 2, err: expect.stringMatching(/DOP_STORE_CLUSTER_NS=none/) });
+      expect(await cli('admin', 'store', 'cluster-seed', '--from', tmpdir(), '--init', '/bin/true')).toMatchObject({ code: 2, err: expect.stringMatching(/--dir/) });
+    } finally {
+      process.env = keep;
+    }
   });
 
   it('migrate-store: refused with the switch off; with it, a dry run, a copy, then "already"', async () => {
@@ -61,8 +91,8 @@ describe('cli', () => {
     try {
       delete process.env.DOP_STORE;
       expect(await cli('migrate-store', file)).toMatchObject({ code: 2, err: expect.stringMatching(/double write is off/) });
-      if (!process.env.DOP_EMBEDDED_ADDON) return;
-      process.env.DOP_STORE = 'embedded-dual';
+      if (!process.env.DOP_KURWA_ADDON) return;
+      process.env.DOP_STORE = 'kurwa-dual';
       const dry = await cli('migrate-store', file, '--dry-run');
       expect(dry).toMatchObject({ code: 0, out: expect.stringMatching(/knowledge: would copy/) });
       expect(dry.out).toMatch(/knowledge_facts: SQLite 1, store 0/);
@@ -72,6 +102,37 @@ describe('cli', () => {
       expect(await cli('migrate-store', file)).toMatchObject({ code: 0, out: expect.stringMatching(/knowledge: already/) });
       const back = new SqliteStateStore(file, { env: {} });
       expect(back.auditRows(1, 100).filter((r) => r.kind === 'store.migrate').map((r) => (r.data as { result: string }).result)).toEqual(['copied', 'already']);
+      back.close();
+    } finally {
+      process.env = keep;
+    }
+  });
+
+  it('store verify-rows and export-sqlite: every row compared, the file made again from the store alone', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dop-cli-')), 'state.db');
+    const keep = { ...process.env };
+    try {
+      for (const k of Object.keys(process.env)) if (k.startsWith('DOP_STORE')) delete process.env[k];
+      expect(await cli('admin', 'store', 'export-sqlite', file)).toMatchObject({ code: 2, err: expect.stringMatching(/--out/) });
+      new SqliteStateStore(file, { env: {} }).close();
+      expect(await cli('admin', 'store', 'export-sqlite', file, '--out', `${file}.x`)).toMatchObject({ code: 2, err: expect.stringMatching(/set DOP_STORE/) });
+      expect(await cli('admin', 'store', 'verify-rows', file)).toMatchObject({ code: 2, err: expect.stringMatching(/rows and\/or config/) });
+      if (!process.env.DOP_KURWA_ADDON) return;
+      process.env.DOP_STORE = 'kurwa-dual';
+      process.env.DOP_STORE_DUAL = 'rows';
+      const s = new SqliteStateStore(file);
+      s.upsertTask({ key: 'T-1', workspace: 'acme', title: 'one', state: 'New' });
+      s.audit({ actor: 'anna', kind: 'api.call', data: { a: 1 } });
+      s.close();
+      const v = await cli('admin', 'store', 'verify-rows', file);
+      expect(v).toMatchObject({ code: 0, out: expect.stringMatching(/rows: every row the same/) });
+      const out = `${file}.export`;
+      const ex = await cli('admin', 'store', 'export-sqlite', file, '--out', out);
+      expect(ex).toMatchObject({ code: 0, out: expect.stringMatching(/every row the same as in the store/) });
+      delete process.env.DOP_STORE;
+      const back = new SqliteStateStore(out, { env: {} });
+      expect(back.getTask('T-1')?.title).toBe('one');
+      expect(back.verifyAudit()).toMatchObject({ ok: true });
       back.close();
     } finally {
       process.env = keep;

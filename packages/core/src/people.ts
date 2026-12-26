@@ -10,7 +10,7 @@
  *   gone. A new invite gives the person a new seed: an earlier link, or a seed shown before, stops working.
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { profileFile } from '@devops-operator/state';
 import type { PeopleStore, Person } from '@devops-operator/state';
 import { base32, stepAt, totp, type SignIn } from './totp.js';
 
@@ -46,9 +46,9 @@ export class People implements UserDirectory {
   private syncLegacy(): void {
     const p = this.o.legacyPath;
     if (!p) return;
-    let text: string;
-    try { text = readFileSync(p, 'utf8'); } catch { return; }
-    if (text === this.seen) return;
+    let text: string | undefined;
+    try { text = profileFile(p).read(); } catch { return; }
+    if (text === undefined || text === this.seen) return;
     this.seen = text;
     let list: LegacyEntry[];
     try { list = JSON.parse(text) as LegacyEntry[]; } catch { return; }
@@ -63,15 +63,15 @@ export class People implements UserDirectory {
   /** A person removed here leaves the older file too: an older image must not sign them in again. */
   private dropLegacy(name: string): void {
     const p = this.o.legacyPath;
-    if (!p || !existsSync(p)) return;
-    const list = JSON.parse(readFileSync(p, 'utf8')) as LegacyEntry[];
+    if (!p) return;
+    const f = profileFile(p);
+    const text = f.read();
+    if (text === undefined) return;
+    const list = JSON.parse(text) as LegacyEntry[];
     const left = list.filter((e) => e.name !== name);
     if (left.length === list.length) return;
-    const tmp = `${p}.tmp`;
-    writeFileSync(tmp, JSON.stringify(left, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, p);
-    try { this.seen = readFileSync(p, 'utf8'); } catch { /* gone */ }
+    f.write(JSON.stringify(left, null, 2));
+    try { this.seen = f.read() ?? this.seen; } catch { /* gone */ }
   }
 
   list(): Person[] { this.syncLegacy(); return this.o.store.list(); }

@@ -43,7 +43,8 @@ services:
     user: "${DOP_UID:-1000}"
     group_add: ["${DOCKER_GID:-0}"]
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Podman: its own socket as its machine sees it, e.g. DOP_DOCKER_SOCK=/run/user/$UID/podman/podman.sock (docs/laptop.md)
+      - ${DOP_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - dop-docker:/run/dop-docker
     network_mode: none
     read_only: true

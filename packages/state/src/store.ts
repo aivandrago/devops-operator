@@ -3,9 +3,12 @@
  * both must pass the same contract tests (test/contract.ts).
  */
 import type { StoreHealth } from './store-mirror.js';
+import type { StoreMetrics } from './store-metrics.js';
 
 /** The embedded store's state in Health: open (StoreHealth), or why it is not. */
 export type StoreHealthView = StoreHealth | { mode: 'dual'; parts: string[]; open: false; error: string };
+/** The KurwaDB page: the metrics of the open store, or why it is not written. */
+export type StoreMetricsView = StoreMetrics | { mode: 'dual'; parts: string[]; open: false; status: 'off'; error: string; why: string };
 
 export type Tier = 'R' | 'W0' | 'W1' | 'X';
 export type TaskState =
@@ -646,6 +649,10 @@ export interface StateStore {
   auditTail(n: number): AuditRow[];
   /** The embedded store beside SQLite, for Health (undefined: the switch is off). */
   storeHealth?(): StoreHealthView | undefined;
+  /** The embedded store's metrics (GET /api/store/metrics); undefined when the double write is off. */
+  storeMetrics?(range?: '24h' | '7d', o?: { series?: boolean }): StoreMetricsView | undefined;
+  /** Cluster mode: where the store cluster's pods run (core reads it from Kubernetes, DOP_STORE_CLUSTER_PODS). */
+  setStorePlacement?(p: { pods: number; ready: number; nodes: number; error?: string }): void;
   /** When the newest audit row (other than a sign-in) was written: the profile's last activity. */
   lastActivity(): number | undefined;
   verifyAudit(): AuditVerify;

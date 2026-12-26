@@ -133,13 +133,13 @@ describe.runIf(!!PW)('settings changes that wait for approval, in the browser', 
         expect(await page.$('main .desk .rail')).toBeNull();
 
         // a direct link to it
-        await page.goto(`${w.url}/#fleet/all`);
+        await page.goto(`${w.url}/#settings/infrastructure/servers`);
         await page.goto(`${w.url}/#inbox/config`);
         await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-sec') === 'config', undefined, { timeout: 10_000 });
         await page.waitForSelector('[data-needs-top] [data-sec=config] [data-proposal="102"] [data-proposal-by]');
 
-        // Fleet → Operators: no second Connect, the proposal with Approve under the tiles; Sources says it waits
-        await page.goto(`${w.url}/#fleet/operators`);
+        // Settings → Operators: no second Connect, the proposal with Approve under the tiles; Sources says it waits
+        await page.goto(`${w.url}/#settings/infrastructure/operators`);
         await page.waitForSelector('[data-proposed-feed="Source/finops-cluster"] [data-proposal-approve]');
         await page.waitForSelector('[data-connect-waiting=finops] [data-waiting-approval="102"]');
         expect(await page.$('[data-connect=finops]')).toBeNull();
@@ -168,8 +168,8 @@ describe.runIf(!!PW)('settings changes that wait for approval, in the browser', 
         pending = true;
         await page.route('**/api/operators/catalog', (r) => r.fulfill({ json: CATALOG(false) }));
         await page.route('**/api/config/save', (r) => r.fulfill({ status: 409, json: { error: 'Source finops-cluster: this change is already waiting for approval (#102, by bob)', pending: PROPOSAL } }));
-        await page.goto(`${w.url}/#fleet/all`);
-        await page.goto(`${w.url}/#fleet/operators`);
+        await page.goto(`${w.url}/#settings/infrastructure/servers`);
+        await page.goto(`${w.url}/#settings/infrastructure/operators`);
         await page.click('[data-connect=finops]');
         await page.waitForSelector('dialog[data-pending-dialog="102"]');
         expect(await page.textContent('dialog[data-pending-dialog] h2')).toBe('This change is already waiting for approval');
@@ -180,9 +180,9 @@ describe.runIf(!!PW)('settings changes that wait for approval, in the browser', 
         await expect.poll(() => posted.at(-1)).toBe('/api/settings/proposals/102/approve {}');
         await page.unroute('**/api/config/save');
 
-        // nothing waits: #inbox opens Jobs; Needs you says so in one quiet line, no count
+        // nothing waits: #inbox shows Jobs (its list unfolded, owner 2026-12-24); Needs you says so in one quiet line, no count
         pending = false;
-        await page.goto(`${w.url}/#fleet/all`);
+        await page.goto(`${w.url}/#settings/infrastructure/servers`);
         await page.goto(`${w.url}/#inbox`);
         await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
         expect(await page.$('[data-itab=needs] [data-need-count]')).toBeNull();

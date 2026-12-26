@@ -19,7 +19,7 @@ services:
     depends_on:
       own-volumes: { condition: service_completed_successfully }
 
-  # runs once as root with only CAP_CHOWN, no network, then exits
+  # runs once as root with only CAP_CHOWN (and reading folders, for -R), no network, then exits
   own-volumes:
     image: registry.example.com/dop/dop:latest
     entrypoint: ["chown", "-R", "${DOP_UID:-1000}", "/op/data", "/op/key", "/run/dop-docker"]
@@ -31,7 +31,7 @@ services:
     network_mode: none
     read_only: true
     cap_drop: [ALL]
-    cap_add: [CHOWN]
+    cap_add: [CHOWN, DAC_READ_SEARCH]   # chown -R reads the folders it changes (key is mode 700)
     security_opt: ["no-new-privileges:true"]
     restart: "no"
 

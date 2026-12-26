@@ -88,7 +88,7 @@ async function contrastIssues(page: Page, root = 'body'): Promise<string[]> {
 /** Every older address of a Settings page, and where it lands now. */
 const OLD: [string, RegExp][] = [
   ['#settings/profiles', /#settings\/workspace\/profiles$/], ['#settings/components', /#settings\/ai\/agents$/], ['#settings/knowledge', /#settings\/ai\/knowledge$/],
-  ['#settings/cloud', /#settings\/access\/sign-ins\/cloud$/], ['#settings/pollers', /#settings\/infrastructure\/pollers$/], ['#settings/tokens', /#settings\/finance\/spend$/],
+  ['#settings/cloud', /#settings\/access\/credentials\/cloud$/], ['#settings/pollers', /#settings\/infrastructure\/pollers$/], ['#settings/tokens', /#settings\/finance\/spend$/],
   ['#settings/devices', /#settings\/access\/devices$/], ['#settings/permissions', /#settings\/access\/permissions$/], ['#settings/health', /#settings\/infrastructure\/health$/],
   ['#settings/appearance', /#settings\/workspace\/appearance$/], ['#settings/services', /#sources\/systems$/],
   [`#settings/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#settings\/infrastructure\/pollers\/intake%3Ajira%3Aplatform-jira$/],
@@ -112,7 +112,7 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
       await page.goto(`${w.url}/#settings`);
       await page.waitForSelector('[data-set-over]');
-      expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+      expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('haze');
 
       // every older address lands on its item (or on Sources for the old Services tab)
       for (const [from, to] of OLD) {
@@ -132,10 +132,11 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.waitForSelector('[data-set-item="access/devices"][aria-current=page]');
       const groups = await page.$$eval('[data-settings-side] [data-set-group]', (xs) => xs.map((x) => [x.getAttribute('data-set-group'), x.querySelectorAll('[data-set-item]').length]));
       expect(groups.map((g) => g[0])).toEqual(['access', 'infrastructure', 'finance', 'ai', 'workspace']);
-      for (const [, n] of groups) expect(n).toBeLessThanOrEqual(6);
+      // Infrastructure holds eight since Fleet moved in and Cloud accounts became a chip of Servers & clusters (owner 2026-12-26); the others stay at six or fewer
+      for (const [g, n] of groups) expect(n, String(g)).toBeLessThanOrEqual(g === 'infrastructure' ? 8 : 6);
       expect(await page.textContent('[data-set-title]')).toBe('Devices & sessions');
       expect(await page.textContent('[data-set-crumb]')).toBe('Access');
-      // a group's page: its intro line and its items as compact cards
+      // a group's page: its items as compact cards (no intro line since 2026-12-26)
       await page.goto(`${w.url}/#settings/access`);
       await page.waitForSelector('[data-set-intro=access]');
       expect(await page.locator('.sg-main [data-set-card]').count()).toBe(6);
@@ -145,12 +146,12 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['finance/spend']);
       expect(await page.locator('[data-settings-side] [data-set-group]:not([hidden])').count()).toBe(1);
       await page.fill('[data-settings-search]', 'alertmanager');
-      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/tokens']);
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/tokens', 'infrastructure/operators']);
       await page.fill('[data-settings-search]', 'zzzz');
       expect(await page.isVisible('[data-set-none]')).toBe(true);
       await page.keyboard.press('Escape');
       expect(await page.inputValue('[data-settings-search]')).toBe('');
-      expect(await page.locator('[data-settings-side] li:not([hidden])').count()).toBe(18);
+      expect(await page.locator('[data-settings-side] li:not([hidden])').count()).toBe(21);
       await page.fill('[data-settings-search]', 'theme');
       expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['workspace/appearance']);
       await page.fill('[data-settings-search]', 'polic');
@@ -159,12 +160,12 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.waitForSelector('[data-q=rules] [data-modes]');
       expect(await page.inputValue('[data-settings-search]')).toBe('');
 
-      // the person's menu: name and mode, the theme as three, Appearance…, Devices, Sign out; no theme button in the bar
+      // the person's menu: name and mode, the theme as four, Appearance…, Devices, Sign out; no theme button in the bar
       expect(await page.locator('.top button[title=theme]').count()).toBe(0);
       await page.click('[data-user-menu] .um-btn');
-      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Dusk', 'Day', 'System', 'Appearance…', 'Devices', 'Sign out']);
-      expect(await page.getAttribute('[data-um-theme=dark]', 'aria-checked')).toBe('true');
-      await shot(page, 'user-menu-1440-dusk');
+      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices', 'Sign out']);
+      expect(await page.getAttribute('[data-um-theme=haze]', 'aria-checked')).toBe('true');
+      await shot(page, 'user-menu-1440-haze');
       // Day: at once, kept on the server for the person, still after a reload
       await page.click('[data-um-theme=light]');
       expect(await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('dop-theme')])).toEqual(['light', 'light']);
@@ -208,9 +209,9 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.waitForSelector('[data-appearance-sheet]', { state: 'detached' });
       await page.waitForSelector('[data-set-intro=ai]');
 
-      // contrast: Settings, a group, an item, the menu and the sheet, day and dusk
+      // contrast: Settings, a group, an item, the menu and the sheet, haze, day and dusk
       const found: string[] = [];
-      for (const theme of ['light', 'dark']) {
+      for (const theme of ['haze', 'light', 'dark']) {
         await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
         for (const [hash, ready] of [['#settings', '[data-set-over]'], ['#settings/access', '[data-set-intro]'], ['#settings/access/rules', '[data-q=rules]'], ['#settings/infrastructure/tools', '[data-kind=ToolServer]']] as const) {
           await page.goto(`${w.url}/${hash}`);

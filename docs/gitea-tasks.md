@@ -49,7 +49,8 @@ reviews and merges; dop never merges or deploys.
   person in the Inbox.
 - At most the Policy's `wip` tasks run at once (two in a small install); the others wait their turn.
 - Large files are fine: the agent finds the line (`find_in_files`), reads that part (`read_file` with `from_line`) and
-  replaces one passage (`edit_file`). A file over 1 MiB it cannot change.
+  replaces one passage (`edit_file`), then puts the whole changed file into the pull request. A text file over 4 MiB
+  it cannot change; a file it writes whole is at most 1 MiB.
 
 ## 5. Write issues dop can do
 

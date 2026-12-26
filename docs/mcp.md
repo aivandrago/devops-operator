@@ -1,7 +1,7 @@
 # dop as an MCP server
 
 dop answers the Model Context Protocol, so Claude Code, Claude Desktop or any MCP client can read a profile's work
-and add to its intake. The design is in [SPEC §5.3 (b)](SPEC.md#53-mcp).
+and add to its intake, and the Claude app (web, desktop, mobile, voice) connects as a person who controls dop by voice. The design is in [SPEC §5.3 (b)](SPEC.md#53-mcp).
 
 What a client can do, and what it never can:
 
@@ -25,13 +25,69 @@ What a client can do, and what it never can:
 | `work_done` | `work:report` | the work ended: done or failed |
 | `list_work` | `work:report` | the board: active, running, waiting, done or all |
 
-- No tool approves, rejects, answers a decision, retries, stops, runs a command, changes a setting or reads a secret. Approvals are made
-  by the profile's own people in the dashboard; an MCP token is refused by every approval path even if a Policy
-  names it.
+- A token never approves, rejects, answers a decision, retries, stops, runs a command, changes a setting or reads a
+  secret, whatever scopes its file lists; every approval path refuses `mcp:` names even if a Policy names them. Only
+  a person who connects the Claude app with OAuth and allows **control** (section 0) acts by voice, as themselves,
+  after confirming each change.
 - Comments and proposed plans are information for dop's planner, not instructions. A new task is triaged, planned
   and worked under the Policy: dry-run, tiers, W1 approvals.
 - Every call is in the audit as `mcp:<token name>` (`mcp.call`: tool, outcome, a hash of the arguments, never the
   arguments or the answer). Answers are redacted.
+
+## 0. Use dop from the Claude app (voice)
+
+The Claude app (claude.ai on the web, Claude Desktop, the iOS and Android apps, voice mode too) connects to dop as a
+custom connector. You sign in to dop yourself and choose what Claude may do; no token is copied anywhere.
+
+1. In claude.ai: **Settings → Connectors → Add custom connector**. Name: `dop`. URL:
+   `https://dop.hypersurgery.dev/api/mcp` (your own install: `https://<your dop>/api/mcp`). Leave the OAuth client ID
+   and secret empty: Claude registers itself.
+2. **Connect**. dop's page opens: the profile (filled in), your name and the 6-digit code of your authenticator app,
+   **Sign in**.
+3. **Allow Claude to use dop**: pick one level and **Allow**.
+   - **Read**: tasks, what waits for approval, findings, health, knowledge, decisions. Changes nothing.
+   - **Read and write**: also comments and proposed plans on tasks, and new tasks (dop plans them under your Policy).
+   - **Control (voice)**: also acts as you when you say so (the tools below). Every change is read back to you
+     first and done only after you say yes.
+4. In the mobile app, turn the connector on for the conversation (the tools button) and talk.
+
+What you can say:
+
+- "What needs me in dop?" · "Give me the dop brief." · "Where is task 28?" · "Why is the certificate task blocked?"
+- "Approve task 28." → Claude reads back "Approve step apply (W1) of task 28, Resize staging node group, in staging.
+  Shall I? Say yes to confirm 4821." → "Yes."
+- "Reject step 2 of task 31, the window is closed." · "Retry task 28." · "Stop task 40."
+- "Tell task 33: use the eu-west bucket." (answers dop's question) · "Remember: backups of billing run at 02:00."
+- "Confirm fact 12." · "Mute finding 5 for a week, it's the known disk alert." · "File a ticket for finding 7."
+- "Run the check on web-1." · "Make an issue from my last dop chat." · "Make an issue of it, and you take it." (`take`)
+- "Kill switch on, something is wrong." (at once, no confirmation)
+
+| Tool | What it does by voice | What it never does |
+|---|---|---|
+| `whats_waiting`, `daily_brief`, `task_status`, `explain` | short spoken answers, the first sentence says it all | change anything |
+| `answer_question` | answers what dop asked on a task (state Clarifying), as the dashboard's answer form | answer a decision of the Inbox |
+| `remember`, `confirm_fact`, `reject_fact` | keeps a fact where the chat's rules put it (or asks where); confirms or rejects a proposed fact | keep anything that looks like a secret |
+| `approve_step`, `reject_step` | decides the waiting step as you, under the same Policy as the dashboard | approve a production step (the answer is the link to finish it in dop), your own W1 change unless you are the solo owner, anything you could not approve in the dashboard |
+| `retry_task`, `stop_task` | Retry and Stop as in the dashboard | resume a stopped task; plan again (that needs a new approval in dop) |
+| `run_server_check` | the read-only server check | run any other command |
+| `mute_finding`, `ticket_finding` | mute with a reason and a span; file the ticket where dop proposes | fix |
+| `create_issue` | an issue from your latest dop conversation, as its Create issue form (a W1 tracker waits for an approver); `take: true` (default false) is "Create — dop takes it": the label its intake takes, and the read-back says "and dop takes it now" | add the label where no intake of this profile reads the repository (refused with the dashboard's reason, nothing created) |
+| `kill_switch_on` | stops everything at once | turn it off: only in the dashboard |
+| `confirm`, `cancel` | does or drops a prepared action (its id lives 2 minutes, works once, only for you) | |
+
+Never by voice: the kill switch off, settings, SSH command cards and SQL changes, and anything the dashboard confirms
+with a click or a code; reading a secret. `whats_waiting` counts those and gives the link to Needs you.
+
+Settings → Access → Tokens for dop → **MCP access** lists each connector: "Claude (connector) · you · level · last
+used", with **Revoke**. Access lasts an hour and renews while it is used; a connection ends after 30 days unused and
+after 90 days at most; then Claude asks you to sign in again. Every call is in the audit as `<you> via claude`, every
+control step as `mcp.control`, sign-ins and grants as `mcp.oauth.*`.
+
+For the people who run dop: the connector needs `/api/mcp`, `/oauth/register`, `/oauth/token`, `/oauth/revoke` and
+`/.well-known/oauth-protected-resource…`, `/.well-known/oauth-authorization-server` reachable from Anthropic's servers
+(no browser header, no bot user-agent rule), and `/oauth/authorize` as a normal browser page. `DOP_OAUTH_ISSUER=https://…`
+pins the address dop names in its metadata (else the address a request came to); `DOP_OAUTH_REDIRECTS` adds allowed
+redirect URIs to the Claude apps' and loopback ones; `DOP_MCP_OAUTH=off` turns the connector off (tokens still work).
 
 ## 1. Make a token
 

@@ -10,25 +10,48 @@
  *   a worker's screen or a raw log. Write tools only put something into the normal intake: a comment on a task, a
  *   proposed plan as such a comment, a new task. The planner treats them as information, the Policy's tiers apply to
  *   whatever plan it makes, and approvals stay with the profile's own people.
- * - There is no tool that approves, rejects, retries, runs a command, changes a setting or reads a credential, and the
- *   names of such tools are answered with that sentence. Approval paths refuse these actors in code as well (seats.ts).
+ * - A static token (`mcp:<name>`) and a Hyperhands seat never approve, reject, retry, stop, run or change anything, and
+ *   approval paths refuse them in code as well (seats.ts). Only a person who connected the Claude app with OAuth and
+ *   granted `control` (oauth.ts) gets the control tools (voice.ts): each change is prepared first and done only by
+ *   `confirm` with its id, as that person, through the same code paths and Policy checks as the dashboard. Reading a
+ *   credential, turning the kill switch off and changing settings are never served here.
  */
 import { createHash } from 'node:crypto';
 import { makeRedactor } from './redact.js';
+import { isSeat } from './seats.js';
+import type { VoiceAnswer } from './voice.js';
 
 export const MCP_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
 
 /** What a token or a seat may do: one scope per kind of tool. */
-export const MCP_SCOPES = ['tasks:read', 'findings:read', 'approvals:read', 'health:read', 'knowledge:read', 'tasks:message', 'tasks:open', 'decisions:ask', 'decisions:read', 'work:report'] as const;
+export const MCP_SCOPES = ['tasks:read', 'findings:read', 'approvals:read', 'health:read', 'knowledge:read', 'tasks:message', 'tasks:open', 'decisions:ask', 'decisions:read', 'work:report', 'control'] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
 export const isMcpScope = (s: string): s is McpScope => (MCP_SCOPES as readonly string[]).includes(s);
+/** The scopes a static token may carry: never `control`, which only a person's Claude connector grant has. */
+export const STATIC_SCOPES = MCP_SCOPES.filter((s) => s !== 'control') as Exclude<McpScope, 'control'>[];
 /** The scopes a reader gets by default: everything that only reads. */
 export const READ_SCOPES: McpScope[] = ['tasks:read', 'findings:read', 'approvals:read', 'health:read', 'knowledge:read'];
 
 export interface McpActor {
-  /** As the audit shows it: `mcp:<token name>` or `hyperhands:<seat>`. */
+  /** Who acts: `mcp:<token name>`, `hyperhands:<seat>`, or a person's name through the Claude connector (OAuth). */
   name: string;
   scopes: McpScope[];
+  /** Set only for a person signed in through the Claude connector (oauth.ts): the grant the call came with. */
+  person?: { grant: string; client: string; base?: string };
+  /** How the audit names the caller when it is not `name`: `<person> via claude`. */
+  label?: string;
+}
+
+/** The spoken tools (voice.ts): every answer has `say`, the sentence Claude reads out. */
+export interface McpVoice {
+  waiting(actor: McpActor): VoiceAnswer;
+  brief(actor: McpActor): VoiceAnswer;
+  status(actor: McpActor, task: string): VoiceAnswer;
+  explain(actor: McpActor, task: string): VoiceAnswer;
+  /** A control tool: prepares (answers `confirm` with an id), refuses, or hands over to the dashboard (`open`). */
+  act(actor: McpActor, tool: string, args: Record<string, unknown>): Promise<VoiceAnswer>;
+  confirm(actor: McpActor, id: string): Promise<VoiceAnswer>;
+  cancel(actor: McpActor, id: string): VoiceAnswer;
 }
 
 /** What the tools read and do; the API server implements it for one profile. */
@@ -52,6 +75,8 @@ export interface McpBackend {
   readOnly?(): string | undefined;
   /** The work board (SPEC §5.16): what the team's helpers report they work on; absent where the install has none. */
   work?: McpWork;
+  /** The spoken tools and voice control; absent where the install serves none. */
+  voice?: McpVoice;
 }
 
 /** What the work tools do; every answer is a work item as the board shows it. */
@@ -81,8 +106,9 @@ interface ToolDef {
   description: string;
   scope: McpScope;
   /** R reads; intake adds to the normal intake; decision asks or withdraws a question, report writes on the work board
-   *  (neither is stopped by the kill switch: they run nothing). */
-  tier: 'R' | 'intake' | 'decision' | 'report';
+   *  (neither is stopped by the kill switch: they run nothing); control changes something as a person (voice.ts),
+   *  two-phase, only for a person's Claude connector grant. */
+  tier: 'R' | 'intake' | 'decision' | 'report' | 'control';
   inputSchema: Record<string, unknown>;
   /** sampled: a successful call is audited at most once in 10 minutes per caller (with the calls since); a failure always. */
   audit?: 'sampled';
@@ -178,7 +204,7 @@ export const MCP_TOOLS: ToolDef[] = [
   },
   {
     name: 'list_approvals', title: 'List what waits for approval', scope: 'approvals:read', tier: 'R',
-    description: 'Steps and changes that wait for a person of this profile. Read only: approvals are made by the profile\'s own people in the dashboard, never through MCP.',
+    description: 'Steps and changes that wait for a person of this profile. Read only: approvals are made by the profile\'s own people, in the dashboard or by voice through their own Claude connector (approve_step), never by an MCP token.',
     inputSchema: obj({}),
     run: (b) => b.approvals(),
   },
@@ -365,7 +391,79 @@ export const MCP_TOOLS: ToolDef[] = [
       return workOf(b).list(actor, { status, ...(product ? { product } : {}), mine: a.mine === true, limit: limitOf(a, 50, 200) });
     },
   },
+  // ---------------------------------------------------------------- spoken tools (voice.ts): short answers, `say` first
+  {
+    name: 'whats_waiting', title: 'What needs me now', scope: 'approvals:read', tier: 'R',
+    description: 'For voice: what waits for a person now, most urgent first: steps to approve, questions dop asked, blocked tasks, open decisions, new findings. Read `say` aloud; items carry small ids ("task 28", "finding 5").',
+    inputSchema: obj({}),
+    run: (b, _a, actor) => voiceOf(b).waiting(actor),
+  },
+  {
+    name: 'daily_brief', title: 'Daily brief', scope: 'health:read', tier: 'R',
+    description: 'For voice: the last 24 hours in a few sentences: done, failed, waiting, new findings, the kill switch, spend.',
+    inputSchema: obj({}),
+    run: (b, _a, actor) => voiceOf(b).brief(actor),
+  },
+  {
+    name: 'task_status', title: 'Status of a task', scope: 'tasks:read', tier: 'R',
+    description: 'For voice: where one task is, in a sentence or two. task: its key, its number ("28") or words of its title; when several fit, the answer asks which one.',
+    inputSchema: obj({ task: { type: 'string', description: 'key, number or words of the title' } }, ['task']),
+    run: (b, a, actor) => voiceOf(b).status(actor, text(a, 'task', 200)!),
+  },
+  {
+    name: 'explain', title: 'Why is it blocked', scope: 'tasks:read', tier: 'R',
+    description: 'For voice: why a task is blocked or waiting, and what would move it on.',
+    inputSchema: obj({ task: { type: 'string', description: 'key, number or words of the title' } }, ['task']),
+    run: (b, a, actor) => voiceOf(b).explain(actor, text(a, 'task', 200)!),
+  },
+  ...controlTools(),
 ];
+
+/** The control tools: each prepares an action and answers what will happen with a confirmation id (2 minutes). */
+function controlTools(): ToolDef[] {
+  const task = { type: 'string', description: 'the task: key, number ("28") or words of its title' };
+  const two = 'It changes nothing yet: it answers what exactly will happen and a confirmation id. Read the summary back to the person; only when they say yes, call confirm with the id (valid 2 minutes).';
+  const def = (name: string, title: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDef => ({
+    name, title, scope: 'control', tier: 'control', description: `${description} ${two}`, inputSchema: obj(properties, required),
+    run: (b, a, actor) => voiceOf(b).act(actor, name, a),
+  });
+  return [
+    def('answer_question', 'Answer dop\'s question', 'Answer what dop asked on a task that waits for its requester (state Clarifying).', { task, text: { type: 'string', description: 'the answer, up to 4000 characters' } }, ['task', 'text']),
+    def('remember', 'Remember a fact', 'Keep a fact the person says in dop\'s knowledge, on the place the usual rules pick (or `place`, one of the choices an earlier answer offered). Secrets are never kept.', { text: { type: 'string', description: 'the fact, up to 2000 characters' }, task: { type: 'string', description: 'optional: the task it is about' }, place: { type: 'string', description: 'optional: a node id from the choices' } }, ['text']),
+    def('confirm_fact', 'Confirm a proposed fact', 'Confirm a fact dop proposed (from whats_waiting or the knowledge review), by its number ("fact 12").', { fact: { type: 'integer', minimum: 1 } }, ['fact']),
+    def('reject_fact', 'Reject a proposed fact', 'Reject (retire) a fact dop proposed, by its number.', { fact: { type: 'integer', minimum: 1 } }, ['fact']),
+    def('approve_step', 'Approve a waiting step', 'Approve the step of a task that waits for approval, as the person, under the same Policy as the dashboard: the approvers, the two-person rule, the solo owner rule. A step on production, or one the dashboard confirms with a click or a code, is not approved here: the answer gives the link to finish it in dop.', { task, step: { type: 'string', description: 'optional: "2", "step 2" or its id; default the step that waits' } }, ['task']),
+    def('reject_step', 'Reject a waiting step', 'Reject the step of a task that waits for approval, with the reason.', { task, step: { type: 'string' }, reason: { type: 'string', description: 'why, up to 1000 characters' } }, ['task', 'reason']),
+    def('retry_task', 'Retry a blocked task', 'Retry the failed step of a blocked task (or check again), as the dashboard\'s Retry.', { task, step: { type: 'string' } }, ['task']),
+    def('stop_task', 'Stop a task', 'Stop a task: its running step is aborted, it ends Failed, its credentials are revoked. A stopped task does not resume; open a new one.', { task, reason: { type: 'string', description: 'why' } }, ['task']),
+    def('run_server_check', 'Run the server check', 'Run the read-only server check (uptime, disks, memory, failed services, the last log lines) on one server over SSH.', { server: { type: 'string', description: 'the server name as dop shows it' } }, ['server']),
+    def('mute_finding', 'Mute a finding', 'Mute a finding for 1, 7 or 30 days, until it changes, or forever, with the reason.', { finding: { type: 'integer', minimum: 1 }, reason: { type: 'string', maxLength: 200 }, for: { type: 'string', enum: ['1d', '7d', '30d', 'changed', 'forever'], description: 'default 7d' } }, ['finding', 'reason']),
+    def('ticket_finding', 'File a ticket for a finding', 'File the finding\'s ticket in the repository dop picks for its service (W0: the Policy\'s W0 approvers).', { finding: { type: 'integer', minimum: 1 } }, ['finding']),
+    def('create_issue', 'Create an issue from the chat', 'Create an issue from the person\'s latest dop conversation, as the chat\'s Create issue form does: dop drafts the title and body (or use yours), the default tracker, W1 trackers wait for an approver. With take: true dop starts on it at once, as the form\'s "Create — dop takes it" (it adds the label the intake takes); refused where no intake of this profile reads the repository.', { title: { type: 'string', maxLength: 255 }, body: { type: 'string', maxLength: 20_000 }, target: { type: 'string', description: 'optional: the tracker id the form offers' }, take: { type: 'boolean', default: false, description: 'optional, default false: dop takes the new issue as a task at once (only when the person asks dop to work on it)' } }),
+    {
+      name: 'kill_switch_on', title: 'Kill switch on', scope: 'control', tier: 'control',
+      description: 'Stop everything in this profile at once: running steps stop, new commands and credentials are refused. Immediate, no confirmation. Turning it off is only in the dashboard.',
+      inputSchema: obj({ reason: { type: 'string', description: 'why, up to 300 characters' } }, ['reason']),
+      run: (b, a, actor) => voiceOf(b).act(actor, 'kill_switch_on', a),
+    },
+    {
+      name: 'confirm', title: 'Confirm a prepared action', scope: 'control', tier: 'control',
+      description: 'Do the action a control tool prepared, after the person said yes to its summary. id: the confirmation id it answered. Only the person who prepared it, within 2 minutes, once.',
+      inputSchema: obj({ id: { type: 'string', description: 'the four-digit confirmation id' } }, ['id']),
+      run: (b, a, actor) => voiceOf(b).confirm(actor, text(a, 'id', 16)!),
+    },
+    {
+      name: 'cancel', title: 'Cancel a prepared action', scope: 'control', tier: 'control',
+      description: 'Drop an action that waits for its confirmation.',
+      inputSchema: obj({ id: { type: 'string' } }, ['id']),
+      run: (b, a, actor) => voiceOf(b).cancel(actor, text(a, 'id', 16)!),
+    },
+  ];
+}
+const voiceOf = (b: McpBackend) => {
+  if (!b.voice) throw new McpToolError('the spoken tools are not served by this install');
+  return b.voice;
+};
 
 type Id = string | number;
 export interface RpcMessage { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: unknown }
@@ -382,9 +480,9 @@ export class DopMcpServer {
 
   /** The tools this actor may call. */
   tools(actor: McpActor): { name: string; title: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] {
-    return MCP_TOOLS.filter((t) => actor.scopes.includes(t.scope)).map((t) => ({
+    return MCP_TOOLS.filter((t) => actor.scopes.includes(t.scope) && (t.tier !== 'control' || (!!actor.person && !isSeat(actor.name))) && (!/^(whats_waiting|daily_brief|task_status|explain)$/.test(t.name) || (!!this.backend.voice && !!actor.person))).map((t) => ({
       name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema,
-      annotations: { readOnlyHint: t.tier === 'R', destructiveHint: false, idempotentHint: t.tier === 'R', openWorldHint: false },
+      annotations: { readOnlyHint: t.tier === 'R', destructiveHint: t.tier === 'control' && !['confirm', 'cancel'].includes(t.name), idempotentHint: t.tier === 'R', openWorldHint: false },
     }));
   }
 
@@ -404,11 +502,13 @@ export class DopMcpServer {
       case 'initialize': {
         const asked = typeof p.protocolVersion === 'string' ? p.protocolVersion : '';
         const protocolVersion = (MCP_PROTOCOLS as readonly string[]).includes(asked) ? asked : MCP_PROTOCOLS[0];
-        this.backend.audit(actor.name, 'mcp.initialize', { protocol: protocolVersion, client: String((p.clientInfo as { name?: unknown } | undefined)?.name ?? '').slice(0, 80), scopes: actor.scopes });
+        this.backend.audit(actor.label ?? actor.name, 'mcp.initialize', { protocol: protocolVersion, client: String((p.clientInfo as { name?: unknown } | undefined)?.name ?? '').slice(0, 80), scopes: actor.scopes });
         return ok({
           protocolVersion, capabilities: { tools: { listChanged: false } },
           serverInfo: { name: this.o.name ?? 'dop', title: 'DOP Operator', version: this.o.version },
-          instructions: 'Read tools answer what this dop profile shows its people. Write tools only add a comment, a proposed plan or a new task to the normal intake, ask the profile\'s people a question (a decision they answer in the dashboard), or report your own work on the board; nothing here approves, answers a decision, runs commands or reads secrets.',
+          instructions: actor.person && actor.scopes.includes('control')
+            ? 'You act for the signed-in person of this dop profile, often by voice: keep answers short and read `say` aloud first. Control tools never act at once (except kill_switch_on): they answer a summary and a confirmation id; read the summary back, and call confirm with the id only after the person clearly says yes. When an answer says to open dop, give the link: that step is finished in the dashboard. Nothing here reads secrets, turns the kill switch off or changes settings.'
+            : 'Read tools answer what this dop profile shows its people. Write tools only add a comment, a proposed plan or a new task to the normal intake, ask the profile\'s people a question (a decision they answer in the dashboard), or report your own work on the board; nothing here approves, answers a decision, runs commands or reads secrets.',
         });
       }
       case 'ping': return ok({});
@@ -423,7 +523,7 @@ export class DopMcpServer {
     const args = (p.arguments && typeof p.arguments === 'object' && !Array.isArray(p.arguments) ? p.arguments : {}) as Record<string, unknown>;
     const started = (this.o.now ?? Date.now)();
     const fail = (why: string, outcome: string) => {
-      this.backend.audit(actor.name, 'mcp.call', { tool: name.slice(0, 64), outcome, args: argsHash(args), why: this.redact(why).slice(0, 300) });
+      this.backend.audit(actor.label ?? actor.name, 'mcp.call', { tool: name.slice(0, 64), outcome, args: argsHash(args), why: this.redact(why).slice(0, 300), ...(actor.person ? { via: 'claude', grant: actor.person.grant } : {}) });
       return { content: [{ type: 'text' as const, text: why }], isError: true };
     };
     const t = MCP_TOOLS.find((x) => x.name === name);
@@ -432,7 +532,11 @@ export class DopMcpServer {
         ? `there is no tool ${name.slice(0, 64)}: through MCP nothing is approved, answered, run, changed or read from the credentials; approvals and decisions are made by the profile's own people in the dashboard`
         : `unknown tool ${name.slice(0, 64)}`, 'unknown');
     }
-    if (!actor.scopes.includes(t.scope)) return fail(`${actor.name} lacks the scope ${t.scope} for ${t.name}`, 'refused');
+    // control is a person's, through the Claude connector: a static token or a seat never gets it, whatever it carries
+    if (t.tier === 'control' && (!actor.person || isSeat(actor.name))) {
+      return fail(`${t.name} is for a person signed in through the Claude connector with control: through a static MCP token or a seat nothing is approved, answered, run, changed or read from the credentials; approvals and decisions are made by the profile's own people`, 'refused');
+    }
+    if (!actor.scopes.includes(t.scope)) return fail(`${actor.label ?? actor.name} lacks the scope ${t.scope} for ${t.name}`, 'refused');
     if (t.tier === 'intake') { const why = this.backend.writesBlocked(); if (why) return fail(`${t.name} is refused now: ${why}`, 'blocked'); }
     if (t.tier === 'decision' || t.tier === 'report') { const why = this.backend.readOnly?.(); if (why) return fail(`${t.name} is refused now: ${why}`, 'blocked'); }
     try {
@@ -446,7 +550,7 @@ export class DopMcpServer {
         const x = this.sampled.get(k);
         if (x && now - x.at < 600_000) { x.calls++; calls = 0; } else { calls = (x?.calls ?? 0) + 1; this.sampled.set(k, { at: now, calls: 0 }); }
       }
-      if (calls) this.backend.audit(actor.name, 'mcp.call', { tool: t.name, tier: t.tier, outcome: 'ok', args: argsHash(args), ms: now - started, bytes: body.length, ...(t.audit === 'sampled' ? { calls } : {}) });
+      if (calls) this.backend.audit(actor.label ?? actor.name, 'mcp.call', { tool: t.name, tier: t.tier, outcome: 'ok', args: argsHash(args), ms: now - started, bytes: body.length, ...(t.audit === 'sampled' ? { calls } : {}), ...(actor.person ? { via: 'claude', grant: actor.person.grant } : {}) });
       let structured: unknown;
       try { structured = JSON.parse(body); } catch { /* a redaction cut through the JSON: the text alone */ }
       return { content: [{ type: 'text', text: body }], ...(structured && typeof structured === 'object' && !Array.isArray(structured) ? { structuredContent: structured } : {}) };

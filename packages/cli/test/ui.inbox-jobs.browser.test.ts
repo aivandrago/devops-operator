@@ -1,5 +1,5 @@
 /**
- * Inbox → Jobs (owner 2026-12-22) in a real browser: three tabs (Jobs first, Needs you, History) and the old hashes
+ * Inbox → Jobs (owner 2026-12-22) in a real browser: three tabs (Needs you first since 2026-12-24, Jobs, History) and the old hashes
  * land where their content is now; Jobs is a list of jobs (filters, search, j/k) and the selected job's session, with
  * its chat in the chat column: what dop asked the requester is answered there (it goes back as a ticket comment would);
  * access is asked for in words or with /access and answered with a card (level, how it connects, status, Test
@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
@@ -39,7 +39,7 @@ async function world() {
   await run(['task', 'new', 'PLAT-7', 'Resize staging node group', ...common], quiet);
   await run(['task', 'new', 'PLAT-8', 'Rotate the bastion key', ...common], quiet);
   // PLAT-8 could not use its Credential: the job shows the access card instead of failing
-  const st = openWorkspaceState(join(dir, 'data'), 'acme');
+  const st = openProfileState(join(dir, 'data'), 'acme');
   st.audit({ task: 'PLAT-8', actor: 'broker', kind: 'cred.failed', data: { credential: 'ssh-bastion', error: 'no connection "ssh-bastion" in workspace acme' } });
   st.close();
   process.env.DOP_TWO_PERSON = 'false';
@@ -53,7 +53,7 @@ async function world() {
     const r = await fetch(`${url}${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, json: await r.json().catch(() => null) as unknown };
   };
-  return { url, token, call, audit: (kinds: string[]) => { const s = openWorkspaceState(join(dir, 'data'), 'acme'); try { return s.auditOf(kinds, {}); } finally { s.close(); } }, stop: async () => { ac.abort(); await done; } };
+  return { url, token, call, audit: (kinds: string[]) => { const s = openProfileState(join(dir, 'data'), 'acme'); try { return s.auditOf(kinds, {}); } finally { s.close(); } }, stop: async () => { ac.abort(); await done; } };
 }
 
 const now = Date.now();
@@ -179,58 +179,66 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page);
     await page.goto(`${w.url}/`);
-    await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.removeItem('dop-jobs-f'); });
+    // the list beside the session (#inbox/jobs opens the expanded list until the person folds it: ui.jobs-wide)
+    await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.removeItem('dop-jobs-f'); localStorage.setItem('dop-jobs-fold', '1'); });
     await signIn(page, w.url, w.token);
     return page;
   };
 
-  it('three tabs, Jobs first and default; the old tabs land where their content is now', async () => {
+  it('three tabs, Needs you first and default while something waits; the old tabs land where their content is now', async () => {
     const page = await fresh();
-    await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
-    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['jobs', 'needs', 'history']);
+    await page.waitForSelector('[data-itab=needs][aria-selected=true]');
+    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'jobs', 'findings']);
     // Needs you is amber with its count (the approval of OPS-120)
     expect(await page.getAttribute('[data-itab=needs]', 'class')).toContain('hot');
     expect(Number(await page.textContent('[data-itab=needs] [data-need-count]'))).toBeGreaterThanOrEqual(1);
-    for (const [old, to, f] of [['#inbox/overview', '#inbox/jobs', null], ['#inbox/work', '#inbox/jobs', 'ours'], ['#inbox/today', '#inbox/jobs', 'today'], ['#inbox/tasks', '#inbox/jobs', 'all'], ['#inbox/decisions', '#inbox/needs', null], ['#tasks', '#inbox/jobs', 'all'], ['#day', '#inbox/jobs', 'today'], ['#sources/jobs', '#inbox/jobs', null]] as const) {
-      await page.goto(`${w.url}/#fleet/all`);
+    // not folded: an old address with a filter lands on the list beside the session with that filter, one without on the expanded list
+    await page.evaluate(() => localStorage.removeItem('dop-jobs-fold'));
+    for (const [old, to, f] of [['#inbox/overview', '#inbox/jobs?wide', null], ['#inbox/work', '#inbox/jobs', 'ours'], ['#inbox/today', '#inbox/jobs', 'all'], ['#inbox/tasks', '#inbox/jobs', 'all'], ['#inbox/decisions', '#inbox/needs', null], ['#tasks', '#inbox/jobs', 'all'], ['#day', '#inbox/jobs', 'all'], ['#sources/jobs', '#inbox/jobs?wide', null]] as const) {
+      await page.goto(`${w.url}/#settings/infrastructure/servers`);
       await page.goto(`${w.url}/${old}`);
-      await page.waitForFunction((x) => location.hash === x, to, { timeout: 10_000 });
-      await page.waitForSelector(`[data-itab=${to.slice(7)}][aria-selected=true]`);
+      await page.waitForFunction((x) => location.hash === x, to, { timeout: 10_000 }).catch(async () => { throw new Error(`${old} landed on ${await page.evaluate(() => location.hash)}, not ${to}`); });
+      await page.waitForSelector(`[data-itab=${to.slice(7).split('?')[0]}][aria-selected=true]`);
       if (f) await page.waitForSelector(`[data-jobs-f=${f}][aria-pressed=true]`);
+      if (to.endsWith('?wide')) await page.waitForSelector('[data-jobs-wide=all]');
+      else { await page.waitForTimeout(300); expect(await page.evaluate(() => location.hash), old).toBe(to); }
       if (old === '#inbox/decisions') await page.waitForSelector('[data-decided-fold][open]');
     }
     await page.close();
   }, 120_000);
 
-  it('Jobs: running, then waiting, then ended today; filters, search, j/k; a pick opens its session and its chat', async () => {
+  it('Jobs: waits for you, then running, then done today; filters, the Done period, search, j/k; a pick opens its session and its chat', async () => {
     const page = await fresh();
     await page.goto(`${w.url}/#inbox/jobs`);
     await page.waitForSelector('[data-jobs-list] [data-job-row="acme/api#41"]');
     // Today (the default): no job that ended before today
-    const order = await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => [x.getAttribute('data-job-row'), x.getAttribute('data-jstate')]));
+    const order = await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => [x.getAttribute('data-job-row'), x.getAttribute('data-jg')]));
     expect(order.map((x) => x[0])).not.toContain('OPS-99');
-    const states = order.map((x) => x[1]);
-    expect(states).toEqual([...states].sort((a, b) => ['running', 'waiting', 'ended'].indexOf(a!) - ['running', 'waiting', 'ended'].indexOf(b!)));
+    const groups = order.map((x) => x[1]);
+    expect(groups).toEqual([...groups].sort((a, b) => ['you', 'running', 'done'].indexOf(a!) - ['you', 'running', 'done'].indexOf(b!)));
     expect(order.find((x) => x[0] === 'work-31')).toEqual(['work-31', 'running']);
-    // a row: title, state chip, where from, age, the last thing
+    // a row of Needs you: the state chip, the title, where from and what it is at, the age
     const r = page.locator('[data-job-row="PLAT-7"]');
-    expect(await r.locator('[data-job-chip]').textContent()).toBe('dop asked');
-    expect(await r.locator('[data-job-last]').textContent()).toMatch(new RegExp(`^dop asked: ${QUESTION.replace(/[?]/g, '\\?')}.* — answer in its chat$`));
+    expect(await r.locator('.nkind').textContent()).toBe('dop asked');
+    expect(await r.locator('.nmeta').textContent()).toContain(`dop asked: ${QUESTION}`);
     // filters
-    for (const [f, want] of [['running', ['running']], ['waiting', ['waiting']], ['ours', ['running', 'ended']]] as const) {
+    for (const [f, want] of [['running', ['running']], ['you', ['you']], ['ours', ['running', 'done']]] as const) {
       await page.click(`[data-jobs-f=${f}]`);
       await page.waitForSelector(`[data-jobs-f=${f}][aria-pressed=true]`);
-      const got = await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => [x.getAttribute('data-jstate'), x.getAttribute('data-jkind')]));
+      const got = await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => [x.getAttribute('data-jg'), x.getAttribute('data-jkind')]));
       expect(got.length, f).toBeGreaterThan(0);
       for (const [s, k] of got) { expect(want, f).toContain(s); if (f === 'ours') expect(k).toBe('work'); }
     }
     await page.click('[data-jobs-f=all]');
+    await page.waitForSelector('[data-jobs-f=all][aria-pressed=true]');
+    await page.click('[data-jobs-p="7d"]');
     await page.waitForSelector('[data-job-row="OPS-99"]');
     await page.fill('[data-jobs-search]', 'certificate');
     await page.waitForFunction(() => document.querySelectorAll('[data-jobs-list] [data-job-row]').length === 1);
     expect(await page.getAttribute('[data-jobs-list] [data-job-row]', 'data-job-row')).toBe('OPS-121');
     await page.fill('[data-jobs-search]', '');
-    await page.click('[data-jobs-f=today]');
+    await page.click('[data-jobs-p=today]');
+    await page.waitForSelector('[data-job-row="OPS-99"]', { state: 'detached' });
     // j / k move along the list, Enter opens
     await page.click('main h1, body', { position: { x: 5, y: 5 } }).catch(() => undefined);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -245,7 +253,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     await page.waitForFunction((x) => decodeURIComponent(location.hash) === `#inbox/jobs/${x}`, first);
     await page.waitForSelector(`[data-job-detail="${first}"]`);
     // PLAT-7: the session says what it waits for; the chat column is the job's chat with the question to answer
-    await page.click('[data-job-row="PLAT-7"]');
+    await page.click('[data-job-row="PLAT-7"] .nti');
     await page.waitForFunction(() => location.hash === '#inbox/jobs/PLAT-7');
     await page.waitForSelector('[data-job-detail="PLAT-7"] [data-job-asked]');
     expect(await page.getAttribute('[data-job-row="PLAT-7"]', 'aria-current')).toBe('true');
@@ -346,7 +354,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     await page.close();
   }, 60_000);
 
-  it('every list opens the job: Needs you rows, History, the summary line, Sources; Needs you keeps the decided ones folded', async () => {
+  it('every list opens the job: Needs you rows, Done in Jobs, the summary line, Sources; Needs you keeps the decided ones folded', async () => {
     const page = await fresh();
     await page.goto(`${w.url}/#inbox/needs`);
     await page.waitForSelector('[data-needs-top] [data-job-link="OPS-120"]');
@@ -364,11 +372,11 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
       await page.screenshot({ path: join(SHOTS, `needs-you-${width}-dusk.png`) });
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    // History: ended jobs and our ended work by day, each opens its job
+    // the old History lands on Done in Jobs: ended jobs and our ended work, each opens its job
     await page.goto(`${w.url}/#inbox/history`);
-    await page.waitForSelector('[data-hist-job="OPS-121"]');
-    expect(await page.getAttribute('[data-hist-job="work-32"]', 'href')).toBe('#inbox/jobs/work-32');
-    await page.click('[data-hist-job="OPS-121"]');
+    await page.waitForSelector('[data-job-row="OPS-121"]');
+    expect(await page.getAttribute('[data-job-row="work-32"] .nti', 'href')).toBe('#inbox/jobs/work-32');
+    await page.click('[data-job-row="OPS-121"] .nti');
     await page.waitForFunction(() => location.hash === '#inbox/jobs/OPS-121');
     // the summary line: one slim line, the tiles fold under Numbers; the jobs tile opens Jobs
     await page.waitForSelector('[data-istrip=folded] [data-ist=jobs]');
@@ -396,7 +404,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     expect(await page.isVisible('[data-jobs-list]')).toBe(true);
     expect(await page.isVisible('[data-job-detail]')).toBe(false);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'jobs-list-390-dusk.png') });
-    await page.click('[data-job-row="PLAT-7"]');
+    await page.click('[data-job-row="PLAT-7"] .nti');
     await page.waitForSelector('[data-job-detail="PLAT-7"] [data-job-back]');
     expect(await page.isVisible('[data-jobs-list]')).toBe(false);
     expect(await page.isVisible('[data-job-back]')).toBe(true);
@@ -430,15 +438,15 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     await page.close();
   }, 120_000);
 
-  it('contrast: Jobs with a session, its chat with cards, Needs you, History — WCAG AA, body 7:1, day and dusk, desktop and phone', async () => {
+  it('contrast: Jobs with a session, its chat with cards, Needs you, Done over 14 days — WCAG AA, body 7:1, day and dusk, desktop and phone', async () => {
     const found: string[] = [];
     for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       const page = await fresh(width, height);
       for (const theme of ['light', 'dark']) {
         await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
         for (const [hsh, ready] of [['#inbox/jobs/PLAT-7', '[data-job-detail="PLAT-7"] [data-job-timeline], [data-job-detail="PLAT-7"] [data-job-asked]'], ['#inbox/jobs/PLAT-8', '[data-chat-notes] [data-access-card] [data-access-status]'], ['#inbox/jobs', '[data-jobs-list] [data-job-row]'],
-          ['#inbox/needs', '[data-needs-top]'], ['#inbox/history', '[data-hist-job]']] as const) {
-          await page.goto(`${w.url}/#fleet/all`);
+          ['#inbox/needs', '[data-needs-top]'], ['#inbox/jobs?wide&f=done&p=14d', '[data-job-row="OPS-99"], [data-jgroup=done]']] as const) {
+          await page.goto(`${w.url}/#settings/infrastructure/servers`);
           await page.goto(`${w.url}/${hsh}`);
           await page.waitForSelector(ready, { state: 'attached', timeout: 15_000 });
           await page.waitForTimeout(200);

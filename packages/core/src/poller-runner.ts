@@ -21,6 +21,21 @@ import { PROBES, PROBE_SERVICE, signedDeps, type RemoteCheck } from './watches.j
 import { proxyFetch, tunnelAgent, type ProxyRoute } from './poller-egress.js';
 import type { Intake } from '@devops-operator/resources';
 
+/**
+ * The store cluster for a poller pod's own "who runs it" and "once" decisions (DOP_POLLERS_CLUSTER=on; off by default):
+ * the client of the cluster's server (the store module's cluster.js), or a fake in tests.
+ */
+export interface PollerCluster {
+  leaseAcquire(key: string, owner: string, ttlMs: number): Promise<{ ok: boolean; fence: number; owner: string; exp: number }>;
+  leaseRelease(key: string, owner: string, fence: number): Promise<unknown>;
+  /** A write applied only while the lease is held with this fence; else it fails with code KURWA_FENCED. */
+  fenced(lease: { key: string; owner: string; fence: number }, method: string, ...args: unknown[]): Promise<unknown>;
+  close?(): Promise<void> | void;
+}
+
+/** What the cluster decided in this pod since start (the logs and the tests read it). */
+export interface ClusterGate { runs: number; skippedHeld: number; skippedOnce: number; dropped: number; fallbacks: number; away?: number }
+
 export type CoreFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
 
 export interface PollerRunnerOptions {
@@ -51,6 +66,16 @@ export interface PollerRunnerOptions {
   /** Tries of one push before it is given up (with backoff); default 5. */
   tries?: number;
   version?: string;
+  /**
+   * DOP_POLLERS_CLUSTER=on: before a poller runs, this pod takes its lease in the store cluster (one pod runs one
+   * poller, also while core hands it over from a silent pod to another) and marks the period it runs in, once (a pod
+   * started again, or a second one, does not read the same service again in the same period); a result is pushed only
+   * while the lease is held (a fenced mark): a pod that lost it, after a long pause, drops what it read instead of
+   * pushing it late. The cluster away: everything goes as without it (core's API decides), counted, tried again in 30 s.
+   */
+  cluster?: PollerCluster;
+  /** The names' prefix in the cluster (the profile and a dot, as core's mirror has them). */
+  clusterNs?: string;
 }
 
 /** A refusal of core that a retry does not change (wrong token, no such source). */
@@ -63,7 +88,7 @@ const nap = (ms: number, signal?: AbortSignal) => new Promise<void>((r) => {
   signal?.addEventListener('abort', end);
 });
 
-export interface CycleResult { assignment: Assignment; ran: string[]; pushed: number; errors: string[] }
+export interface CycleResult { assignment: Assignment; ran: string[]; pushed: number; errors: string[]; /** Not run here: the cluster said another pod holds it, or this period ran already. */ skipped?: string[] }
 
 export class PollerRunner {
   private readonly next = new Map<string, number>();
@@ -72,6 +97,9 @@ export class PollerRunner {
   private readonly run = randomBytes(6).toString('hex');
   private seq = 0;
   private last?: Assignment;
+  /** The leases this pod holds, by poller id. */
+  private readonly leases = new Map<string, { key: string; owner: string; fence: number; exp: number }>();
+  readonly gate: ClusterGate = { runs: 0, skippedHeld: 0, skippedOnce: 0, dropped: 0, fallbacks: 0 };
   /** Through core's egress proxy (DOP_POLLER_EGRESS=proxy): one fetch and one agent per proxy sign-in. */
   private via?: { key: string; fetch: ReturnType<typeof proxyFetch>; agent: Agent; kube?: KubeApi };
 
@@ -130,10 +158,89 @@ export class PollerRunner {
     this.log(`egress: through core's proxy ${e.url}`);
   }
 
-  /** Push one result; the once key makes a retry harmless. */
+  /** Push one result; the once key makes a retry harmless. With the cluster, only while this pod holds the poller's lease. */
   private async push(poller: string, kind: string, data: Record<string, unknown>, ms: number, signal?: AbortSignal): Promise<void> {
     const once = `${this.run}-${++this.seq}`;
+    if (!(await this.stillMine(poller, once))) return;
     await this.call('/api/internal/pollers/push', { pod: this.o.pod, once, poller, kind, ms, ...data }, signal);
+  }
+
+  // ---------------------------------------------------------------- the store cluster (DOP_POLLERS_CLUSTER=on)
+  private clusterOn(): boolean {
+    if (!this.o.cluster) return false;
+    if (this.gate.away && this.now() - this.gate.away < 30_000) return false;
+    this.gate.away = undefined;
+    return true;
+  }
+  /** The cluster failed (not a refusal): core's API decides, as without it; again in 30 s. */
+  private clusterAway(e: unknown): void {
+    this.gate.fallbacks++;
+    if (!this.gate.away) this.log(`store cluster: ${String((e as Error).message ?? e).split('\n')[0]}; core decides alone for 30 s`);
+    this.gate.away = this.now();
+  }
+  private ns(): string { return this.o.clusterNs ?? ''; }
+
+  /**
+   * May this pod run this poller now? Its lease (kept across runs: the holder asking again gets it longer), then the
+   * period's mark, once, in the poller's lease: `<id>@<period>` (and the source's mark, so a changed source runs again).
+   */
+  private async mayRun(id: string, everyMs: number, res: CycleResult, mark?: string): Promise<boolean> {
+    const c = this.o.cluster;
+    if (!c || !this.clusterOn()) return true;
+    try {
+      const key = `${this.ns()}poller.${id}`;
+      const ttl = Math.max(2 * everyMs, 15_000) + 30_000;
+      const l = await c.leaseAcquire(key, this.o.pod, ttl);
+      if (!l.ok) {
+        this.leases.delete(id);
+        this.gate.skippedHeld++;
+        (res.skipped ??= []).push(`${id}: run by ${l.owner}`);
+        return false;
+      }
+      const lease = { key, owner: this.o.pod, fence: l.fence, exp: l.exp };
+      this.leases.set(id, lease);
+      const period = Math.floor(this.now() / Math.max(1, everyMs));
+      const first = await c.fenced(lease, 'setMark', `${this.ns()}fx.poller_period`, `${id}@${period}${mark ? `#${mark}` : ''}`, { ttlMs: 2 * everyMs + 60_000 });
+      if (first === false) {
+        this.gate.skippedOnce++;
+        (res.skipped ??= []).push(`${id}: this period ran already`);
+        return false;
+      }
+      this.gate.runs++;
+      return true;
+    } catch (e) {
+      if ((e as { code?: string }).code === 'KURWA_FENCED') { this.leases.delete(id); this.gate.skippedHeld++; (res.skipped ??= []).push(`${id}: lease lost`); return false; }
+      this.clusterAway(e);
+      return true;
+    }
+  }
+
+  /** Before a push: this pod still holds the poller's lease (a fenced mark of the push); a lost lease drops the result. */
+  private async stillMine(poller: string, once: string): Promise<boolean> {
+    const c = this.o.cluster;
+    const lease = this.leases.get(poller);
+    if (!c || !lease || !this.clusterOn()) return true;
+    try {
+      await c.fenced(lease, 'setMark', `${this.ns()}fx.poller_push`, `${this.o.pod}:${once}`, { ttlMs: 2 * 86_400_000 });
+      return true;
+    } catch (e) {
+      if ((e as { code?: string }).code === 'KURWA_FENCED') {
+        this.leases.delete(poller);
+        this.gate.dropped++;
+        this.log(`${poller}: this pod lost its lease in the store cluster (another pod runs it now): the result is dropped, not pushed late`);
+        return false;
+      }
+      this.clusterAway(e);
+      return true;
+    }
+  }
+
+  /** Give the leases back (the pod stops): the next pod need not wait for them to run out. */
+  async releaseLeases(): Promise<void> {
+    const c = this.o.cluster;
+    if (!c) return;
+    for (const l of this.leases.values()) { try { await c.leaseRelease(l.key, l.owner, l.fence); } catch { /* they run out */ } }
+    this.leases.clear();
   }
 
   private due(id: string, everyMs: number, mark?: string): boolean {
@@ -149,13 +256,16 @@ export class PollerRunner {
   async cycle(signal?: AbortSignal): Promise<CycleResult> {
     const a = await this.beat(signal);
     const res: CycleResult = { assignment: a, ran: [], pushed: 0, errors: [] };
-    for (const x of a.intakes) if (this.due(x.id, x.everyMs)) { res.ran.push(x.id); await this.intake(x, res, signal); }
-    for (const x of a.sources) if (this.due(x.id, x.everyMs, x.mark)) { res.ran.push(x.id); await this.source(x, res, signal); }
+    for (const x of a.intakes) if (this.due(x.id, x.everyMs) && (await this.mayRun(x.id, x.everyMs, res))) { res.ran.push(x.id); await this.intake(x, res, signal); }
+    for (const x of a.sources) if (this.due(x.id, x.everyMs, x.mark) && (await this.mayRun(x.id, x.everyMs, res, x.mark))) { res.ran.push(x.id); await this.source(x, res, signal); }
     // the waits core handed over are due now: one look each, core keeps the backoff
     for (const x of a.checks) { res.ran.push(`${x.id}#${x.watch}`); await this.check(x, res, signal); }
     // pollers no longer assigned are due at once when they come back
     const ids = new Set([...a.intakes, ...a.sources].map((x) => x.id));
     for (const k of [...this.next.keys()]) if (!ids.has(k)) { this.next.delete(k); this.marks.delete(k); }
+    // leases of pollers this pod no longer runs go back at once
+    const c = this.o.cluster;
+    for (const [k, l] of [...this.leases]) if (!ids.has(k)) { this.leases.delete(k); if (c && this.clusterOn()) { try { await c.leaseRelease(l.key, l.owner, l.fence); } catch { /* it runs out */ } } }
     return res;
   }
 
@@ -245,5 +355,6 @@ export class PollerRunner {
       }
       await this.sleep(pause, signal);
     }
+    await this.releaseLeases();
   }
 }

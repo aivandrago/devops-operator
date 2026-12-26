@@ -21,7 +21,7 @@ const SHOTS = process.env.DOP_SHOTS;
 
 /** Open a work item as a job (Inbox → Jobs → Ours) and wait for its session. */
 async function job(page: Page, id: number) {
-  await page.click(`[data-job-row="work-${id}"]`);
+  await page.click(`[data-job-row="work-${id}"] .nti`);
   await page.waitForSelector(`[data-job-detail="work-${id}"] [data-work="${id}"]`);
 }
 

@@ -10,6 +10,7 @@ import type { DocsSync } from './docs-sync.js';
 import { makeRedactor } from './redact.js';
 import type { StepContext } from './operator.js';
 import { nodeView, type NodeQuery } from './knowledge-node.js';
+import { KnowledgeTransfer } from './knowledge-transfer.js';
 
 /** Every `[to fill: …]` part of a starter fact, in order. */
 const BLANKS = new RegExp(TO_FILL.source, 'gi');
@@ -23,7 +24,7 @@ export interface FillSuggestions { approvers: string[]; channels: string[]; trac
 
 /** The dashboard page of the work a learned item came from. */
 export function originLink(o: LearnedOrigin): string {
-  return o.kind === 'task' ? `#task/${encodeURIComponent(o.ref)}` : o.kind === 'chat' ? `#chat/${encodeURIComponent(o.ref)}` : o.kind === 'cluster' ? `#fleet/cluster/${encodeURIComponent(o.ref)}` : '#inbox/work';
+  return o.kind === 'task' ? `#task/${encodeURIComponent(o.ref)}` : o.kind === 'chat' ? `#chat/${encodeURIComponent(o.ref)}` : o.kind === 'cluster' ? `#knowledge/node/cluster/${encodeURIComponent(o.ref)}?tab=status` : o.kind === 'import' ? '#knowledge/transfer' : '#inbox/work';
 }
 
 const ZERO = () => ({ calls: 0, instructions: 0, ticket: 0, knowledge: 0, tools: 0, history: 0, total: 0, over: 0 });
@@ -33,6 +34,9 @@ export class KnowledgeView {
   constructor(private readonly o: { store: StateStore; know: KnowledgeStore; catalogue: () => Catalogue; workspace: string; docs?: DocsSync; now?: () => number }) {}
 
   tree(): KnowledgeTree { return new KnowledgeTree(this.o.catalogue(), this.o.workspace, this.o.know); }
+  private xfer?: KnowledgeTransfer;
+  /** Knowledge export and import of this profile (knowledge-transfer.ts). */
+  transfer(): KnowledgeTransfer { return this.xfer ??= new KnowledgeTransfer({ store: this.o.store, know: this.o.know, workspace: this.o.workspace, tree: () => this.tree(), ...(this.o.now ? { now: this.o.now } : {}) }); }
   private get now(): number { return (this.o.now ?? Date.now)(); }
 
   private factView(f: Fact, tree: KnowledgeTree) {

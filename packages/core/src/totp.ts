@@ -7,7 +7,7 @@
  * - Five wrong codes in ten minutes lock the name for ten minutes.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { profileFile } from '@devops-operator/state';
 
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -59,15 +59,14 @@ export type SignIn = { ok: true; name: string; roles: string[] } | { ok: false; 
 export class ApiUsers {
   constructor(private readonly path: string, private readonly now: () => number = Date.now) {}
 
+  // on disk, or in the profile's record in the record mode (profile-files.ts)
   private read(): UserEntry[] {
-    return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, 'utf8')) as UserEntry[]) : [];
+    const t = profileFile(this.path).read();
+    return t === undefined ? [] : (JSON.parse(t) as UserEntry[]);
   }
 
   private write(list: UserEntry[]): void {
-    const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.path);
+    profileFile(this.path).write(JSON.stringify(list, null, 2));
   }
 
   /** A new user (or a new seed for one): returns the seed and the otpauth link, shown once. */

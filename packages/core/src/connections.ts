@@ -291,7 +291,7 @@ export const PROVIDERS: Provider[] = [
   },
   {
     id: 'alertmanager', title: 'Alertmanager', usedBy: 'core', types: ['alertmanager-auth'],
-    what: 'A Prometheus Alertmanager. Core reads its firing alerts (API v2) and shows them in Fleet and Improve; it never silences or acknowledges one. A user and password (basic auth) or a bearer token, or neither when the address needs no sign-in.',
+    what: 'A Prometheus Alertmanager. Core reads its firing alerts (API v2) and shows them in Settings → Infrastructure and the Inbox; it never silences or acknowledges one. A user and password (basic auth) or a bearer token, or neither when the address needs no sign-in.',
     fields: [
       { name: 'url', label: 'Address', placeholder: 'https://alertmanager.example.com', help: 'with a path when it is served under one, e.g. https://monitor.example.com/alertmanager' },
       { name: 'user', label: 'User', optional: true, help: 'basic auth' },

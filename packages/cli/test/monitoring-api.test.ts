@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { serve } from '../src/serve.js';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
@@ -53,7 +53,7 @@ describe('monitoring API', () => {
     const post = async (p: string, b: unknown) => { const r = await fetch(`${url}${p}`, { method: 'POST', headers: H, body: JSON.stringify(b) }); return { status: r.status, body: await r.json() as any }; };
     try {
       // seeded: an alert finding with its rule, and a task with a before and an after
-      const st = openWorkspaceState(join(dir, 'data'), 'acme');
+      const st = openProfileState(join(dir, 'data'), 'acme');
       st.upsertFinding({ workspace: 'acme', kind: 'alert', key: 'alert:am:f1', title: 'HighErrors on api', figure: 4, proposal: 'look', hours: null, data: { source: 'am', alert: 'HighErrors', expr: 'rate(errors[5m]) > 0.1', labels: { instance: 'api-1:9100' }, state: 'firing' } });
       st.upsertTask({ key: 'OPS-7', workspace: 'acme', title: 'errors after deploy', state: 'Done' });
       st.audit({ task: 'OPS-7', actor: 'agent', kind: 'evidence.before', data: { phase: 'before', label: 'error rate', connection: 'prom', kind: 'instant', query: 'sum(rate(errors[5m]))', value: 0.25, series: [], points: [], at: 1, by: 'agent' } });

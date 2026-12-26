@@ -4,7 +4,7 @@
  *
  * Rules:
  * - A default never widens what an agent may do: a missing tier is R only for tools that only read (kubernetes,
- *   gitea), elsewhere it is refused; a missing autonomy stays dry-run; a new Policy gets the sandbox rules.
+ *   gitea), a gitea write gets its lowest tier (W0 or W1), elsewhere it is refused; a missing autonomy stays dry-run; a new Policy gets the sandbox rules.
  * - Only fields that were required before get a default. A resource that was valid before has them all, so it loads
  *   to the same object and the same hash as before; optional fields keep the defaults the code had (listed in
  *   OPTIONAL_DEFAULTS for the docs and the dashboard, not written into the resource).
@@ -27,6 +27,11 @@ export const READ_ONLY_TOOLS: Record<string, string[]> = {
   kubernetes: ['list', 'get', 'describe', 'logs', 'events'],
   gitea: ['repos', 'pulls', 'pull', 'issues', 'issue', 'ci', 'ci_log', 'file', 'commits'],
   monitoring: ['query', 'range', 'logs', 'dashboards', 'annotations'],
+};
+
+/** The tools that write, by server type, with their lowest tier (also refs.ts); never part of the default tools. */
+export const WRITE_TOOL_TIERS: Record<string, Record<string, 'W0' | 'W1'>> = {
+  gitea: { comment: 'W0', labels: 'W0', issue_state: 'W1' },
 };
 
 /** Credential types whose secret comes from a stored connection or a keychain item (refs.ts REQUIRED_BY_CREDENTIAL). */
@@ -148,10 +153,14 @@ export function applyDefaults(doc: Doc, ctx: DefaultsContext = {}): Filled[] {
       if (reads) set('tools', reads.map((n) => ({ name: n, tier: 'R' })), `all read tools of a ${String(s.type)} server`);
       if (s.type === 'ssh') set('tools', [{ name: 'run', tier: 'W1' }], 'one tool, run, up to W1: each command takes its tier from spec.ssh.rules');
       if (reads && Array.isArray(s.tools)) {
+        const writes = typeof s.type === 'string' ? WRITE_TOOL_TIERS[s.type] ?? {} : {};
         s.tools.forEach((t, i) => {
           if (obj(t) && t.tier === undefined && typeof t.name === 'string' && reads.includes(t.name)) {
             t.tier = 'R';
             filled.push({ path: `spec.tools[${i}].tier`, value: 'R', why: `${t.name} only reads` });
+          } else if (obj(t) && t.tier === undefined && typeof t.name === 'string' && writes[t.name]) {
+            t.tier = writes[t.name];
+            filled.push({ path: `spec.tools[${i}].tier`, value: writes[t.name], why: `${t.name} writes: its lowest tier` });
           }
         });
       }

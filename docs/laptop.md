@@ -11,7 +11,8 @@ The example user name below is `alice`; use your own (letters, digits, `.`, `_`,
 
 ## 0. What you need
 
-- Docker, running: OrbStack (`brew install orbstack`), Docker Desktop, or Docker Engine with the compose plugin.
+- A container engine, running: OrbStack (`brew install orbstack`), Docker Desktop, Docker Engine with the compose
+  plugin, or [Podman](#podman) (also for a second user of a Mac, without admin rights).
 - Claude Code, signed in (`claude`).
 - macOS (Apple Silicon or Intel) or Linux (x64 or arm64).
 
@@ -68,8 +69,8 @@ Check: `dop local admin doctor`. Every line is `ok` or says what to do; `solo` s
    SSH, registries, Claude Code MCP servers).
 3. Tick what you want → **Propose**. Safe items are ticked already. Admin-looking items are not: dop suggests a
    read-only one instead.
-4. **Inbox → Needs you**: approve your proposals with **Approve my own change (solo owner)**; it asks you to type the
-   name of what you approve first.
+4. **Inbox → Needs you**: approve your proposals with **Approve my own change**: one click, nothing to type (the
+   audit records a self-approval).
 
 The first task:
 
@@ -102,7 +103,88 @@ Your own changes to the compose setup (more environment, another port mapping) g
   the quarantine flag, a browser download needs `xattr -d com.apple.quarantine ~/.local/bin/dop` once.
 - **A mirror of the images:** `DOP_REGISTRY=<registry>/<prefix> dop local up` (the same image names), see
   [Releases](release.md).
+- **`dop local up` says what is missing** (no engine, no compose, the daemon or the Podman machine not running,
+  another user's Docker) and the command that fixes it; see [Podman](#podman) for the second-user case.
 - More: [Discover](discover.md), [Install](install.md), [Sign-in](sign-in.md), [Settings](settings.md).
+
+## Podman
+
+dop runs on Podman as well as on Docker. `dop local up` picks the engine: `--engine docker|podman`, else
+`DOP_CONTAINER_ENGINE`, else the one the last `up` used, else the first that works (Docker whose daemon answers, then
+Podman). It says which one in the line `engine: …`, and `down`, `ps`, `logs`, `admin`, `run` and `dop discover` use the
+same. `--engine auto` finds one again.
+
+Compose is always Docker Compose v2, talking to Podman's API socket: `podman compose` when its provider is
+docker-compose, else `docker-compose` (or the `docker compose` plugin) with `DOCKER_HOST` at Podman's socket. The
+Python `podman-compose` is refused: it runs dop's compose files differently.
+
+### A second user of a Mac
+
+OrbStack and Docker Desktop run for the macOS user who started them: another user of the same Mac does not see them
+(`dop local up` says "the Docker here belongs to another user"). Podman runs a small Linux machine for each macOS user,
+and needs no admin rights when it is unpacked into your own folder:
+
+```sh
+# Podman from its release package, into ~/opt/podman (no installer, no sudo). Apple Silicon; on an Intel Mac take the
+# package its releases page offers for Intel, and docker-compose-darwin-x86_64 below
+mkdir -p ~/opt && cd ~/opt
+curl -fsSLo podman.pkg https://github.com/containers/podman/releases/latest/download/podman-installer-macos-arm64.pkg
+pkgutil --expand-full podman.pkg podman-pkg && mv podman-pkg/podman.pkg/Payload/podman ~/opt/podman && rm -rf podman.pkg podman-pkg
+mkdir -p ~/.config/containers
+printf '[engine]\nhelper_binaries_dir = ["%s/opt/podman/bin"]\n' "$HOME" >> ~/.config/containers/containers.conf
+echo 'export PATH="$HOME/opt/podman/bin:$PATH"' >> ~/.zprofile && export PATH="$HOME/opt/podman/bin:$PATH"
+
+# Docker Compose v2 for Podman, into ~/.local/bin (skip it if `docker-compose version` already works)
+mkdir -p ~/.local/bin
+curl -fsSLo ~/.local/bin/docker-compose https://github.com/docker/compose/releases/latest/download/docker-compose-darwin-aarch64
+chmod +x ~/.local/bin/docker-compose
+
+# your machine, once; after a restart of the Mac only `podman machine start`
+podman machine init --cpus 4 --memory 4096
+podman machine start
+
+dop local up --engine podman --discover --solo-owner alice
+```
+
+With admin rights, the Podman installer package or `brew install podman docker-compose` do the same. If `podman
+machine start` suggests `sudo podman-mac-helper install`: not needed, dop talks to the machine's own socket.
+
+### Linux, rootless
+
+```sh
+sudo apt install podman docker-compose-v2        # Fedora: sudo dnf install podman docker-compose
+systemctl --user enable --now podman.socket       # the API socket docker compose talks to
+loginctl enable-linger "$USER"                    # optional: the containers keep running after you sign out
+dop local up --engine podman --discover --solo-owner alice
+```
+
+### What differs on Podman
+
+- The host helper's socket volume gets `:z` (Podman's machine and Fedora run SELinux), so core and the helper share it.
+  docker compose warns "mount of type `volume` should not define `bind` option" for it at `up`: harmless, the label
+  is passed on.
+- Your files mounted into the host helper stay readable as you: on macOS the machine shares /Users as your user;
+  rootless on Linux the helper runs as uid 0 of its user namespace, which is you on the host, still without any
+  capability.
+- `host.docker.internal` (compose.host-core.yaml) works: Podman 5 and newer map it next to `host.containers.internal`.
+- Workers (compose.workers.yaml, in a checkout): the docker-proxy mounts the engine's socket. With Podman, name
+  Podman's socket as its machine sees it, give the docker-proxy the socket's group, and let it past SELinux (the socket
+  is labelled for your user, not for containers), in `compose.override.yaml` of the checkout:
+
+  ```yaml
+  services:
+    docker-proxy:
+      security_opt: ["no-new-privileges:true", "label=disable"]
+  ```
+
+  ```sh
+  DOP_DOCKER_SOCK=/run/user/$(podman machine ssh id -u)/podman/podman.sock DOCKER_GID=0 \
+    dop local up --engine podman -f compose.yaml -f compose.workers.yaml -f compose.override.yaml
+  ```
+
+  (Linux rootless: `DOP_DOCKER_SOCK=$XDG_RUNTIME_DIR/podman/podman.sock`.)
+- The other compose files run unchanged: compose.no-auth.yaml, compose.pollers.yaml (core's healthcheck gates the
+  pollers), compose.pollers-proxy.yaml (with workers), compose.keyring.yaml's one-shot `own-volumes`.
 
 ## From source
 

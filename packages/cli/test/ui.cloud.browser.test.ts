@@ -1,7 +1,7 @@
 /**
  * Settings → Cloud accounts in the browser (SPEC §5.18): the issuer and its keys, an AWS and a Google Cloud account,
  * Check access with its steps ("read-only ✓"), the form that makes the templates (Terraform, CLI, CloudFormation;
- * Terraform, gcloud) and proposes the account (W1), the cloud group of Fleet and the cloud feeds of Sources. A real
+ * Terraform, gcloud) and proposes the account (W1), the Cloud accounts of Settings → Infrastructure and the cloud feeds of Sources. A real
  * serve with a real issuer (a throwaway key); the answers of Check access and the poller's reads are stubbed with
  * page.route in the shape core sends, because no real cloud account exists here. Sample data only.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes screenshots (1440 and 390, dusk).
@@ -85,7 +85,7 @@ async function signIn(page: Page, w: { url: string; anna: string }) {
 }
 
 describe.runIf(!!PW)('Settings → Cloud accounts, in the browser', () => {
-  it('issuer, accounts, Check access, templates and the proposal; Fleet and Sources', async () => {
+  it('issuer, accounts, Check access, templates and the proposal; Cloud accounts and Sources', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -116,7 +116,7 @@ describe.runIf(!!PW)('Settings → Cloud accounts, in the browser', () => {
 
         await page.goto(`${w.url}/#settings/cloud`);
         await page.waitForSelector('[data-cloud-account=prod-aws]');
-        expect(await page.textContent('[data-settings-tab=sign-ins]')).toBe('Sign-ins');
+        expect(await page.textContent('[data-settings-tab=credentials]')).toBe('Credentials');
         // the issuer: its address, discovery, JWKS and both keys (current signs, next is published ahead)
         expect(await page.textContent('[data-cloud-issuer]')).toContain('https://dop.example.com/.well-known/jwks.json');
         expect(await page.locator('[data-cloud-key]').count()).toBe(2);
@@ -164,15 +164,14 @@ describe.runIf(!!PW)('Settings → Cloud accounts, in the browser', () => {
         await page.click('[data-cloud-show]');
         await page.waitForSelector('[data-cloud-form-error]');
 
-        // Fleet: the Cloud accounts group with both, and its chip
-        await page.goto(`${w.url}/#fleet/all`);
-        await page.waitForSelector('[data-fleet-group=cloud] [data-cloud=prod-aws]');
-        expect(await page.locator('[data-fleet-group=cloud] .fcard').count()).toBe(2);
-        expect(await page.textContent('[data-fleet-group=cloud] [data-cloud=prod-aws] [data-fbig]')).toContain('17');
-        if (SHOTS) await page.screenshot({ path: join(SHOTS, `fleet-cloud-${width}.png`), fullPage: true });
-        await page.click('[data-fleet-chip=cloud]');
-        expect(await page.locator('[data-fleet-list] .fcard:not([hidden])').count()).toBe(2);
-        await page.click('[data-fleet-chip=all]');
+        // Settings → Infrastructure → Cloud accounts (Fleet's cloud group until 2026-12-26): both, one row each
+        // the Clouds chip of Servers & clusters (Settings → Infrastructure → Cloud accounts until 2026-12-26)
+        await page.goto(`${w.url}/#settings/infrastructure/servers?kind=cloud`);
+        await page.waitForSelector('[data-infra-table=clouds] [data-cloud=prod-aws]');
+        expect(await page.locator('[data-infra-table=clouds] tr[data-cloud]').count()).toBe(2);
+        expect(await page.textContent('[data-infra-table=clouds] [data-cloud=prod-aws]')).toContain('17 EC2 instances');
+        expect(await page.locator('[data-infra-table=clouds] [data-cloud=prod-aws] [data-cloud-check=prod-aws]').count()).toBe(1);
+        if (SHOTS) await page.screenshot({ path: join(SHOTS, `infra-clouds-${width}.png`), fullPage: true });
 
         // Sources: both as feeds with the poller's $0 pill
         await page.goto(`${w.url}/#sources`);

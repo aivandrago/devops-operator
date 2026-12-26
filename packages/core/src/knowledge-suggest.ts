@@ -381,69 +381,7 @@ export class FactSuggester {
     return tree.subtree(node).filter((n) => tree.nodes.get(n)?.kind === 'service').map((n) => tree.nodes.get(n)!.name);
   }
 
-  /** This profile's own resources (and the shared ones it sees), as short lines; credentials by name and type only. */
-  private resources(cat: Catalogue): { label: string; text: string }[] {
-    const ws = this.o.workspace;
-    const mine = <T>(kind: Parameters<Catalogue['ofKind']>[0]): [string, T][] => {
-      const own = cat.ofKind(kind).filter((e) => e.resource && e.workspace === ws);
-      const shared = cat.ofKind(kind).filter((e) => e.resource && !e.workspace && !own.some((o) => o.name === e.name));
-      return [...own, ...shared].map((e) => [e.name, e.resource as T]);
-    };
-    const out: { label: string; text: string }[] = [];
-    const wsr = cat.find('Workspace', ws)?.resource as Workspace | undefined;
-    const polName = wsr?.spec.policy ?? 'default';
-    const pol = (cat.find('Policy', polName, ws)?.resource as Policy | undefined)?.spec;
-    if (pol) {
-      const ap = Object.entries(pol.approvers ?? {}).filter(([, v]) => Array.isArray(v) && v.length).map(([k, v]) => `${k}: ${(v as string[]).join(', ')}`);
-      const envs = Object.entries(pol.environments ?? {}).map(([k, v]) => `${k} ${JSON.stringify(v).replace(/"/g, '')}`);
-      out.push({ label: `Policy ${polName} approvers`, text: `approvers by tier: ${ap.join('; ') || 'none'}${envs.length ? `\nenvironments: ${envs.join('; ')}` : ''}` });
-    }
-    const listed = wsr?.spec.intake;
-    for (const e of cat.operatorsOf(ws)) {
-      if (e.kind !== 'Intake' || cat.isOff(e) || (listed && !listed.includes(e.name))) continue;
-      const s = (e.resource as Intake).spec;
-      const parts = [`type ${s.type}`];
-      if (Array.isArray(s.channels) && s.channels.length) parts.push(`channels: ${s.channels.map((c) => (c.startsWith('#') ? c : `#${c}`)).join(', ')}`);
-      if (s.replyChannels && Object.keys(s.replyChannels).length) parts.push(`reply channels: ${Object.keys(s.replyChannels).join(', ')}`);
-      if (s.mentions?.length) parts.push(`mentions: ${s.mentions.join(', ')}`);
-      if (s.project) parts.push(`project: ${s.project}`);
-      if (s.jql) parts.push(`jql: ${clip(s.jql, 200)}`);
-      if (s.teams?.length) parts.push(`teams: ${s.teams.join(', ')}`);
-      if (s.repository) parts.push(`repository: ${s.repository}`);
-      if (s.labels?.length) parts.push(`labels: ${s.labels.join(', ')}`);
-      out.push({ label: `${s.type === 'slack' ? 'Slack' : s.type[0]!.toUpperCase() + s.type.slice(1)} intake ${e.name}`, text: parts.join('; ') });
-    }
-    const off = cat.toolServersOff(ws);
-    const tools = mine<ToolServer>('ToolServer').filter(([n]) => !off.has(n));
-    if (tools.length) {
-      out.push({
-        label: 'tool servers',
-        text: tools.map(([n, t]) => {
-          const s = t.spec;
-          const hosts = s.ssh?.hosts.map((h) => `${h.name} (${h.address}${h.environment ? `, ${h.environment}` : ''}${h.production ? ', production' : ''})`).join(', ');
-          return `- ${n}: ${s.type}${s.url ? ` ${s.url}` : ''}${s.db ? ' database' : ''}${hosts ? `; ssh hosts: ${hosts}` : ''}`;
-        }).join('\n'),
-      });
-    }
-    const creds = mine<Credential>('Credential');
-    if (creds.length) out.push({ label: 'credentials (names only)', text: creds.map(([n, c]) => `- ${n}: ${c.spec.type}${c.spec.repositories?.length ? ` for ${c.spec.repositories.join(', ')}` : ''}`).join('\n') });
-    const agents = mine<Agent>('Agent');
-    if (agents.length) out.push({ label: 'agents', text: agents.map(([n, a]) => `- ${n}: ${a.spec.role}, model ${a.spec.model}${a.spec.tools?.length ? `, tools ${a.spec.tools.map((t) => t.server).join(', ')}` : ''}`).join('\n') });
-    const units = mine<OrgUnit>('OrgUnit');
-    if (units.length) out.push({ label: 'org units', text: units.map(([n, u]) => `- ${n}: ${u.spec.level} "${u.spec.title}"${u.spec.parent ? ` under ${u.spec.parent}` : ''}${u.spec.owners?.length ? `, owners ${u.spec.owners.join(', ')}` : ''}${u.spec.description ? ` (${clip(u.spec.description, 160)})` : ''}`).join('\n') });
-    for (const [n, s] of mine<Service>('Service')) {
-      const p = s.spec;
-      out.push({
-        label: `Service ${n}`,
-        text: [`"${p.title}"${p.team ? `, team ${p.team}` : ''}${p.description ? `: ${clip(p.description, 200)}` : ''}`,
-          p.repos?.length ? `repositories: ${p.repos.map((r) => `${r.repo} (${r.host}${r.docsPath ? `, docs ${r.docsPath}` : ''})`).join(', ')}` : '',
-          p.environments?.length ? `environments: ${p.environments.join(', ')}` : '', p.cluster ? `cluster: ${p.cluster}` : '',
-          p.namespaces?.length ? `namespaces: ${p.namespaces.join(', ')}` : '', p.toolServers?.length ? `tool servers: ${p.toolServers.join(', ')}` : '',
-          p.dependsOn?.length ? `depends on: ${p.dependsOn.join(', ')}` : ''].filter(Boolean).join('\n'),
-      });
-    }
-    return out;
-  }
+  private resources(cat: Catalogue): { label: string; text: string }[] { return profileResources(cat, this.o.workspace); }
 
   /** This profile's last tasks: title, state, environment and the report's first lines. */
   private tasks(): { key: string; text: string }[] {
@@ -524,4 +462,85 @@ export class FactSuggester {
     this.repoCache.set(key, { at: this.now, files, ...(error ? { error } : {}) });
     return files;
   }
+}
+
+/**
+ * This profile's own resources (and the shared ones it sees), as short lines; credentials by name, type and
+ * repositories only, never a value. `ssh`: also each ssh ToolServer's command rules, sudo list and paths (the answers
+ * to "which commands need an approval on that server" are there).
+ */
+export function profileResources(cat: Catalogue, ws: string, opt: { ssh?: boolean } = {}): { label: string; text: string }[] {
+  const mine = <T>(kind: Parameters<Catalogue['ofKind']>[0]): [string, T][] => {
+    const own = cat.ofKind(kind).filter((e) => e.resource && e.workspace === ws);
+    const shared = cat.ofKind(kind).filter((e) => e.resource && !e.workspace && !own.some((o) => o.name === e.name));
+    return [...own, ...shared].map((e) => [e.name, e.resource as T]);
+  };
+  const out: { label: string; text: string }[] = [];
+  const wsr = cat.find('Workspace', ws)?.resource as Workspace | undefined;
+  const polName = wsr?.spec.policy ?? 'default';
+  const pol = (cat.find('Policy', polName, ws)?.resource as Policy | undefined)?.spec;
+  if (pol) {
+    const ap = Object.entries(pol.approvers ?? {}).filter(([, v]) => Array.isArray(v) && v.length).map(([k, v]) => `${k}: ${(v as string[]).join(', ')}`);
+    const envs = Object.entries(pol.environments ?? {}).map(([k, v]) => `${k} ${JSON.stringify(v).replace(/"/g, '')}`);
+    out.push({ label: `Policy ${polName} approvers`, text: `approvers by tier: ${ap.join('; ') || 'none'}${envs.length ? `\nenvironments: ${envs.join('; ')}` : ''}` });
+  }
+  const listed = wsr?.spec.intake;
+  for (const e of cat.operatorsOf(ws)) {
+    if (e.kind !== 'Intake' || cat.isOff(e) || (listed && !listed.includes(e.name))) continue;
+    const s = (e.resource as Intake).spec;
+    const parts = [`type ${s.type}`];
+    if (Array.isArray(s.channels) && s.channels.length) parts.push(`channels: ${s.channels.map((c) => (c.startsWith('#') ? c : `#${c}`)).join(', ')}`);
+    if (s.replyChannels && Object.keys(s.replyChannels).length) parts.push(`reply channels: ${Object.keys(s.replyChannels).join(', ')}`);
+    if (s.mentions?.length) parts.push(`mentions: ${s.mentions.join(', ')}`);
+    if (s.project) parts.push(`project: ${s.project}`);
+    if (s.jql) parts.push(`jql: ${clip(s.jql, 200)}`);
+    if (s.teams?.length) parts.push(`teams: ${s.teams.join(', ')}`);
+    if (s.repository) parts.push(`repository: ${s.repository}`);
+    if (s.labels?.length) parts.push(`labels: ${s.labels.join(', ')}`);
+    out.push({ label: `${s.type === 'slack' ? 'Slack' : s.type[0]!.toUpperCase() + s.type.slice(1)} intake ${e.name}`, text: parts.join('; ') });
+  }
+  const off = cat.toolServersOff(ws);
+  const tools = mine<ToolServer>('ToolServer').filter(([n]) => !off.has(n));
+  if (tools.length) {
+    out.push({
+      label: 'tool servers',
+      text: tools.map(([n, t]) => {
+        const s = t.spec;
+        const hosts = s.ssh?.hosts.map((h) => `${h.name} (${h.address}${h.environment ? `, ${h.environment}` : ''}${h.production ? ', production' : ''})`).join(', ');
+        return `- ${n}: ${s.type}${s.url ? ` ${s.url}` : ''}${s.db ? ' database' : ''}${hosts ? `; ssh hosts: ${hosts}` : ''}`;
+      }).join('\n'),
+    });
+  }
+  if (opt.ssh) {
+    for (const [n, t] of tools) {
+      const x = t.spec.ssh;
+      if (!x) continue;
+      const r = x.rules ?? {};
+      const list = (k: 'R' | 'W0' | 'W1' | 'never') => (r[k]?.length ? `${k}: ${r[k]!.map((p) => clip(p, 120)).join(' | ')}` : '');
+      out.push({
+        label: `ToolServer ${n} ssh rules`,
+        text: [list('R'), list('W0'), list('W1'), list('never'), x.defaults === false ? 'only these rules (no built-in lists)' : 'plus the built-in R, W0 and W1 lists',
+          x.sudo?.length ? `sudo -n allowed for: ${x.sudo.map((p) => clip(p, 120)).join(' | ')}` : 'sudo: the built-in list', x.paths?.length ? `paths: ${x.paths.join(', ')}` : '',
+          'tiers: R runs at once; W0 as the Policy says (W1 on a production host); W1 and anything that matches no list needs a person\'s approval'].filter(Boolean).join('\n'),
+      });
+    }
+  }
+  const creds = mine<Credential>('Credential');
+  if (creds.length) out.push({ label: 'credentials (names only)', text: creds.map(([n, c]) => `- ${n}: ${c.spec.type}${c.spec.repositories?.length ? ` for ${c.spec.repositories.join(', ')}` : ''}`).join('\n') });
+  const agents = mine<Agent>('Agent');
+  if (agents.length) out.push({ label: 'agents', text: agents.map(([n, a]) => `- ${n}: ${a.spec.role}, model ${a.spec.model}${a.spec.tools?.length ? `, tools ${a.spec.tools.map((t) => t.server).join(', ')}` : ''}`).join('\n') });
+  const units = mine<OrgUnit>('OrgUnit');
+  if (units.length) out.push({ label: 'org units', text: units.map(([n, u]) => `- ${n}: ${u.spec.level} "${u.spec.title}"${u.spec.parent ? ` under ${u.spec.parent}` : ''}${u.spec.owners?.length ? `, owners ${u.spec.owners.join(', ')}` : ''}${u.spec.description ? ` (${clip(u.spec.description, 160)})` : ''}`).join('\n') });
+  for (const [n, s] of mine<Service>('Service')) {
+    const p = s.spec;
+    out.push({
+      label: `Service ${n}`,
+      text: [`"${p.title}"${p.team ? `, team ${p.team}` : ''}${p.description ? `: ${clip(p.description, 200)}` : ''}`,
+        p.repos?.length ? `repositories: ${p.repos.map((r) => `${r.repo} (${r.host}${r.docsPath ? `, docs ${r.docsPath}` : ''})`).join(', ')}` : '',
+        p.environments?.length ? `environments: ${p.environments.join(', ')}` : '', p.cluster ? `cluster: ${p.cluster}` : '',
+        p.namespaces?.length ? `namespaces: ${p.namespaces.join(', ')}` : '', p.toolServers?.length ? `tool servers: ${p.toolServers.join(', ')}` : '',
+        p.dependsOn?.length ? `depends on: ${p.dependsOn.join(', ')}` : ''].filter(Boolean).join('\n'),
+    });
+  }
+  return out;
 }

@@ -3,14 +3,14 @@
  * adds, changes and removes them in the dashboard at once (no second person), never a token or a seat; the last admin
  * stays; an invite link works once and for 24 hours and shows the seed only then; no seed in any answer, log or audit.
  */
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, PeopleStore, SqliteStateStore } from '@devops-operator/state';
+import { ConfigStore, PeopleStore, SqliteStateStore, profileFile } from '@devops-operator/state';
 import { ApiServer, ApiTokens, INVITE_TTL, Operator, People, ScriptedModel, Settings, stepAt, totp, unbase32, type Runner } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -53,13 +53,14 @@ describe('People: the store', () => {
     expect(p.list().map((x) => [x.name, x.roles])).toEqual([['anna', ['platform-lead']], ['boris', []]]);
     expect(p.verify('anna', code('JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP')).ok).toBe(true);
     p.remove('boris');
-    expect((JSON.parse(readFileSync(legacy, 'utf8')) as { name: string }[]).map((x) => x.name)).toEqual(['anna']);
+    // the file, or the profile's record in the record mode (profile-files.ts)
+    expect((JSON.parse(profileFile(legacy).read() ?? '[]') as { name: string }[]).map((x) => x.name)).toEqual(['anna']);
     // a second start reads nothing again: boris is not back
     const again = people({ db, legacy }).p;
     expect(again.list().map((x) => x.name)).toEqual(['anna']);
-    expect(existsSync(legacy)).toBe(true);
+    expect(profileFile(legacy).exists()).toBe(true);
     // the command line gives anna a new seed in the file: taken in on the next look
-    writeFileSync(legacy, JSON.stringify([{ name: 'anna', secret: 'KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU', roles: ['platform-lead'], created: Date.now() + 1000 }]), { mode: 0o600 });
+    profileFile(legacy).write(JSON.stringify([{ name: 'anna', secret: 'KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU', roles: ['platform-lead'], created: Date.now() + 1000 }]));
     expect(again.verify('anna', code('KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU')).ok).toBe(true);
   });
 

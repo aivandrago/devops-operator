@@ -320,3 +320,129 @@ describe('receiver: the webhook on its own address', () => {
     expect((await post(`${inner}/api/internal/receiver/sources/pushed/alertmanager`, plain, hook, { 'X-DOP-Source-Authorization': `Bearer ${st}` })).status).toBe(403);
   });
 });
+
+/**
+ * The store cluster as the pollers see it (DOP_POLLERS_CLUSTER=on): leases with fences, marks once, fenced writes.
+ * `away` makes every call fail as an unreachable cluster does; `steal` gives a lease to another pod after its grant.
+ */
+function fakeCluster() {
+  const leases = new Map<string, { owner: string; fence: number; exp: number }>();
+  const sets = new Map<string, Set<string>>();
+  let fence = 0;
+  const f = { away: false, steal: undefined as string | undefined, calls: [] as string[], leases, sets, now: () => Date.now() };
+  const down = () => { if (f.away) throw Object.assign(new Error('KURWA_CONN: no replica answers'), { code: 'KURWA_CONN' }); };
+  const client = {
+    async leaseAcquire(key: string, owner: string, ttlMs: number) {
+      down();
+      f.calls.push(`acquire ${key} ${owner}`);
+      const l = leases.get(key);
+      if (l && l.owner !== owner && l.exp > f.now()) return { ok: false, fence: l.fence, owner: l.owner, exp: l.exp };
+      const g = { owner, fence: l && l.owner === owner && l.exp > f.now() ? l.fence : ++fence, exp: f.now() + ttlMs };
+      leases.set(key, g);
+      return { ok: true, ...g };
+    },
+    async leaseRelease(key: string, owner: string, fn: number) {
+      down();
+      const l = leases.get(key);
+      if (l && l.owner === owner && l.fence === fn) leases.delete(key);
+      return true;
+    },
+    async fenced(lease: { key: string; owner: string; fence: number }, method: string, set: string, key: string) {
+      down();
+      if (f.steal && set.endsWith('fx.poller_push')) { leases.set(lease.key, { owner: f.steal, fence: ++fence, exp: f.now() + 60_000 }); }
+      const l = leases.get(lease.key);
+      if (!l || l.owner !== lease.owner || l.fence !== lease.fence || l.exp <= f.now()) throw Object.assign(new Error('KURWA_FENCED: the lease is not held'), { code: 'KURWA_FENCED' });
+      expect(method).toBe('setMark');
+      f.calls.push(`mark ${set} ${key}`);
+      const s = sets.get(set) ?? new Set<string>();
+      sets.set(set, s);
+      if (s.has(key)) return false;
+      s.add(key);
+      return true;
+    },
+  };
+  return { f, client };
+}
+
+describe('poller pods with the store cluster (DOP_POLLERS_CLUSTER=on)', () => {
+  const ISSUES = 'intake:gitea:issues';
+
+  it('a pod takes each poller\'s lease and marks its period once: started again in the same period it does not read again', async () => {
+    const c = core();
+    const url = await listen(c.api());
+    const { f, client } = fakeCluster();
+    const pod = new PollerRunner({ core: url, token: c.pt, pod: 'pollers-0', groups: ['intakes'], serviceFetch: c.f as never, sleep: async () => undefined, cluster: client, clusterNs: 'hs.' });
+    const r1 = await pod.cycle();
+    expect(r1.errors).toEqual([]);
+    expect(r1.ran.sort()).toEqual(['intake:gitea:docs', ISSUES]);
+    expect(c.store.getTask('acme/infra#7')).toBeDefined();
+    expect(f.leases.get(`hs.poller.${ISSUES}`)).toMatchObject({ owner: 'pollers-0' });
+    expect([...f.sets.get('hs.fx.poller_period')!].some((k) => k.startsWith(`${ISSUES}@`))).toBe(true);
+    // every push was a fenced mark first
+    expect(f.sets.get('hs.fx.poller_push')!.size).toBeGreaterThan(0);
+    expect(pod.gate).toMatchObject({ runs: 2, skippedOnce: 0, fallbacks: 0 });
+    // the pod starts again (a new process, the same name): the period ran already, Gitea is not asked again
+    const calls = c.g.calls.length;
+    const again = new PollerRunner({ core: url, token: c.pt, pod: 'pollers-0', groups: ['intakes'], serviceFetch: c.f as never, sleep: async () => undefined, cluster: client, clusterNs: 'hs.' });
+    const r2 = await again.cycle();
+    expect(r2.ran).toEqual([]);
+    expect(r2.skipped!.sort()).toEqual([`intake:gitea:docs: this period ran already`, `${ISSUES}: this period ran already`]);
+    expect(c.g.calls.length).toBe(calls);
+    expect(again.gate.skippedOnce).toBe(2);
+    await again.releaseLeases();
+    expect(f.leases.size).toBe(0);
+  });
+
+  it('a poller whose lease another pod holds is not run here', async () => {
+    const c = core();
+    const url = await listen(c.api());
+    const { f, client } = fakeCluster();
+    f.leases.set(`poller.${ISSUES}`, { owner: 'pollers-9', fence: 99, exp: Date.now() + 60_000 });
+    const pod = new PollerRunner({ core: url, token: c.pt, pod: 'pollers-0', groups: ['intakes'], serviceFetch: c.f as never, sleep: async () => undefined, cluster: client });
+    const r = await pod.cycle();
+    expect(r.ran).toEqual(['intake:gitea:docs']);
+    expect(r.skipped).toEqual([`${ISSUES}: run by pollers-9`]);
+    expect(c.store.getTask('acme/infra#7')).toBeUndefined();
+    expect(pod.gate.skippedHeld).toBe(1);
+  });
+
+  it('a pod that lost its lease before the push drops what it read instead of pushing it late', async () => {
+    const c = core();
+    const url = await listen(c.api());
+    const { f, client } = fakeCluster();
+    f.steal = 'pollers-1';
+    const log: string[] = [];
+    const pod = new PollerRunner({ core: url, token: c.pt, pod: 'pollers-0', groups: ['intakes'], serviceFetch: c.f as never, sleep: async () => undefined, log: (s) => log.push(s), cluster: client });
+    const r = await pod.cycle();
+    expect(r.ran.sort()).toEqual(['intake:gitea:docs', ISSUES]);
+    expect(c.store.getTask('acme/infra#7')).toBeUndefined();
+    expect(pod.gate.dropped).toBeGreaterThan(0);
+    expect(log.join('\n')).toMatch(/lost its lease in the store cluster .* dropped, not pushed late/);
+  });
+
+  it('the cluster away: core\'s API decides as without it, counted; tried again after 30 s', async () => {
+    const c = core();
+    const url = await listen(c.api());
+    const { f, client } = fakeCluster();
+    f.away = true;
+    let t = Date.now();
+    const log: string[] = [];
+    const pod = new PollerRunner({ core: url, token: c.pt, pod: 'pollers-0', groups: ['intakes'], serviceFetch: c.f as never, sleep: async () => undefined, log: (s) => log.push(s), cluster: client, now: () => t });
+    const r = await pod.cycle();
+    expect(r.errors).toEqual([]);
+    expect(r.ran.sort()).toEqual(['intake:gitea:docs', ISSUES]);
+    expect(c.store.getTask('acme/infra#7')).toBeDefined();
+    expect(pod.gate.fallbacks).toBe(1);
+    expect(log.filter((l) => /store cluster: KURWA_CONN.*core decides alone for 30 s/.test(l))).toHaveLength(1);
+    // within 30 s the cluster is not asked at all; after, it is again
+    f.away = false;
+    (pod as unknown as { next: Map<string, number> }).next.clear();
+    t += 10_000;
+    await pod.cycle();
+    expect(f.calls).toEqual([]);
+    (pod as unknown as { next: Map<string, number> }).next.clear();
+    t += 30_000;
+    await pod.cycle();
+    expect(f.calls.some((x) => x.startsWith('acquire poller.'))).toBe(true);
+  });
+});

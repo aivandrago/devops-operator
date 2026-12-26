@@ -1,5 +1,5 @@
 /**
- * Settings regrouped (owner 2026-12-22): Access is People · Permissions · Devices & sessions · Sign-ins (dop → others:
+ * Settings regrouped (owner 2026-12-22): Access is People · Permissions · Devices & sessions · Credentials (dop → others:
  * stored tokens and keys, keyless cloud accounts) · Tokens for dop (others → dop: MCP, webhooks); auto-filing is
  * Infrastructure → Findings → tickets beside Pollers; Workspace has one Profiles item, the current profile first and open
  * with its settings. Every old address lands on the new page.
@@ -74,11 +74,11 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       // Access: by who and by direction
       await page.goto(`${w.url}/#settings/access`);
       await page.waitForSelector('[data-set-intro=access]');
-      expect(await page.$$eval('[data-settings-side] [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/permissions', 'access/rules', 'access/devices', 'access/sign-ins', 'access/tokens']);
-      expect(await page.$$eval('[data-settings-side] [data-set-item^="infrastructure/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['infrastructure/tools', 'infrastructure/pollers', 'infrastructure/findings-tickets', 'infrastructure/health', 'infrastructure/hyperhands']);
+      expect(await page.$$eval('[data-settings-side] [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/permissions', 'access/rules', 'access/devices', 'access/credentials', 'access/tokens']);
+      expect(await page.$$eval('[data-settings-side] [data-set-item^="infrastructure/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/tools', 'infrastructure/pollers', 'infrastructure/findings-tickets', 'infrastructure/health', 'infrastructure/hyperhands']);
       expect(await page.$$eval('[data-settings-side] [data-set-item^="workspace/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['workspace/profiles', 'workspace/appearance']);
       // the old addresses land
-      for (const [from, to] of [['access/credentials', 'access/sign-ins'], ['access/cloud', 'access/sign-ins/cloud'], ['access/mcp', 'access/tokens/mcp'], ['access/webhooks', 'access/tokens/webhooks'],
+      for (const [from, to] of [['access/sign-ins', 'access/credentials'], ['access/sign-ins/cloud', 'access/credentials/cloud'], ['access/cloud', 'access/credentials/cloud'], ['access/mcp', 'access/tokens/mcp'], ['access/webhooks', 'access/tokens/webhooks'],
         ['ai/autofile', 'infrastructure/findings-tickets'], ['workspace/profile', 'workspace/profiles']] as const) {
         await page.goto(`${w.url}/#settings/${from}`);
         await page.waitForFunction((t) => location.hash === t, `#settings/${to}`);
@@ -90,8 +90,8 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       expect(await page.textContent('[data-people-manage]')).toContain('dop admin api user add');
       await page.goto(`${w.url}/#settings/access/permissions`);
       await page.waitForSelector('[data-perm-people] a[href="#settings/access/people"]');
-      // Sign-ins: dop → others, two kinds with their badges; every credential says who uses it or that nobody does
-      await page.goto(`${w.url}/#settings/access/sign-ins`);
+      // Credentials (Sign-ins until 2026-12-26): dop → others, two kinds with their badges; every credential says who uses it or that nobody does
+      await page.goto(`${w.url}/#settings/access/credentials`);
       await page.waitForSelector('[data-sign-group=cloud]');
       expect(await page.getAttribute('[data-direction]', 'data-direction')).toBe('out');
       expect(await page.textContent('[data-sign-group=keys] [data-sign-badge]')).toBe('stored secret');

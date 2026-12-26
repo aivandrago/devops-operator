@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -40,7 +40,7 @@ const shot = async (page: Page, name: string) => { if (SHOTS) await page.screens
 
 /** Sample learned knowledge, as the learn step writes it after a finished task. */
 function seed(data: string) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const now = Date.now();
   st.upsertTask({ key: 'globex/billing#12', workspace: 'acme', title: 'Renew the billing certificate', state: 'Done' });

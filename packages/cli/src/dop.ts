@@ -7,6 +7,7 @@
  *   dop contexts · dop use <context>                             the dops signed in to, as kubectl's contexts
  *   dop whoami [<context>] · dop logout [<context>]              who this terminal is · end its session
  *   dop profile export|import …                                  a profile as YAML, or encrypted with its secrets
+ *   dop knowledge export|import|imports|undo …                   the knowledge of a profile (or a branch) as JSON or Markdown
  *   dop cluster add|list|remove                                  other clusters through the DOP Cluster Agent
  *   dop discover [--print]                                       what this machine is signed in to (the scan runs in dop's image)
  *   dop local up [--discover] · down · admin … · run …           dop itself on this machine, from the released images
@@ -25,6 +26,7 @@ import { CLUSTER_HELP, cluster } from './tui/cluster.js';
 import { login, logout, whoami } from './tui/login.js';
 import { contexts, pickUrl, takeContext, use } from './tui/contexts.js';
 import { profile } from './tui/profile-cmd.js';
+import { knowledge } from './tui/knowledge-cmd.js';
 import { Remote, SignInNeeded, VERSION } from './tui/remote.js';
 import { clientDiscover } from './discover-print.js';
 import { clientScan, local } from './local-kit.js';
@@ -34,7 +36,7 @@ import { watch } from './watch.js';
 export const FULL_DOP = 'https://hypersurgery.dev/dop/install/';
 /** Commands of the full dop only (docs/cli.md), old flat forms included. */
 const FULL_ONLY = new Set(['server', 'admin', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings', 'api',
-  'serve', 'poller', 'receiver', 'toolbox', 'docker-proxy', 'egress-relay', 'host-helper', 'doctor', 'backup', 'restore', 'migrate-store', 'migrate-resources',
+  'serve', 'poller', 'receiver', 'toolbox', 'docker-proxy', 'egress-relay', 'host-helper', 'doctor', 'backup', 'restore', 'migrate-store', 'store', 'migrate-resources',
   'audit', 'secret', 'validate', 'schema', 'config', 'licence', 'mcp', 'up']);
 export const CLIENT_BUILD_HINT = `this is the client build; install the full dop: ${FULL_DOP}`;
 
@@ -56,6 +58,11 @@ export const DOP_HELP = `dop ${VERSION}: the terminal app of dop
         (asks a passphrase and a fresh one-time code; redirect it to a file)
   dop profile import <profile> <file> [--identity <file>] [--yes]
         shows what would change, then proposes it: nothing counts until it is approved
+  dop knowledge export <profile> [--node <path>] [--format json|md] [--history] [--encrypt] [--out <folder>]
+        the knowledge only (facts, learned nodes and links), of the profile or one branch:
+        JSON (lossless) or Markdown files to read and edit; never secrets (they are masked)
+  dop knowledge import <profile> <file|folder> [--keep-status] [--yes] · imports · undo <id>
+        the plan first; facts come in as proposed (--keep-status: your own export keeps them)
 ${CLUSTER_HELP}
   dop discover [--print] [--json] [--paths <ids>] [--add-path <path>]
         what this machine is signed in to, names only, no network; the scan runs in dop's
@@ -125,6 +132,7 @@ export async function dop(argv: string[], io: DopIo): Promise<number> {
     case 'contexts': return contexts(rest, io);
     case 'use': return use(rest, io);
     case 'profile': return profile(rest, io);
+    case 'knowledge': return knowledge(rest, io);
     case 'discover': return clientDiscover(rest, io, CLIENT_BUILD_HINT, (o) => clientScan(o, { io }));
     case 'local': return local(rest, { io });
     case 'watch': return watch(rest, io);

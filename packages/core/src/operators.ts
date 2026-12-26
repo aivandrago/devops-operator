@@ -254,6 +254,23 @@ export function parseMachineReport(b: Record<string, unknown>): { machine: Omit<
 
 const STALE_MS = 3 * 60_000;
 
+/**
+ * A machine as the store keeps it. parseMachineReport made it, but a report stored by an older version (or written by
+ * hand) may lack a list or a field: every list is a list and every field has its type, so no page fails on it.
+ */
+export function storedMachine(node: string, r: Record<string, unknown>): Omit<Machine, 'at' | 'stale'> {
+  return {
+    node: S(r.node, 64) || node, mode: S(r.mode, 16) || 'unknown', improvement: N(r.improvement) ?? 0, disabled: r.disabled === true,
+    ...(S(r.version, 40) ? { version: S(r.version, 40) } : {}), ...(S(r.kernel, 80) ? { kernel: S(r.kernel, 80) } : {}),
+    held: L(r.held, 50, (x) => (S(x.key) ? { key: S(x.key), phase: S(x.phase, 20), ...(S(x.value, 80) ? { value: S(x.value, 80) } : {}), ...(S(x.original, 80) ? { original: S(x.original, 80) } : {}), ...(N(x.gain) !== undefined ? { gain: N(x.gain) } : {}) } : undefined)),
+    rolledBack: L(r.rolledBack, 50, (x) => (S(x.key) ? { key: S(x.key), gain: N(x.gain) ?? 0 } : undefined)),
+    symptoms: L(r.symptoms, 50, (x) => (S(x.detector, 40) ? { detector: S(x.detector, 40), ...(S(x.device, 40) ? { device: S(x.device, 40) } : {}) } : undefined)),
+    suggested: L(r.suggested, 20, (x) => (S(x.key) ? { key: S(x.key), from: S(x.from, 80), to: S(x.to, 80), reason: S(x.reason, 300) } : undefined)),
+    ...((N(r.lastChange) ?? T(r.lastChange)) !== undefined ? { lastChange: (N(r.lastChange) ?? T(r.lastChange))! } : {}),
+  };
+}
+
+
 /** Clusters named by kubeconfig credentials: reading them is not built yet, so they are on the map in grey. */
 function unreadClusters(s: { name: string; spec: Source['spec'] }, skip?: (cluster: string) => boolean): MapPoint[] {
   return (s.spec.clusters ?? []).filter((c) => !skip?.(c)).map((c) => unread(s.name, s.spec.type as OperatorType, c, 'devops-operator does not read other clusters yet: run it in that cluster too, or let its machines send reports'));
@@ -704,7 +721,7 @@ export class SourceReader {
     for (const c of named) {
       const before = r.get(c);
       if (!hub || !hub.has(c)) {
-        const why = hub ? `no cluster ${c} is joined through the DOP Cluster Agent (Fleet → Clusters → Connect a cluster)` : 'this devops-operator reads no other cluster (DOP_CLUSTER_AGENTS=off)';
+        const why = hub ? `no cluster ${c} is joined through the DOP Cluster Agent (Settings → Infrastructure → Servers & clusters → + Add cluster)` : 'this devops-operator reads no other cluster (DOP_CLUSTER_AGENTS=off)';
         r.set(c, { at: this.now(), ok: false, error: why, ...(before?.lists ? { lists: before.lists } : {}), points: [unread(name, op.type, c, why)] });
         if (before?.error !== why) errors.push(`${name} (${c}): ${why}`);
         continue;
@@ -1004,8 +1021,7 @@ export class SourceReader {
 
   /** The machines of an SKT source as they last reported, every minute. */
   machines(source: string): Machine[] {
-    // stored as parseMachineReport made it
-    return this.o.store.listMachines(this.o.workspace, source).map((x) => ({ ...(x.report as unknown as Omit<Machine, 'at' | 'stale'>), at: x.at, ...(this.now() - x.at > STALE_MS ? { stale: true } : {}) }));
+    return this.o.store.listMachines(this.o.workspace, source).map((x) => ({ ...storedMachine(x.node, x.report), at: x.at, ...(this.now() - x.at > STALE_MS ? { stale: true } : {}) }));
   }
 
   /** SKT from the reports of its machines, and from its objects too when it also runs in this cluster (every five minutes). */

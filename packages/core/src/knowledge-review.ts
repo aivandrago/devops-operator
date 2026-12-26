@@ -30,6 +30,9 @@ import type { ModelPort, Usage } from './model.js';
 import { makeRedactor } from './redact.js';
 import { recordUsage } from './usage.js';
 
+/** Facts and learned items by id, for one pass over many of them (Reviewer.lookup). */
+interface Lookup { fact(id: number): Fact | undefined; learned(id: number): LearnedItem | undefined }
+
 /** At most this much for one Fill all run (drafts and the duplicate pass together). */
 export const FILL_RUN_USD = 0.2;
 /** A model group below this is not shown. */
@@ -274,15 +277,27 @@ export class Reviewer {
   }
 
   // ---------------------------------------------------------------- duplicates
-  private member(ref: string, tree: KnowledgeTree): DupMember | undefined {
+  /**
+   * Facts and learned items by id for one pass: those of the lists given first, any other read once from the store
+   * (a retired fact, a rejected item) and kept for the rest of the pass. The same answers as getFact/getLearned.
+   */
+  private lookup(facts: Fact[] = [], learned: LearnedItem[] = []): Lookup {
+    const f = new Map<number, Fact | undefined>(facts.map((x) => [x.id, x]));
+    const l = new Map<number, LearnedItem | undefined>(learned.map((x) => [x.id, x]));
+    return {
+      fact: (id) => { if (!f.has(id)) f.set(id, this.o.know.getFact(id)); return f.get(id); },
+      learned: (id) => { if (!l.has(id)) l.set(id, this.o.know.getLearned(id)); return l.get(id); },
+    };
+  }
+  private member(ref: string, tree: KnowledgeTree, look: Lookup = this.lookup()): DupMember | undefined {
     if (ref.startsWith('F')) {
-      const f = this.o.know.getFact(Number(ref.slice(1)));
+      const f = look.fact(Number(ref.slice(1)));
       if (!f || f.status === 'retired') return undefined;
       return { ref, kind: 'fact', text: f.text, where: tree.labelOf(f.node), status: f.status, learned: f.source.kind === 'learned', person: f.status === 'confirmed' && (['person', 'chat'].includes(f.source.kind) || (!!f.decidedBy && !['core', 'learn', 'vacuum', f.source.by].includes(f.decidedBy))),
         confidence: f.source.confidence ?? (f.status === 'confirmed' ? 1 : null), at: f.created, origin: f.source.origin ? { kind: f.source.origin.kind, ref: f.source.origin.ref, title: f.source.origin.title } : null };
     }
     if (ref.startsWith('L')) {
-      const l = this.o.know.getLearned(Number(ref.slice(1)));
+      const l = look.learned(Number(ref.slice(1)));
       if (!l || l.status === 'rejected' || l.kind !== 'node') return undefined;
       return { ref, kind: 'node', text: `${l.type} ${l.title} (${l.node})`, where: tree.labelOf(l.parent ?? l.node), status: l.status, learned: true, person: false, confidence: l.confidence, at: l.created,
         origin: l.sources[0] ? { kind: l.sources[0].kind, ref: l.sources[0].ref, title: l.sources[0].title } : null };
@@ -303,8 +318,13 @@ export class Reviewer {
     const isDistinct = (a: string, b: string) => distinct.has(a < b ? `${a}|${b}` : `${b}|${a}`);
     const out: DupGroup[] = [];
     const taken = new Set<string>();
+    // the facts and learned nodes are read once: a fact or a node is looked up in them, not read again one by one (each
+    // single read is a round trip when the store answers; a review asked ~150 of them)
+    const facts = this.o.know.listFacts({ status: ['proposed', 'confirmed'], limit: 2000 });
+    const nodes = this.o.know.listLearned({ kind: 'node', status: ['accepted', 'review'] });
+    const look = this.lookup(facts, nodes);
     const add = (refs: string[], g: Omit<DupGroup, 'members' | 'key' | 'keep' | 'safe'> & { keep?: string }) => {
-      const members = refs.map((r) => this.member(r, tree)).filter((m): m is DupMember => !!m);
+      const members = refs.map((r) => this.member(r, tree, look)).filter((m): m is DupMember => !!m);
       if (members.length < 2) return;
       for (let i = 0; i < members.length; i++) for (let j = i + 1; j < members.length; j++) if (isDistinct(members[i]!.ref, members[j]!.ref)) return;
       if (members.some((m) => taken.has(m.ref))) return;
@@ -318,7 +338,6 @@ export class Reviewer {
       const safe = g.kind === 'duplicate' && (g.how === 'exact' || (g.how === 'name' && persons <= 1) || (g.how === 'model' && persons === 0));
       out.push({ ...g, key: members.map((m) => m.ref).sort((x, y) => x.localeCompare(y, 'en', { numeric: true })).join(','), members, keep, safe });
     };
-    const facts = this.o.know.listFacts({ status: ['proposed', 'confirmed'], limit: 2000 });
     // the same text once normalised
     const byNorm = new Map<string, string[]>();
     for (const f of facts) { const k = normal(f.text); if (k) byNorm.set(k, [...(byNorm.get(k) ?? []), `F${f.id}`]); }
@@ -328,7 +347,7 @@ export class Reviewer {
     // learned nodes with the name of another node
     const names = new Map<string, string[]>();
     for (const n of new KnowledgeTree(this.o.catalogue(), this.o.workspace).nodes.values()) if (['service', 'host', 'cluster', 'runner', 'team', 'department', 'company'].includes(n.kind)) { const k = nodeName(n.title) || nodeName(n.name); if (k.length >= 3) names.set(k, [...(names.get(k) ?? []), n.id]); }
-    for (const l of this.o.know.listLearned({ kind: 'node', status: ['accepted', 'review'] })) {
+    for (const l of nodes) {
       for (const k of new Set([nodeName(l.title), nodeName(l.name)])) if (k.length >= 3) names.set(k, [...(names.get(k) ?? []), `L${l.id}`]);
     }
     for (const refs of names.values()) {
@@ -337,7 +356,7 @@ export class Reviewer {
       const configured = u.filter((r) => !/^L\d+$/.test(r));
       const learned = u.filter((r) => /^L\d+$/.test(r));
       if (learned.length && (configured.length === 1 || (!configured.length && learned.length > 1))) {
-        const own = learned.filter((r) => { const l = this.o.know.getLearned(Number(r.slice(1))); return !l || !configured[0] || l.node !== configured[0]; });
+        const own = learned.filter((r) => { const l = look.learned(Number(r.slice(1))); return !l || !configured[0] || l.node !== configured[0]; });
         if (own.length + configured.length > 1) add([...configured, ...own], { kind: 'duplicate', how: 'name', why: 'the same name', confidence: 0.85, ...(configured[0] ? { keep: configured[0] } : {}), merged: undefined });
       }
     }
@@ -422,8 +441,8 @@ export class Reviewer {
     const fact = ref.startsWith('F') ? this.o.know.getFact(Number(ref.slice(1))) : undefined;
     const item = ref.startsWith('L') ? this.o.know.getLearned(Number(ref.slice(1))) : undefined;
     const origin = fact?.source.origin ?? item?.sources[0];
-    if (origin?.kind === 'cluster') add(`cluster ${origin.ref} · inventory`, origin.title, `#fleet/cluster/${encodeURIComponent(origin.ref)}`);
-    else if (origin) {
+    if (origin?.kind === 'cluster') add(`cluster ${origin.ref} · inventory`, origin.title, `#knowledge/node/cluster/${encodeURIComponent(origin.ref)}?tab=status`);
+    else if (origin && origin.kind !== 'import') {
       const src: LearnSource = { kind: origin.kind, ref: origin.ref, title: origin.title, at: origin.at, mark: '' };
       try { for (const l of this.o.learner.digest(src).lines.slice(0, 18)) add(`${origin.kind} ${origin.kind === 'task' ? origin.ref : `“${clip(origin.title, 40)}”`} · ${l.label}`, l.text, origin.kind === 'task' ? `#task/${encodeURIComponent(origin.ref)}` : undefined); } catch { /* gone */ }
     }

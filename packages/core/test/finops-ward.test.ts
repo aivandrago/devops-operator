@@ -206,7 +206,7 @@ describe('Ward Operator as a source', () => {
     const a2 = agents({ pool: 'silent' });
     const w2 = reader(cat(src('ward', 'ward', ', clusters: [pool, gone]')), { clusters: a2.hub });
     const errs = await w2.r.tick();
-    expect(errs).toEqual(['ward (pool): the agent of cluster pool is silent (last call 9 min ago)', 'ward (gone): no cluster gone is joined through the DOP Cluster Agent (Fleet → Clusters → Connect a cluster)']);
+    expect(errs).toEqual(['ward (pool): the agent of cluster pool is silent (last call 9 min ago)', 'ward (gone): no cluster gone is joined through the DOP Cluster Agent (Settings → Infrastructure → Servers & clusters → + Add cluster)']);
     expect(w2.r.state('ward')!.points!.map((p) => [p.cluster, p.state])).toEqual([['unread:pool', 'unread'], ['unread:gone', 'unread']]);
     expect(w2.r.state('ward')!.ok).toBe(false);
   });

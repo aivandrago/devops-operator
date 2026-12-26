@@ -24,7 +24,11 @@ usage:
 
 It asks core for its assignment with a heartbeat (every 15 s), reads those services and pushes what it read to core.
 With DOP_POLLER_EGRESS=proxy on core, every call goes through core's egress proxy, to the hosts of its assignment only.
-Credential checks, the state of the waits, Slack, the flow scan and credential delivery stay in core.`;
+Credential checks, the state of the waits, Slack, the flow scan and credential delivery stay in core.
+
+DOP_POLLERS_CLUSTER=on (with DOP_STORE_CLUSTER, the store cluster's addresses, and DOP_KURWA_ADDON): before a poller
+runs, this process takes its lease in the store cluster and marks its period once, and pushes only while it holds the
+lease. The cluster away: core decides alone, as without it.`;
 
 export const RECEIVER_HELP = `dop server receiver: the Alertmanager webhook on an address of its own
 
@@ -40,6 +44,27 @@ usage:
 Takes only POST /api/sources/<name>/alertmanager (the source's own token, as on core) and forwards it to core's
 internal API with a poller token that has the receiver role (api token add-poller <name> --receiver, or core's
 DOP_POLLER_TOKEN_FILE). Nothing else is served there: no dashboard, no sign-in.`;
+
+/**
+ * The store cluster's client for the pollers (DOP_POLLERS_CLUSTER=on), or undefined: off, or it cannot be opened (then
+ * the pollers run as without it, and say so). Names carry the profile's prefix as core's mirror has them.
+ */
+export async function pollerCluster(io: Io, ws: string | undefined, env: NodeJS.ProcessEnv = process.env): Promise<{ client: import('@devops-operator/core').PollerCluster; ns: string } | undefined> {
+  if ((env.DOP_POLLERS_CLUSTER ?? 'off') !== 'on') return undefined;
+  try {
+    const st = await import('@devops-operator/state');
+    const cfg = st.clusterConfig(env);
+    const { createRequire } = await import('node:module');
+    const mod = createRequire(import.meta.url)(st.clusterClientPath(env)) as { open(o: Record<string, unknown>): Promise<import('@devops-operator/core').PollerCluster>; clusterFeatures?: string[] };
+    if ((cfg.tls && !(mod.clusterFeatures ?? []).includes('tls')) || (cfg.token && !(mod.clusterFeatures ?? []).includes('token'))) throw new Error('this store module\'s cluster client has no TLS or token: TLS or a token was asked for');
+    const client = await mod.open({ cluster: cfg.addrs, timeoutMs: Math.min(cfg.timeoutMs, 2000), retryMs: cfg.timeoutMs, ...(cfg.tls ? { tls: cfg.tls } : {}), ...(cfg.token ? { token: cfg.token } : {}) });
+    const ns = cfg.ns === 'none' || !ws ? '' : `${ws.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40)}.`;
+    return { client, ns };
+  } catch (e) {
+    io.err(`DOP_POLLERS_CLUSTER=on: the store cluster cannot be opened (${String((e as Error).message).split('\n')[0]}); core decides alone`);
+    return undefined;
+  }
+}
 
 function readToken(file: string | undefined, io: Io): string | undefined {
   const f = file || process.env.DOP_POLLER_TOKEN_FILE;
@@ -76,13 +101,14 @@ export async function poller(args: string[], io: Io, opts: { signal?: AbortSigna
   if (!token) return 2;
   const kube = c.inCluster();
   // through core's egress proxy (DOP_POLLER_EGRESS=proxy) the Kubernetes API is tunnelled too
-  const runner = new c.PollerRunner({ core, token, pod, groups: groups as never, only, log: (s) => io.err(s), ...(kube ? { kube, kubeFor: (agent) => c.inCluster(process.env, undefined, agent) } : {}) });
+  const cl = await pollerCluster(io, fl.f.ws);
+  const runner = new c.PollerRunner({ core, token, pod, groups: groups as never, only, log: (s) => io.err(s), ...(kube ? { kube, kubeFor: (agent) => c.inCluster(process.env, undefined, agent) } : {}), ...(cl ? { cluster: cl.client, clusterNs: cl.ns } : {}) });
   const ac = new AbortController();
   const stop = () => ac.abort();
   opts.signal?.addEventListener('abort', stop, { once: true });
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  io.out(`dop server poller ${pod}: ${groups.join(', ')}${only.length ? ` (only ${only.join(', ')})` : ''} for ${core.replace(/\/\/[^@/]*@/, '//')}`);
+  io.out(`dop server poller ${pod}: ${groups.join(', ')}${only.length ? ` (only ${only.join(', ')})` : ''} for ${core.replace(/\/\/[^@/]*@/, '//')}${cl ? ` · leases in the store cluster (${cl.ns || 'no prefix'})` : ''}`);
   try {
     await runner.serve(ac.signal);
     return 0;
@@ -92,6 +118,7 @@ export async function poller(args: string[], io: Io, opts: { signal?: AbortSigna
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    try { await cl?.client.close?.(); } catch { /* closed */ }
   }
 }
 

@@ -1,10 +1,10 @@
 /**
- * dop at scale (owner 2026-12-22 "servers may be many"): a generated SAMPLE of 500 servers in 5 clusters, 5,000 Ward
+ * dop at scale (owner 2026-12-22): a generated SAMPLE of 500 servers in 5 clusters, 5,000 Ward
  * findings and 3,000 workloads (nothing real), served in the shape core sends (page.route), the rest a real serve.
- * Fleet, Ward, FinOps and Sources are each drawn under a time and a DOM-node budget, and a redraw (a search) under a
+ * Servers & clusters, Ward, FinOps and Sources are each drawn under a time and a DOM-node budget, and a redraw (a search) under a
  * time budget. It prints one line per page: first render ms, redraw ms, DOM nodes, bytes of the answers read.
  * DOP_SCALE_BUDGET=off measures only (the "before" column of docs/ui-scale.md was taken that way on the older page).
- * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the Fleet preview at 500.
+ * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the Servers & clusters preview at 500.
  */
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -104,7 +104,7 @@ const JSONS: Record<string, string> = {
 };
 
 describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated sample)', () => {
-  it('Fleet, Ward, FinOps and Sources draw under their time and DOM budgets; a search redraws fast', async () => {
+  it('Servers & clusters, Ward, FinOps and Sources draw under their time and DOM budgets; a search redraws fast', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -128,7 +128,7 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
         await page.goto(`${w.url}/#inbox`);
         // the Inbox itself, not the top bar every page has: an Inbox still on its way when the hash moves on would be
         // drawn over the page measured (and drawn again after it), so the count below would read the Inbox
-        await page.waitForSelector('main [data-itab=jobs][aria-selected=true]');
+        await page.waitForSelector('main [data-itab][aria-selected=true]');
         await page.waitForSelector('[data-profile-switcher] .psw-btn');
         bytes = 0;
         const t0 = Date.now();
@@ -159,90 +159,28 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
           if (redraw >= 0) expect(redraw, `${name} redraw`).toBeLessThan(budget.redraw);
         }
       };
-      await measure('Fleet', '#fleet/all', '[data-fleet-list] .fcard', '[data-fleet-search]', 'node-04', { ms: 8000, dom: 20_000, redraw: 800 });
+      await measure('Servers', '#settings/infrastructure/servers', '[data-infra-table=places] tr[data-place]', '[data-infra-search]', 'node-04', { ms: 8000, dom: 20_000, redraw: 800 });
       if (BUDGET) {
-        // grouped by cluster, at most 12 cards a group; Show more adds the next ones
-        expect(await page.$$eval('[data-fleet-group^="nodes:"]', (xs) => xs.length)).toBe(5);
-        await page.fill('[data-fleet-search]', '');
-        const g = '[data-fleet-group="nodes:us-1"]';
-        expect(await page.$$eval(`${g} .fcard`, (xs) => xs.length)).toBe(12);
-        await page.click(`${g} [data-fleet-more]`);
-        expect(await page.$$eval(`${g} .fcard`, (xs) => xs.length)).toBe(36);
-        expect(await page.textContent(`${g} [data-fleet-more]`)).toMatch(/Show 24 more · 6[0-9] not shown/);
-        await page.fill('[data-fleet-search]', 'us-1-node-077');
-        expect(await page.$$eval('[data-fleet-list] .fcard', (xs) => xs.map((x) => x.getAttribute('data-server')))).toEqual(['us-1-node-077']);
-        await page.fill('[data-fleet-search]', '');
-      }
-      // Overview: the map of 500 places, full width; #fleet and #fleet/map come here; Back and Forward between tabs
-      await page.goto(`${w.url}/#fleet`);
-      await page.waitForSelector('[data-fleet-map] canvas');
-      expect(new URL(page.url()).hash).toBe('#fleet/overview');
-      expect(await page.getAttribute('[data-fleet-tab=overview]', 'aria-selected')).toBe('true');
-      // the map is drawn (a still map is not drawn again, but a resize clears the canvas and must draw it)
-      await page.waitForFunction(() => { const c = document.querySelector('[data-fleet-map] canvas') as HTMLCanvasElement; if (!c.width) return false; const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n > 1000; }, null, { timeout: 10_000 });
-      expect(await page.$('[data-stats-row=fleet][data-fleet-summary]')).not.toBeNull();
-      // one vocabulary: the strip counts the map's places by the kinds of its chips; no stray line under the tabs
-      await page.waitForSelector('[data-summary=places]');
-      expect(await page.textContent('[data-summary=places] .kv')).toBe(await page.$eval('[data-map-kind=all] .muted', (x) => x.textContent));
-      expect(await page.textContent('[data-summary=places] .kc')).toMatch(/^\d+ cluster nodes/);
-      expect(await page.$('[data-summary=servers]')).toBeNull();
-      expect(await page.isVisible('[data-fleet-sel]')).toBe(false);
-      // the groups are in the side panel (name · places · found), with Show to turn to one
-      expect(await page.$$eval('[data-map-info] [data-map-hub]', (xs) => xs.length)).toBeGreaterThanOrEqual(5);
-      expect(await page.textContent('[data-map-info] [data-map-hub="Cluster us-1"] summary')).toMatch(/Cluster us-1 · 100 · \d+ found/);
-      expect(await page.$('[data-fleet-map] > [data-map-list]')).toBeNull();
-      await page.click('[data-map-go="Cluster us-1"]');
-      expect(await page.$('[data-fleet-list]')).toBeNull();
-      // the list under the map: one line a group with its count, its places made when it opens (24 at a time)
-      expect(await page.$$eval('[data-map-list] details[data-map-hub]', (xs) => xs.length)).toBeGreaterThanOrEqual(5);
-      expect(await page.$$eval('[data-map-point]', (xs) => xs.length)).toBe(0);
-      await page.click('[data-map-hub="Cluster us-1"] summary b');
-      await page.waitForSelector('[data-map-hub="Cluster us-1"] [data-map-point]');
-      expect(await page.$$eval('[data-map-hub="Cluster us-1"] [data-map-point]', (xs) => xs.length)).toBe(24);
-      await page.click('[data-map-point="acme/node:us-1-node-003"]');
-      await page.waitForSelector('[data-map-info] h3:has-text("us-1-node-003")');
-      expect(await page.$('[data-map-info] [data-map-groups]')).not.toBeNull();
-      // the map stays on the page: a tab and back (or a minute's refresh) keeps the same canvas and the open card
-      await page.evaluate(() => { (window as unknown as { cv: Element }).cv = document.querySelector('[data-fleet-map] canvas')!; });
-      await page.click('[data-fleet-tab=all]');
-      await page.waitForSelector('[data-fleet-list] .fcard');
-      expect(new URL(page.url()).hash).toBe('#fleet/all');
-      await page.goBack();
-      await page.waitForSelector('[data-fleet-map] canvas');
-      expect(await page.evaluate(() => document.querySelector('[data-fleet-map] canvas') === (window as unknown as { cv: Element }).cv)).toBe(true);
-      expect(await page.textContent('[data-map-info] h3')).toContain('us-1-node-003');
-      await page.goForward();
-      await page.waitForSelector('[data-fleet-list] .fcard');
-      await page.goto(`${w.url}/#fleet/map`);
-      await page.waitForSelector('[data-fleet-map] canvas');
-      expect(new URL(page.url()).hash).toBe('#fleet/overview');
-      if (SHOTS) {
-        await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
-        for (const [wd, ht] of [[1440, 1000], [390, 844]] as const) {
-          await page.setViewportSize({ width: wd, height: ht });
-          await page.goto(`${w.url}/#fleet/overview`);
-          await page.reload();
-          await page.waitForSelector('[data-fleet-map] canvas');
-          await page.waitForTimeout(400);
-          await page.screenshot({ path: join(SHOTS, `fleet-overview-${wd}-dusk.png`), fullPage: true });
-          // one tile turned to its extra values (the places by kind), then back
-          await page.waitForSelector('[data-summary=places]');
-          await page.click('[data-summary=places] .kl');
-          await page.waitForSelector('[data-summary=places][data-flipped=true]');
-      await page.waitForTimeout(800); // the turn has ended
-          await page.screenshot({ path: join(SHOTS, `fleet-overview-flipped-${wd}-dusk.png`), fullPage: false });
-          await page.keyboard.press('Escape');
-          await page.waitForSelector('[data-summary=places][data-flipped=false]');
-        }
-        await page.setViewportSize({ width: 1440, height: 1000 });
+        // Settings → Infrastructure → Servers & clusters (Fleet's flip cards until 2026-12-26): one compact row a place, 50 at a time
+        await page.fill('[data-infra-search]', '');
+        expect(await page.$$eval('[data-infra-table=places] tr[data-place]', (xs) => xs.length)).toBe(50);
+        await page.click('[data-infra-table=places] tr.od-more button');
+        expect(await page.$$eval('[data-infra-table=places] tr[data-place]', (xs) => xs.length)).toBe(100);
+        await page.fill('[data-infra-search]', 'us-1-node-077');
+        expect(await page.$$eval('[data-infra-table=places] tr[data-place]', (xs) => xs.map((x) => x.getAttribute('data-place')))).toEqual(['server:us-1-node-077']);
+        await page.click('[data-infra-kind=cluster]');
+        expect(await page.$$eval('[data-infra-table=places] tr[data-place]', (xs) => xs.length)).toBe(0);
+        await page.fill('[data-infra-search]', '');
+        expect(await page.$$eval('[data-infra-table=places] tr[data-place]', (xs) => xs.every((x) => x.getAttribute('data-kind') === 'cluster'))).toBe(true);
+        await page.click('[data-infra-kind=all]');
       }
       if (SHOTS) {
         for (const theme of ['dark', 'light']) {
           await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
-          await page.goto(`${w.url}/#fleet/all`);
+          await page.goto(`${w.url}/#settings/infrastructure/servers`);
           await page.reload();
-          await page.waitForSelector('[data-fleet-list] .fcard');
-          await page.screenshot({ path: join(SHOTS, `fleet-500-1440-${theme === 'dark' ? 'dusk' : 'day'}.png`), fullPage: true });
+          await page.waitForSelector('[data-infra-table=places] tr[data-place]');
+          await page.screenshot({ path: join(SHOTS, `servers-500-1440-${theme === 'dark' ? 'dusk' : 'day'}.png`), fullPage: true });
         }
         await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
       }
@@ -265,9 +203,10 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
         expect(await page.$$eval('[data-wg-rows="us-1/places"] > [data-wg][data-open=true]', (xs) => xs.length)).toBeLessThanOrEqual(8);
       }
       if (BUDGET) {
-        // a cluster's page: its 100 nodes 50 rows at a time
+        // a cluster's Status tab (its old Fleet page's address lands there): its 100 nodes 50 rows at a time
         await page.goto(`${w.url}/#fleet/cluster/eu-2`);
-        await page.waitForSelector('tr[data-node]');
+        await page.waitForSelector('[data-knode-panel=status] tr[data-node]');
+        expect(new URL(page.url()).hash).toBe('#knowledge/node/cluster/eu-2?tab=status');
         expect(await page.$$eval('tr[data-node]', (xs) => xs.length)).toBe(50);
         await page.click('tr.od-more button');
         expect(await page.$$eval('tr[data-node]', (xs) => xs.length)).toBe(100);
@@ -304,7 +243,7 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
         await page.fill('[data-tree-find]', '');
         await page.unroute((u) => u.pathname === '/api/knowledge');
       }
-      await measure('Patterns', '#fleet/findings', '[data-findings] [data-finding]', null, '', { ms: 8000, dom: 20_000, redraw: 0 });
+      await measure('Patterns', '#inbox/findings', '[data-findings] [data-finding]', null, '', { ms: 8000, dom: 20_000, redraw: 0 });
       if (BUDGET) {
         // 5,000 open findings: 50 cards, then Show more; the tile still counts all of them
         expect(await page.$$eval('[data-findings] > [data-finding]', (xs) => xs.length)).toBe(50);
@@ -312,7 +251,7 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
         await page.click('[data-pat-more=open]');
         expect(await page.$$eval('[data-findings] > [data-finding]', (xs) => xs.length)).toBe(100);
         // a link to one far down the list draws it
-        await page.goto(`${w.url}/#fleet/findings/${encodeURIComponent(OPEN[4321]!.key)}`);
+        await page.goto(`${w.url}/#inbox/findings/${encodeURIComponent(OPEN[4321]!.key)}`);
         await page.waitForSelector('[data-finding][data-linked]');
         // Settings reads one finding for its auto-filing line, not all of them
         const asked: string[] = [];

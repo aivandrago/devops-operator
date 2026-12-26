@@ -1,7 +1,7 @@
 /**
  * The calm control panel (SPEC §11.0, 2026-12-20) in a real browser: the Inbox's big numbers with their small charts
  * (hover and keyboard show the exact numbers, a click filters or opens), the running jobs that scroll inside a fixed
- * height (30 jobs, failing first), the "Just approved" sequence, a chart on Sources, Fleet, All tasks and Knowledge, the
+ * height (30 jobs, failing first), the "Just approved" sequence, a chart on Sources, All tasks and Knowledge, the
  * theme choice, and text contrast by computed style on every page in day and dusk (WCAG AA everywhere, 7:1 for body
  * text). Sample data only: a scripted profile, poller runs written to its state, and answers widened in the browser.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the previews (1440 and 390,
@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
@@ -48,7 +48,7 @@ async function world() {
   await run(['api', 'token', 'add', 'platform-lead', ...common], { out: (s) => out.push(s), err: () => undefined });
   const token = out[0]!.split('\n')[0]!;
   await run(['task', 'new', 'PLAT-7', 'Resize staging node group', ...common], { out: () => undefined, err: () => undefined });
-  const st = openWorkspaceState(join(dir, 'data'), 'acme');
+  const st = openProfileState(join(dir, 'data'), 'acme');
   const now = Date.now();
   for (let i = 23; i >= 0; i--) {
     const at = now - i * 3_600_000 - 60_000;
@@ -103,7 +103,7 @@ async function sample(page: Page, jobs = 9) {
       await route.fulfill({ response: res, json: j });
     } catch (e) { if (!/disposed|closed/i.test(String(e))) throw e; }
   }));
-  // what keeps coming back (Fleet → Findings): two playbooks, five themes, three open proposals and one filed
+  // what keeps coming back (Inbox → Findings): two playbooks, five themes, three open proposals and one filed
   await page.route('**/api/improve?*', safeRoute(async (route) => {
     const res = await route.fetch();
     const j = await res.json();
@@ -281,13 +281,13 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect(await page.$$eval('[data-feed]:not([hidden])', (xs) => xs.map((x) => x.getAttribute('data-feed-state')))).toContain('failing');
     // every feed a poller reads says so: its checks today, at $0
     expect(await page.textContent('[data-feed$="/platform-jira"] [data-poller-zero]')).toMatch(/^poller · \d+ checks? · \$0$/);
-    // the jobs: a part opens Inbox → Jobs filtered (failing and waiting ones wait on a person: Waiting)
+    // the jobs: a part opens Inbox → Jobs filtered (failing and waiting ones wait on a person: Waits for you)
     await page.goto(`${w.url}/#inbox`);
     await page.waitForSelector('[data-jobs-bar] [data-job-seg=failing]');
     await page.click('[data-jobs-bar] [data-job-seg=failing]');
     await page.waitForFunction(() => location.hash === '#inbox/jobs');
-    await page.waitForSelector('[data-jobs-f=waiting][aria-pressed=true]');
-    expect(new Set(await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => x.getAttribute('data-jstate'))))).toEqual(new Set(['waiting']));
+    await page.waitForSelector('[data-jobs-f=you][aria-pressed=true]');
+    expect(new Set(await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => x.getAttribute('data-jg'))))).toEqual(new Set(['you']));
     // "N need you →" is the whole first tile (the approval and the knowledge questions, one row)
     await page.goto(`${w.url}/#inbox`);
     await page.waitForSelector('[data-need-first]', { state: 'attached' });
@@ -296,23 +296,26 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.close();
   }, 90_000);
 
-  it('Inbox → Jobs with 30 jobs: running, then waiting, then ended; the list scrolls inside its column on a desktop and keeps its place through a live redraw', async () => {
+  it('Inbox → Jobs with 30 jobs: waits for you, then running, then done; the list scrolls inside its column on a desktop and keeps its place through a live redraw', async () => {
     for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       const page = await b.newPage({ viewport: { width, height } });
       await sample(page, 30);
+      // the list beside the session (#inbox/jobs opens the expanded list until the person folds it)
+      await page.addInitScript(() => { localStorage.setItem('dop-jobs-fold', '1'); localStorage.setItem('dop-jobs-p', '14d'); });
       await signIn(page, w.url, w.token, '#inbox/jobs');
       await page.waitForSelector('[data-jobs-list] [data-job-row]', { timeout: 20_000 });
       await page.click('[data-jobs-f=all]');
       await page.waitForSelector('[data-jobs-f=all][aria-pressed=true]');
       const list = page.locator('[data-jobs-list]');
-      // all of them (the 30 samples and PLAT-7), grouped running → waiting → ended, newest first in each
+      // all of them (the 30 samples and PLAT-7; Done over 14 days), grouped waits for you → running → done, newest first in each
       expect(await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.length)).toBe(31);
-      const order = await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => x.getAttribute('data-jstate')));
-      const rank = { running: 0, waiting: 1, ended: 2 } as Record<string, number>;
+      const order = await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => x.getAttribute('data-jg')));
+      const rank = { you: 0, running: 1, done: 2 } as Record<string, number>;
       expect(order.map((x) => rank[x!])).toEqual(order.map((x) => rank[x!]).slice().sort((a, c) => a - c));
       if (width > 760) {
-        const [client, scroll] = await list.evaluate((e) => [e.clientHeight, e.scrollHeight]);
-        expect(scroll).toBeGreaterThan(client * 1.5);
+        // read once the list is laid out (a live redraw may swap it right after the filter click)
+        // (read in one go: the menu's counts come after the page now, so a live redraw may still swap the list here)
+        await page.waitForFunction(() => { const e = document.querySelector('[data-jobs-list]'); return !!e && e.isConnected && e.clientHeight > 0 && e.scrollHeight > e.clientHeight * 1.5; }, null, { timeout: 10_000 });
         await list.evaluate((e) => { e.scrollTop = 400; });
         await page.waitForTimeout(100);
         const at = await list.evaluate((e) => e.scrollTop);
@@ -326,22 +329,18 @@ describe.skipIf(!PW)('calm control panel', () => {
     }
   }, 120_000);
 
-  it('a chart on Sources, Fleet, All tasks and Knowledge; their tips; the theme choice; no sky and no Canvas by default', async () => {
+  it('a chart on Sources, All tasks and Knowledge; the pools of Workers; their tips; the theme choice; no sky and no Canvas by default', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     await sample(page);
     await signIn(page, w.url, w.token, '#sources');
     await page.waitForSelector('[data-sources-chart] [data-chart=sources-24h] .hit', { timeout: 20_000 });
     await page.focus('[data-chart=sources-24h] .hit[data-bucket="23"]');
     expect(await page.isVisible('[data-chart=sources-24h] .ctip.on')).toBe(true);
-    // Fleet: the pool's card says its load on the front; its back has CPU and memory per node, exact on hover
-    await page.goto(`${w.url}/#fleet/all`);
-    await page.waitForSelector('[data-pool=pool-a] [data-fbars]');
-    await page.click('[data-pool=pool-a] [data-flip-btn=front]');
-    await page.waitForSelector('[data-pool=pool-a][data-flipped=true] [data-node-bar="worker-3/cpu"]');
-    expect(await page.getAttribute('[data-node-bar="worker-3/cpu"]', 'data-tone')).toBe('over');
-    await page.hover('[data-node-bar="worker-2/memory"]');
-    expect(await page.textContent('[data-node-bar="worker-2/memory"] .vtip.on')).toBe('pool-a / worker-2: memory 6.2 GiB of 8.0 GiB');
-    await page.click('[data-pool=pool-a] [data-flip-btn=back]');
+    // Settings → Infrastructure → Workers (Fleet is gone, owner 2026-12-26): the pool's card with CPU and memory per node
+    await page.goto(`${w.url}/#settings/infrastructure/workers`);
+    await page.waitForSelector('[data-pool=pool-a] [data-pool-node=worker-3]');
+    expect(await page.textContent('[data-pool=pool-a] [data-pool-node=worker-3]')).toContain('CPU 3.80 of 4 cores');
+    expect(await page.textContent('[data-pool=pool-a] [data-pool-node=worker-2]')).toContain('RAM 6.2 GiB of 8.0 GiB');
     await page.goto(`${w.url}/#knowledge`);
     // no tree in this profile: the Overview offers the templates; the learned chart is on the map once a tree exists
     await page.waitForSelector('[data-knowledge-tab]');
@@ -350,8 +349,9 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect(await page.isChecked('[data-bg-choice=plain]')).toBe(true);
     expect(await page.evaluate(() => document.documentElement.dataset.bg)).toBe('plain');
     expect(await page.isChecked('[data-canvas-choice=default]')).toBe(true);
-    // nothing chosen: dusk, and Dusk is the checked choice
-    expect(await page.isChecked('[data-theme-choice=dark]')).toBe(true);
+    // nothing chosen: haze (owner 2026-12-26), and Haze is the checked choice
+    expect(await page.isChecked('[data-theme-choice=haze]')).toBe(true);
+    expect(await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, getComputedStyle(document.body).fontFamily.split(',')[0]])).toEqual(['haze', 'rgb(183, 195, 197)', '"Golos Text"']);
     await page.check('[data-theme-choice=light]');
     await page.check('[data-theme-choice=dark]');
     expect(await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('dop-theme'), getComputedStyle(document.body).backgroundColor])).toEqual(['dark', 'dark', 'rgb(71, 76, 82)']);
@@ -430,8 +430,8 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.close();
   }, 90_000);
 
-  const PHONE_PAGES = [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#sources', '#systems'], ['fleet', '#fleet/all', '[data-fleet-summary]'],
-    ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['patterns', '#fleet/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const;
+  const PHONE_PAGES = [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#sources', '#systems'], ['infra', '#settings/infrastructure/servers', '[data-infra-table=places]'],
+    ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['patterns', '#inbox/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const;
 
   it('the phone header: two rows that never lie over the title, the menu one line that scrolls, Stop one tap away, 320 to 430 px on every page', async () => {
     const page = await b.newPage({ viewport: { width: 390, height: 844 } });
@@ -526,7 +526,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.close();
   }, 90_000);
 
-  it.runIf(!!SHOTS)('previews of the phone header: Inbox, Sources, Fleet at 390 and 320 in dusk; Sources at 1920', async () => {
+  it.runIf(!!SHOTS)('previews of the phone header: Inbox, Sources, Servers & clusters at 390 and 320 in dusk; Sources at 1920', async () => {
     const page = await b.newPage({ viewport: { width: 390, height: 844 } });
     await sample(page);
     await signIn(page, w.url, w.token);
@@ -580,17 +580,17 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.close();
   }, 180_000);
 
-  it('contrast: every text meets WCAG AA and body text 7:1 on every page, in day and dusk, on a desktop and a phone', async () => {
+  it('contrast: every text meets WCAG AA and body text 7:1 on every page, in haze, day and dusk, on a desktop and a phone', async () => {
     const found: string[] = [];
     for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
       await sample(page);
       await signIn(page, w.url, w.token);
       await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
-      for (const theme of ['light', 'dark']) {
+      for (const theme of ['haze', 'light', 'dark']) {
         await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
-        for (const [hash, ready] of [['#inbox/needs', '[data-needs-top]'], ['#sources', '#systems'], ['#fleet/all', '[data-fleet-summary]'], ['#fleet/workers', '[data-fleet-list]'], ['#inbox/jobs', '[data-jobs-list] [data-job-row]'], ['#inbox/history', '[data-blk=today]'],
-          ['#knowledge', '[data-knowledge-tab]'], ['#fleet/findings', '[data-pattern-tiles]'], ['#settings', '[data-settings-tab]'], ['#settings/appearance', '[data-theme-choice]']] as const) {
+        for (const [hash, ready] of [['#inbox/needs', '[data-needs-top]'], ['#sources', '#systems'], ['#settings/infrastructure/servers', '[data-infra-table=places]'], ['#settings/infrastructure/workers', '[data-infra-pools]'], ['#inbox/jobs', '[data-jobs-list] [data-job-row]'], ['#inbox/jobs?view=timeline', '[data-jobs-timeline] [data-blk=today]'],
+          ['#knowledge', '[data-knowledge-tab]'], ['#inbox/findings', '[data-pattern-tiles]'], ['#settings', '[data-settings-tab]'], ['#settings/appearance', '[data-theme-choice]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.waitForSelector(ready, { timeout: 15_000 });
           await page.waitForTimeout(150);
@@ -602,7 +602,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect([...new Set(found)]).toEqual([]);
   }, 300_000);
 
-  it.runIf(!!SHOTS)('previews: Inbox, Sources, Fleet, Knowledge at 1440 and 390, day and dusk (sample data)', async () => {
+  it.runIf(!!SHOTS)('previews: Inbox, Sources, Servers & clusters, Knowledge, Settings at 1440 and 390, haze, day and dusk (sample data)', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     await sample(page, 12);
     // a small knowledge tree for the Knowledge preview
@@ -610,16 +610,17 @@ describe.skipIf(!PW)('calm control panel', () => {
       body: JSON.stringify({ id: 'knowledge-small-company', inputs: { company: 'acme', companyTitle: 'ACME', repo1: 'acme/billing' } }) }).catch(() => null);
     await signIn(page, w.url, w.token);
     await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
-    for (const theme of ['light', 'dark']) {
+    const look = (theme: string) => (theme === 'dark' ? 'dusk' : theme === 'haze' ? 'haze' : 'light');
+    for (const theme of ['haze', 'light', 'dark']) {
       for (const [width, height] of [[1440, 900], [390, 844]] as const) {
         await page.setViewportSize({ width, height });
         await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
-        for (const [name, hash, ready] of [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#sources', '[data-sources-chart]'], ['fleet', '#fleet/all', '[data-fleet-summary]'], ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['knowledge-patterns', '#fleet/findings', '[data-pattern-tiles]']] as const) {
+        for (const [name, hash, ready] of [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#sources', '[data-sources-chart]'], ['servers', '#settings/infrastructure/servers', '[data-infra-table=places]'], ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['knowledge-patterns', '#inbox/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.reload();
           await page.waitForSelector(ready, { timeout: 15_000 });
           await page.waitForTimeout(900);
-          await page.screenshot({ path: join(SHOTS!, `${name}-${width}-${theme === 'dark' ? 'dusk' : 'light'}.png`), fullPage: width === 390 });
+          await page.screenshot({ path: join(SHOTS!, `${name}-${width}-${look(theme)}.png`), fullPage: width === 390 });
         }
       }
       // the Inbox with a tip open on the spend line and on the sources bar
@@ -630,22 +631,46 @@ describe.skipIf(!PW)('calm control panel', () => {
       const s = (await page.locator('[data-kpi=spend] .front svg[data-spk]').boundingBox())!;
       await page.mouse.move(s.x + s.width * 0.62, s.y + s.height / 2);
       await page.waitForTimeout(300);
-      await page.screenshot({ path: join(SHOTS!, `inbox-hover-1440-${theme === 'dark' ? 'dusk' : 'light'}.png`) });
+      await page.screenshot({ path: join(SHOTS!, `inbox-hover-1440-${look(theme)}.png`) });
     }
     await page.close();
   }, 300_000);
-  it('dusk is the default: a new browser opens in dusk; "as the system says" follows the computer; day stays when chosen', async () => {
+  it('haze is the default: a new browser opens in haze, also on a dark computer; "as the system says" follows the computer; a choice stays', async () => {
+    for (const scheme of ['light', 'dark'] as const) {
+      const c = await b.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: scheme });
+      const p = await c.newPage();
+      await signIn(p, w.url, w.token);
+      await p.waitForSelector('[data-kpi=needs]', { timeout: 20_000, state: 'attached' });
+      expect(await p.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('dop-theme'), getComputedStyle(document.body).backgroundColor]), scheme).toEqual(['haze', null, 'rgb(183, 195, 197)']);
+      await c.close();
+    }
     const ctx = await b.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
     const page = await ctx.newPage();
     await signIn(page, w.url, w.token);
     await page.waitForSelector('[data-kpi=needs]', { timeout: 20_000, state: 'attached' });
-    expect(await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('dop-theme')])).toEqual(['dark', null]);
+    // the main button is amber with the dark ink; links in the teal accent
+    expect(await page.evaluate(() => {
+      const btn = document.body.appendChild(Object.assign(document.createElement('button'), { className: 'btn pri', textContent: 'x' }));
+      const a = document.body.appendChild(Object.assign(document.createElement('a'), { href: '#x', textContent: 'x' }));
+      const r = [getComputedStyle(btn).backgroundColor, getComputedStyle(btn).color, getComputedStyle(a).color];
+      btn.remove(); a.remove();
+      return r;
+    })).toEqual(['rgb(240, 199, 140)', 'rgb(19, 39, 46)', 'rgb(14, 74, 83)']);
     await page.goto(`${w.url}/#settings/appearance`);
     await page.check('[data-theme-choice=system]');
-    expect(await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('dop-theme')])).toEqual(['light', 'system']);
+    expect(await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('dop-theme')])).toEqual(['haze', 'system']);
     await page.reload();
     await page.waitForSelector('[data-theme-choice=system]:checked');
-    expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
+    expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('haze');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.reload();
+    await page.waitForSelector('[data-theme-choice=system]:checked');
+    expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+    await page.check('[data-theme-choice=dark]');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.reload();
+    await page.waitForSelector('[data-theme-choice=dark]:checked');
+    expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
     await page.check('[data-theme-choice=light]');
     await page.reload();
     await page.waitForSelector('[data-theme-choice=light]:checked');
@@ -731,83 +756,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await ctx.close();
   }, 120_000);
 
-  it('Fleet: one page grouped by host; the old tabs open it with their chip; chips, search, + Add; a card turns to its details', async () => {
-    const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
-    const errors: string[] = [];
-    page.on('pageerror', (e) => errors.push(e.message));
-    await sample(page);
-    await sampleFleet(page);
-    await signIn(page, w.url, w.token, '#fleet/servers');
-    // the old addresses: #fleet with the matching chip
-    await page.waitForSelector('[data-fleet-chip=servers][aria-pressed=true]', { timeout: 20_000 });
-    expect(new URL(page.url()).hash).toBe('#fleet/all');
-    for (const [old, chip] of [['clusters', 'clusters'], ['workers', 'pools']] as const) {
-      await page.goto(`${w.url}/#fleet/${old}`);
-      await page.waitForSelector(`[data-fleet-chip=${chip}][aria-pressed=true]`);
-      expect(new URL(page.url()).hash).toBe('#fleet/all');
-    }
-    await page.click('[data-fleet-chip=all]');
-    // grouped by host: host-a → its cluster dop; the edge cluster (agent) → the pool read through it; ssh-only servers last
-    const groups = await page.$$eval('[data-fleet-group]', (xs) => xs.map((x) => x.getAttribute('data-fleet-group')));
-    expect(groups).toEqual(['host:host-a', 'cluster:edge', 'more']);
-    expect(await page.locator('[data-fleet-group="host:host-a"] [data-server=host-a]').count()).toBe(1);
-    expect(await page.locator('[data-fleet-group="host:host-a"] [data-cluster=dop].fl-child').count()).toBe(1);
-    expect(await page.locator('[data-fleet-group="cluster:edge"] [data-pool=dop-workers][data-via=edge].fl-child').count()).toBe(1);
-    expect(await page.locator('[data-fleet-group=more] [data-server=bastion-1][data-ssh-only]').count()).toBe(1);
-    // side by side: a host row uses the width (its cards on one line at 1440)
-    const tops = await page.$$eval('[data-fleet-group="host:host-a"] .fcard', (xs) => xs.map((x) => Math.round(x.getBoundingClientRect().top)));
-    expect(new Set(tops).size).toBe(1);
-    // and the groups share the width: two small groups on one row
-    const gtops = await page.$$eval('[data-fleet-group="host:host-a"], [data-fleet-group="cluster:edge"]', (xs) => xs.map((x) => Math.round(x.getBoundingClientRect().top)));
-    expect(new Set(gtops).size).toBe(1);
-    expect(await page.textContent('[data-pool=dop-workers] .front [data-fbig]')).toBe('1/3task slots in use');
-    // the front: name, kind, health, CPU and memory, tasks here
-    expect(await page.textContent('[data-pool=dop-workers] .front .ftasks')).toBe('1 of 3 tasks here');
-    expect(await page.locator('[data-pool=dop-workers] .front [data-fbars] [role=meter]').count()).toBe(2);
-    expect(await page.textContent('[data-cluster=edge] .front .kchip')).toBe('cluster · agent');
-    // chips
-    const shown = () => page.$$eval('[data-fleet-list] .fcard:not([hidden])', (xs) => xs.map((x) => `${x.getAttribute('data-fkind')}:${x.getAttribute('data-server') || x.getAttribute('data-cluster') || x.getAttribute('data-pool')}`));
-    await page.click('[data-fleet-chip=servers]');
-    expect(await shown()).toEqual(['server:host-a', 'server:web-9', 'server:bastion-1']);
-    await page.click('[data-fleet-chip=clusters]');
-    expect(await shown()).toEqual(['cluster:dop', 'cluster:edge']);
-    await page.click('[data-fleet-chip=pools]');
-    expect(await shown()).toEqual(['pool:dop-workers']);
-    expect(await page.isVisible('[data-fleet-workers]')).toBe(true);
-    await page.click('[data-fleet-chip=attention]');
-    expect(await shown()).toEqual(['cluster:edge', 'server:web-9']);
-    expect(await page.isVisible('[data-server=bastion-1]')).toBe(false);
-    expect(await page.isVisible('[data-fleet-workers]')).toBe(false);
-    await page.click('[data-fleet-chip=all]');
-    // search
-    await page.fill('[data-fleet-search]', 'bastion');
-    expect(await shown()).toEqual(['server:bastion-1']);
-    await page.fill('[data-fleet-search]', 'nothing-like-this');
-    expect(await page.isVisible('[data-fleet-nomatch]')).toBe(true);
-    await page.fill('[data-fleet-search]', '');
-    // a card turns: the agent's version and connection, the warnings, the links
-    await page.click('[data-cluster=edge] .front .fstate');
-    await page.waitForSelector('[data-cluster=edge][data-flipped=true] [data-cluster-agent-facts]');
-    expect(await page.textContent('[data-cluster=edge] [data-cluster-agent-facts]')).toContain('v1.2.0');
-    expect(await page.textContent('[data-cluster=edge] .back')).toContain('BackOff');
-    expect(await page.getAttribute('[data-cluster=edge] .back [data-flip-open]', 'href')).toBe('#fleet/cluster/edge');
-    await page.keyboard.press('Escape');
-    await page.waitForSelector('[data-cluster=edge][data-flipped=false]');
-    // + Add: a server, a cluster (its join code), the pool settings
-    await page.click('[data-fleet-add]');
-    expect(await page.$$eval('[data-fleet-add-item]', (xs) => xs.map((x) => x.getAttribute('data-fleet-add-item')))).toEqual(['server', 'cluster', 'pool']);
-    await page.click('[data-fleet-add-item=cluster]');
-    await page.waitForSelector('[data-fleet-panel] [data-add-cluster-name]');
-    await page.click('[data-fleet-add]');
-    await page.click('[data-fleet-add-item=pool]');
-    await page.waitForSelector('[data-fleet-panel] [data-pool-help]');
-    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'fleet-groups-1440-dusk.png'), fullPage: true });
-    expect(errors).toEqual([]);
-    await page.evaluate(() => localStorage.removeItem('dop-flip'));
-    await page.close();
-  }, 120_000);
-
-  it('contrast with the backs turned: Inbox, Fleet, Sources and Knowledge tiles, day and dusk', async () => {
+  it('contrast with the backs turned: Inbox, Servers & clusters, Sources and Knowledge tiles, day and dusk', async () => {
     const found: string[] = [];
     const page = await b.newPage({ viewport: { width: 1440, height: 1400 }, reducedMotion: 'reduce' });
     await sample(page);
@@ -816,7 +765,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
     for (const theme of ['light', 'dark']) {
       await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
-      for (const [hash, ready] of [['#inbox', '[data-kpi=spend]'], ['#fleet/all', '[data-fleet-list] .fcard'], ['#sources', '[data-kpi=src-read]']] as const) {
+      for (const [hash, ready] of [['#inbox', '[data-kpi=spend]'], ['#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['#sources', '[data-kpi=src-read]']] as const) {
         await page.goto(`${w.url}/${hash}`);
         await page.waitForSelector(ready, { timeout: 15_000 });
         await page.evaluate(() => document.querySelectorAll('.flip').forEach((e) => (e as HTMLElement & { flip(v: boolean): void }).flip(true)));
@@ -830,7 +779,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect([...new Set(found)]).toEqual([]);
   }, 120_000);
 
-  it.runIf(!!SHOTS)('previews of the Dusk Overview: Inbox front, back and mid-turn, Fleet, Sources; 1440 and 390; dusk and day', async () => {
+  it.runIf(!!SHOTS)('previews of the Dusk Overview: Inbox front, back and mid-turn, Servers & clusters, Workers, Sources; 1440 and 390; dusk and day', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     await sample(page, 12);
     await sampleFleet(page);
@@ -855,21 +804,18 @@ describe.skipIf(!PW)('calm control panel', () => {
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(SHOTS!, `inbox-back-${width}-${t}.png`), fullPage: width === 390 });
         await page.evaluate(() => localStorage.removeItem('dop-flip'));
-        for (const [name, hash, ready] of [['fleet', '#fleet/all', '[data-fleet-list] .fcard'], ['sources', '#sources', '[data-sources-chart]']] as const) {
+        for (const [name, hash, ready] of [['servers', '#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['sources', '#sources', '[data-sources-chart]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.reload();
           await page.waitForSelector(ready, { timeout: 15_000 });
           await page.waitForTimeout(900);
           await page.screenshot({ path: join(SHOTS!, `${name}-${width}-${t}.png`), fullPage: true });
         }
-        await page.goto(`${w.url}/#fleet/all`);
+        await page.goto(`${w.url}/#settings/infrastructure/workers`);
         await page.reload();
-        await page.waitForSelector('[data-cluster=edge]');
-        await page.click('[data-cluster=edge] [data-flip-btn=front]');
-        await page.click('[data-pool=dop-workers] [data-flip-btn=front]');
-        await page.waitForTimeout(700);
-        await page.screenshot({ path: join(SHOTS!, `fleet-back-${width}-${t}.png`), fullPage: true });
-        await page.evaluate(() => localStorage.removeItem('dop-flip'));
+        await page.waitForSelector('[data-pool=dop-workers]');
+        await page.waitForTimeout(500);
+        await page.screenshot({ path: join(SHOTS!, `workers-${width}-${t}.png`), fullPage: true });
       }
     }
     await page.close();

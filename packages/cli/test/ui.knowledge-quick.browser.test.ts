@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -41,7 +41,7 @@ const fits = (page: Page) => page.evaluate(() => document.documentElement.scroll
 
 /** Sample review items: a conflict, a duplicate, sure learned facts of one task, single items. */
 function seed(data: string) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const now = Date.now();
   st.upsertTask({ key: 'globex/billing#25', workspace: 'acme', title: 'Move CI to the new runner', state: 'Done' });
@@ -62,7 +62,7 @@ function seed(data: string) {
 
 /** As dop words them (the small model), laid in its cache for the sample: plain questions, short labels. */
 function word(data: string, qs: { id: string; stamp: string; answers: { id: string }[] }[], ids: ReturnType<typeof seed>) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const W: Record<string, { question: string; why: string; recommended: string; labels: Record<string, string> }> = {
     [`G:F${ids.ciA},F${ids.ciB}`]: { question: 'Which is current: CI runs on runner ci-old or on ci-new?', why: 'Task globex/billing#25 moved CI to ci-new an hour ago.', recommended: `keep-F${ids.ciB}`, labels: { [`keep-F${ids.ciB}`]: 'ci-new (after the move)', [`keep-F${ids.ciA}`]: 'ci-old (as before)', distinct: 'Both are in use' } },

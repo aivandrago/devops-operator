@@ -9,6 +9,9 @@ import type { PolledTicket, TicketComment, Tracker } from './tracker.js';
 
 export type GiteaHttp = (url: string, init: { method: string; headers: Record<string, string>; body?: string; redirect?: 'manual' }) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>;
 
+/** Someone an issue may be assigned to. */
+export interface GiteaAssignee { login: string; fullName: string; avatarUrl?: string }
+
 export class GiteaError extends Error {
   constructor(message: string, readonly status: number) { super(message); this.name = 'GiteaError'; }
 }
@@ -63,6 +66,23 @@ export class GiteaIssues {
       for (const l of await this.all(`/orgs/${this.o.repository.split('/')[0]}/labels`)) if (!out.has(String(l.name).toLowerCase())) out.set(String(l.name).toLowerCase(), String(l.name));
     } catch (e) { if (!(e instanceof GiteaError && e.status === 404)) throw e; }
     return [...out.values()].sort((a, b) => a.localeCompare(b));
+  }
+
+  /**
+   * The people an issue here may be assigned to (Gitea's `GET /repos/{owner}/{repo}/assignees`: who has write access):
+   * login, full name and avatar, by full name; never an e-mail.
+   */
+  async assignees(): Promise<GiteaAssignee[]> {
+    const got = await this.request<J[]>('GET', `${this.at}/assignees`);
+    const out = new Map<string, GiteaAssignee>();
+    for (const u of Array.isArray(got) ? got : []) {
+      const login = typeof u?.login === 'string' ? u.login : '';
+      if (!/^[A-Za-z0-9_.-]{1,40}$/.test(login) || out.has(login.toLowerCase())) continue;
+      const fullName = typeof u.full_name === 'string' ? u.full_name.replace(/\s+/g, ' ').trim().slice(0, 100) : '';
+      const avatar = typeof u.avatar_url === 'string' && /^https?:\/\//.test(u.avatar_url) ? u.avatar_url.slice(0, 500) : '';
+      out.set(login.toLowerCase(), { login, fullName, ...(avatar ? { avatarUrl: avatar } : {}) });
+    }
+    return [...out.values()].sort((a, b) => (a.fullName || a.login).localeCompare(b.fullName || b.login) || a.login.localeCompare(b.login));
   }
 
   /** The ids of labels by name (case ignored): the repository's, then its organisation's. */

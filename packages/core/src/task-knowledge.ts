@@ -8,7 +8,8 @@
  *   row (`ask.asked`, its id is the row's seq), answered in the dashboard (`ask.answered`); the waiting step is a watch
  *   of kind `answer` that the answer fires, so the step sleeps without tokens and is woken with the answers.
  * - Answers become facts: CONFIRMED under the person's name on the question's node, source = the task; a person can
- *   untick "save as fact" and undo a saved one (it is archived, kept in the history).
+ *   untick "save as fact" and undo a saved one (it is archived, kept in the history). An agent's question (ask_person)
+ *   keeps its answer on the task when dop reads answers for knowledge (knowledge-answers.ts lifts the durable facts).
  * - Gaps: per node, how many questions tasks asked about it and how many are still open.
  */
 import type { Playbook } from '@devops-operator/resources';
@@ -172,7 +173,7 @@ export function factText(q: AskQuestion, answer: string): string {
  * A person answers an ask. Each answer with "save as fact" (the default) becomes a CONFIRMED fact under the person's
  * name on the question's node; a secret is never saved (the answer still reaches the task, redacted). Returns the ask.
  */
-export function answerAsk(o: { store: StateStore; know?: KnowledgeStore; tree?: KnowledgeTree; redact: (s: string) => string }, id: number, by: string, body: { answers?: unknown; save?: unknown }): Ask {
+export function answerAsk(o: { store: StateStore; know?: KnowledgeStore; tree?: KnowledgeTree; redact: (s: string) => string }, id: number, by: string, body: { answers?: unknown; save?: unknown; scratch?: boolean }): Ask {
   if (isSeat(by)) throw new AskError(403, `${by} may not answer: questions of a task are answered by the profile's own people`);
   const a = getAsk(o.store, id);
   if (!a) throw new AskError(404, `no question ${id} in this profile`);
@@ -190,11 +191,14 @@ export function answerAsk(o: { store: StateStore; know?: KnowledgeStore; tree?: 
     else if (save[q.id] === false) ans.why = 'not saved as a fact (unticked)';
     else if (o.know) {
       const ft = factText(q, text);
+      // scratch: an agent's question whose durable parts dop lifts to the service itself (knowledge-answers.ts); the
+      // answer as given stays on the task
+      const node = body.scratch ? taskNode(a.task) : q.node;
       try {
-        const f = o.know.addFact({ node: q.node, text: ft, status: 'confirmed', source: { kind: 'person', by, task: a.task, ...(a.step ? { step: a.step } : {}), note: q.need ? `need:${q.need}` : `ask:${a.id}` } });
+        const f = o.know.addFact({ node, text: ft, status: 'confirmed', source: { kind: 'person', by, task: a.task, ...(a.step ? { step: a.step } : {}), note: q.need ? `need:${q.need}` : `ask:${a.id}` } });
         Object.assign(ans, { fact: f.id, node: f.node });
       } catch {
-        const dup = o.know.duplicateOf(q.node, ft);
+        const dup = o.know.duplicateOf(node, ft);
         if (dup) Object.assign(ans, { fact: dup.id, node: dup.node, why: `the same as F${dup.id}` });
         else ans.why = 'not saved as a fact';
       }

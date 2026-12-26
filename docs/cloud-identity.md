@@ -122,7 +122,7 @@ environment, interval, regions and turning it off take effect at once.
 
 ### 3.4 Check access
 
-`POST /api/cloud/accounts/<name>/check` (Settings → Access → Sign-ins → Cloud accounts, button **Check access**). Four steps, each shown
+`POST /api/cloud/accounts/<name>/check` (Settings → Access → Credentials → Cloud accounts, button **Check access**). Four steps, each shown
 with ✓ or ✗ and one line:
 
 1. **token**: signed as `dop:<profile>:<name>` for the audience, with the key id.
@@ -156,7 +156,7 @@ count, state, what it signs in as); Sources lists the accounts as feeds with `po
 
 ### 3.6 Templates
 
-Settings → Access → Sign-ins → Cloud accounts → *Connect a cloud account* makes, from the ids typed in:
+Settings → Access → Credentials → Cloud accounts → *Connect a cloud account* makes, from the ids typed in:
 
 - AWS: Terraform (`aws_iam_openid_connect_provider`, the trust policy with `StringEquals` on `<issuer host>:aud` and
   `<issuer host>:sub`, the role, `ReadOnlyAccess` + `SecurityAudit`, the inline `dop-guard` policy), the same as AWS CLI
@@ -220,7 +220,7 @@ obtained, with their own SSO and second factor, at the moment of approval, limit
 
 - Inbox → Needs you: the card shows the task, the exact actions, the account, the timer, and **Sign in with SSO**
   (opens the verification URL with the user code filled in). While waiting: "Waiting for your sign-in · 8:41 left".
-- Settings → Access → Sign-ins → Cloud accounts: per account the mode (read-only / approve-writes), the Identity Center start URL or the
+- Settings → Access → Credentials → Cloud accounts: per account the mode (read-only / approve-writes), the Identity Center start URL or the
   Google OAuth client, which permission set or role a write may use.
 - The terminal app: the same card with the URL and code (`dop` prints them; the browser does the sign-in).
 
@@ -247,7 +247,7 @@ principal if the company chose so. dop never approves, never self-elevates, and 
 
 | What | What dop shows | What happens |
 |---|---|---|
-| issuer has no key (`DOP_OIDC_*` unset) | Settings → Access → Sign-ins → Cloud accounts: "the OIDC issuer has no signing key here"; poller off with that reason | nothing is minted |
+| issuer has no key (`DOP_OIDC_*` unset) | Settings → Access → Credentials → Cloud accounts: "the OIDC issuer has no signing key here"; poller off with that reason | nothing is minted |
 | STS refuses the token (`InvalidIdentityToken`, `invalid_grant`) | Check access ✗ at *exchange* with the cloud's message | usually: the trust policy's `sub`/`aud` or the provider's condition does not match, or the cloud cannot fetch the JWKS |
 | role not assumable (`AccessDenied`) | ✗ at *exchange* | trust policy missing or wrong role ARN |
 | wrong account behind the role | ✗ at *identity*: "the role is in account X, not Y" | nothing else is called |
@@ -284,7 +284,7 @@ Check access by `Microsoft.Authorization/permissions` of the subscription. Level
 
 - Built (level 1): `packages/core/src/cloud-identity.ts` (issuer), `packages/core/src/cloud-accounts.ts` (templates,
   SigV4, AWS and GCP clients, Check access, the poller), the `CloudAccount` kind, `/api/cloud*`, the well-known
-  endpoints, Settings → Access → Sign-ins → Cloud accounts, Fleet and Sources. Tests: unit (JWT, JWKS, rotation, SigV4 test vectors,
+  endpoints, Settings → Access → Credentials → Cloud accounts, Fleet and Sources. Tests: unit (JWT, JWKS, rotation, SigV4 test vectors,
   templates, tiers), integration against a local emulator of both clouds' STS and APIs and against moto (AWS),
   redaction, browser (sample data).
 - Not done at level 1: real AWS or Google accounts (none exist yet: nothing was connected), poller pods (the cloud

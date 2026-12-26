@@ -14,11 +14,11 @@
  * - A copy never carries a secret: a stored connection comes over only as a placeholder to re-enter.
  * - Delete never removes files: the data folder moves to a dated trash folder in the data root.
  */
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decideTier } from '@devops-operator/policy';
 import { API_VERSION, loadTemplates, packItems, renderTemplate, type Catalogue, type Entry, type Override, type Policy, type ProfileTemplate, type TemplateCatalogue, type Workspace } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore, openConfigStore, openWorkspaceState, type StateStore } from '@devops-operator/state';
+import { ConfigStore, SqliteStateStore, openProfileConfig, openProfileState, profileDataExists, profileFile, type ConfigStoreApi, type StateStore } from '@devops-operator/state';
 import type { ConnectionService } from './connection-service.js';
 import { PROVIDERS } from './connections.js';
 import { Settings } from './settings.js';
@@ -204,7 +204,7 @@ export interface ProfileHandle {
   name: string;
   settings: Settings;
   store: StateStore;
-  config: ConfigStore;
+  config: ConfigStoreApi;
   connections: ConnectionService;
 }
 
@@ -262,11 +262,11 @@ export function strictPolicy(workspace: string, approversW1: string[]): Record<s
   };
 }
 
-function placeholdersOf(config: ConfigStore): Placeholder[] {
+function placeholdersOf(config: ConfigStoreApi): Placeholder[] {
   try { return JSON.parse(config.meta('placeholders') ?? '[]') as Placeholder[]; } catch { return []; }
 }
 
-function addPlaceholders(config: ConfigStore, add: Placeholder[]): void {
+function addPlaceholders(config: ConfigStoreApi, add: Placeholder[]): void {
   const have = placeholdersOf(config);
   for (const p of add) if (!have.some((x) => x.name === p.name)) have.push(p);
   config.setMeta('placeholders', JSON.stringify(have));
@@ -407,7 +407,7 @@ export class ProfileManager {
       const bad = profileNameProblem(input.name);
       if (bad) throw new ProfileError(400, `name: ${bad}`);
       if (this.names().includes(name) || this.host.folderNames().includes(name)) throw new ProfileError(409, `there is a profile ${name} already${this.registry.isArchived(name) ? ' (archived)' : ''}`);
-      if (existsSync(join(this.host.dataRoot, name, 'config.db'))) throw new ProfileError(409, `the data folder of ${name} exists already: choose another name`);
+      if (profileDataExists(join(this.host.dataRoot, name))) throw new ProfileError(409, `the data folder of ${name} exists already: choose another name`);
       if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 80) throw new ProfileError(400, 'title: a title is needed, at most 80 characters');
       if (input.colour !== undefined && (typeof input.colour !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(input.colour))) throw new ProfileError(400, 'colour: a colour like #3b5bdb');
       if (input.description !== undefined && (typeof input.description !== 'string' || input.description.length > 300)) throw new ProfileError(400, 'description: at most 300 characters');
@@ -627,7 +627,7 @@ export class ProfileManager {
     const made = this.newDocs(r.input, { name: r.by, roles: [], profile: r.profile });
     const dir = join(this.host.dataRoot, name);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const config = openConfigStore(this.host.dataRoot, name);
+    const config = openProfileConfig(this.host.dataRoot, name);
     try {
       config.batch(() => {
         for (const d of made.docs) {
@@ -639,12 +639,14 @@ export class ProfileManager {
         if (made.placeholders.length) addPlaceholders(config, made.placeholders);
       });
     } finally { config.close(); }
-    const st = openWorkspaceState(this.host.dataRoot, name);
+    const st = openProfileState(this.host.dataRoot, name);
     try { st.audit({ actor: actor.name, kind: 'profile.created', data: { id: r.id, proposedBy: r.by, in: r.profile, ...(r.input.from ? { from: r.input.from, copied: made.copied } : {}), placeholders: made.placeholders.map((p) => p.name) } }); } finally { st.close(); }
     // the people of the profile it was asked in sign in here too (their token hashes and code seeds, never a secret in clear)
     for (const f of ['api-tokens.json', 'api-users.json']) {
-      const src = join(this.host.dataRoot, r.profile, f);
-      if (existsSync(src) && !existsSync(join(dir, f))) { cpSync(src, join(dir, f)); chmodSync(join(dir, f), 0o600); }
+      // on disk, or in the profiles' records in the record mode (profile-files.ts)
+      const text = profileFile(join(this.host.dataRoot, r.profile, f)).read();
+      const to = profileFile(join(dir, f));
+      if (text !== undefined && !to.exists()) to.write(text);
     }
     this.registry.update((f) => {
       f.profiles.push({ name, title: String(r.input.title).trim(), ...(r.input.colour ? { colour: String(r.input.colour) } : {}), ...(r.input.description ? { description: String(r.input.description) } : {}), created: this.now(), by: r.by, ...(r.input.from ? { from: String(r.input.from), copied: made.copied } : {}) });

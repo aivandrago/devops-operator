@@ -36,7 +36,7 @@ import { mergeGrant } from './minters.js';
 import { workPath, type Grant, type WorkerPool } from './worker.js';
 import { taskEgress } from './egress.js';
 import { sortTags, themesOf } from './themes.js';
-import { draftMissing, draftTools, fileSummary, type Draft } from './outputs.js';
+import { draftMissing, draftTools, fileSummary, MAX_CHANGE_FILE, sizeText, type Draft } from './outputs.js';
 import { githubWriter, giteaWriter, type VcsFetch, type VcsWriter } from './vcs.js';
 import { repoAllowed, type GiteaLogin } from './gitea.js';
 import { checkRef, downloadArchive, readArchive, writeTar, CHECKOUT_MAX_BYTES, CHECKOUT_MAX_FILES, type CheckoutFetch } from './checkout.js';
@@ -388,7 +388,7 @@ export class Operator {
       return { state: 'Blocked', reason };
     }
     const tk = this.knowledgeFor(key, `${ticket.title}\n${ticket.body ?? ''}`, coord);
-    const tSystem = [this.system(this.o.coordinator ?? 'coordinator', 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits from the list (only these can work for this ticket\'s source), the environment, the inputs the ticket states, and ask only for what is missing. Fill the inputs of the playbook you pick under the names listed with it, exactly; put a required input in plain words when the ticket gives it in other words.'), tk.a?.text ?? ''].filter(Boolean).join('\n\n');
+    const tSystem = [this.system(this.o.coordinator ?? 'coordinator', 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits from the list (only these can work for this ticket\'s source), the environment, the inputs the ticket states, and ask only for what is missing: never ask what the knowledge given here already answers (the answers people gave to earlier questions are saved there), use it. Fill the inputs of the playbook you pick under the names listed with it, exactly; put a required input in plain words when the ticket gives it in other words.'), tk.a?.text ?? ''].filter(Boolean).join('\n\n');
     const tPrompt = [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', this.said(key), `Playbooks: ${playbooks.map((p) => playbookLine(p, this.spec<Playbook['spec']>('Playbook', p))).join('; ')}`, `Themes (tag the ticket with 1 to 3 of these): ${themes.join('; ')}`].join('\n\n');
     this.recordContext(key, { step: 'triage', role: 'triage', system: tSystem, ticket: `Ticket ${t.key}: ${ticket.title}\n\n${ticket.body ?? ''}`, prompt: tPrompt, tools: [], ...(tk.a ? { a: tk.a } : {}), ...(tk.service ? { service: tk.service } : {}) });
     const r = await this.o.model.structured<TriageAnswer>({
@@ -1453,9 +1453,9 @@ export class Operator {
           try {
             const from = wholeNumber(i.from_line, 'from_line');
             const lines = wholeNumber(i.lines, 'lines');
-            const r = await w.readFile(task.key, i.path!, 1024 * 1024);
+            const r = await w.readFile(task.key, i.path!, MAX_CHANGE_FILE);
             const part = readSlice(this.redact(r.text), { ...(from !== undefined ? { from } : {}), ...(lines !== undefined ? { lines } : {}) });
-            const notes = [part.note, r.truncated ? '[the file is larger than 1 MiB: only its first 1 MiB is readable]' : undefined].filter(Boolean);
+            const notes = [part.note, r.truncated ? `[the file is larger than ${sizeText(MAX_CHANGE_FILE)}: only its first ${sizeText(MAX_CHANGE_FILE)} is readable]` : undefined].filter(Boolean);
             return { text: part.text + (notes.length ? `\n… ${notes.join(' ')}` : '') };
           } catch (e) { return fail(e); }
         },
@@ -1475,7 +1475,7 @@ export class Operator {
       },
       {
         name: 'edit_file',
-        description: 'Change one passage of a text file of your work folder: old_text (copied exactly from the file, with enough lines around it to appear only once) becomes new_text. For a large file this is the way to change it; write_file replaces a whole file.',
+        description: `Change one passage of a text file of your work folder (up to ${sizeText(MAX_CHANGE_FILE)}): old_text (copied exactly from the file, with enough lines around it to appear only once) becomes new_text. For a large file this is the way to change it; write_file replaces a whole file (at most 1 MiB).`,
         schema: {
           type: 'object',
           properties: {
@@ -1488,10 +1488,10 @@ export class Operator {
         },
         run: async (i) => {
           try {
-            const r = await w.readFile(task.key, i.path!, 1024 * 1024);
-            if (r.truncated) throw new Error(`${i.path} is larger than 1 MiB`);
+            const r = await w.readFile(task.key, i.path!, MAX_CHANGE_FILE);
+            if (r.truncated) throw new Error(`${i.path} is larger than ${sizeText(MAX_CHANGE_FILE)}`);
             const next = replaceOnce(r.text, i.old_text ?? '', i.new_text ?? '');
-            await w.writeFile(task.key, i.path!, next);
+            await w.writeFile(task.key, i.path!, next, MAX_CHANGE_FILE);
             const bytes = Buffer.byteLength(next);
             this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'file.write', data: { step, path: i.path, bytes, edit: true } });
             this.sessions.note(task.key, step, 'file', `edited ${i.path} (${bytes} bytes)`, { path: i.path, bytes });
@@ -1629,7 +1629,7 @@ export class Operator {
   asks(o: { task?: string } = {}): Ask[] { return listAsks(this.o.store, o); }
 
   /** A person answers: facts saved, the waiting step woken (its watch fired); the loop goes on at its next tick. */
-  async answer(id: number, by: string, body: { answers?: unknown; save?: unknown }): Promise<Ask> {
+  async answer(id: number, by: string, body: { answers?: unknown; save?: unknown; scratch?: boolean }): Promise<Ask> {
     const tree = new KnowledgeTree(this.o.catalogue, this.o.workspace, this.o.knowledge);
     const a = answerAsk({ store: this.o.store, ...(this.o.knowledge ? { know: this.o.knowledge } : {}), tree, redact: this.redact }, id, by, body);
     for (const w of this.o.store.listWatches({ task: a.task, status: 'active' })) {
@@ -1800,7 +1800,7 @@ export class Operator {
       const checkedOut = (repo: string, path: string): Promise<string> | undefined => {
         const dir = this.o.workers ? this.checkoutDir(key, repo) : undefined;
         if (!dir) return undefined;
-        return this.o.workers!.readFile(key, `${dir}/${path}`).then((r) => { if (r.truncated) throw new Error(`${path} is larger than 256 KiB`); return r.text; });
+        return this.o.workers!.readFile(key, `${dir}/${path}`, MAX_CHANGE_FILE).then((r) => { if (r.truncated) throw new Error(`${path} is larger than ${sizeText(MAX_CHANGE_FILE)}`); return r.text; });
       };
       const drafting = step.output && draft ? draftTools(step.output, draft, { redact: this.redact, now: this.now, allowed: (r) => this.repoRefused(step.output!, r), checkedOut }) : [];
       let mcp: McpToolSet | undefined;

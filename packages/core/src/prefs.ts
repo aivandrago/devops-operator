@@ -29,7 +29,7 @@ const folds = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v) 
  * applied when a preference is read and before it is checked on a write.
  */
 export const PREF_KEYS: Record<string, { scope: PrefScope; check: (v: unknown) => boolean; about: string; norm?: (v: unknown) => unknown }> = {
-  theme: { scope: 'global', check: oneOf('light', 'dark', 'system'), about: 'light (day), dark (dusk, the default) or system (the ◐ button, Settings → Appearance)' },
+  theme: { scope: 'global', check: oneOf('haze', 'light', 'dark', 'system'), about: 'haze (the default), light (day), dark (dusk) or system (your menu, Settings → Appearance)' },
   bg: { scope: 'global', check: oneOf('space', 'plain'), about: 'the background: space or plain' },
   chatPanel: { scope: 'global', check: oneOf('side', 'drawer'), about: 'the chat beside the page, or a drawer that opens on demand' },
   'tui.numbers': { scope: 'global', check: bool, about: 'the terminal app shows the exact numbers next to the bars (i)' },
@@ -39,7 +39,7 @@ export const PREF_KEYS: Record<string, { scope: PrefScope; check: (v: unknown) =
   canvasLayer: { scope: 'profile', check: word, about: 'Canvas: the layer shown' },
   canvasCostDays: { scope: 'profile', check: (v) => v === 1 || v === 30, about: 'Canvas: the cost layer\'s days' },
   range: { scope: 'profile', check: oneOf(...Object.keys(DAY_RANGES)), about: 'Inbox → History: the time range (24h, 7d or 30d)', norm: (v) => dayRange(v) ?? v },
-  days: { scope: 'profile', check: oneOf('30', '90'), about: 'Fleet → Findings: the days' },
+  days: { scope: 'profile', check: oneOf('30', '90'), about: 'Inbox → Findings: the days' },
   usage: { scope: 'profile', check: oneOf('1', '7', '30'), about: 'Usage: the days' },
   pollRange: { scope: 'profile', check: word, about: 'Pollers: the range' },
   kmapHeat: { scope: 'profile', check: (v) => v === '' || word(v), about: 'Knowledge map: the heat layer' },

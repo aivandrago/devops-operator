@@ -198,9 +198,9 @@ export async function api(args: string[], io: Io): Promise<number> {
   if (what === 'user') {
     // the people of the profile: Settings → People keeps them in config.db (seeds encrypted); this command writes the
     // older file, which a running core takes in when it changes, and removes from both
-    const { openConfigStore, PeopleStore } = await import('@devops-operator/state');
+    const { openProfileConfig, peopleStoreFor } = await import('@devops-operator/state');
     const data = fl.f.data ?? 'data';
-    const table = new PeopleStore(openConfigStore(data, ws).db, ws, () => undefined);
+    const table = peopleStoreFor(openProfileConfig(data, ws), ws, () => undefined);
     const u = new core.ApiUsers(usersPath(fl, ws));
     if (sub === 'ls') {
       const inTable = table.list();
@@ -276,8 +276,9 @@ export async function api(args: string[], io: Io): Promise<number> {
       return 0;
     }
     const scopes = fl.f.scopes ? fl.f.scopes.split(',').map((x) => x.trim()).filter(Boolean) : core.READ_SCOPES;
-    const bad = scopes.filter((x) => !core.isMcpScope(x));
-    if (bad.length || !scopes.length) { io.err(`--scopes: some of ${core.MCP_SCOPES.join(', ')}`); return 2; }
+    // control is never a static token's: only a person's Claude connector (OAuth) carries it
+    const bad = scopes.filter((x) => !core.isMcpScope(x) || x === 'control');
+    if (bad.length || !scopes.length) { io.err(`--scopes: some of ${core.STATIC_SCOPES.join(', ')} (control only through the Claude connector)`); return 2; }
     try {
       const token = mt.add(name, [...new Set(scopes)].map((x) => `scope:${x}`), 'dopmcp_');
       io.out(`${token}\n\nthe MCP token ${name} for workspace ${ws} (${scopes.join(', ')}); it is shown only now. It opens only POST /api/mcp: give it to dop admin mcp (--token-file) or to an MCP client as a Bearer token.`);
@@ -466,7 +467,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   }
   type Opened = NonNullable<Awaited<ReturnType<typeof open>>>;
   // profiles made in Settings → Profiles share no workers: with workers they plan only (a serve of their own runs them)
-  const openOne = (ws: string) => (withWorkers && !picked.folder.includes(ws) ? open({ ...fl, f: { ...fl.f, ws } }, io, undefined, { noHost: true, ...(opts.db ? { db: opts.db } : {}) }) : open({ ...fl, f: { ...fl.f, ws } }, io, exec, opts.db ? { db: opts.db } : {}));
+  const openOne = (ws: string) => (withWorkers && !picked.folder.includes(ws) ? open({ ...fl, f: { ...fl.f, ws } }, io, undefined, { noHost: true, serve: true, ...(opts.db ? { db: opts.db } : {}) }) : open({ ...fl, f: { ...fl.f, ws } }, io, exec, { serve: true, ...(opts.db ? { db: opts.db } : {}) }));
   const opened: Opened[] = [];
   const closeOne = async (w: Opened) => { await w.exec?.close(); w.store.close(); w.config.close(); };
   const closeAll = async () => { for (const w of opened.splice(0)) await closeOne(w); };
@@ -512,7 +513,6 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     // 127.0.0.1 is one address for every OS user of the machine: another account's programs reach it too
     io.err('warning: other user accounts on this computer reach 127.0.0.1 too; with more than one account in use, sign in instead (api user add)');
   }
-  const sessions = new core.Sessions();
   // tests hand in a fake API server; otherwise the cluster core runs in, if any
   const kube = opts.kube ?? core.inCluster();
   let made: string | undefined;
@@ -522,8 +522,15 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   const stop = () => ac.abort();
   const agents = fl.f.agents ?? 'agents';
   const dataRoot = fl.f.data ?? 'data';
+  // signed-in browsers, kept over a restart (hashed ids only); a code session lasts DOP_CODE_SESSION_DAYS (30) from its last use
+  const sessions = new core.Sessions({ path: join(dataRoot, 'browser-sessions.json'), codeDays: core.codeSessionDays(process.env.DOP_CODE_SESSION_DAYS) });
   // the people's own look (theme, Canvas, filters): one 600 file for every profile of this server (prefs.ts)
   const prefs = new core.UiPrefs(join(dataRoot, 'ui-prefs.json'));
+  // the Claude connector (OAuth for /api/mcp, docs/mcp.md): one 600 file for every profile, hashes only; DOP_MCP=off or
+  // DOP_MCP_OAUTH=off serves none. DOP_OAUTH_ISSUER pins the address; DOP_OAUTH_REDIRECTS adds allowed redirect URIs.
+  const oauth = process.env.DOP_MCP === 'off' || process.env.DOP_MCP_OAUTH === 'off' ? undefined
+    : new core.OAuthStore(join(dataRoot, 'mcp-oauth.json'), { redirects: (process.env.DOP_OAUTH_REDIRECTS ?? '').split(',').map((x) => x.trim()).filter(Boolean) });
+  const oauthIssuer = process.env.DOP_OAUTH_ISSUER?.trim() || undefined;
   // the licence (docs/licence.md): off unless DOP_LICENCE_CHECK=1; read again at most once a minute
   let licenceAt = 0;
   let licenceNow: ReturnType<typeof core.licenceState> = { mode: 'off' };
@@ -632,7 +639,12 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const knowledge = new core.KnowledgeView({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, docs });
     // the learn step (SPEC §5.6.5): finished tasks, chats with tool use and work items become knowledge (small model, own daily budget)
     const learner = new core.Learner({ store: w.store, know: w.knowledge, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, blocked, log });
-    const daemon = new core.Daemon({ paused: () => core.readOnlyReason(licence()), docs, learn: learner, vacuum: { tick: async () => { try { await vacuum.tick(); } finally { try { autoApply.tick(); second.tick(); } catch (e) { log(`auto-apply: ${(e as Error).message}`); } } } }, outbox, pollers: w.pollers, operator: w.op, store: w.store, sources, autoFile: autoFiler, watcher: w.watcher, flowScan: { workspace: w.ws, manualMinutes: core.playbookMinutes(() => w.settings.catalogue) }, deliverer: new core.Deliverer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, credential: (n, f) => w.connections.forAgent(n, f), ...(kube ? { kube } : {}) }), trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), runs, settleMs: 1000, taskLink: (k) => core.taskLink(w.settings.catalogue, w.ws, k), ...(w.exec?.broker ? { probes: { broker: w.exec.broker } } : {}), ...(hub ? { pollerHub: hub } : {}), log });
+    const knowSources = new core.KnowledgeSources({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, hostFor: core.docsHostFor(w.connections), log });
+    // recheck instead of asking (SPEC §5.6.19): the docs, the node's sources and, in a cluster, its Deployments; read only
+    const recheckTree = () => new core.KnowledgeTree(w.settings.catalogue, w.ws, w.knowledge);
+    const recheck = new core.Recheck({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, log,
+      readers: [core.docsReader(w.knowledge), core.sourcesReader(knowSources), ...(kube ? [core.clusterReader(kube, (node) => { const m = /^service:([^/]+)$/.exec(node); return m ? recheckTree().services.get(m[1]!)?.namespaces ?? [] : []; })] : [])] });
+    const daemon = new core.Daemon({ paused: () => core.readOnlyReason(licence()), docs, learn: learner, vacuum: { tick: async () => { try { await vacuum.tick(); } finally { try { autoApply.tick(); second.tick(); } catch (e) { log(`auto-apply: ${(e as Error).message}`); } void knowSources.tick().catch((e) => log(`knowledge sources: ${(e as Error).message}`)); void recheck.tick().catch((e) => log(`recheck: ${(e as Error).message}`)); } } }, outbox, pollers: w.pollers, operator: w.op, store: w.store, sources, autoFile: autoFiler, watcher: w.watcher, flowScan: { workspace: w.ws, manualMinutes: core.playbookMinutes(() => w.settings.catalogue) }, deliverer: new core.Deliverer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, credential: (n, f) => w.connections.forAgent(n, f), ...(kube ? { kube } : {}) }), trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), runs, settleMs: 1000, taskLink: (k) => core.taskLink(w.settings.catalogue, w.ws, k), ...(w.exec?.broker ? { probes: { broker: w.exec.broker } } : {}), ...(hub ? { pollerHub: hub } : {}), log });
     hub?.connect({ intakes: daemon, sources, checks: w.watcher });
     if (hub) w.watcher.placedBy(hub);
     // the chat may propose a cluster change: a task that waits for approval, driven by the loop like any other
@@ -643,8 +655,13 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     // issues from the chat (Gitea, Jira, Linear): written through the outbox with the intakes' own clients
     let chatIssues: InstanceType<typeof core.ChatIssues> | undefined;
     // a conversation about a node of the knowledge tree (SPEC §5.6.12): answered from its facts and docs, fact changes only proposed
+    // "remember: …" in any chat (SPEC §5.6.14): one confirmed fact of the person, Undo and Move on its card
+    const memory = new core.ChatMemory({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
+    // durable facts from a person's answers to dop's questions (SPEC §5.6.15): the learn step's model and budget
+    const branch = new core.BranchConfirm({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
+    const answerKnowledge = new core.AnswerKnowledge({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, log });
     const knowledgeChat: InstanceType<typeof core.KnowledgeChat> = new core.KnowledgeChat({ store: w.store, know: w.knowledge, workspace: w.ws, view: () => knowledge, model: w.model, modelId: (): string => chat.modelOf() ?? core.LEARN_DEFAULTS.model });
-    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), remember: (by, text, context) => knowledge.remember(by, text, context), ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked() });
+    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked() });
     chatIssues = new core.ChatIssues({
       store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, chat, outbox, model: w.model, blocked, log,
       writes: () => policyWrites(w.settings.catalogue, w.ws), trackers: () => w.connections.trackers(),
@@ -654,6 +671,11 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const suggester = new core.FactSuggester({
       store: w.store, know: w.knowledge, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, modelId: () => chat.modelOf(),
       blocked, repoHost: (spec) => docs.host(spec), log, // reads only: dry-run does not stop it
+    });
+    // Suggest answers on dop's questions (Clarifying): the small model proposes answers from what this profile can read
+    const askSuggester = new core.AskSuggester({
+      store: w.store, know: w.knowledge, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, configured: () => chat.modelOf(),
+      blocked, lookups: (by, task) => chat.readLookups(by, task), log, // reads only: dry-run does not stop it
     });
     const reviewer = new core.Reviewer({ store: w.store, know: w.knowledge, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, learner, suggester, log });
     const quick = new core.QuickReview({ store: w.store, know: w.knowledge, workspace: w.ws, reviewer, learner, model: w.model, log });
@@ -699,9 +721,9 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     cloud?.register();
     const server = new core.ApiServer({
       ...(cloud ? { cloud } : {}), ...(issuer ? { issuer } : {}),
-      licence, hyperhands, prefs, transfer, ...(discover ? { discover } : {}), ...(mcpTokens ? { mcpTokens } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
+      licence, hyperhands, prefs, transfer, ...(discover ? { discover } : {}), ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
       ...(w.model instanceof core.RoutedModel ? { models: w.model } : {}),
-      replier: (a) => slack.replier(a), sources, chat, chatIssues, knowledgeChat, suggester, learner, reviewer, quick, autoApply, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
+      replier: (a) => slack.replier(a), sources, chat, chatIssues, knowledgeChat, memory, answerKnowledge, branch, knowSources, recheck, suggester, askSuggester, learner, reviewer, quick, autoApply, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
       build: buildId(), store: w.store, operator: w.op, runs, wip, ...(w.exec?.pools ? { workerPools: w.exec.pools } : {}), sessions, catalogue: w.settings.catalogue, settings: w.settings, connections: w.connections, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}), ...(soloOwner ? { soloOwner } : {}), ...(twoPerson !== undefined ? { twoPerson } : {}), canvas: canvasIn(w.ws),
       trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), filer, autoFiler, outbox, profiles,
       health: () => core.credentialHealth(w.store, w.ws, (n) => !!w.settings.catalogue.find('Credential', n, w.ws)?.resource), log, ui: (p) => uiFile(p),

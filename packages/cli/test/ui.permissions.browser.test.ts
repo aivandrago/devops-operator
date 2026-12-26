@@ -26,7 +26,9 @@ const HOSTKEY = generateSshKey('db-1').publicKey.split(' ').slice(0, 2).join(' '
 const OPS1 = ['du', '-xh', '--max-depth=1', '/var', '/home', '/opt'];
 const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
 
-function world(o: { permissions?: string } = {}) {
+/** `solo`: the two-person rule on and lee the solo owner (DOP_SOLO_OWNER); `again`: every question asks for the du card. */
+function world(o: { permissions?: string; solo?: boolean; again?: boolean } = {}) {
+  const twoPerson = !!o.solo;
   const dir = mkdtempSync(join(tmpdir(), 'dop-ui-perm-'));
   cpSync(EXAMPLES, dir, { recursive: true });
   writeFileSync(join(dir, 'ssh.yaml'), `apiVersion: dop.hypersurgery.dev/v1alpha1
@@ -53,7 +55,7 @@ spec:
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   let n = 0;
-  const model = new ScriptedModel({ structured: {}, agent: () => (n++ === 0
+  const model = new ScriptedModel({ structured: {}, agent: () => ((o.again ? n++ % 2 : n++) === 0
     ? { calls: [{ tool: 'ssh_run', input: { host: 'db-1', argv: JSON.stringify(OPS1), why: 'find the biggest folders on the full disk' } }], text: 'The disk of db-1 is 96% full. I propose `du` to find the biggest folders; it waits for your approval.' }
     : { calls: [], text: '/var/lib/docker takes 41G: the images of old builds.' }) });
   const runs: string[] = [];
@@ -62,15 +64,15 @@ spec:
     async keyscan() { return ''; },
   };
   const key = generateSshKey().privateKey;
-  const chat = new ChatService({ store, workspace: 'acme', catalogue: () => settings.catalogue, model, ssh: { runner, key: () => key }, twoPerson: false });
+  const chat = new ChatService({ store, workspace: 'acme', catalogue: () => settings.catalogue, model, ssh: { runner, key: () => key }, twoPerson });
   const tokens = new ApiTokens(join(dir, 'tokens.json'));
   const users = new ApiUsers(join(dir, 'users.json'));
   const seed = users.add('lee', ['platform-lead']).secret;
   // the owner's dashboard token has the same name: a token is never a person
   const token = tokens.add('lee', ['platform-lead']);
   const op = new Operator({ store, catalogue: settings.catalogue, model, workspace: 'acme', owner: 't' });
-  const api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, users, chat, twoPerson: false, ui: (p: string) => uiFile(p) } as ConstructorParameters<typeof ApiServer>[0]);
-  return { api, chat, store, runs, token, code: () => totp(seed, stepAt(Date.now())) };
+  const api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, users, chat, twoPerson, ...(o.solo ? { soloOwner: 'lee' } : {}), ui: (p: string) => uiFile(p) } as ConstructorParameters<typeof ApiServer>[0]);
+  return { api, chat, store, settings, runs, token, code: () => totp(seed, stepAt(Date.now())) };
 }
 
 async function shot(page: Page, name: string, widths = [1440, 390], focus?: string): Promise<void> {
@@ -133,7 +135,11 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
       const card = '[data-chatpanel] [data-sshcard]';
       await page.waitForSelector(`${card} [data-sshapprove]`, { timeout: 15_000 });
       expect(await page.getAttribute(card, 'data-may')).toBe('yes');
-      expect(await page.textContent(`${card} [data-ssh-rule]`)).toBe('Two-person rule is off: one person approves. db-1 is production: type db-1 to confirm.');
+      expect(await page.textContent(`${card} [data-ssh-rule]`)).toBe('Two-person rule is off: one person approves. db-1 is production: the button names it.');
+      // a person signed in with the code: one red button that names the host, nothing to type (owner 2026-12-25)
+      expect(await page.textContent(`${card} [data-sshapprove]`)).toBe('Run on db-1 (production)');
+      expect(await page.getAttribute(`${card} [data-sshapprove]`, 'class')).toContain('bad');
+      expect(await page.getAttribute(`${card} [data-sshapprove]`, 'title')).toContain('on db-1 · sandbox (production) as dop');
       expect(await page.textContent(`${card} [data-sshargv]`)).toBe(OPS1.join(' '));
       expect(await page.locator(`${card} [data-sshreject]`).count()).toBe(1);
       expect(await page.locator(`${card} [data-allow-always]`).count()).toBe(1);
@@ -159,22 +165,13 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
       await page.click('[data-chatpanel] [data-aa-out] [data-proposal-approve]');
       await page.waitForFunction(() => /is in force/.test(document.body.textContent ?? ''), undefined, { timeout: 10_000 });
 
-      // the card itself: Approve, then the host name, then it runs
+      // the card itself: the button that names the host, and it runs; no name box ever comes up
+      await shot(page, 'host-button-chat', [1440, 390], '[data-chatpanel] [data-sshcard]');
       await page.locator(card).first().locator('[data-sshapprove]').click();
-      await page.waitForSelector('[data-chatpanel] [data-prod-confirm=db-1]');
-      expect(await page.isDisabled('[data-chatpanel] [data-prod-ok=db-1]')).toBe(true);
-      await page.fill('[data-chatpanel] [data-prod-confirm=db-1]', 'db-');
-      expect(await page.isDisabled('[data-chatpanel] [data-prod-ok=db-1]')).toBe(true);
-      // the chat draws its cards anew on every event: the box stays open with the name typed so far
-      await page.evaluate(() => (0, eval)('chatDraw()'));
-      expect(await page.inputValue('[data-chatpanel] [data-prod-confirm=db-1]')).toBe('db-');
-      expect(await page.locator('[data-chatpanel] [data-prod-confirm]').count()).toBe(1);
-      await page.fill('[data-chatpanel] [data-prod-confirm=db-1]', 'db-1');
-      await shot(page, 'chat-confirm-host', [1440, 390], '[data-chatpanel] [data-prod-confirm=db-1]');
-      await page.click('[data-chatpanel] [data-prod-ok=db-1]');
       await page.waitForSelector('[data-chatpanel] [data-sshstate=approved]', { timeout: 10_000 });
+      expect(await page.locator('[data-prod-confirm], [data-stepup-code]').count()).toBe(0);
       expect(w.runs).toEqual([OPS1.join(' ')]);
-      expect(w.store.auditOf(['ssh.decided']).at(-1)!.data).toMatchObject({ confirmed: 'db-1', twoPerson: false });
+      expect(w.store.auditOf(['ssh.decided']).at(-1)!.data).toMatchObject({ confirmed: 'db-1', via: 'click', twoPerson: false });
 
       // /permissions in the chat: core lists the rule, with a link to Settings → Permissions
       await ask(page, '/permissions');
@@ -186,7 +183,7 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
     } finally { await b.close(); await w.api.close(); }
   }, 120_000);
 
-  it('a dashboard session opened with a token: the Inbox row says why and steps up with the person\'s code, then the host name', async () => {
+  it('a dashboard session opened with a token: the Inbox row says why and steps up with the person\'s code, which runs it on the named host', async () => {
     const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = world();
     const { port } = await w.api.listen(0);
@@ -204,15 +201,97 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
       await page.waitForSelector(`${row} [data-stepup] [data-stepup-code]`);
       expect(await page.textContent(`${row} [data-ssh-why]`)).toContain('tokens never approve as a person');
       await shot(page, 'inbox-step-up', [1440, 390], `${row} [data-stepup]`);
+      expect(await page.textContent(`${row} [data-stepup-go]`)).toBe('Sign in and run on db-1 (production)');
       await page.fill(`${row} [data-stepup-code]`, w.code());
       await page.click(`${row} [data-stepup-go]`);
-      await page.waitForSelector(`${row} [data-prod-confirm=db-1]`, { timeout: 10_000 });
-      await page.fill(`${row} [data-prod-confirm=db-1]`, 'db-1');
-      await page.click(`${row} [data-prod-ok=db-1]`);
+      await page.waitForFunction(() => !document.querySelector('[data-key^="ssh:"]'), undefined, { timeout: 10_000 });
+      await w.chat.idle();
+      expect(await page.locator('[data-prod-confirm]').count()).toBe(0);
+      expect(w.runs).toEqual([OPS1.join(' ')]);
+      expect(w.store.auditOf(['ssh.decided']).at(-1)).toMatchObject({ actor: 'lee', data: { confirmed: 'db-1', via: 'click', twoPerson: false } });
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+
+  it('the solo owner signed in with the code approves their own SSH command and their own settings change with one click each: no name, no code', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world({ solo: true });
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    try {
+      const { id } = w.settings.set('Source', 'alert-prom-staging', true, 'lee', 'try it') as { id: number };
+      w.chat.ask('lee', 'the disk of db-1 is full');
+      await w.chat.idle();
+      const page = await open(url, { code: w.code() }, pw, b, errors);
+      // a name box, a code box or a host-name box must never come up from here on
+      await page.evaluate(() => { new MutationObserver(() => { if (document.querySelector('[data-solo-confirm], [data-stepup-code], [data-prod-confirm]')) (window as unknown as { asked: boolean }).asked = true; }).observe(document.body, { subtree: true, childList: true }); });
+      await page.goto(`${url}/#inbox/needs`);
+      const row = '[data-key^="ssh:"]';
+      await page.waitForSelector(`${row} .nact [data-sshapprove]`, { timeout: 15_000 });
+      expect(await page.textContent(`${row} .nact [data-sshapprove]`)).toBe('Approve my own change and run');
+      await page.click(`${row} .ntog`);
+      await page.waitForSelector(`${row} [data-ssh-rule]`);
+      expect(await page.textContent(`${row} [data-ssh-rule]`)).toContain('You are the solo owner: this is your own command, approve it yourself; the audit records a self-approval.');
+      await shot(page, 'solo-ssh-card', [1440, 390], row);
+      if (SHOTS) await page.locator(row).screenshot({ path: join(SHOTS, 'solo-ssh-row.png') });
+      await page.click(`${row} .nact [data-sshapprove]`);
       await page.waitForFunction(() => !document.querySelector('[data-key^="ssh:"]'), undefined, { timeout: 10_000 });
       await w.chat.idle();
       expect(w.runs).toEqual([OPS1.join(' ')]);
-      expect(w.store.auditOf(['ssh.decided']).at(-1)).toMatchObject({ actor: 'lee', data: { confirmed: 'db-1', twoPerson: false } });
+      expect(w.store.auditOf(['ssh.decided']).at(-1)).toMatchObject({ actor: 'lee', data: { decision: 'approved', solo: true, self: true } });
+      // the settings change: one button, the same
+      const cfg = `[data-key="config:${id}"]`;
+      await page.waitForSelector(`${cfg} [data-solo-btn="alert-prom-staging"]`);
+      await page.click(`${cfg} .ntog`);
+      expect(await page.textContent(`${cfg} [data-solo-note]`)).toContain('This is your own change');
+      await shot(page, 'solo-settings-card', [1440, 390], cfg);
+      if (SHOTS) await page.locator(cfg).screenshot({ path: join(SHOTS, 'solo-settings-row.png') });
+      await page.click(`${cfg} [data-solo-btn="alert-prom-staging"]`);
+      await page.waitForSelector('.toast.on >> text=self-approved, solo owner');
+      expect(w.store.auditOf(['config.approved']).at(-1)).toMatchObject({ actor: 'lee', data: { id, proposedBy: 'lee', solo: true, self: true } });
+      expect(await page.evaluate(() => (window as unknown as { asked?: boolean }).asked ?? false)).toBe(false);
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+
+  it('a token\'s browser is asked for the code once; later approvals in that browser never ask for it again', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world({ again: true });
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    try {
+      w.chat.ask('lee', 'the disk of db-1 is full');
+      await w.chat.idle();
+      const page = await open(url, { token: w.token }, pw, b, errors);
+      await page.goto(`${url}/#inbox/needs`);
+      const row = '[data-key^="ssh:"]';
+      await page.waitForSelector(`${row} .nact [data-sshapprove]`, { timeout: 15_000 });
+      await page.click(`${row} .nact [data-sshapprove]`);
+      await page.fill(`${row} [data-stepup-code]`, w.code());
+      await page.click(`${row} [data-stepup-go]`);
+      await page.waitForFunction(() => !document.querySelector('[data-key^="ssh:"]'), undefined, { timeout: 10_000 });
+      await w.chat.idle();
+      // a second command later, in the same browser: the person runs it with the button that names the host, no code, no name
+      w.chat.ask('lee', 'and the disk of db-1 again');
+      await w.chat.idle();
+      await page.reload();
+      await page.waitForSelector(`${row} .nact [data-sshapprove]`, { timeout: 15_000 });
+      expect(await page.textContent(`${row} .nact [data-sshapprove]`)).toBe('Run on db-1 (production)');
+      if (SHOTS) {
+        await page.locator(row).screenshot({ path: join(SHOTS, 'host-button-row.png') });
+        await page.click(`${row} .ntog`);
+        await page.waitForSelector(`${row} [data-ssh-rule]`);
+        await page.locator(row).screenshot({ path: join(SHOTS, 'host-button-card.png') });
+      }
+      await page.click(`${row} .nact [data-sshapprove]`);
+      await page.waitForFunction(() => !document.querySelector('[data-key^="ssh:"]'), undefined, { timeout: 10_000 });
+      expect(await page.locator('[data-stepup], [data-stepup-code], [data-prod-confirm]').count()).toBe(0);
+      await w.chat.idle();
+      expect(w.runs).toEqual([OPS1.join(' '), OPS1.join(' ')]);
       expect(errors).toEqual([]);
     } finally { await b.close(); await w.api.close(); }
   }, 120_000);

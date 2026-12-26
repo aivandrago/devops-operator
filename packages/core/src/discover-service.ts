@@ -13,7 +13,8 @@
  *   never imported again (by its content hash). The person's own preferences (memory of type feedback or user) are
  *   kept for that person only, not as workspace facts, unless they move one to a node.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { profileFile } from '@devops-operator/state';
 import { dirname } from 'node:path';
 import type { PermissionRule, Policy, Workspace } from '@devops-operator/resources';
 import type { KnowledgeStore, StateStore } from '@devops-operator/state';
@@ -62,15 +63,12 @@ export class DiscoverService {
 
   private file(): DiscoverFile {
     if (!this.o.statePath) return this.mem;
-    try { return existsSync(this.o.statePath) ? { imported: [], personal: {}, ...JSON.parse(readFileSync(this.o.statePath, 'utf8')) as Partial<DiscoverFile> } : { imported: [], personal: {} }; } catch { return { imported: [], personal: {} }; }
+    try { const t = profileFile(this.o.statePath).read(); return t !== undefined ? { imported: [], personal: {}, ...JSON.parse(t) as Partial<DiscoverFile> } : { imported: [], personal: {} }; } catch { return { imported: [], personal: {} }; }
   }
   private save(f: DiscoverFile): void {
     if (!this.o.statePath) { this.mem = f; return; }
     mkdirSync(dirname(this.o.statePath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.o.statePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(f, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.o.statePath);
+    profileFile(this.o.statePath).write(JSON.stringify(f, null, 2));
   }
 
   private helper(): HostHelper {

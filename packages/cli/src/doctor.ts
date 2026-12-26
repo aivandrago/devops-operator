@@ -25,8 +25,10 @@ common flags: --agents <dir> --data <dir> --ws <name>`;
 
 type Level = 'ok' | 'warn' | 'fail';
 
-const count = (path: string): number => {
-  try { return (JSON.parse(readFileSync(path, 'utf8')) as unknown[]).length; } catch { return 0; }
+/** The entries of a profile's JSON list file: on disk, or in the profile's record in the record mode. */
+const count = async (path: string): Promise<number> => {
+  const { profileFile } = await import('@devops-operator/state');
+  try { return (JSON.parse(profileFile(path).read() ?? '[]') as unknown[]).length; } catch { return 0; }
 };
 
 /** GET /_ping on the Docker API: a unix socket path or tcp://host:port. */
@@ -186,8 +188,8 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     say(ro.length ? 'fail' : 'ok', 'storage', ro.length ? `not writable: ${ro.join(', ')} (core runs as uid ${process.getuid?.() ?? '?'}; give it the data folder)` : 'state.db and config.db are writable');
 
     // who can sign in
-    const users = count(join(data, w.ws, 'api-users.json'));
-    const tokens = count(join(data, w.ws, 'api-tokens.json'));
+    const users = await count(join(data, w.ws, 'api-users.json'));
+    const tokens = await count(join(data, w.ws, 'api-tokens.json'));
     const given = env.DOP_TOKEN?.trim();
     if (given && given.length < 32) say('fail', 'sign-in', `DOP_TOKEN has ${given.length} characters; it needs 32 or more (openssl rand -base64 48)`);
     else if (users + tokens || given) say('ok', 'sign-in', `${users} user(s) with a code, ${tokens} token(s)${given ? `, DOP_TOKEN as ${env.DOP_TOKEN_NAME || 'admin'}` : ''}`);
@@ -196,7 +198,8 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     if (env.DOP_SOLO_OWNER?.trim()) {
       const { soloState } = await import('@devops-operator/core');
       let people: string[] = [];
-      try { people = (JSON.parse(readFileSync(join(data, w.ws, 'api-users.json'), 'utf8')) as { name: string }[]).map((u) => u.name); } catch { /* nobody */ }
+      const { profileFile } = await import('@devops-operator/state');
+      try { people = (JSON.parse(profileFile(join(data, w.ws, 'api-users.json')).read() ?? '[]') as { name: string }[]).map((u) => u.name); } catch { /* nobody */ }
       const st = soloState(env.DOP_SOLO_OWNER, people);
       say(st.on ? 'ok' : 'warn', 'solo', st.on ? `solo owner mode: on for ${st.owner} (they may approve their own changes, with a typed confirmation)` : `DOP_SOLO_OWNER is set, but solo owner mode is off: ${st.why}`);
     }
@@ -259,7 +262,7 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     else {
       const last = new Map<string, { kind: string; data: Record<string, unknown>; at: number }>();
       for (const r of w.store.auditOf(['pollers.external', 'pollers.fallback'])) last.set(String((r.data as { group?: string }).group), { kind: r.kind, data: r.data as Record<string, unknown>, at: r.at });
-      const hasToken = !!env.DOP_POLLER_TOKEN_FILE || !!env.DOP_POLLER_TOKENS_DIR || count(join(data, w.ws, 'poller-tokens.json')) > 0;
+      const hasToken = !!env.DOP_POLLER_TOKEN_FILE || !!env.DOP_POLLER_TOKENS_DIR || (await count(join(data, w.ws, 'poller-tokens.json'))) > 0;
       if (!hasToken) say('fail', 'pollers', 'external, but no poller token: set DOP_POLLER_TOKENS_DIR or DOP_POLLER_TOKEN_FILE, or make one: dop admin api token add-poller <name>');
       for (const g of ['intakes', 'sources', 'checks']) {
         const r = last.get(g);

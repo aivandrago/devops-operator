@@ -9,8 +9,8 @@
  * - Nothing secret is served: the catalogue and the connections have names and public fields only, and audit rows are redacted when written.
  */
 import type { PoolView } from './placement.js';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { profileFile } from '@devops-operator/state';
 import http from 'node:http';
 import type net from 'node:net';
 import { jsonSchemas, type Catalogue, type Credential, type PermissionRule, type Policy, type Source, type ToolServer, type Workspace } from '@devops-operator/resources';
@@ -36,9 +36,10 @@ import { ChatError, isTaskKey, type CardViewer, type ChatService } from './chat.
 import { AccessError, accessCard, checkRequest, requestOfCredential, type AccessCard, type AccessCredential, type AccessRequest } from './access.js';
 import { checkRules, cleanupChange, cleanupSuggestions, permissionHits, PermissionError, ruleFromCard, ruleId, ruleView, STARTER_PERMISSIONS, testCommand, withRules } from './permissions.js';
 import { parseArgv } from './ssh-tools.js';
-import { ChatIssueError, type ChatIssues } from './chat-issue.js';
+import { ChatIssueError, unreadReason, type ChatIssues } from './chat-issue.js';
 import { SSH_DEFAULT_PATHS, SSH_DEFAULT_R, SSH_DEFAULT_SUDO, SSH_DEFAULT_W0, SSH_DEFAULT_W1, SSH_NEVER } from '@devops-operator/policy';
 import { fingerprintCommand, parseKeyscan } from './ssh-keys.js';
+import { CHECK_EVERY_MS, CheckError, checkPlan, lastCheck, runServerCheck } from './server-check.js';
 import type { SshRunner } from './ssh-tools.js';
 import { fleetAddresses, fleetClusters, fleetServers, hostKey, type FleetSourceIn } from './fleet.js';
 import { OPERATORS, parseMachineReport, pushed, PushRefused, type OperatorType, type SourceReader } from './operators.js';
@@ -47,7 +48,9 @@ import { alertmanagerDashboard, amUiUrl, finopsDashboard, operatorDashboard, war
 import { infraCost, unseen, type InfraCost } from './finops-ward.js';
 import { planSettings, settingsView } from './operator-settings.js';
 import { TaskRuns } from './runs.js';
+import { Sessions, type Grant } from './browser-sessions.js';
 import { AutoFiler, FindingFiler, findingSeverity } from './autofile.js';
+import { findingGroups, inboxRank } from './finding-groups.js';
 import { FindingMutes, findingService, findingTicket, fixKindOf, fixTask, isMuteFor, opsTask, isWard, linkView, muteView, refreshTicketState, repoOptions, wardIgnoreTask, type MuteFor } from './finding-actions.js';
 import { OPS_SOURCE } from './fit.js';
 import { KnowledgeTree } from './knowledge.js';
@@ -58,9 +61,16 @@ import { Pollers, POLLER_RANGES, type PollerRange } from './pollers.js';
 import { PushError, type PollerHub } from './poller-hub.js';
 import { ProfileError, PROFILE_COPY_KINDS, profileTier, type ProfileManager } from './profiles.js';
 import type { KnowledgeView } from './knowledge-view.js';
+import { KnowledgeTransferError } from './knowledge-transfer.js';
 import { FACT_FILTERS, FACT_GROUPS, type FactFilter, type FactGroup } from './knowledge-node.js';
 import { nodeOfContext, type KnowledgeChat } from './knowledge-chat.js';
+import { factOfMessage, pickNode, RememberError, type ChatMemory, type RememberCard } from './knowledge-remember.js';
+import { AnswerKnowledgeError, type AnswerKnowledge } from './knowledge-answers.js';
+import { BranchError, type BranchConfirm } from './knowledge-branch.js';
+import { SourceError, type KnowledgeSources } from './knowledge-sources.js';
+import type { Recheck } from './knowledge-recheck.js';
 import { SuggestError, type FactSuggester } from './knowledge-suggest.js';
+import { askedOf, AskSuggestError, type AskSuggester } from './ask-suggest.js';
 import type { Reviewer } from './knowledge-review.js';
 import type { QuickReview } from './knowledge-quick.js';
 import type { AutoApply } from './knowledge-accept.js';
@@ -73,10 +83,13 @@ import { KnowledgeError, StateError } from '@devops-operator/state';
 import { SoloError, soloState, type SoloApproval, type SoloState } from './solo.js';
 import { twoPersonRule, type TwoPersonRule } from './two-person.js';
 import { DbError, type DbService } from './db-service.js';
-import { DopMcpServer, McpToolError, isMcpScope, MCP_SCOPES, READ_SCOPES, type McpActor, type McpBackend, type McpScope, type RpcMessage } from './mcp-server.js';
+import { DopMcpServer, McpToolError, isMcpScope, STATIC_SCOPES, READ_SCOPES, type McpActor, type McpBackend, type McpScope, type McpVoice, type RpcMessage } from './mcp-server.js';
+import { levelScopes, type OAuthStore } from './oauth.js';
+import { OAuthHttp } from './oauth-http.js';
+import { Confirmations, ConfirmError, matchStep, matchTask, spokenAgo, spokenList, spokenTask, type VoiceAnswer } from './voice.js';
 import { SeatError, isSeat } from './seats.js';
 import { DecisionError, Decisions, type DecisionAsk } from './decisions.js';
-import { AskError, askView, gapsOfNode } from './task-knowledge.js';
+import { AskError, askView, gapsOfNode, getAsk } from './task-knowledge.js';
 import { STARTER_DOC_SITES, taskKnowledge } from './doc-fetch.js';
 import { DOC_SITE } from '@devops-operator/resources';
 import { WorkBoard, WorkError, type WorkView } from './work.js';
@@ -95,6 +108,7 @@ import { modelsInForce, type RoutedModel } from './model-router.js';
 import { CloudError, cloudAccountYaml, cloudTemplates, type CloudService } from './cloud-accounts.js';
 import type { OidcIssuer } from './cloud-identity.js';
 import { ProdError, ProdWatch, isProdMuteFor, type ProdInputs } from './prod.js';
+import { inCluster } from './k8s.js';
 
 /** The task key of a path segment, decoded and checked; undefined for anything that is no task key. */
 function taskKeyIn(seg: string): string | undefined {
@@ -133,15 +147,14 @@ export class ApiTokens {
     return t;
   }
 
+  // on disk, or in the profile's record in the record mode (profile-files.ts)
   private read(): TokenEntry[] {
-    return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, 'utf8')) as TokenEntry[]) : [];
+    const t = profileFile(this.path).read();
+    return t === undefined ? [] : (JSON.parse(t) as TokenEntry[]);
   }
 
   private write(list: TokenEntry[]): void {
-    const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.path);
+    profileFile(this.path).write(JSON.stringify(list, null, 2));
   }
 
   /** A new token for a person; shown once. Adding a name again replaces its token (a rotation: the old one stops working). */
@@ -221,10 +234,22 @@ export interface ApiOptions {
   chatIssues?: ChatIssues;
   /** Conversations about a node of the knowledge tree and the fact actions a person confirms there (knowledge-chat.ts). */
   knowledgeChat?: KnowledgeChat;
+  /** Sources of a node (knowledge-sources.ts): links, repository files, uploads read for facts. */
+  knowSources?: KnowledgeSources;
+  /** Recheck instead of asking (knowledge-recheck.ts): read-only looks before a question about a fact. */
+  recheck?: Recheck;
+  /** Confirm all on a node of the tree (knowledge-branch.ts): one preview, one confirm, Undo. */
+  branch?: BranchConfirm;
+  /** Knowledge from answers (knowledge-answers.ts): durable facts from a person's answers to dop's questions on a task. */
+  answerKnowledge?: AnswerKnowledge;
+  /** "remember: …" in any chat (knowledge-remember.ts): the Remember button, Undo, Move and the place an ask card picks. */
+  memory?: ChatMemory;
   /** SQL changes proposed by agents (sql_query): the approval cards of the chat and the task. */
   db?: DbService;
   /** Core's way to servers over SSH: here only for `ssh-keyscan` when a person adds a host (SPEC §5.10.12). */
   sshRunner?: SshRunner;
+  /** The private key of an ssh credential for one command (Run check on a server); default: the stored connection. */
+  sshKey?: (credential: string, usedFor: string) => string | Promise<string>;
   /** dop's egress address as servers see it: the `from=` of the authorized_keys line (DOP_EGRESS_IP). */
   sshEgress?: string;
   /** What the other operators in the own cluster report. */
@@ -274,6 +299,8 @@ export interface ApiOptions {
   knowledge?: KnowledgeView;
   /** "Suggest with AI" for the blanks of starter facts. */
   suggester?: FactSuggester;
+  /** "Suggest answers" on what dop asked the requester (a task in Clarifying, ask-suggest.ts). */
+  askSuggester?: AskSuggester;
   /** Review help (SPEC §5.6.6): drafts, possible duplicates, many at once. */
   reviewer?: Reviewer;
   /** Quick answers (SPEC §5.6.8): the review list as plain questions with prepared answers. */
@@ -302,6 +329,13 @@ export interface ApiOptions {
    * POST /api/mcp; never a sign-in, never an approval. Without them /api/mcp answers 404.
    */
   mcpTokens?: ApiTokens;
+  /**
+   * OAuth for the MCP server (oauth.ts, oauth-http.ts): the Claude app connects as a custom connector and a person
+   * allows it; one store for all profiles. Without it only MCP tokens work.
+   */
+  oauth?: OAuthStore;
+  /** The issuer of the OAuth server and root of the MCP addresses (DOP_OAUTH_ISSUER); else the address a request came to. */
+  oauthIssuer?: string;
   /** Sources → Systems → List → Hyperhands service (SPEC §5.14): the link of this profile, off until a person links it. */
   hyperhands?: HyperhandsLink;
   /**
@@ -335,18 +369,13 @@ export interface ApiOptions {
   log?: (s: string) => void;
 }
 
-/** Signed-in browsers, shared by the profiles of one server: one cookie, and per profile who it is there (or nobody). */
-export class Sessions {
-  /** `th`: the hash of the token a session was opened with; the session lives only as long as that token. */
-  readonly byId = new Map<string, { who: Map<string, { name: string; roles: string[]; code?: boolean; th?: string }>; until: number }>();
-  readonly misses = new Map<string, number[]>();
-}
+export { Sessions };
 
 /**
  * `code`: a person signed in with a one-time code (not with a token). `device`: a terminal that person signed in
  * (dop login): it acts as the person, as the dashboard does; a self-approval from it needs a fresh code as well.
  */
-interface Who { name: string; roles: string[]; via: 'bearer' | 'cookie' | 'device'; code?: boolean; device?: string }
+interface Who { name: string; roles: string[]; via: 'bearer' | 'cookie' | 'device' | 'oauth'; code?: boolean; device?: string }
 
 /** a***@example.com: what another person sees of an e-mail. */
 const maskEmail = (e: string) => { const [u, d] = e.split('@'); return `${(u ?? '').slice(0, 1)}***@${d ?? ''}`; };
@@ -361,7 +390,6 @@ const PUSH_BURST = 60;
 const PUSH_PER_SEC = 1;
 
 const ACTIVE: TaskState[] = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
-const SESSION_MS = 12 * 3_600_000;
 
 /** The Host header names this machine: localhost, 127.0.0.1 or [::1], with any port. */
 export function localHost(host: string | undefined): boolean {
@@ -461,6 +489,33 @@ export class ApiServer {
     };
   }
 
+  private placement?: { at: number; busy?: boolean };
+  /**
+   * Cluster mode (DOP_STORE_CLUSTER_PODS=<namespace>/<label selector>): on how many Kubernetes nodes the store cluster's
+   * pods run, read at most once a minute in the background (the next Health shows it), with core's own read rights.
+   */
+  private notePlacement(): void {
+    const spec = process.env.DOP_STORE_CLUSTER_PODS;
+    const set = this.o.store.setStorePlacement?.bind(this.o.store);
+    if (!spec || !set) return;
+    const now = Date.now();
+    if (this.placement && (this.placement.busy || now - this.placement.at < 60_000)) return;
+    this.placement = { at: now, busy: true };
+    const i = spec.indexOf('/');
+    const ns = i > 0 ? spec.slice(0, i) : '';
+    const sel = i > 0 ? spec.slice(i + 1) : '';
+    const done = (v: { pods: number; ready: number; nodes: number; error?: string }) => { set(v); this.placement = { at: Date.now() }; };
+    if (!/^[a-z0-9-]{1,63}$/.test(ns) || !sel) { done({ pods: 0, ready: 0, nodes: 0, error: 'DOP_STORE_CLUSTER_PODS: <namespace>/<label selector>' }); return; }
+    const kube = inCluster();
+    if (!kube) { done({ pods: 0, ready: 0, nodes: 0, error: 'core does not run in a Kubernetes cluster' }); return; }
+    kube.get(`/api/v1/namespaces/${ns}/pods?labelSelector=${encodeURIComponent(sel)}`).then((r) => {
+      if (r.status !== 200) { done({ pods: 0, ready: 0, nodes: 0, error: `the pods cannot be read (HTTP ${r.status})` }); return; }
+      const items = ((r.body as { items?: { spec?: { nodeName?: string }; status?: { conditions?: { type: string; status: string }[] } }[] })?.items ?? []);
+      const nodes = new Set(items.map((x) => x.spec?.nodeName).filter(Boolean));
+      done({ pods: items.length, ready: items.filter((x) => x.status?.conditions?.some((c) => c.type === 'Ready' && c.status === 'True')).length, nodes: nodes.size });
+    }, (e: Error) => done({ pods: 0, ready: 0, nodes: 0, error: `the pods cannot be read (${e.message.slice(0, 100)})` }));
+  }
+
   /** The embedded store's state for the bell: its error, or when side-by-side reads last differed. */
   private storeSignal(): Pick<ProdInputs, 'store'> {
     const h = this.o.store.storeHealth?.();
@@ -510,7 +565,7 @@ export class ApiServer {
     return { ...v, problems: v.problems.map(add), muted: v.muted.map(add) };
   }
 
-  /** The ticket draft of a finding, with the link to it on Fleet → Findings when the Workspace names the dashboard's address. */
+  /** The ticket draft of a finding, with the link to it on Inbox → Findings when the Workspace names the dashboard's address. */
   private draftOf(f: Finding): { summary: string; description: string } {
     const d = findingTicketDraft(f);
     return { ...d, description: withLink(d.description, 'Patterns', findingLink(this.catalogue, this.o.workspace, f.key)) };
@@ -588,19 +643,20 @@ export class ApiServer {
       return { name: this.o.noAuth.name, roles: this.o.noAuth.roles, via: 'cookie' };
     }
     const sid = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
-    const s = sid ? this.sessions.byId.get(sid) : undefined;
-    if (!s || s.until < this.now()) { if (sid) this.sessions.byId.delete(sid); return undefined; }
-    const here = s.who.get(this.o.workspace);
+    const s = sid ? this.sessions.get(sid) : undefined;
+    if (!s || s.until < this.now()) { if (sid && s) this.sessions.drop(sid); return undefined; }
+    // a code grant moves its end on with each use (30 days, 90 at most); a token grant ends after 12 hours
+    const here = this.sessions.use(s, this.o.workspace, this.now());
     if (!here) return undefined;
     // the person or token must still exist, with the roles they have now (security review 0.1, M3)
     if (here.th) {
       const t = this.o.tokens.byHash(here.th);
-      if (!t) { s.who.delete(this.o.workspace); return undefined; }
+      if (!t) { this.sessions.forget(s, this.o.workspace); return undefined; }
       return { name: t.name, roles: t.roles, via: 'cookie' };
     }
     if (here.code && this.o.users) {
       const u = this.o.users.list().find((x) => x.name === here.name);
-      if (!u) { s.who.delete(this.o.workspace); return undefined; }
+      if (!u) { this.sessions.forget(s, this.o.workspace); return undefined; }
       return { name: u.name, roles: u.roles, via: 'cookie', code: true };
     }
     return { name: here.name, roles: here.roles, via: 'cookie', ...(here.code ? { code: true } : {}) };
@@ -640,7 +696,19 @@ export class ApiServer {
   /** Who looks at a command card (chat.ts cardApproval). */
   private cardViewer(who: Who): Omit<CardViewer, 'twoPerson'> {
     const solo = this.solo();
-    return { by: who.name, roles: who.roles, anyone: this.anyoneOf(who), soloYou: solo.on && who.name === solo.owner && who.via !== 'bearer' && !!who.code && !this.o.noAuth, stepUp: this.stepUp(who) };
+    const soloYou = solo.on && who.name === solo.owner && who.via !== 'bearer' && !!who.code && !this.o.noAuth;
+    // the dashboard (a browser): a production host is confirmed by the button that names it; a terminal types it
+    const click = !this.o.noAuth && who.via === 'cookie';
+    return { by: who.name, roles: who.roles, anyone: this.anyoneOf(who), soloYou, ...(soloYou && who.via === 'cookie' ? { soloClick: true } : {}), ...(click ? { click: true } : {}), stepUp: this.stepUp(who) };
+  }
+
+  /**
+   * May this caller confirm a production host with the button that names it ({ click: true }) instead of typing it:
+   * a person signed in to the dashboard with a code (owner 2026-12-25). Never a token, a token's browser, a seat or a
+   * terminal (those type the name; a terminal's own approval also gives a fresh code).
+   */
+  private clicks(who: Who): boolean {
+    return !this.o.noAuth && who.via === 'cookie' && !!who.code && !isSeat(who.name) && !who.roles.some(isSeat);
   }
 
   /** A self-approval asked for in the body ({ solo: true, confirm }), or undefined for a usual approval. */
@@ -658,7 +726,9 @@ export class ApiServer {
       }
       via = 'code';
     }
-    return { state: this.solo(), via, ...(typeof b.confirm === 'string' ? { confirm: b.confirm } : {}) };
+    // the dashboard, signed in with the code: the button "Approve my own change" is the confirmation, nothing typed
+    const dashboard = !this.o.noAuth && who.via === 'cookie' && !!who.code;
+    return { state: this.solo(), via, ...(typeof b.confirm === 'string' ? { confirm: b.confirm } : {}), ...(dashboard ? { dashboard: true } : {}) };
   }
 
   private async body(req: http.IncomingMessage, max = 64 * 1024): Promise<Record<string, unknown>> {
@@ -710,6 +780,8 @@ export class ApiServer {
       evidence: store.auditOf(['evidence.before', 'evidence.look', 'evidence.after', 'evidence.skipped'], { task: key }).map((r) => ({ phase: r.kind.slice(9), ...(r.data as object), recordedAt: r.at })),
       // what dop asked the requester, unanswered (Clarifying), and the access it could not get: the job's chat shows both
       asked: task.state === 'Clarifying' ? this.taskAsked(key) : null,
+      // what the person's answers on this task saved as knowledge (7 days): "Saved as knowledge: 2 facts · Undo"
+      answerFacts: this.o.answerKnowledge ? this.o.answerKnowledge.list({ task: key }).filter((r) => r.kind === 'clarify') : [],
       access: task.state === 'Done' ? [] : this.taskAccess(key),
     };
   }
@@ -792,6 +864,17 @@ export class ApiServer {
     if (p === '/api/knowledge') return k.view();
     // knowledge gaps (SPEC §5.6.13): what tasks asked people, per node
     if (p === '/api/knowledge/gaps') return this.o.operator.gaps();
+    // the sources of a node (SPEC §5.6.18): what is read, when, what it gave; which repositories and sites may be named
+    if (p === '/api/knowledge/sources') {
+      if (!this.o.knowSources) throw new HttpError(404, 'sources are not set up in this install');
+      const node = q('node');
+      return { sources: this.o.knowSources.list(node), repos: this.o.knowSources.repos().map((r) => ({ repo: r.repo, service: r.service })), sites: this.docSites().sites ?? [] };
+    }
+    // Confirm all on a node (SPEC §5.6.16): what it would confirm, each with its stamp; read-only
+    if (p === '/api/knowledge/branch') {
+      if (!this.o.branch) throw new HttpError(404, 'confirm all on a node is not set up in this install');
+      try { return { ...this.o.branch.preview(q('node') ?? '', q('below') === '1'), batches: this.o.branch.batches().slice(0, 10) }; } catch (e) { if (e instanceof BranchError) throw new HttpError(e.status, e.message); throw e; }
+    }
     if (p === '/api/knowledge/doc-sites') return this.docSites();
     if (p === '/api/knowledge/waiting') return { proposed: k.waiting() };
     if (p === '/api/knowledge/map') return k.map();
@@ -836,6 +919,16 @@ export class ApiServer {
     const num = (n: string, d: number) => { const v = Number(q(n) ?? d); if (!Number.isInteger(v) || v < 0) throw new HttpError(400, `${n} is a whole number`); return v; };
     const v = k.node(kind, id, { below: q('below') === '1' || q('below') === 'true', ...(q('q') ? { q: q('q')!.slice(0, 200) } : {}), filter: filter as FactFilter, ...(group ? { group: group as FactGroup } : {}),
       ...(q('env') ? { env: q('env')! } : {}), offset: num('offset', 0), limit: Math.min(200, Math.max(1, num('limit', 50))) });
+    // the recheck's stamp on each fact (SPEC §5.6.19): "checked <date>, by <what>"; a fact found the same is fresh again
+    if (this.o.recheck) {
+      const stamps = this.o.recheck.stamps();
+      for (const f of v.facts.items as { id: number; stale?: boolean; checked?: unknown }[]) {
+        const c = stamps.get(f.id);
+        if (!c) continue;
+        f.checked = { at: c.at, verdict: c.verdict, by: c.by, ...(c.correction ? { correction: c.correction } : {}) };
+        if (c.verdict === 'same') f.stale = false;
+      }
+    }
     // its open findings: those whose service is in its subtree, or that name it (a host, a cluster); muted ones left out
     const tree = k.tree();
     const svc = new Set(v.services);
@@ -893,6 +986,8 @@ export class ApiServer {
     // Suggest with AI: a run for Fill all, one fact at a time (progress, cancel); nothing is saved or confirmed here
     if (p === '/api/knowledge/vacuum/run') return this.vacuumOf().start(by, typeof b.dry === 'boolean' ? { dry: b.dry } : {});
     if (p === '/api/knowledge/vacuum/undo') return this.vacuumOf().undo(by, { ...(str('run') ? { run: str('run')! } : {}), ...(Number.isInteger(b.combine) ? { combine: b.combine as number } : {}) });
+    // Check now (SPEC §5.6.19): read-only looks at what dop would ask about, before a person is asked
+    if (p === '/api/knowledge/quick/recheck') { if (!this.o.recheck) throw new HttpError(404, 'recheck is not set up in this install'); return await this.o.recheck.run(by, Array.isArray(b.facts) ? { facts: (b.facts as unknown[]).map(Number).filter(Number.isInteger).slice(0, 30) } : {}); }
     if (p === '/api/knowledge/quick/prepare') return this.quickOf().prepare(by);
     if (p === '/api/knowledge/quick/answer') return this.o.autoApply ? this.o.autoApply.answer(by, b) : this.quickOf().answer(by, b);
     // accept all recommended, its undo, the standing policy, the second opinion (SPEC §5.6.9, §5.6.10): a person only
@@ -1052,10 +1147,12 @@ export class ApiServer {
 
   /** Everyone signed in to `from` in a browser is signed in to `to` as the same person (a profile just made there). */
   grantSessions(from: string, to: string): void {
+    let n = 0;
     for (const s of this.sessions.byId.values()) {
       const w = s.who.get(from);
-      if (w && !s.who.has(to)) s.who.set(to, w);
+      if (w && !s.who.has(to)) { s.who.set(to, { ...w }); n++; }
     }
+    if (n) this.sessions.changed();
   }
 
   /** May this request open that profile: signed in there (also an archived one, by its session or its tokens file)? */
@@ -1066,8 +1163,8 @@ export class ApiServer {
     const auth = req.headers.authorization;
     if (auth?.startsWith('Bearer ')) return !!this.o.profiles?.opens(name, auth.slice(7).trim());
     const sid = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
-    const s = sid ? this.sessions.byId.get(sid) : undefined;
-    return !!s && s.until >= this.now() && s.who.has(name);
+    const s = sid ? this.sessions.get(sid) : undefined;
+    return !!s && this.sessions.alive(s, s.who.get(name), this.now());
   }
 
   private profileAdmin(): ProfileManager {
@@ -1273,12 +1370,25 @@ export class ApiServer {
     return out;
   }
   /** The questions dop asked the requester and nobody answered yet (Clarifying): the newest ask. */
-  private taskAsked(key: string): { questions: string[]; at: number } | null {
-    const rows = this.o.store.auditOf(['question', 'ticket.comment'], { task: key });
-    const last = rows.at(-1);
-    if (!last || last.kind !== 'question') return null;
-    const q = (last.data as { questions?: unknown }).questions;
-    return Array.isArray(q) ? { questions: q.map(String).slice(0, 10), at: last.at } : null;
+  private taskAsked(key: string): { questions: string[]; at: number } | null { return askedOf(this.o.store, key); }
+
+  /**
+   * "Suggest answers" on the card of dop's questions: shown only to a person who may answer (signed in to the dashboard,
+   * not a token or a seat) when the profile has a model; `on` false with `why` when it cannot run now (budget, kill switch).
+   */
+  private askSuggestState(who: Who): { show: boolean; on: boolean; why: string | null; model: string | null; usd: number } | null {
+    const s = this.o.askSuggester?.state();
+    if (!s) return null;
+    let person = true;
+    try { this.personOnly(who); } catch { person = false; }
+    return { show: person && !s.off, on: person && s.on, why: s.why, model: s.model, usd: s.usd };
+  }
+
+  /** An answered ask with what its answer saved as knowledge (an agent's question: the facts lifted to the service). */
+  private askWithKnowledge<T extends { id: number; task: string; kind: string; status: string }>(a: T): T & { knowledge?: unknown } {
+    if (!this.o.answerKnowledge || a.kind !== 'step' || a.status !== 'answered') return a;
+    const r = this.o.answerKnowledge.list({ task: a.task }).find((x) => x.kind === 'ask' && x.ref === String(a.id));
+    return r ? { ...a, knowledge: r } : a;
   }
 
   /** Only a person acts on a finding: the click is the person's decision. Never an API token, an MCP token, the Hyperhands service. */
@@ -1569,6 +1679,7 @@ export class ApiServer {
     if (p === '/api/permissions/from-card') {
       const card = this.o.chat?.cardById(str('chat') ?? '', str('id') ?? '');
       if (!card) throw new HttpError(404, 'no such command card');
+      if (card.gitea) throw new HttpError(400, 'a Gitea write has no "Allow always": its tier is on the ToolServer');
       const choice = { match: str('match') as 'exact' | 'prefix', scope: str('scope') as 'host' | 'env' | 'all', run: str('run') as 'auto' | 'once', ...(b.writes === true ? { writes: true } : {}), ...(b.sameUser === false ? { sameUser: false } : {}), ...(typeof b.expiresDays === 'number' ? { expiresDays: b.expiresDays } : {}) };
       const rule = ruleFromCard(servers[card.server]?.ssh, card, choice, who.name, (pol.spec.permissions ?? []).map((r) => r.id), new Date(this.now()));
       const r = propose(withRules(pol.spec, { add: [rule] }), `Allow always: ${rule.command} (${rule.run === 'auto' ? 'runs at once' : 'asks once per task'}) from the card on ${card.host}`);
@@ -1768,6 +1879,37 @@ export class ApiServer {
     });
   }
 
+  /**
+   * GET|POST /api/fleet/servers/<name>/check (server-check.ts): a host's read-only check over the SSH dop has. The name
+   * is a Fleet server (its aliases count) or an ssh host by name or address. GET: whether it can run now and why not,
+   * the commands, the last check. POST: runs it, a person only (an API token or an agent gets 403), once a minute a host.
+   */
+  private async serverCheckApi(method: string, raw: string, who: Who): Promise<unknown> {
+    let name = '';
+    try { name = decodeURIComponent(raw).trim(); } catch { throw new HttpError(400, 'a broken server name'); }
+    if (!name || name.length > 253) throw new HttpError(400, 'a server name');
+    const k = hostKey(name);
+    const fs = fleetServers(this.fleetSources(), this.o.store.listFindings({ workspace: this.o.workspace })).find((x) => [x.name, ...x.aliases].some((n) => hostKey(n) === k));
+    const servers = this.sshServers();
+    const plan = checkPlan({ policy: this.policySpec(), servers, names: fs ? [fs.name, ...fs.aliases] : [name], isDenied: (keys) => this.o.store.isDenied(keys), workspace: this.o.workspace });
+    const runner = this.o.sshRunner;
+    const { decisions, ...view } = plan;
+    const ready = runner ? view : { ...view, can: false, reason: 'no-ssh' as const, why: 'no SSH access to this server: this install cannot reach servers over SSH' };
+    let person = true;
+    try { this.personOnly(who); } catch { person = false; }
+    const last = plan.server && plan.host ? lastCheck(this.o.store, this.o.workspace, plan.server, plan.host, this.now()) ?? null : null;
+    const next = last ? Math.max(0, last.at + CHECK_EVERY_MS - this.now()) : 0;
+    if (method === 'GET') return { ...ready, person, ...(person ? {} : { personWhy: 'a person signed in to the dashboard runs a check; an API token or an agent cannot' }), last, wait: next };
+    if (method !== 'POST') throw new HttpError(405, 'GET or POST');
+    if (!person) throw new HttpError(403, `${who.name} may not run a check: only a person signed in to the dashboard (or a terminal a person signed in) does; an API token or an agent cannot`);
+    if (!ready.can || !runner) throw new HttpError(409, ready.why ?? 'no check on this server');
+    const key = this.o.sshKey ?? ((credential: string, usedFor: string) => this.connections().forAgent(credential, usedFor).value);
+    try {
+      return { check: await runServerCheck({ servers, runner, key, redact: this.checkRedact, store: this.o.store, workspace: this.o.workspace, actor: who.name, now: this.now }, plan) };
+    } catch (e) { throw e instanceof CheckError ? new HttpError(e.status, e.message) : e; }
+  }
+  private readonly checkRedact = makeRedactor();
+
   /** GET /api/fleet/servers, /api/fleet/servers/<name> and /api/fleet/clusters: every place, with what all sources know of it. */
   private fleetPlaces(p: string, url?: URL): unknown {
     const sources = this.fleetSources();
@@ -1950,7 +2092,7 @@ export class ApiServer {
         this.o.store.audit({ actor: 'api', kind: 'api.signin.refused', data: { why: kind, ...(typeof b.name === 'string' ? { name: b.name.slice(0, 64) } : {}) } });
         return new HttpError(status, msg);
       };
-      let w: { name: string; roles: string[]; code?: boolean; th?: string } | undefined;
+      let w: Grant | undefined;
       if (typeof b.code === 'string' || typeof b.name === 'string') {
         if (!this.o.users) throw miss(401, 'sign-in with a code is not set up; use a token', 'no-users');
         const r = this.o.users.verify(String(b.name ?? ''), String(b.code ?? ''));
@@ -1968,27 +2110,31 @@ export class ApiServer {
       }
       // a new session id each time; profiles this browser is signed in to already stay open
       const old = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
-      const had = old ? this.sessions.byId.get(old) : undefined;
-      if (old) this.sessions.byId.delete(old);
-      const grants = new Map(had && had.until >= this.now() ? had.who : []);
+      const had = old ? this.sessions.drop(old) : undefined;
+      const now = this.now();
+      const grants = this.sessions.live(had, now);
+      // with a code: 30 days from the last use (DOP_CODE_SESSION_DAYS), 90 at most; with a token: 12 hours
+      w = this.sessions.grant(w, now);
       grants.set(this.o.workspace, w);
       // a token that also signs in to other profiles opens them at once; a one-time code opens only its own
       if (byToken) for (const x of this.profiles()) {
         const there = x === this ? undefined : x.o.tokens.verify(String(b.token));
-        if (there) { grants.set(x.o.workspace, { ...there, th: w.th! }); x.o.store.audit({ actor: there.name, kind: 'api.signin', data: { via: 'token' } }); }
+        // a browser signed in there with a person's code stays that person (a token never replaces a code sign-in)
+        if (there && grants.get(x.o.workspace)?.code) continue;
+        if (there) { grants.set(x.o.workspace, this.sessions.grant({ ...there, th: w.th! }, now)); x.o.store.audit({ actor: there.name, kind: 'api.signin', data: { via: 'token' } }); }
       }
       // and archived profiles it opens, so that they can be restored from Settings → Profiles
       if (byToken && this.o.profiles) for (const n of this.o.profiles.names()) if (!grants.has(n) && this.o.profiles.opens(n, String(b.token))) grants.set(n, w);
       const sid = randomBytes(24).toString('base64url');
-      this.sessions.byId.set(sid, { who: grants, until: this.now() + SESSION_MS });
-      res.setHeader('Set-Cookie', `dop_session=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`);
+      const sess = { who: grants, until: 0 };
+      this.sessions.put(sid, sess, now);
+      res.setHeader('Set-Cookie', `dop_session=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${this.sessions.maxAge(sess, now)}${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`);
       return { name: w.name };
     }
     if (p === '/api/session' && method === 'DELETE') {
       // sign out: this browser's session ends in every profile
       const sid = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
-      const had = sid ? this.sessions.byId.get(sid) : undefined;
-      if (sid) this.sessions.byId.delete(sid);
+      const had = sid ? this.sessions.drop(sid) : undefined;
       const name = had?.who.get(this.o.workspace)?.name;
       if (name) this.o.store.audit({ actor: name, kind: 'api.signout' });
       res.setHeader('Set-Cookie', 'dop_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
@@ -2016,9 +2162,11 @@ export class ApiServer {
     const roles = [who.name, ...who.roles];
     // an ended licence or trial: reading, signing out and stopping things still work, nothing else changes
     const ro = method !== 'GET' && this.o.licence ? readOnlyReason(this.o.licence()) : undefined;
-    if (ro && !(p === '/api/kill' || p === '/api/chat/stop' || /^\/api\/tasks\/[^/]+\/stop$/.test(p))) throw new HttpError(402, ro);
+    if (ro && !(p === '/api/kill' || p === '/api/knowledge/export' || p === '/api/chat/stop' || /^\/api\/tasks\/[^/]+\/stop$/.test(p))) throw new HttpError(402, ro);
 
     if (p === '/api/me/prefs' || p.startsWith('/api/profile/')) return this.personal(req, method, p, url, who, roles);
+    // knowledge export and import (knowledge-transfer.ts, docs/knowledge-export.md): a person of the profile only
+    if (/^\/api\/knowledge\/(export|import|imports)(\/|$)/.test(p)) return this.knowledgeTransferApi(req, method, p, who);
     // production health (SPEC §11.6): the bell; a person sets environments and mutes
     if (p === '/api/prod' || p.startsWith('/api/prod/')) return this.prodApi(method, p, who, method === 'GET' ? {} : await this.body(req, 8192), url);
     // permission rules for server commands (permissions.ts, SPEC §5.10.17): list, test, propose
@@ -2029,6 +2177,10 @@ export class ApiServer {
         throw this.pendingConflict(e, who) ?? new HttpError(422, (e as Error).message);
       }
     }
+
+    // "Run check" on a server (server-check.ts): GET says whether it can run and gives the last one; POST runs it (a person only)
+    const sc = /^\/api\/fleet\/servers\/([^/]+)\/check$/.exec(p);
+    if (sc) return this.serverCheckApi(method, sc[1]!, who);
 
     // Sources → Discover (discover-service.ts, docs/discover.md): what the person's machine is signed in to, as proposals
     if (p === '/api/discover' || p.startsWith('/api/discover/')) return this.discoverApi(req, method, p, who, roles);
@@ -2102,6 +2254,24 @@ export class ApiServer {
         if (days !== 30 && days !== 90) throw new HttpError(400, 'days is 30 or 90');
         return improveView(store, { workspace: this.o.workspace, cat: this.catalogue, days, now: this.now() });
       }
+      // findings by problem (one row per rule, never per host): Inbox → Findings and the Inbox block. ?hosts=N|all
+      // (default 5: the top hosts of each; all: every host and the finding ids), ?order=inbox&limit=N (the Inbox's rows)
+      if (p === '/api/findings/groups') {
+        const hp = url.searchParams.get('hosts') ?? '5';
+        if (hp !== 'all' && !/^\d{1,4}$/.test(hp)) throw new HttpError(400, 'hosts is a number or all');
+        const limit = url.searchParams.get('limit');
+        if (limit !== null && !/^\d{1,4}$/.test(limit)) throw new HttpError(400, 'limit is a number');
+        await this.prod.get().catch(() => undefined);
+        const env = new Map(this.prod.subjects().map((x) => [x.key, x.env]));
+        return this.viewing(() => {
+          const list = store.listFindings({ workspace: this.o.workspace, status: 'open' }).filter((f) => !this.mutes.active(f));
+          const g = findingGroups(list, { now: this.now(), hosts: hp === 'all' ? 'all' : Number(hp), envOf: (h, c) => env.get(`server:${h}`) ?? env.get(`cluster:${c}`),
+            typeOf: (s) => (this.catalogue.find('Source', s, this.o.workspace)?.resource?.spec as { type?: string } | undefined)?.type });
+          const problems = g.rules.length;
+          if (url.searchParams.get('order') === 'inbox') g.rules.sort(inboxRank);
+          return { ...g, problems, rules: limit === null ? g.rules : g.rules.slice(0, Number(limit)) };
+        });
+      }
       if (p === '/api/findings') {
         const status = url.searchParams.get('status') ?? 'open';
         if (!['open', 'dismissed', 'ticketed', 'resolved'].includes(status)) throw new HttpError(400, 'status is open, dismissed, ticketed or resolved');
@@ -2142,7 +2312,7 @@ export class ApiServer {
       }
       if (p === '/api/tasks') {
         const state = url.searchParams.get('state');
-        // a job waiting on the requester carries dop's questions (owner 2026-12-22: "dop asked: … — answer here")
+        // a job waiting on the requester carries dop's questions (owner 2026-12-22)
         // each task carries its estimate (SPEC §5.10.18): one read of the history for the whole list
         let etas = new Map<string, unknown>();
         const view = (t: ReturnType<typeof store.listTasks>[number]) => { const asked = t.state === 'Clarifying' ? this.taskAsked(t.key) : null; return { ...t, spent: store.spent(t.key).task, ...(asked ? { asked: asked.questions } : {}), eta: etas.get(t.key) ?? null }; };
@@ -2172,7 +2342,10 @@ export class ApiServer {
       // a key in the path is encoded: owner/repo#12 comes as owner%2Frepo%2312
       const tm = /^\/api\/tasks\/([^/]+)$/.exec(p);
       const tk = tm ? taskKeyIn(tm[1]!) : undefined;
-      if (tk) return this.taskView(tk);
+      if (tk) {
+        const v = this.taskView(tk);
+        return v.asked ? { ...v, asked: { ...v.asked, suggest: this.askSuggestState(who) } } : v;
+      }
       // worker sessions (SPEC §5.13): read-only for anyone signed in to the profile; nothing reaches a worker from here
       if (p === '/api/workers') return await this.workersView();
       if (p === '/api/sessions') {
@@ -2209,7 +2382,7 @@ export class ApiServer {
         // the questions of tasks to people (Before I start, ask_person), and those answered in the last day with their facts
         const qTree = this.o.operator.knowledgeTree();
         const qs = this.o.operator.asks();
-        const qv = (a: (typeof qs)[number]) => askView(a, qTree, this.o.store.getTask(a.task)?.title);
+        const qv = (a: (typeof qs)[number]) => this.askWithKnowledge(askView(a, qTree, this.o.store.getTask(a.task)?.title));
         const questions = qs.filter((a) => a.status === 'open').map(qv);
         const questionsAnswered = qs.filter((a) => a.status === 'answered' && (a.answeredAt ?? 0) > this.now() - 86_400_000).map(qv);
         const ib = this.inbox();
@@ -2267,7 +2440,7 @@ export class ApiServer {
       if (p === '/api/knowledge' || p.startsWith('/api/knowledge/')) return this.knowing(() => this.knowledgeGet(p, url, who));
       if (p === '/api/settings/operators') return { operators: this.settings().list(), me: who.name };
       if (p === '/api/settings/source-tokens') return { sources: this.sourceTokenList() };
-      if (p === '/api/settings/mcp') return { served: !!this.o.mcpTokens, path: 'api/mcp', scopes: MCP_SCOPES, readScopes: READ_SCOPES, tokens: this.mcpTokenList() };
+      if (p === '/api/settings/mcp') return { served: !!this.o.mcpTokens, path: 'api/mcp', scopes: STATIC_SCOPES, readScopes: READ_SCOPES, tokens: this.mcpTokenList(), oauth: !!this.oauthStore(), connectors: this.oauthStore()?.list(this.o.workspace) ?? [] };
       if (p === '/api/hyperhands') return this.linking(() => this.link().view());
       // the conversation of a context (task:<key>, finding:<id>, ask:<id>): its id, or null until the first message
       // the SQL changes of a task (approval cards); one by id
@@ -2285,9 +2458,10 @@ export class ApiServer {
         const from = url.searchParams.get('from') ?? this.o.sshEgress ?? undefined;
         try { return { ...this.connections().sshPublic(url.searchParams.get('connection') ?? '', from || undefined), egress: this.o.sshEgress ?? null }; } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(422, (e as Error).message); }
       }
-      // an issue from the chat: where it may go (and the default), the labels of a repository
+      // an issue from the chat: where it may go (and the default), the labels of a repository and who can be assigned there
       if (p === '/api/chat/issue/options') return this.issuing((x) => x.options(who.name, url.searchParams.get('chat') ?? ''));
       if (p === '/api/chat/issue/labels') return this.issuing(async (x) => ({ labels: await x.labels(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
+      if (p === '/api/chat/issue/assignees') return this.issuing(async (x) => ({ assignees: await x.assignees(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
       const ch = /^\/api\/chat(?:\/([0-9a-f-]{36}))?$/.exec(p);
       if (ch) return this.chatting((c) => (ch[1] ? c.get(ch[1], who.name, true, this.cardViewer(who)) : c.list(who.name, url.searchParams.get('tag') || undefined)));
       if (p === '/api/operators/catalog') {
@@ -2346,7 +2520,16 @@ export class ApiServer {
       }
       if (p === '/api/credentials') return this.o.health?.() ?? [];
       // dop's own health: its build and, when it is on, the embedded store written beside SQLite (Settings → Health)
-      if (p === '/api/health') return { build: buildInfo(), store: this.o.store.storeHealth?.() ?? { mode: 'off' } };
+      if (p === '/api/health') { this.notePlacement(); return { build: buildInfo(), store: this.o.store.storeHealth?.() ?? { mode: 'off' } }; }
+      // the KurwaDB page (Fleet → Operators → KurwaDB): the embedded store's metrics, samples of 24 h or 7 d; as Health,
+      // any signed-in caller of this profile (a person or a token); nothing secret in it (no record, no key). ?series=0: the
+      // numbers without the samples and the hourly chart (the Fleet card)
+      if (p === '/api/store/metrics') {
+        const range = url.searchParams.get('range') ?? '24h';
+        if (range !== '24h' && range !== '7d') throw new HttpError(400, 'range is 24h or 7d');
+        this.notePlacement();
+        return { build: buildInfo(), workspace: this.o.workspace, store: this.o.store.storeMetrics?.(range, { series: url.searchParams.get('series') !== '0' }) ?? { mode: 'off' } };
+      }
       if (p === '/api/services') {
         let last = 0;
         for (const r of this.o.store.auditOf(['model.usage'])) if (r.at > last) last = r.at;
@@ -2386,7 +2569,9 @@ export class ApiServer {
           people: list.map((u) => ({ name: u.name, roles: u.roles, ...(u.email ? { email: all || u.name === who.name ? u.email : maskEmail(u.email) } : {}), added: u.created,
             lastSignIn: Math.max(last.get(u.name) ?? 0, u.lastSignIn ?? 0) || null, sessions: sess.filter((d) => d.name === u.name).length, ...(u.invite ? { invite: u.invite } : {}) })) };
       }
-      if (p === '/api/devices') return this.devicing(() => ({ devices: this.devs().sessions(this.mayEndDevices(who, roles) ? undefined : who.name), all: this.mayEndDevices(who, roles), me: who.name, current: who.device ?? null }));
+      if (p === '/api/devices') return this.devicing(() => ({ devices: this.devs().sessions(this.mayEndDevices(who, roles) ? undefined : who.name), all: this.mayEndDevices(who, roles), me: who.name, current: who.device ?? null,
+        // browsers this person signed in to with the code: how many, and how long one stays signed in
+        browsers: { mine: this.sessions.count(this.o.workspace, who.name, this.now()), days: Math.round(this.sessions.codeMs / 864e5), capDays: Math.round(this.sessions.capMs / 864e5) } }));
       if (p === '/api/outbox') {
         const status = url.searchParams.get('status') ?? 'draft';
         if (!['draft', 'sending', 'sent', 'discarded', 'all'].includes(status)) throw new HttpError(400, 'status: draft, sending, sent, discarded or all');
@@ -2470,7 +2655,7 @@ export class ApiServer {
         people.remove(name);
         let ended = 0;
         try { if (this.o.devices && !this.o.noAuth) ended = this.devs().revokeAll(name, who.name, 'removed in Settings → People'); } catch { /* no device sign-in here */ }
-        for (const [id, sess] of this.sessions.byId) { const h = sess.who.get(this.o.workspace); if (h && h.name === name && h.code) sess.who.delete(this.o.workspace); if (!sess.who.size) this.sessions.byId.delete(id); }
+        this.sessions.endPerson(this.o.workspace, name);
         this.o.store.audit({ actor: who.name, kind: 'people.remove', data: { name, roles: u.roles, sessions: ended } });
         return { name, removed: true, sessions: ended };
       }
@@ -2489,6 +2674,14 @@ export class ApiServer {
         out.email = !!e;
       }
       return out;
+    }
+    // a person ends their code sign-in in every other browser of this profile at once (this one stays)
+    if (p === '/api/session/others' && method === 'POST') {
+      if (who.via !== 'cookie' || !who.code || this.o.noAuth) throw new HttpError(403, 'only a person signed in to the dashboard with a code ends their other browsers');
+      const sid = /(?:^|;\s*)dop_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
+      const ended = this.sessions.endPerson(this.o.workspace, who.name, sid ? this.sessions.get(sid) : undefined);
+      this.o.store.audit({ actor: who.name, kind: 'api.signout', data: { others: ended } });
+      return { ended };
     }
     const dr = /^\/api\/devices\/([0-9a-f]{12})\/revoke$/.exec(p);
     if (dr) return this.devicing(() => this.devs().revoke(dr[1]!, who.name, this.mayEndDevices(who, roles), str('why') ?? 'revoked in Settings → Devices'));
@@ -2515,7 +2708,40 @@ export class ApiServer {
       const ctx = str('chat') ? this.o.store.chatContext(this.o.workspace, str('chat')!) : str('context');
       if (nodeOfContext(ctx)) this.personOnlyFacts(who);
       res.statusCode = 202;
-      return this.chatting((c) => c.ask(who.name, str('text') ?? '', str('chat'), str('context'), str('scope')));
+      // "remember: …" keeps a fact only for a person signed in; a token's words are answered, never stored
+      let person = true;
+      try { this.personOnlyFacts(who); } catch { person = false; }
+      return this.chatting((c) => c.ask(who.name, str('text') ?? '', str('chat'), str('context'), str('scope'), { person }));
+    }
+    // "Remember" on a person's own message, and Undo, Move and the place of an ask card (SPEC §5.6.14): a person only
+    const rm = /^\/api\/chat\/([0-9a-f-]{36})\/remember(?:\/(undo|move|choose))?$/.exec(p);
+    if (rm) {
+      this.personOnlyFacts(who);
+      const mem = this.o.memory;
+      if (!mem) throw new HttpError(404, 'remembering in the chat is not set up in this install');
+      const chat = this.chatting((c) => c.get(rm[1]!, who.name, false));
+      const msg = chat.messages.find((m) => m.id === Number(b.message));
+      if (!msg) throw new HttpError(404, 'message: the id of a message of this conversation');
+      const card = (msg.data as { remembered?: RememberCard } | undefined)?.remembered;
+      try {
+        if (!rm[2]) {
+          if (msg.role !== 'person' || msg.by !== who.name) throw new HttpError(400, 'Remember takes one of your own messages');
+          const r = mem.remember(who.name, factOfMessage(msg.text), chat.context, 'action', { chat: chat.id, of: msg.id });
+          const m = this.o.chat!.post(chat.id, r.text, { remembered: r.card });
+          return { message: m.id, ...r.card };
+        }
+        if (!card) throw new HttpError(400, 'that message keeps no fact');
+        if (rm[2] === 'choose') {
+          if (card.state !== 'ask') throw new HttpError(409, 'that card asks nothing');
+          if (this.o.store.auditOf(['knowledge.remember']).some((r) => { const d = r.data as { chat?: string; ask?: number }; return d.chat === chat.id && d.ask === msg.id; })) throw new HttpError(409, 'a place was chosen already');
+          const r = mem.remember(who.name, card.text, chat.context, card.via, { chat: chat.id, node: str('node') ?? '', ask: msg.id, ...(card.of ? { of: card.of } : {}) });
+          const m = this.o.chat!.post(chat.id, r.text, { remembered: r.card });
+          return { message: m.id, ...r.card };
+        }
+        if (!card.fact || card.state !== 'saved') throw new HttpError(409, 'that card keeps no fact of its own');
+        const f = rm[2] === 'undo' ? mem.undo(who.name, card.fact, chat.id) : mem.move(who.name, card.fact, str('node') ?? '', chat.id);
+        return { fact: f.id, status: f.status, node: f.node };
+      } catch (e) { if (e instanceof RememberError) throw new HttpError(e.status, e.message); throw e; }
     }
     // the fact actions the knowledge chat proposed: a person confirms (text edited, a reason when another confirmed it),
     // cancels or undoes them (7 days); never an API token, an MCP token or an agent
@@ -2547,29 +2773,27 @@ export class ApiServer {
       if (r.status === 'proposed') res.statusCode = 202;
       return { ...r, name: card.proposal.name };
     }
+    // Suggest answers (ask-suggest.ts): the small model proposes answers to dop's questions with their sources; a person
+    // only, never a token or a seat; nothing is sent: the person edits the draft and sends it with the answer below
+    const tsg = /^\/api\/tasks\/([^/]+)\/answer\/suggest$/.exec(p);
+    const tsk = tsg ? taskKeyIn(tsg[1]!) : undefined;
+    if (tsk) {
+      this.personOnly(who);
+      if (!this.o.askSuggester) throw new HttpError(404, 'Suggest answers is not set up in this install');
+      this.task(tsk);
+      try { return await this.o.askSuggester.suggest(who.name, tsk); } catch (e) { if (e instanceof AskSuggestError) throw new HttpError(e.status, e.message); throw e; }
+    }
     // an answer to what dop asked the requester (Clarifying): written on the task as a ticket comment is, the task goes on
     const ta = /^\/api\/tasks\/([^/]+)\/answer$/.exec(p);
     const tak = ta ? taskKeyIn(ta[1]!) : undefined;
-    if (tak) {
-      this.personOnly(who);
-      const t = this.task(tak);
-      const text = (str('text') ?? '').trim();
-      if (!text) throw new HttpError(400, 'text: the answer');
-      if (text.length > 4000) throw new HttpError(400, 'at most 4000 characters');
-      if (t.state !== 'Clarifying') throw new HttpError(409, `${tak} is ${t.state}: it asks nothing now`);
-      const red = makeRedactor();
-      const id = `dash-${createHash('sha256').update(`${tak}\0${text}\0${this.now()}\0${Math.random()}`).digest('hex').slice(0, 12)}`;
-      this.o.store.audit({ task: tak, actor: who.name, kind: 'ticket.comment', data: { id, author: who.name, at: this.now(), text: red(text).slice(0, 4000), via: 'dashboard' } });
-      void this.kick(tak);
-      return { task: tak, id, note: 'written on the task; dop reads it and goes on' };
-    }
+    if (tak) return this.answerTask(who, tak, str('text') ?? '', b.suggestion);
     if (p === '/api/chat/stop') return this.chatting((c) => { c.stop(str('chat') ?? '', who.name); return { ok: true }; });
     // an SSH command card of a conversation (SPEC §5.10.12): { chat, id, comment?, solo?, confirm? }
     const sshCard = /^\/api\/chat\/ssh\/(approve|reject)$/.exec(p);
     if (sshCard) {
       const solo = sshCard[1] === 'approve' ? this.soloOf(who, b) : undefined;
       res.statusCode = 202;
-      return this.chatting((c) => c.decideCard(str('chat') ?? '', str('id') ?? '', who.name, roles, sshCard[1] === 'approve' ? 'approved' : 'rejected', str('comment'), solo, this.anyoneOf(who), { twoPerson: this.twoPerson().on, ...(str('confirm') ? { confirm: str('confirm')! } : {}) }));
+      return this.chatting((c) => c.decideCard(str('chat') ?? '', str('id') ?? '', who.name, roles, sshCard[1] === 'approve' ? 'approved' : 'rejected', str('comment'), solo, this.anyoneOf(who), { twoPerson: this.twoPerson().on, ...(str('confirm') ? { confirm: str('confirm')! } : {}), ...(b.click === true && this.clicks(who) ? { click: true } : {}) }));
     }
     // an issue from the chat (chat-issue.ts): the model drafts it; the person creates it; an approver decides a W1 one
     if (p === '/api/chat/issue/draft') return this.issuing((x) => x.draft(who.name, str('chat') ?? '', { ...(str('instruction') ? { instruction: str('instruction')! } : {}), previous: { ...(str('title') ? { title: str('title')! } : {}), ...(str('body') ? { body: str('body')! } : {}) } }));
@@ -2787,6 +3011,18 @@ export class ApiServer {
       }
     }
 
+    // a Claude connector of a person (OAuth): revoked by them, or by whoever may change connections
+    const mcon = /^\/api\/settings\/mcp-connectors\/([0-9a-f]{12})$/.exec(p);
+    if (mcon) {
+      const store = this.oauthStore();
+      if (!store) throw new HttpError(404, 'the Claude connector is not served by this install');
+      const g = store.list(this.o.workspace).find((x) => x.id === mcon[1]);
+      if (!g) throw new HttpError(404, 'no such connector');
+      if (g.person !== who.name) this.mayConnect(who, roles);
+      if (b.action !== 'revoke') throw new HttpError(400, 'action is revoke');
+      store.revoke({ grant: g.id, profile: this.o.workspace }, who.name);
+      return { revoked: g.id };
+    }
     const mt = /^\/api\/settings\/mcp\/([A-Za-z0-9][A-Za-z0-9._-]{0,62})$/.exec(p);
     if (mt) return this.mcpTokenAction(who, roles, mt[1]!, b);
     // the Hyperhands service (SPEC §5.14): link with a one-time code and the consent, change what it sees, revoke
@@ -2916,10 +3152,20 @@ export class ApiServer {
       if (isSeat(who.name) || who.roles.some(isSeat)) throw new HttpError(403, `${who.name} may not answer: questions of a task are answered by the profile's own people`);
       try {
         const id = Number(qa[1]);
-        const a = qa[2] === 'answer' ? await op.answer(id, who.name, { answers: b.answers, save: b.save }) : op.undoAnswerFact(id, Number(b.fact), who.name);
+        // an agent's question (ask_person): the answer is kept on the task, and dop lifts its durable facts to the service
+        const lift = !!this.o.answerKnowledge && qa[2] === 'answer' && getAsk(store, id)?.kind === 'step';
+        const a = qa[2] === 'answer' ? await op.answer(id, who.name, { answers: b.answers, save: b.save, ...(lift ? { scratch: true } : {}) }) : op.undoAnswerFact(id, Number(b.fact), who.name);
+        if (lift && a.status === 'answered') void this.o.answerKnowledge!.read(who.name, { task: a.task, kind: 'ask', ref: String(a.id), questions: (a.answers ?? []).map((x) => a.questions.find((q) => q.id === x.q)?.text ?? x.q), answers: (a.answers ?? []).map((x) => x.text) });
         void this.kick(a.task);
-        return askView(a, op.knowledgeTree(), store.getTask(a.task)?.title);
+        return this.askWithKnowledge(askView(a, op.knowledgeTree(), store.getTask(a.task)?.title));
       } catch (e) { if (e instanceof AskError) throw new HttpError(e.status, e.message); throw e; }
+    }
+    // Undo of what one answer saved as knowledge: its facts are archived; the person who answered only
+    const fau = /^\/api\/knowledge\/from-answer\/(\d+)\/undo$/.exec(p);
+    if (fau) {
+      this.personOnlyFacts(who);
+      if (!this.o.answerKnowledge) throw new HttpError(404, 'knowledge from answers is not set up in this install');
+      try { return this.o.answerKnowledge.undo(who.name, Number(fau[1])); } catch (e) { if (e instanceof AnswerKnowledgeError) throw new HttpError(e.status, e.message); throw e; }
     }
     const ask = /^\/api\/asks\/(\d+)\/(send|regenerate|not-ours|review)$/.exec(p);
     if (ask) {
@@ -2945,6 +3191,26 @@ export class ApiServer {
       }
     }
 
+    // Add a source, read it again, remove it, retire or keep what it no longer says (SPEC §5.6.18): a person only
+    const src = /^\/api\/knowledge\/sources(?:\/(S[a-z0-9]{4,24})\/(read|remove|gone))?$/.exec(p);
+    if (src) {
+      this.personOnlyFacts(who);
+      const so = this.o.knowSources;
+      if (!so) throw new HttpError(404, 'sources are not set up in this install');
+      try {
+        if (!src[1]) { const r = await so.add(who.name, b); void r.read.catch(() => undefined); return r.source; }
+        if (src[2] === 'read') return await so.read(who.name, src[1]);
+        if (src[2] === 'remove') return so.remove(who.name, src[1]);
+        return so.gone(who.name, src[1], b);
+      } catch (e) { if (e instanceof SourceError || e instanceof KnowledgeError) throw new HttpError(e.status, e.message); throw e; }
+    }
+    // Confirm all on a node and its Undo (SPEC §5.6.16): a person in the dashboard only, as Accept all
+    const brc = /^\/api\/knowledge\/branch\/(confirm|undo)$/.exec(p);
+    if (brc) {
+      this.personOnlyFacts(who);
+      if (!this.o.branch) throw new HttpError(404, 'confirm all on a node is not set up in this install');
+      try { return brc[1] === 'confirm' ? this.o.branch.confirm(who.name, b) : this.o.branch.undo(who.name, str('batch') ?? ''); } catch (e) { if (e instanceof BranchError || e instanceof KnowledgeError) throw new HttpError(e.status, e.message); throw e; }
+    }
     // quick answers, accept all, the auto-apply policy and the second opinion's cards: a person in the dashboard answers
     // (and starts the wording or a check, which spend); never a seat or an API token
     if (p.startsWith('/api/knowledge/quick/')) {
@@ -2969,13 +3235,7 @@ export class ApiServer {
       if (b.on === true) {
         const reason = str('reason');
         if (!reason) throw new HttpError(400, 'the kill switch needs a reason');
-        store.addDeny(key, `${reason} (${who.name})`);
-        store.audit({ actor: who.name, kind: 'kill.on', data: { workspace: this.o.workspace, reason } });
-        // running steps stop now; new commands and mints are refused by the deny list
-        for (const t of store.listTasks({ workspace: this.o.workspace, states: ['Executing', 'Verifying'] })) await op.stop(t.key, who.name, `kill switch: ${reason}`);
-        // and what a waiting task still holds (minted for an earlier step): nothing stays valid until it expires
-        const revoked = await op.revokeAll(who.name, `kill switch: ${reason}`);
-        if (revoked) store.audit({ actor: who.name, kind: 'kill.revoked', data: { workspace: this.o.workspace, leases: revoked } });
+        await this.killOn(who.name, reason);
       } else if (b.on === false) {
         // anyone may stop everything; starting again is for the people who approve changes (security review 0.1, M2)
         const ap = this.policySpec()?.approvers?.W1 ?? [];
@@ -2988,11 +3248,45 @@ export class ApiServer {
     throw new HttpError(404, 'not found');
   }
 
+  /** The kill switch on: the dashboard's button and the voice tool kill_switch_on, the same steps. */
+  private async killOn(by: string, reason: string, data: Record<string, unknown> = {}): Promise<void> {
+    const { store, operator: op } = this.o;
+    const key = `workspace:${this.o.workspace}`;
+    store.addDeny(key, `${reason} (${by})`);
+    store.audit({ actor: by, kind: 'kill.on', data: { workspace: this.o.workspace, reason, ...data } });
+    // running steps stop now; new commands and mints are refused by the deny list
+    for (const t of store.listTasks({ workspace: this.o.workspace, states: ['Executing', 'Verifying'] })) await op.stop(t.key, by, `kill switch: ${reason}`);
+    // and what a waiting task still holds (minted for an earlier step): nothing stays valid until it expires
+    const revoked = await op.revokeAll(by, `kill switch: ${reason}`);
+    if (revoked) store.audit({ actor: by, kind: 'kill.revoked', data: { workspace: this.o.workspace, leases: revoked } });
+  }
+
+  /** An answer to what dop asked the requester (Clarifying), as the dashboard's form and the voice tool give it. */
+  private answerTask(who: Who, key: string, raw: string, suggestion?: unknown, via = 'dashboard'): { task: string; id: string; note: string } {
+    this.personOnly(who);
+    const t = this.task(key);
+    const text = raw.trim();
+    if (!text) throw new HttpError(400, 'text: the answer');
+    if (text.length > 4000) throw new HttpError(400, 'at most 4000 characters');
+    if (t.state !== 'Clarifying') throw new HttpError(409, `${key} is ${t.state}: it asks nothing now`);
+    const red = makeRedactor();
+    const asked = askedOf(this.o.store, key);
+    const id = `dash-${createHash('sha256').update(`${key}\0${text}\0${this.now()}\0${Math.random()}`).digest('hex').slice(0, 12)}`;
+    this.o.store.audit({ task: key, actor: who.name, kind: 'ticket.comment', data: { id, author: who.name, at: this.now(), text: red(text).slice(0, 4000), via } });
+    // the answer came from Suggest answers: unchanged or edited (for learning what helps; never the text)
+    this.o.askSuggester?.used(who.name, key, suggestion, text);
+    // durable facts from the answer (knowledge-answers.ts): read in the background, saved as the person's on the service
+    void this.o.answerKnowledge?.read(who.name, { task: key, kind: 'clarify', ref: id, questions: asked?.questions ?? [], answers: [red(text)] });
+    void this.kick(key);
+    return { task: key, id, note: 'written on the task; dop reads it and goes on' };
+  }
+
   // ---------------------------------------------------------------- decisions (SPEC §5.15)
   /** Who looks at decisions: a person in the dashboard (a session) answers; an API token (a script) only reads. */
   private viewer(who: Who): { by: string; roles: string[]; dashboard: boolean } {
     // a terminal a person signed in (dop login) is that person, as the dashboard is
-    return { by: who.name, roles: [who.name, ...who.roles], dashboard: who.via === 'cookie' || who.via === 'device' };
+    // and the Claude connector of a person (OAuth, after their code): it only reaches the voice tools (voice.ts)
+    return { by: who.name, roles: [who.name, ...who.roles], dashboard: who.via === 'cookie' || who.via === 'device' || who.via === 'oauth' };
   }
 
   // ---------------------------------------------------------------- the DOP Cluster Agent (cluster-hub.ts, SPEC §5.10.16)
@@ -3095,6 +3389,52 @@ export class ApiServer {
   }
 
   private decryptTries = new Map<string, number[]>();
+
+  /**
+   * Knowledge export and import: like profile export, a person of the profile (dashboard with a code, or a terminal
+   * signed in as them), never an API token, an MCP token or a seat. The file has no secret (the guard masks them), so
+   * no fresh code is asked; opening an encrypted upload counts against the same ten tries in ten minutes.
+   */
+  private async knowledgeTransferApi(req: http.IncomingMessage, method: string, p: string, who: Who): Promise<unknown> {
+    const kt = this.kv().transfer();
+    const tr = async <T>(f: () => T | Promise<T>): Promise<T> => {
+      try { return await f(); } catch (e) { throw e instanceof KnowledgeTransferError || e instanceof KnowledgeError ? new HttpError(e.status as 400, e.message) : e; }
+    };
+    if (method === 'GET') {
+      if (p !== '/api/knowledge/imports') throw new HttpError(404, 'not found');
+      this.person(who, 'see knowledge imports');
+      return { imports: kt.list() };
+    }
+    if (method !== 'POST') throw new HttpError(405, 'GET or POST');
+    const b = await this.body(req, 12 * 1024 * 1024);
+    const str = (k: string) => (typeof b[k] === 'string' && (b[k] as string).trim() ? (b[k] as string).trim() : undefined);
+    if (p === '/api/knowledge/export') {
+      this.person(who, 'export knowledge');
+      const r = await tr(() => kt.exportFile({ by: who.name, ...(str('node') ? { node: str('node')! } : {}), history: b.history === true, ...(b.format === 'md' || b.format === 'json' ? { format: b.format } : b.format !== undefined ? { format: String(b.format) as 'json' } : {}),
+        ...(typeof b.passphrase === 'string' && b.passphrase ? { passphrase: b.passphrase } : {}), ...(str('recipient') ? { recipient: str('recipient')! } : {}), ...(b.layout === 'files' ? { layout: 'files' as const } : {}),
+        via: who.via === 'device' ? `device ${who.device}` : 'dashboard' }));
+      const { file, ...rest } = r;
+      return { ...rest, file: file.toString('base64') };
+    }
+    const undo = /^\/api\/knowledge\/imports\/(I\d{1,9})\/undo$/.exec(p);
+    if (undo) { this.person(who, 'undo a knowledge import'); return tr(() => kt.undo(undo[1]!, who.name)); }
+    if (p === '/api/knowledge/import/plan' || p === '/api/knowledge/import') {
+      this.person(who, 'import knowledge');
+      if (typeof b.file === 'string' && (b.passphrase || b.identity)) {
+        const now = this.now();
+        const tries = (this.decryptTries.get(who.name) ?? []).filter((x) => x > now - 10 * 60_000);
+        if (tries.length >= 10) throw new HttpError(429, 'too many tries to open encrypted files; wait ten minutes');
+        this.decryptTries.set(who.name, [...tries, now]);
+      }
+      const map = b.map && typeof b.map === 'object' && !Array.isArray(b.map) ? Object.fromEntries(Object.entries(b.map as Record<string, unknown>).filter(([, v]) => typeof v === 'string').slice(0, 2000)) as Record<string, string> : undefined;
+      const include = Array.isArray(b.include) ? b.include.filter((x): x is string => typeof x === 'string').slice(0, 20_000) : undefined;
+      const o = { keepStatus: b.keepStatus === true, ...(map ? { map } : {}), ...(include ? { include } : {}) };
+      const read = await tr(() => kt.read(b));
+      if (p === '/api/knowledge/import/plan') return tr(() => kt.plan(read, who.name, o));
+      return tr(() => { const r = kt.apply(read, who.name, o); return { batch: r.batch, counts: r.plan.counts, failed: r.failed }; });
+    }
+    throw new HttpError(404, 'not found');
+  }
 
   private async personal(req: http.IncomingMessage, method: string, p: string, url: URL, who: Who, roles: string[]): Promise<unknown> {
     if (p === '/api/me/prefs') {
@@ -3363,8 +3703,9 @@ export class ApiServer {
 
   /** POST /api/mcp: one JSON-RPC message, answered as JSON (Streamable HTTP without an event stream or a session). */
   private async mcpHttp(req: http.IncomingMessage, res: http.ServerResponse, method: string): Promise<unknown> {
-    if (!this.o.mcpTokens) throw new HttpError(404, 'MCP is not served by this install');
-    // a web page must not reach it through the person's browser (DNS rebinding): an Origin, when sent, is this address
+    if (!this.o.mcpTokens && !this.oauthStore()) throw new HttpError(404, 'MCP is not served by this install');
+    // a web page must not reach it through the person's browser (DNS rebinding): an Origin, when sent, is this address;
+    // the Claude apps call from Anthropic's servers and send none
     const origin = req.headers.origin;
     if (origin && origin !== 'null') {
       let same = false;
@@ -3373,20 +3714,456 @@ export class ApiServer {
     }
     if (method !== 'POST') throw new HttpError(405, 'POST one JSON-RPC message; this server opens no event stream and keeps no session', { Allow: 'POST' });
     const auth = req.headers.authorization ?? '';
-    const t = /^Bearer\s+\S/i.test(auth) ? this.o.mcpTokens.verify(auth.replace(/^Bearer\s+/i, '').trim()) : undefined;
-    if (!t) {
+    const bearer = /^Bearer\s+\S/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : '';
+    let actor: McpActor | undefined;
+    let quotaKey = '';
+    const oauth = this.oauthStore();
+    if (bearer.startsWith('dopoa_') && oauth) {
+      // a person's Claude connector: bound to this profile and to the person, with the roles they have now
+      const g = oauth.verify(bearer);
+      const person = g && g.profile === this.o.workspace ? this.o.users?.list().find((u) => u.name === g.person) : undefined;
+      if (g && g.profile === this.o.workspace && !person) { oauth.dropPerson(g.profile, g.person); this.o.store.audit({ actor: g.person, kind: 'mcp.oauth.revoked', data: { grant: g.id, why: 'the person is no longer in this profile', via: 'claude' } }); }
+      if (g && person && !this.o.noAuth) {
+        actor = { name: person.name, scopes: levelScopes(g.level), person: { grant: g.id, client: g.clientName, base: this.publicBase(req) }, label: `${person.name} via claude` };
+        quotaKey = `mcp-oauth:${g.id}`;
+      }
+    } else if (bearer && this.o.mcpTokens) {
+      const t = this.o.mcpTokens.verify(bearer);
+      // control is never a static token's, whatever its file says
+      if (t) { actor = { name: `mcp:${t.name}`, scopes: t.roles.filter((r) => r.startsWith('scope:')).map((r) => r.slice(6)).filter(isMcpScope).filter((x) => x !== 'control') }; quotaKey = `mcp:${t.name}`; }
+    }
+    if (!actor) {
       // one audit row a minute at most: a stranger's tries must not fill the audit
       if (this.mcpRefusedAt < this.now() - 60_000) { this.mcpRefusedAt = this.now(); this.o.store.audit({ actor: 'api', kind: 'mcp.refused', data: { why: auth ? 'token' : 'no token' } }); }
-      throw new HttpError(401, 'an MCP token is needed (Settings → Access → Tokens for dop → MCP, or dop admin api token add-mcp <name>)', { 'WWW-Authenticate': 'Bearer' });
+      // the Claude apps start their sign-in from this: where the metadata of this address is (RFC 9728)
+      const meta = oauth ? { 'WWW-Authenticate': `Bearer resource_metadata="${this.oauthIssuer(req)}/.well-known/oauth-protected-resource${this.mcpPath(req)}"${bearer ? ', error="invalid_token"' : ''}` } : { 'WWW-Authenticate': 'Bearer' };
+      throw new HttpError(401, `an MCP token is needed (Settings → Access → Tokens for dop → MCP, or dop admin api token add-mcp <name>)${oauth ? ', or connect the Claude app (docs/mcp.md)' : ''}`, meta);
     }
     const version = req.headers['mcp-protocol-version'];
     if (typeof version === 'string' && !['2025-11-25', '2025-06-18', '2025-03-26'].includes(version)) throw new HttpError(400, `MCP protocol ${version.slice(0, 20)} is not spoken here (2025-11-25, 2025-06-18, 2025-03-26)`);
-    if (!this.o.store.takeQuota(`mcp:${t.name}`, 1, 120, 2)) throw new HttpError(429, 'at most 120 MCP calls at once and 2 a second for one token', { 'Retry-After': '5' });
+    if (!this.o.store.takeQuota(quotaKey, 1, 120, 2)) throw new HttpError(429, 'at most 120 MCP calls at once and 2 a second for one token', { 'Retry-After': '5' });
     const msg = await this.body(req, 256 * 1024);
-    const actor: McpActor = { name: `mcp:${t.name}`, scopes: t.roles.filter((r) => r.startsWith('scope:')).map((r) => r.slice(6)).filter(isMcpScope) };
     const out = await this.mcpServer().handle(msg as RpcMessage, actor, this.waitSignal(res));
     if (!out) { res.writeHead(202); res.end(); return undefined; }
     return out;
+  }
+
+  /** The OAuth store, shared by every profile of this server. */
+  private oauthStore(): OAuthStore | undefined { return this.o.oauth ?? this.group.list.find((x) => x.o.oauth)?.o.oauth; }
+
+  /** The issuer: DOP_OAUTH_ISSUER, else the address the request came to (no path). */
+  private oauthIssuer(req: http.IncomingMessage): string {
+    const set = this.o.oauthIssuer ?? this.group.list.find((x) => x.o.oauthIssuer)?.o.oauthIssuer;
+    if (set) return set.replace(/\/+$/, '');
+    const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? 'localhost').split(',')[0]!.trim();
+    const fwd = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]!.trim();
+    const proto = fwd === 'http' || fwd === 'https' ? fwd : localHost(host) ? 'http' : 'https';
+    return `${proto}://${host}`;
+  }
+
+  /** The MCP path the request used: /api/mcp, or /w/<profile>/api/mcp. */
+  private mcpPath(req: http.IncomingMessage): string {
+    const p = new URL(req.url ?? '/', 'http://x').pathname;
+    return /^\/w\/[a-z0-9-]+\/api\/mcp$/.test(p) ? p : '/api/mcp';
+  }
+
+  private oauthHttpOf?: OAuthHttp;
+  /** The OAuth server's pages and endpoints (oauth-http.ts), for every profile of this server. */
+  private oauthHttp(store: OAuthStore): OAuthHttp {
+    const group = this.group;
+    store.auditTo ??= (actor, kind, data, profile) => { group.list.find((x) => x.o.workspace === profile)?.o.store.audit({ actor, kind, data }); };
+    return this.oauthHttpOf ??= new OAuthHttp({
+      store, now: this.now,
+      issuer: (req) => this.oauthIssuer(req),
+      quota: (key, burst, rate) => this.o.store.takeQuota(key, 1, burst, rate),
+      profiles: () => group.list.map((x) => ({
+        name: x.o.workspace, aliases: workspaceAliases(x.o.workspace),
+        ...(x.o.users && !x.o.noAuth ? { signIn: (name: string, code: string) => { const r = x.o.users!.verify(name, code); return r.ok ? { ok: true as const, name: r.name } : { ok: false as const, why: r.why }; } } : {}),
+        audit: (actor: string, kind: string, data: Record<string, unknown>) => x.o.store.audit({ actor, kind, data }),
+      })),
+    });
+  }
+
+  // ---------------------------------------------------------------- voice control (voice.ts, docs/mcp.md)
+  /** Actions prepared by a person's voice tool, waiting for `confirm` (2 minutes, in memory). */
+  private readonly confirmations = new Confirmations(() => this.now());
+
+  /** The person behind a Claude connector call, as the dashboard would see them signed in with their code. */
+  private voiceWho(actor: McpActor): Who {
+    if (!actor.person || isSeat(actor.name)) throw new McpToolError('only a person signed in through the Claude connector controls dop by voice');
+    const u = this.o.users?.list().find((x) => x.name === actor.name);
+    if (!u) throw new McpToolError(`${actor.name} is not a person of this profile any more`);
+    return { name: u.name, roles: u.roles, via: 'oauth', code: true };
+  }
+
+  /** A task by what the person said; a clear question back when none or several fit. */
+  private voiceTask(said: string) {
+    const tasks = this.o.store.listTasks({ workspace: this.o.workspace });
+    const m = matchTask(tasks, said);
+    if ('one' in m) return m.one;
+    if ('many' in m) throw new McpToolError(`Which one: ${spokenList(m.many.map((t) => `${spokenTask(t.key)}, ${t.title}`), 4)}?`);
+    throw new McpToolError(`I find no task "${said.slice(0, 80)}" in this profile.`);
+  }
+
+  /** May this person approve or reject this step by voice, and how: as the dashboard decides, never more. */
+  private voiceStep(who: Who, key: string, said: string | undefined, decision: 'approved' | 'rejected') {
+    const { store, operator: op } = this.o;
+    const t = this.task(key);
+    const sp = spokenTask(key);
+    if (t.state !== 'AwaitingApproval') throw new McpToolError(`${sp} is ${t.state}: nothing of it waits for approval.`);
+    const plan = store.getPlan(key);
+    if (!plan) throw new McpToolError(`${sp} has no plan.`);
+    const recs = store.getSteps(key, plan.version);
+    const ps = said ? matchStep(plan.steps, said) : plan.steps.find((s) => s.id === recs.find((r) => r.state === 'awaiting-approval')?.step);
+    if (!ps) throw new McpToolError(said ? `${sp} has no step "${said.slice(0, 40)}".` : `${sp} has no step waiting.`);
+    const rec = recs.find((r) => r.step === ps.id);
+    if (rec?.state !== 'awaiting-approval') throw new McpToolError(`Step ${ps.id} of ${sp} is ${rec?.state ?? 'not started'}, not waiting for approval.`);
+    const env = ps.change?.env ?? t.env;
+    const rule = op.approvalRule(key, ps.id) ?? { approvers: [], fourEyes: false };
+    const own = t.requester === who.name;
+    const solo = this.solo();
+    const soloOk = decision === 'approved' && own && solo.on && solo.owner === who.name;
+    // the two-person rule off: any person approves (as anyoneOf does), but never their own change by voice
+    const anyone = !own && !this.twoPerson().on && !this.o.noAuth;
+    const roles = [who.name, ...who.roles];
+    let refuse: string | undefined;
+    let link: string | undefined;
+    if (decision === 'approved' && /^prod/i.test(env ?? '')) link = `Step ${ps.id} of ${sp} changes production (${env}): production is approved in dop, not by voice. It waits in Needs you.`;
+    else if (decision === 'approved' && own && ps.tier === 'W1' && !soloOk) refuse = `This is your own change. A W1 step needs a second person; only the solo owner approves their own change${solo.on ? '' : `, and solo owner mode is off here (${solo.why})`}. Ask another approver.`;
+    else if (decision === 'approved' && own && rule.fourEyes && !soloOk) refuse = `Step ${ps.id} needs four eyes: someone other than the requester approves it.`;
+    else if (!anyone && rule.approvers.length && !roles.some((r) => rule.approvers.includes(r))) refuse = `You are not an approver for ${ps.tier} here (${rule.approvers.join(', ')}).`;
+    return { t, ps, env, own, anyone, refuse, link, roles, solo: soloOk ? { state: solo, via: 'code' as const, confirm: ps.id } : undefined };
+  }
+
+  /** The spoken tools and voice control for a person through the Claude connector. */
+  private mcpVoice(): McpVoice {
+    const { store, operator: op } = this.o;
+    const ws = this.o.workspace;
+    const now = () => this.now();
+    const linkOf = (actor: McpActor, hash: string) => `${actor.person?.base ?? `/w/${ws}`}/#${hash}`;
+    const taskLink = (actor: McpActor, key: string) => linkOf(actor, `task/${encodeURIComponent(key)}`);
+    const audit = (actor: McpActor, tool: string, phase: string, data: Record<string, unknown> = {}, task?: string) =>
+      store.audit({ actor: actor.name, kind: 'mcp.control', ...(task ? { task } : {}), data: { tool, phase, via: 'claude', grant: actor.person?.grant ?? null, ...data } });
+    const quota = (actor: McpActor) => {
+      if (!store.takeQuota(`mcp-control:${actor.person?.grant ?? actor.name}`, 1, 60, 60 / 3600)) throw new McpToolError('At most 60 control calls an hour through one connector; wait a little, or use dop.');
+    };
+    // a refusal of the dashboard's code path is said as it is
+    const plain = async <T>(f: () => T | Promise<T>): Promise<T> => {
+      try { return await f(); } catch (e) {
+        if (e instanceof McpToolError) throw e;
+        const msg = (e as Error).message;
+        throw new McpToolError(/[.!?]$/.test(msg) ? msg : `${msg}.`);
+      }
+    };
+    const prepare = (actor: McpActor, who: Who, tool: string, summary: string, run: () => Promise<VoiceAnswer> | VoiceAnswer, task?: string, data: Record<string, unknown> = {}): VoiceAnswer => {
+      const p = this.confirmations.prepare({ person: who.name, grant: actor.person!.grant, tool, summary, run });
+      audit(actor, tool, 'prepared', { confirm: p.id, summary: summary.slice(0, 300), ...data }, task);
+      return { say: `${summary} Shall I? Say yes to confirm ${p.id}.`, confirm: p.id, expiresInSeconds: 120, summary };
+    };
+    const handoff = (actor: McpActor, tool: string, why: string, link: string, task?: string): VoiceAnswer => {
+      audit(actor, tool, 'link', { why: why.slice(0, 300) }, task);
+      return { say: `${why} Open dop to finish: ${link}`, open: link };
+    };
+    const blockedWhy = (b: ReturnType<ApiServer['inbox']>['blocked'][number] | undefined) => (b && 'cause' in b && b.cause ? String(b.cause) : String(b?.reason ?? 'no reason recorded'));
+
+    const waiting = (actor: McpActor): VoiceAnswer => {
+      const ib = this.inbox();
+      const items: { kind: string; ref: string; say: string; link?: string }[] = [];
+      if (ib.killed) items.push({ kind: 'kill', ref: 'kill switch', say: `the kill switch is on (${ib.killed.reason})` });
+      for (const a of ib.approvals) items.push({ kind: 'approval', ref: a.task, say: `${spokenTask(a.task)} waits for approval of step ${a.step ?? '?'}${a.tier ? ` (${a.tier})` : ''}${a.env ? ` in ${a.env}` : ''}: ${a.title}`, link: taskLink(actor, a.task) });
+      for (const t of store.listTasks({ workspace: ws, states: ['Clarifying'] })) {
+        const q = this.taskAsked(t.key)?.questions[0];
+        items.push({ kind: 'question', ref: t.key, say: `${spokenTask(t.key)} asks${q ? `: ${q}` : ' you something'}`, link: taskLink(actor, t.key) });
+      }
+      const other = ib.sshCommands.length + ib.sql.length + ib.issues.length + ib.config.length + ib.outbox.length + ib.profiles;
+      if (other) items.push({ kind: 'other', ref: 'needs you', say: `${other} more item${other === 1 ? '' : 's'} (commands, SQL, settings, messages) wait in dop`, link: linkOf(actor, 'inbox/needs') });
+      for (const b of ib.blocked) items.push({ kind: 'blocked', ref: b.task, say: `${spokenTask(b.task)} is blocked: ${blockedWhy(b)}`, link: taskLink(actor, b.task) });
+      const u = this.o.users?.list().find((x) => x.name === actor.name);
+      const viewer = this.viewer({ name: actor.name, roles: u?.roles ?? [], via: actor.person ? 'oauth' : 'bearer' });
+      for (const d of this.decisions.list({ status: 'open', limit: 50 }).map((x) => this.decisions.view(x, viewer) as { id: number; title: string; you?: boolean }).filter((x) => x.you)) {
+        items.push({ kind: 'decision', ref: `decision ${d.id}`, say: `decision ${d.id} waits for your answer: ${d.title}`, link: linkOf(actor, 'inbox/decisions') });
+      }
+      if (this.o.knowledge) for (const f of this.o.knowledge.proposals().slice(0, 3)) items.push({ kind: 'fact', ref: `fact ${f.id}`, say: `fact ${f.id} waits for confirmation: ${String(f.text).slice(0, 120)}`, link: linkOf(actor, 'knowledge') });
+      const fresh = store.listFindings({ workspace: ws, status: 'open' }).filter((f) => f.first >= now() - 86_400_000 && !this.mutes.active(f));
+      if (fresh.length) items.push({ kind: 'findings', ref: 'findings', say: `${fresh.length} new finding${fresh.length === 1 ? '' : 's'} today, first: finding ${fresh[0]!.id}, ${fresh[0]!.title}`, link: linkOf(actor, 'inbox/findings') });
+      const n = items.length;
+      if (!n) return { say: 'Nothing needs you now.', items };
+      const head = `${n} thing${n === 1 ? ' needs' : 's need'} you.`;
+      const rest = items.slice(1, 3).map((x) => x.say);
+      return { say: `${head} First: ${items[0]!.say}.${rest.length ? ` Then: ${rest.join('; ')}${n > 3 ? `; and ${n - 3} more` : ''}.` : ''}`, items: items.slice(0, 20) };
+    };
+
+    const brief = (): VoiceAnswer => {
+      const day = now() - 86_400_000;
+      const tasks = store.listTasks({ workspace: ws });
+      const done = tasks.filter((t) => t.state === 'Done' && t.updated >= day).length;
+      const failed = tasks.filter((t) => t.state === 'Failed' && t.updated >= day).length;
+      const waitingN = tasks.filter((t) => t.state === 'AwaitingApproval' || t.state === 'Clarifying').length;
+      const blocked = tasks.filter((t) => t.state === 'Blocked').length;
+      const running = tasks.filter((t) => ['Executing', 'Verifying', 'Planned', 'Triaged', 'New'].includes(t.state)).length;
+      const fresh = store.listFindings({ workspace: ws, status: 'open' }).filter((f) => f.first >= day).length;
+      const killed = store.isDenied([`workspace:${ws}`]);
+      const usd = store.spent().day;
+      const say = [`In the last 24 hours ${done} task${done === 1 ? '' : 's'} finished and ${failed} failed; ${waitingN} wait for a person, ${blocked} ${blocked === 1 ? 'is' : 'are'} blocked and ${running} ${running === 1 ? 'is' : 'are'} in progress.`,
+        fresh ? `${fresh} new finding${fresh === 1 ? '' : 's'}.` : 'No new findings.',
+        killed ? `The kill switch is on (${killed.reason}).` : '',
+        `Model spend today: $${usd.toFixed(2)}.`].filter(Boolean).join(' ');
+      return { say, done, failed, waiting: waitingN, blocked, running, newFindings: fresh, killSwitch: !!killed, spentUsdToday: usd };
+    };
+
+    const status = (_actor: McpActor, said: string): VoiceAnswer => {
+      const t = this.voiceTask(said);
+      const v = this.taskView(t.key);
+      const sp = `${spokenTask(t.key)}, ${t.title},`;
+      const eta = etaText(v.eta);
+      let say: string;
+      if (t.state === 'AwaitingApproval') {
+        const a = this.inbox().approvals.find((x) => x.task === t.key);
+        say = `${sp} waits for approval of step ${a?.step ?? '?'}${a?.tier ? ` (${a.tier})` : ''}.`;
+      } else if (t.state === 'Clarifying') {
+        const q = this.taskAsked(t.key)?.questions ?? [];
+        say = `${sp} waits for an answer${q.length ? `: ${q[0]}` : ''}.`;
+      } else if (t.state === 'Blocked') {
+        say = `${sp} is blocked: ${blockedWhy(this.inbox().blocked.find((x) => x.task === t.key))}.`;
+      } else if (t.state === 'Executing' || t.state === 'Verifying') {
+        const run = (v.steps as { step: string; state: string }[]).find((s) => s.state === 'running');
+        say = `${sp} is ${t.state === 'Verifying' ? 'being checked' : 'running'}${run ? `, step ${run.step}` : ''}${eta ? `; ${eta}` : ''}.`;
+      } else if (t.state === 'Done' || t.state === 'Failed') {
+        say = `${sp} ${t.state === 'Done' ? 'finished' : 'failed'} ${spokenAgo(t.updated, now())} ago.`;
+      } else say = `${sp} is ${t.state}${eta ? `; ${eta}` : ''}.`;
+      return { say, task: t.key, state: t.state };
+    };
+
+    const explain = (actor: McpActor, said: string): VoiceAnswer => {
+      const t = this.voiceTask(said);
+      const sp = spokenTask(t.key);
+      if (t.state === 'Blocked') {
+        const b = this.inbox().blocked.find((x) => x.task === t.key);
+        if (b && 'source' in b && b.source) return { say: `${sp} waits for the source ${b.source}, which is off; it goes on when the source is on again.`, task: t.key };
+        if (b && 'replan' in b && b.replan) { const link = taskLink(actor, t.key); return { say: `${sp} must plan again before it can go on, with a new approval; that is done in dop: ${link}`, open: link, task: t.key }; }
+        const fix = b && 'fix' in b && b.fix ? ` To fix: ${b.fix}.` : '';
+        return { say: `${sp} is blocked: ${blockedWhy(b)}.${fix}${b?.retry ? ` When it is fixed, say retry ${sp}.` : ''}`, task: t.key };
+      }
+      if (t.state === 'AwaitingApproval') {
+        let who: Who | undefined;
+        try { who = this.voiceWho(actor); } catch { /* a token: only the rule */ }
+        const a = this.inbox().approvals.find((x) => x.task === t.key);
+        const rule = a?.step ? op.approvalRule(t.key, a.step) : undefined;
+        const by = rule?.approvers.length ? rule.approvers.join(', ') : 'anyone signed in';
+        let you = '';
+        if (who && a?.step) {
+          const c = this.voiceStep(who, t.key, a.step, 'approved');
+          you = c.link ? ' It is production: approve it in dop.' : c.refuse ? ` ${c.refuse}` : ' You may approve it: say approve.';
+        }
+        return { say: `${sp} waits for approval of step ${a?.step ?? '?'} (${a?.tier ?? '?'}) by ${by}${rule?.fourEyes ? ', not by its requester' : ''}.${you}`, task: t.key };
+      }
+      if (t.state === 'Clarifying') {
+        const q = this.taskAsked(t.key)?.questions ?? [];
+        return { say: `${sp} waits for an answer from its requester: ${q.join(' ') || 'dop asked a question'}. Say answer ${sp} with your answer.`, task: t.key };
+      }
+      return { say: `${sp} is not blocked: it is ${t.state}.`, task: t.key };
+    };
+
+    const act = async (actor: McpActor, tool: string, a: Record<string, unknown>): Promise<VoiceAnswer> => {
+      const who = this.voiceWho(actor);
+      quota(actor);
+      const str = (k: string, max: number, need = false) => {
+        const v = typeof a[k] === 'string' ? (a[k] as string).trim() : a[k] === undefined || a[k] === null ? '' : String(a[k]).trim();
+        if (need && !v) throw new McpToolError(`${k} is needed`);
+        if (v.length > max) throw new McpToolError(`${k} is at most ${max} characters`);
+        return v;
+      };
+      const ro = this.o.licence ? readOnlyReason(this.o.licence()) : undefined;
+      if (ro && !['kill_switch_on', 'stop_task'].includes(tool)) throw new McpToolError(`Refused now: ${ro}`);
+      const roles = [who.name, ...who.roles];
+      switch (tool) {
+        case 'kill_switch_on': {
+          const reason = str('reason', 300, true);
+          const had = store.isDenied([`workspace:${ws}`]);
+          if (had) return { say: `The kill switch is on already (${had.reason}).`, killSwitch: true };
+          await this.killOn(who.name, `${reason} (via claude)`, { via: 'claude' });
+          audit(actor, tool, 'done', { reason });
+          return { say: `The kill switch is on: running steps stopped and nothing new runs. Turning it off is done in dop: ${linkOf(actor, 'inbox')}`, killSwitch: true };
+        }
+        case 'answer_question': {
+          const t = this.voiceTask(str('task', 200, true));
+          const text = str('text', 4000, true);
+          if (t.state !== 'Clarifying') throw new McpToolError(`${spokenTask(t.key)} is ${t.state}: it asks nothing now.`);
+          const q = this.taskAsked(t.key)?.questions[0];
+          return prepare(actor, who, tool, `Answer ${spokenTask(t.key)}, ${t.title}${q ? `, which asked "${q.slice(0, 200)}"` : ''}, with: "${text.slice(0, 300)}".`,
+            () => plain(() => { this.answerTask(who, t.key, text, undefined, 'claude'); return { say: `Answered ${spokenTask(t.key)}; dop goes on.`, task: t.key }; }), t.key);
+        }
+        case 'remember': {
+          const mem = this.o.memory;
+          if (!mem) throw new McpToolError('Remembering is not set up in this install.');
+          const text = str('text', 2000, true);
+          if (/\[REDACTED/.test(text) || makeRedactor()(text) !== text) throw new McpToolError('Not remembered: it looks like it holds a secret, and facts never hold secrets.');
+          const taskSaid = str('task', 200);
+          const task = taskSaid ? this.voiceTask(taskSaid) : undefined;
+          const ctx = task ? `task:${task.key}` : '';
+          const tree = mem.tree();
+          const place = str('place', 300);
+          let node = place || undefined;
+          let where = '';
+          if (node) { if (!tree.has(node)) throw new McpToolError(`${node} is not a place in this profile's knowledge.`); where = tree.labelOf(node); }
+          else {
+            const p = pickNode(tree, text, mem.contextOf(ctx));
+            if (!p.node) return { say: `Where should I keep it? ${p.why}. Options: ${p.choices.slice(0, 5).map((c, i) => `${i + 1}, ${c.where}`).join('; ')}. Say it again with the place.`, choices: p.choices.slice(0, 10) };
+            node = p.node; where = p.choices.find((c) => c.node === node)?.where ?? tree.labelOf(node);
+          }
+          const n = node;
+          return prepare(actor, who, tool, `Remember on ${where}: "${text.slice(0, 300)}".`, () => plain(() => {
+            const r = mem.remember(who.name, text, ctx, 'action', { node: n, person: true });
+            return { say: r.text, state: r.card.state, ...(r.card.fact ? { fact: r.card.fact } : {}) };
+          }), task?.key);
+        }
+        case 'confirm_fact': case 'reject_fact': {
+          const kv = this.o.knowledge;
+          if (!kv) throw new McpToolError('This install keeps no knowledge.');
+          const id = Number(a.fact);
+          const f = kv.proposals().find((x) => x.id === id);
+          if (!f) throw new McpToolError(`Fact ${String(a.fact)} is not waiting for confirmation.`);
+          const yes = tool === 'confirm_fact';
+          return prepare(actor, who, tool, `${yes ? 'Confirm' : 'Reject'} fact ${id} on ${f.where}: "${String(f.text).slice(0, 300)}".`,
+            () => plain(() => { kv.act(who.name, id, { action: yes ? 'confirm' : 'reject' }); return { say: `Fact ${id} ${yes ? 'confirmed' : 'rejected'}.`, fact: id }; }));
+        }
+        case 'approve_step': case 'reject_step': {
+          const t = this.voiceTask(str('task', 200, true));
+          const decision = tool === 'approve_step' ? 'approved' as const : 'rejected' as const;
+          const reason = decision === 'rejected' ? str('reason', 1000, true) : '';
+          const said = str('step', 64) || undefined;
+          const c = this.voiceStep(who, t.key, said, decision);
+          if (c.link) return handoff(actor, tool, c.link, taskLink(actor, t.key), t.key);
+          if (c.refuse) { audit(actor, tool, 'refused', { why: c.refuse }, t.key); throw new McpToolError(c.refuse); }
+          const does = c.ps.change ? `${c.ps.change.action} ${c.ps.change.kind} ${c.ps.change.namespace}/${c.ps.change.name}` : c.ps.do;
+          const summary = decision === 'approved'
+            ? `Approve step ${c.ps.id} (${c.ps.tier}${does ? `: ${String(does).slice(0, 160)}` : ''}) of ${spokenTask(t.key)}, ${t.title}${c.env ? `, in ${c.env}` : ''}${c.solo ? ', your own change as the solo owner' : ''}.`
+            : `Reject step ${c.ps.id} of ${spokenTask(t.key)}, ${t.title}, because: ${reason.slice(0, 200)}.`;
+          const step = c.ps.id;
+          return prepare(actor, who, tool, summary, () => plain(() => {
+            // checked again now: two minutes may have changed the task or the person's roles
+            const again = this.voiceStep(this.voiceWho(actor), t.key, step, decision);
+            if (again.link) return handoff(actor, tool, again.link, taskLink(actor, t.key), t.key);
+            if (again.refuse) throw new McpToolError(again.refuse);
+            const comment = decision === 'rejected' ? `${reason} (${who.name} via claude)` : `${who.name} via claude (voice)${again.solo ? ', self-approved (solo owner)' : ''}`;
+            op.approve(t.key, step, who.name, decision, comment, again.roles, again.solo, again.anyone);
+            void this.kick(t.key);
+            return { say: decision === 'approved' ? `Approved step ${step} of ${spokenTask(t.key)}; dop goes on.` : `Rejected step ${step} of ${spokenTask(t.key)}.`, task: t.key, step, decision };
+          }), t.key);
+        }
+        case 'retry_task': {
+          const t = this.voiceTask(str('task', 200, true));
+          if (t.state !== 'Blocked') throw new McpToolError(`${spokenTask(t.key)} is ${t.state}: only a blocked task is retried.`);
+          const b = this.inbox().blocked.find((x) => x.task === t.key);
+          if (b && 'replan' in b && b.replan) return handoff(actor, tool, `${spokenTask(t.key)} must plan again, and that needs a new approval in dop.`, taskLink(actor, t.key), t.key);
+          if (b && 'source' in b && b.source) throw new McpToolError(`${spokenTask(t.key)} waits for the source ${b.source}; it goes on by itself when the source is on.`);
+          const step = str('step', 64) || undefined;
+          return prepare(actor, who, tool, `Retry ${spokenTask(t.key)}, ${t.title}${step ? `, step ${step}` : ''}, which was blocked by: ${blockedWhy(b)}.`, () => plain(async () => {
+            const started = op.retry(t.key, who.name, step, roles);
+            await Promise.race([started, new Promise((r) => setTimeout(r, 50))]);
+            this.runs.track(t.key, started);
+            return { say: `Retrying ${spokenTask(t.key)}.`, task: t.key };
+          }), t.key);
+        }
+        case 'stop_task': {
+          const t = this.voiceTask(str('task', 200, true));
+          if (t.state === 'Done' || t.state === 'Failed') throw new McpToolError(`${spokenTask(t.key)} ended already (${t.state}).`);
+          const reason = str('reason', 500) || 'stopped by voice';
+          return prepare(actor, who, tool, `Stop ${spokenTask(t.key)}, ${t.title}: its running step is aborted and it ends Failed. It does not resume.`, () => plain(async () => {
+            const out = await op.stop(t.key, who.name, `${reason} (${who.name} via claude)`);
+            return { say: `Stopped ${spokenTask(t.key)}.`, task: t.key, state: out.state };
+          }), t.key);
+        }
+        case 'run_server_check': {
+          const name = str('server', 253, true);
+          const v = await plain(() => this.serverCheckApi('GET', encodeURIComponent(name), who)) as { can?: boolean; why?: string; server?: string; host?: string };
+          if (!v.can) throw new McpToolError(`No check on ${name}: ${v.why ?? 'it cannot run now'}.`);
+          return prepare(actor, who, tool, `Run the read-only check on ${v.server ?? name}${v.host ? ` (${v.host})` : ''} over SSH: uptime, disks, memory and the last log lines.`, () => plain(async () => {
+            const r = await this.serverCheckApi('POST', encodeURIComponent(name), who) as { check: { server: string; uptime: { up: string | null } | null; disks: { mount: string; pct: number | null }[]; memory: { totalMb: number; availableMb: number | null } | null; notes: string[] } };
+            const c = r.check;
+            const disk = [...c.disks].sort((x, y) => (y.pct ?? 0) - (x.pct ?? 0))[0];
+            const mem = c.memory && c.memory.availableMb !== null && c.memory.totalMb ? Math.round(100 - (c.memory.availableMb / c.memory.totalMb) * 100) : null;
+            return { say: [`Checked ${c.server}.`, c.uptime?.up ? `Up ${c.uptime.up}.` : '', disk ? `Fullest disk: ${disk.mount} at ${disk.pct ?? '?'}%.` : '', mem !== null ? `Memory ${mem}% used.` : '', c.notes.length ? `${c.notes.length} note${c.notes.length === 1 ? '' : 's'} in dop.` : ''].filter(Boolean).join(' '), check: c };
+          }));
+        }
+        case 'mute_finding': case 'ticket_finding': {
+          const id = Number(a.finding);
+          const f = Number.isInteger(id) ? store.getFinding(id) : undefined;
+          if (!f || f.workspace !== ws) throw new McpToolError(`There is no finding ${String(a.finding)}.`);
+          if (f.status !== 'open') throw new McpToolError(`Finding ${id} is ${f.status}, not open.`);
+          if (tool === 'mute_finding') {
+            const reason = str('reason', 200, true);
+            const mode = str('for', 10) || '7d';
+            if (!['1d', '7d', '30d', 'changed', 'forever'].includes(mode)) throw new McpToolError('for is 1d, 7d, 30d, changed or forever');
+            const span = mode === 'changed' ? 'until it changes' : mode === 'forever' ? 'for good' : `for ${mode.replace('d', '')} day${mode === '1d' ? '' : 's'}`;
+            return prepare(actor, who, tool, `Mute finding ${id}, ${f.title}, ${span}, because: ${reason}.`, () => plain(async () => {
+              await this.findingAct('mute', f, who, roles, { reason, for: mode });
+              return { say: `Muted finding ${id} ${span}.`, finding: id };
+            }));
+          }
+          const no = this.mayFile(roles);
+          if (no) throw new McpToolError(`You ${no}.`);
+          const opt = this.ticketChoices(f).options[0];
+          if (!opt) throw new McpToolError(`No repository takes a ticket for finding ${id}; file it in dop.`);
+          return prepare(actor, who, tool, `File a ticket for finding ${id}, ${f.title}, in ${opt.repo}.`, () => plain(async () => {
+            const r = await this.findingAct('ticket', f, who, roles, { repo: opt.repo }) as { ticket?: string; key?: string };
+            return { say: `Filed ${r.ticket ?? r.key ?? 'the ticket'} for finding ${id}.`, finding: id, ...r };
+          }));
+        }
+        case 'create_issue': {
+          const chat = this.o.chat, issues = this.o.chatIssues;
+          if (!chat || !issues) throw new McpToolError('Issues from the chat are not set up in this install.');
+          const last = [...chat.list(who.name).chats].sort((x, y) => y.at - x.at)[0];
+          if (!last) throw new McpToolError('You have no conversation in dop to file an issue from; start one in dop first.');
+          const opts = await plain(() => issues.options(who.name, last.id));
+          if (opts.blocked) throw new McpToolError(`Nothing is filed now: ${opts.blocked}.`);
+          const target = opts.targets.find((x) => x.id === (str('target', 120) || opts.default));
+          if (!target || target.pattern) throw new McpToolError(`Pick a tracker: ${spokenList(opts.targets.filter((x) => !x.pattern).map((x) => `${x.id} (${x.label})`), 5) || 'none is set up'}.`);
+          // take: dop starts on it at once, as the dashboard's "Create — dop takes it" (the label its intake takes)
+          const take = a.take === undefined || a.take === null || a.take === false || a.take === 'false' ? false : a.take === true || a.take === 'true' ? true : undefined;
+          if (take === undefined) throw new McpToolError('take is true or false.');
+          const unread = take ? unreadReason(target) : undefined;
+          if (unread) throw new McpToolError(`${unread} Create it without take, or in a repository an intake of this profile reads.`);
+          let title = str('title', 255), body = str('body', 20_000), once: string = randomUUID();
+          if (!title) { const d = await plain(() => issues.draft(who.name, last.id)); title = d.title; body = body || d.body; once = d.once; }
+          const takes = take ? `, and dop takes it now (label “${target.dopLabel}”, intake ${target.intake})` : '';
+          return prepare(actor, who, tool, `Create an issue in ${target.label} from your conversation "${last.title.slice(0, 80)}": "${title.slice(0, 200)}"${takes}.${opts.tier === 'W1' ? ` It then waits for an approver (W1)${take ? '; dop takes it once it is filed' : ''}.` : ''}`, () => plain(async () => {
+            const r = await issues.create(who.name, roles, { chat: last.id, once, target: target.id, title, body, labels: [], dop: take });
+            return r.state === 'created'
+              ? { say: `Created ${r.key}${take ? '; dop takes it now' : ''}.`, ...r, take }
+              : { say: `The issue waits for an approver in dop${take ? '; dop takes it once it is filed' : ''}.`, state: 'waiting', take, open: linkOf(actor, 'inbox/needs') };
+          }), undefined, { take, target: target.id, ...(take ? { label: target.dopLabel, intake: target.intake } : {}) });
+        }
+        default: throw new McpToolError(`unknown control tool ${tool}`);
+      }
+    };
+
+    return {
+      waiting, brief: () => brief(), status, explain, act,
+      confirm: async (actor, id) => {
+        const who = this.voiceWho(actor);
+        let p;
+        try { p = this.confirmations.take(id, who.name, actor.person!.grant); } catch (e) {
+          audit(actor, 'confirm', 'refused', { why: (e as Error).message.slice(0, 200) });
+          throw new McpToolError((e as Error).message);
+        }
+        quota(actor);
+        try {
+          const out = await p.run();
+          audit(actor, p.tool, 'done', { confirm: p.id });
+          return out;
+        } catch (e) {
+          audit(actor, p.tool, 'failed', { confirm: p.id, why: (e as Error).message.slice(0, 300) });
+          throw new McpToolError((e as Error).message);
+        }
+      },
+      cancel: (actor, id) => {
+        const who = this.voiceWho(actor);
+        const ok = this.confirmations.cancel(id, who.name);
+        if (ok) audit(actor, 'cancel', 'cancelled', { confirm: id });
+        return { say: ok ? 'Cancelled; nothing was done.' : 'There was nothing waiting with that id.' };
+      },
+    };
   }
 
   /** What the MCP tools read and do, for this profile only. */
@@ -3422,7 +4199,7 @@ export class ApiServer {
         return {
           steps: ib.approvals.map((a) => ({ task: a.task, title: a.title, step: a.step ?? null, tier: a.tier ?? null, does: a.does ?? null, env: a.env ?? null, requester: a.requester ?? null, fourEyes: a.fourEyes, since: a.since, ...(a.change ? { change: `${a.change.action} ${a.change.object}` } : {}) })),
           waiting: { decisions: this.decisions.list({ status: 'open', limit: 1000 }).length, settings: ib.config.length, sql: ib.sql.length, commands: ib.sshCommands.length, issues: ib.issues.length, messages: ib.outbox.length, profiles: ib.profiles },
-          note: 'Approvals are made by this profile\'s own people in the dashboard; nothing approves through MCP.',
+          note: 'Approvals are made by this profile\'s own people: in the dashboard, or by voice through their own Claude connector (approve_step, then confirm); nothing approves through an MCP token.',
         };
       },
       health: () => {
@@ -3446,7 +4223,7 @@ export class ApiServer {
         if (t.state === 'Done' || t.state === 'Failed') throw new Error(`${key} is ${t.state}: open a new task instead`);
         if (!store.takeQuota(`mcp-write:${actor.name}`, 1, 30, 30 / 3600)) throw new Error('at most 30 messages and new tasks an hour for one caller');
         const id = `${actor.name}-${createHash('sha256').update(`${key}\0${text}\0${this.now()}\0${Math.random()}`).digest('hex').slice(0, 12)}`;
-        store.audit({ task: key, actor: actor.name, kind: 'ticket.comment', data: { id, author: actor.name, at: this.now(), text: red(text).slice(0, 4000), via: actor.name.split(':')[0], ...(kind === 'plan' ? { proposal: 'plan' } : {}) } });
+        store.audit({ task: key, actor: actor.name, kind: 'ticket.comment', data: { id, author: actor.name, at: this.now(), text: red(text).slice(0, 4000), via: actor.person ? 'claude' : actor.name.split(':')[0], ...(kind === 'plan' ? { proposal: 'plan' } : {}) } });
         // a question dop asked waits for this answer: the task goes on
         if (t.state === 'Clarifying') void this.kick(key);
         return { task: key, id, note: kind === 'plan' ? 'written on the task; the planner considers it, the tiers decide what waits for approval' : 'written on the task' };
@@ -3470,6 +4247,7 @@ export class ApiServer {
       audit: (actor, kind, data, task) => { store.audit({ actor, kind, data, ...(task ? { task } : {}) }); },
       decisions: this.mcpDecisions(),
       work: this.mcpWork(),
+      voice: this.mcpVoice(),
       readOnly: () => (this.o.licence ? readOnlyReason(this.o.licence()) : undefined),
     };
   }
@@ -3530,8 +4308,9 @@ export class ApiServer {
     }
     if (b.action !== 'make') throw new HttpError(400, 'action: make or revoke');
     const asked = Array.isArray(b.scopes) ? (b.scopes as unknown[]).map(String) : READ_SCOPES;
-    const bad = asked.filter((x) => !isMcpScope(x));
-    if (bad.length) throw new HttpError(400, `unknown scope ${bad.join(', ')} (${MCP_SCOPES.join(', ')})`);
+    // control is never a static token's: only a person's Claude connector grant carries it (oauth.ts)
+    const bad = asked.filter((x) => !isMcpScope(x) || x === 'control');
+    if (bad.length) throw new HttpError(400, `unknown scope ${bad.join(', ')} (${STATIC_SCOPES.join(', ')}; control only through the Claude connector)`);
     if (!asked.length) throw new HttpError(400, 'at least one scope');
     const scopes = [...new Set(asked)] as McpScope[];
     const had = t.list().some((x) => x.name === name);
@@ -3720,6 +4499,21 @@ export class ApiServer {
       res.end(req.method === 'HEAD' ? undefined : body);
       return;
     }
+    // OAuth for the MCP server (oauth.ts): metadata, registration, sign-in and consent, tokens; the root address only
+    const oauth = internal ? undefined : this.oauthStore();
+    if (oauth && (url.pathname.startsWith('/.well-known/oauth-') || url.pathname.startsWith('/oauth/'))) {
+      this.oauthHttp(oauth).answer(req, res, url).catch((e: unknown) => {
+        this.o.log?.(`oauth ${req.method} ${url.pathname}: ${(e as Error).message}`);
+        if (!res.headersSent) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"error":"server_error"}'); } else res.end();
+      });
+      return;
+    }
+    // a Claude connector's token on the root MCP address: the profile it was granted for answers
+    if (oauth && url.pathname === '/api/mcp' && /^Bearer\s+dopoa_/i.test(req.headers.authorization ?? '')) {
+      const g = oauth.verify(String(req.headers.authorization).replace(/^Bearer\s+/i, '').trim());
+      const x = g ? this.group.list.find((s) => s.o.workspace === g.profile) : undefined;
+      if (x) { x.answer(req, res, url, internal); return; }
+    }
     const m = /^\/w\/([a-z0-9-]+)(\/.*)?$/.exec(url.pathname);
     if (m) {
       const x = this.group.list.find((s) => s.o.workspace === m[1]) ?? this.group.list.find((s) => workspaceAliases(s.o.workspace).includes(m[1]!));
@@ -3747,18 +4541,26 @@ export class ApiServer {
       if (url.pathname === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('User-agent: *\nDisallow: /\n'); return; }
       const f = this.o.ui?.(url.pathname === '/' ? '/index.html' : url.pathname);
       if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found\n'); return; }
-      res.writeHead(200, {
-        'Content-Type': f.type, 'Cache-Control': 'no-cache', 'X-Frame-Options': 'DENY',
+      const body = this.o.build && f.type.startsWith('text/html') ? Buffer.from(f.body.toString('utf8').replace('%DOP_BUILD%', this.o.build)) : f.body;
+      // no-cache: the browser asks every time, and the same file is a 304 without its body (the page is 1.7 MB)
+      const tag = `"${createHash('sha1').update(body).digest('base64url')}"`;
+      const head = {
+        'Cache-Control': 'no-cache', ETag: tag, 'X-Frame-Options': 'DENY',
         'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
-      });
-      res.end(this.o.build && f.type.startsWith('text/html') ? Buffer.from(f.body.toString('utf8').replace('%DOP_BUILD%', this.o.build)) : f.body);
+      };
+      if (String(req.headers['if-none-match'] ?? '').split(',').some((t) => t.trim().replace(/^W\//, '') === tag)) { res.writeHead(304, head); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': f.type, ...head });
+      res.end(body);
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
+    const t0 = performance.now();
     this.route(req, res, url, internal).then((v) => {
       if (req.method === 'GET' && res.headersSent && String(res.getHeader('content-type') ?? '').startsWith('text/event-stream')) return;
       if (res.writableEnded) return;
       const body = JSON.stringify(v ?? null);
+      // how long core took to answer (the browser's network panel shows it beside the time on the wire)
+      res.setHeader('Server-Timing', `app;dur=${(performance.now() - t0).toFixed(1)}`);
       res.writeHead(res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, { 'Content-Type': 'application/json' });
       res.end(body);
     }, (e: unknown) => {

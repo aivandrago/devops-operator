@@ -111,6 +111,17 @@ dop profile import hs hs.yaml                         # shows the diff, asks "Pr
   Secrets wait in an import request for a W1 approval in the dashboard.
 - Scripts: `DOP_PASSPHRASE_FILE=<file>` (the passphrase on its first line) and `DOP_TOTP=<code>` instead of questions.
 
+## Export and import knowledge
+
+```sh
+dop knowledge export hs > hs.knowledge.json                        # the knowledge only, JSON (no settings, no secrets)
+dop knowledge export hs --node payments --format md --out ./kb      # one branch as Markdown files to edit
+dop knowledge import hs ./kb                                        # the plan, then "Import this?"; --yes for scripts
+dop knowledge undo hs I3                                            # the whole import back
+```
+
+See [knowledge-export.md](knowledge-export.md): the formats, the plan, keep-status and undo.
+
 ## The app
 
 ```sh
@@ -131,7 +142,7 @@ dop               # or: dop tui [address] [--screen tasks]
 | `P` | switch the profile (the screen in view stays) |
 | `?` | help (`↑` `↓` `Space` scroll it) · `q` quit · `Ctrl-L` redraw |
 
-The dashboard's Fleet → Findings tab (Knowledge → Patterns until 2026-12-22, the Improve page before: the tag cloud, proposals, Scan now)
+The dashboard's Inbox → Findings tab (Knowledge → Patterns until 2026-12-22, the Improve page before: findings by problem, proposals, Scan now)
 has no screen here; Fleet's `Tab` still lists the findings. Open Findings in the browser.
 
 **The Inbox** starts with one line: `3 need you →`, or `✓ All clear` when nothing waits for you. Thin bars sit on the
@@ -189,8 +200,9 @@ In an open row:
 - **A settings proposal:** `a` approves as the second person, `x` rejects (it asks why, as for a step). The terminal does not send
   your own W1 proposal: it says that a second person approves it.
 - **The solo owner** (`DOP_SOLO_OWNER`, the only person of the profile) approves their own W1 change or four-eyes step
-  as in the dashboard, by typing its name, and also types a **fresh one-time code**. The terminal stays signed in for
-  days, so the code shows that you are at the keyboard.
+  by typing its name, and also types a **fresh one-time code** (the dashboard needs neither: one button there, in a
+  browser signed in with the code). A production command with the two-person rule off is confirmed in the terminal
+  by typing the host name, as before (the dashboard has a button that names it). The terminal stays signed in for days, so the code shows that you are at the keyboard.
 - **A task:** the plan, then the worker's log, live (the newest 200 lines first). `s` stops the task (with a reason)
   and `r` retries a blocked step.
 - **A source or intake** (on Sources, the row itself): `o` turns it on or off, with a reason for the audit. Turning on

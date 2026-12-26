@@ -372,12 +372,12 @@ export class ConnectionService implements ConnectionSecrets {
   }
 
   /** The address, token and repository list of a gitea-token credential of this workspace. */
-  gitea(credential: string, usedFor: string): { url: string; token: string; repositories: string[] } {
+  gitea(credential: string, usedFor: string): { url: string; token: string; repositories: string[]; writeRepositories?: string[] } {
     const c = this.entries('Credential').find((e) => e.name === credential && e.workspace === this.o.workspace)?.resource as Credential | undefined;
     const name = c?.spec.source?.store;
     if (!c || !name || c.spec.type !== 'gitea-token') throw new Error(`${credential}: no gitea-token credential with a stored connection in workspace ${this.o.workspace}`);
     if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
-    return { ...(JSON.parse(this.secret(name, 'gitea-token', usedFor)) as { url: string; token: string }), repositories: c.spec.repositories ?? [] };
+    return { ...(JSON.parse(this.secret(name, 'gitea-token', usedFor)) as { url: string; token: string }), repositories: c.spec.repositories ?? [], ...(c.spec.writeRepositories ? { writeRepositories: c.spec.writeRepositories } : {}) };
   }
 
   /** The login of a db-login credential of this workspace (a postgres or mysql ToolServer queries with it); core only. */

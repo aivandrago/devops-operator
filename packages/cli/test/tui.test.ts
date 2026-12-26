@@ -16,7 +16,7 @@ import { CredStore, normUrl } from '../src/tui/creds.js';
 import { Remote, SignInNeeded } from '../src/tui/remote.js';
 import { login, logout, whoami } from '../src/tui/login.js';
 import { App, NEED_KINDS, QUICK_HOLD_MS, feedState, needOf, quickLeft, quickOrder, tierChip, touched, type QuickQ, type ScreenId } from '../src/tui/app.js';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { dop } from '../src/dop.js';
 import { Vt, sample, until, world, type Sample, type World } from './tui-world.js';
 
@@ -916,7 +916,7 @@ describe.runIf(hasScript && existsSync(DOP))('dop tui: Knowledge quick answers w
 
 /** Review items in the test dop's knowledge (as the dashboard's quick-answers test seeds them): a conflict, a fact, a starter. */
 function seedKnowledge(data: string) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const ciA = know.addFact({ node: 'org:acme', text: 'CI runs on runner ci-old.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
   const ciB = know.addFact({ node: 'org:acme', text: 'CI runs on runner ci-new since the move.', status: 'proposed', replaces: ciA.id, source: { kind: 'learned', by: 'learn', confidence: 0.85, learnedKind: 'fact' } } as never);

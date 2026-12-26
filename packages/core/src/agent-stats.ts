@@ -1,5 +1,5 @@
 /**
- * How an agent does (owner 2026-12-22: "по агенту собирается статистика — может, какие-то инструкции неэффективны"):
+ * How an agent does (owner 2026-12-22):
  * plain code over the task history, no model, $0. Its runs are the tasks of its recipes (the Playbooks that name it)
  * in the last `days`: how they ended, verify, rework, people's corrections and rejections, asks, spend and time, per
  * recipe and per version of the agent (its pin, which hashes the instructions too: a change shows as before/after),

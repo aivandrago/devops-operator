@@ -69,6 +69,10 @@ const card = (more: Partial<SshCard> = {}): SshCard => ({ id: 'c1', server: 'ser
 
 describe('who approves a command card, and how', () => {
   it('two-person rule off: the one person signed in with a code approves a production command after typing the host', () => {
+    // a person in the dashboard: one button that names the host, nothing typed (owner 2026-12-25); a token still types
+    expect(cardApproval(card(), { by: 'lee', roles: [], twoPerson: false, anyone: true, click: true })).toMatchObject({ may: true, confirm: null, click: true, target: 'db-1', rule: expect.stringContaining('db-1 is production: the button names it') });
+    expect(cardApproval(card(), { by: 'lee', roles: ['platform-lead'], twoPerson: false, anyone: false, click: true })).toMatchObject({ confirm: 'db-1' });
+    expect(cardApproval(card({ production: false, env: 'staging', host: 'web-1' }), { by: 'lee', roles: [], twoPerson: false, anyone: true, click: true })).toMatchObject({ may: true, confirm: null });
     expect(cardApproval(card(), { by: 'lee', roles: [], twoPerson: false, anyone: true })).toMatchObject({ may: true, confirm: 'db-1', rule: expect.stringContaining('one person approves. db-1 is production: type db-1 to confirm') });
     expect(cardApproval(card({ production: false, env: 'staging', host: 'web-1' }), { by: 'lee', roles: [], twoPerson: false, anyone: true })).toMatchObject({ may: true, confirm: null });
   });
@@ -76,7 +80,7 @@ describe('who approves a command card, and how', () => {
     const tok = { by: 'lee', roles: ['platform-lead'], twoPerson: false, anyone: false };
     expect(cardApproval(card(), tok)).toMatchObject({ may: false });
     expect(cardApproval(card(), tok).stepUp).toBeUndefined();
-    expect(cardApproval(card(), { ...tok, stepUp: true })).toMatchObject({ may: false, stepUp: true, confirm: 'db-1', why: expect.stringContaining('one-time code') });
+    expect(cardApproval(card(), { ...tok, stepUp: true })).toMatchObject({ may: false, stepUp: true, confirm: null, click: true, target: 'db-1', why: expect.stringContaining('one-time code') });
     expect(cardApproval(card(), { ...tok, by: 'bob' })).toMatchObject({ may: true, confirm: 'db-1' });
     expect(cardApproval(card(), { ...tok, by: 'bob', roles: [] })).toMatchObject({ may: false });
   });
@@ -84,6 +88,10 @@ describe('who approves a command card, and how', () => {
     const on = { by: 'lee', roles: ['platform-lead'], twoPerson: true, anyone: false };
     expect(cardApproval(card(), on)).toMatchObject({ may: false, why: expect.stringContaining('second person'), rule: expect.stringContaining('Two-person rule is on: db-1 is production') });
     expect(cardApproval(card(), { ...on, soloYou: true })).toMatchObject({ may: true, solo: true, confirm: 'db-1' });
+    // in the dashboard (signed in with the code) one button, nothing typed; a terminal still types the host
+    expect(cardApproval(card(), { ...on, soloYou: true, soloClick: true })).toMatchObject({ may: true, solo: true, confirm: null, rule: expect.stringContaining('the audit records a self-approval') });
+    expect(cardApproval(card({ requester: 'bob' }), { ...on, soloYou: true, soloClick: true })).toMatchObject({ may: true, confirm: null });
+    expect(cardApproval(card(), { ...on, soloClick: true })).toMatchObject({ may: false });
     expect(cardApproval(card(), { ...on, by: 'bob' })).toMatchObject({ may: true, confirm: null });
     expect(cardApproval(card({ production: false, fourEyes: true, env: 'prod' }), on)).toMatchObject({ may: false });
     expect(cardApproval(card(), { by: 'mcp:helper', roles: [], twoPerson: false, anyone: true })).toMatchObject({ may: false });
@@ -115,6 +123,8 @@ describe('the chat: approve where you are', () => {
     expect(w.runs).toEqual([]);
     // the one person: the host name, then it runs
     expect(() => w.chat.decideCard(id, c.id, 'lee', ['lee'], 'approved', undefined, undefined, true)).toThrow(/type db-1 to confirm/);
+    // the click counts only for a person signed in with a code (anyone): a token with the role still types the host
+    expect(() => w.chat.decideCard(id, c.id, 'bob', ['bob', 'platform-lead'], 'approved', undefined, undefined, false, { click: true })).toThrow(/type db-1 to confirm/);
     w.chat.decideCard(id, c.id, 'lee', ['lee'], 'approved', undefined, undefined, true, { confirm: 'db-1' });
     await w.chat.idle();
     expect(w.runs.map((r) => r.argv.join(' '))).toEqual([OPS1.join(' ')]);
@@ -238,8 +248,9 @@ describe('rules that pile up: clean-up suggestions', () => {
 let api: ApiServer | undefined;
 afterEach(async () => { await api?.close(); api = undefined; });
 
-async function served() {
-  const w = world((_r, n) => (n === 0 ? { calls: [runCall('db-1', OPS1, 'find the biggest folders')], text: 'proposed' } : n === 1 ? { calls: [runCall('web-1', ['systemctl', 'restart', 'nginx'], 'stuck')], text: 'x' } : { calls: [], text: '' }), { twoPerson: false });
+async function served(o: { solo?: boolean } = {}) {
+  const twoPerson = !!o.solo;
+  const w = world((_r, n) => (n === 0 ? { calls: [runCall('db-1', OPS1, 'find the biggest folders')], text: 'proposed' } : n === 1 ? { calls: [runCall('web-1', ['systemctl', 'restart', 'nginx'], 'stuck')], text: 'x' } : { calls: [], text: '' }), { twoPerson });
   const tokens = new ApiTokens(join(w.dir, 'api-tokens.json'));
   const users = new ApiUsers(join(w.dir, 'api-users.json'));
   const seed = users.add('lee', ['platform-lead']).secret;
@@ -247,7 +258,7 @@ async function served() {
   const token = tokens.add('lee', ['platform-lead']);
   const { Operator } = await import('../src/index.js');
   const op = new Operator({ store: w.store, catalogue: w.settings.catalogue, model: w.model, workspace: 'acme' });
-  api = new ApiServer({ store: w.store, operator: op, catalogue: w.settings.catalogue, settings: w.settings, workspace: 'acme', tokens, users, chat: w.chat, twoPerson: false, pollMs: 20 });
+  api = new ApiServer({ store: w.store, operator: op, catalogue: w.settings.catalogue, settings: w.settings, workspace: 'acme', tokens, users, chat: w.chat, twoPerson, ...(o.solo ? { soloOwner: 'lee' } : {}), pollMs: 20 });
   const { port } = await api.listen(0);
   const call = async (method: string, path: string, x: { token?: string; cookie?: string; body?: unknown } = {}) => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { ...(x.token ? { Authorization: `Bearer ${x.token}` } : {}), ...(x.cookie ? { Cookie: x.cookie, 'X-DOP': '1' } : {}), ...(x.body ? { 'Content-Type': 'application/json' } : {}) }, ...(x.body ? { body: JSON.stringify(x.body) } : {}) });
@@ -259,10 +270,29 @@ async function served() {
     expect(r.status).toBe(200);
     return r.headers.get('set-cookie')!.split(';')[0]!;
   };
-  return { ...w, call, code: () => session({ name: 'lee', code: totp(seed, stepAt(Date.now())) }), tokenCookie: () => session({ token }) };
+  return { ...w, call, token, code: () => session({ name: 'lee', code: totp(seed, stepAt(Date.now())) }), tokenCookie: () => session({ token }) };
 }
 
 describe('the API', () => {
+  it('the solo owner signed in with the code approves their own production command with one button; a token\'s browser does not', async () => {
+    const w = await served({ solo: true });
+    const { id } = w.chat.ask('lee', 'disk');
+    await w.chat.idle();
+    const pc = await w.code();
+    const ib = (await w.call('GET', '/api/inbox', { cookie: pc })).json as { sshCommands: (SshCard & { sshApproval: Record<string, unknown> })[] };
+    expect(ib.sshCommands[0]!.sshApproval).toMatchObject({ may: true, solo: true, confirm: null });
+    const card = ib.sshCommands[0]!.id;
+    const tc = await w.tokenCookie();
+    expect(((await w.call('GET', '/api/inbox', { cookie: tc })).json as typeof ib).sshCommands[0]!.sshApproval).toMatchObject({ may: false });
+    expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: tc, body: { chat: id, id: card, solo: true } })).status).toBe(403);
+    expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: pc, body: { chat: id, id: card } })).status).toBe(403);
+    expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: pc, body: { chat: id, id: card, solo: true } })).status).toBe(202);
+    await w.chat.idle();
+    expect(w.runs.map((r) => r.argv[0])).toEqual(['du']);
+    // the audit of a self-approval as before (the host as confirmed, solo and self)
+    expect(w.store.auditOf(['ssh.decided']).at(-1)).toMatchObject({ actor: 'lee', data: { decision: 'approved', confirmed: 'db-1', solo: true, self: true } });
+  });
+
   it('a token session sees why and steps up with the code; the person approves the production command with the host name', async () => {
     const w = await served();
     const { id } = w.chat.ask('lee', 'disk');
@@ -270,17 +300,22 @@ describe('the API', () => {
     const tc = await w.tokenCookie();
     expect((await w.call('GET', '/api/me', { cookie: tc })).json).toMatchObject({ approvals: { twoPerson: false, you: false, stepUp: true } });
     const ib = (await w.call('GET', '/api/inbox', { cookie: tc })).json as { sshCommands: (SshCard & { chat: string; sshApproval: Record<string, unknown> })[] };
-    expect(ib.sshCommands[0]!.sshApproval).toMatchObject({ may: false, stepUp: true, confirm: 'db-1' });
+    expect(ib.sshCommands[0]!.sshApproval).toMatchObject({ may: false, stepUp: true, confirm: null, click: true, target: 'db-1' });
     expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: tc, body: { chat: id, id: ib.sshCommands[0]!.id, confirm: 'db-1' } })).status).toBe(403);
+    // the button's click from a token's browser or the token itself: refused (a token is never a person)
+    expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: tc, body: { chat: id, id: ib.sshCommands[0]!.id, click: true } })).status).toBe(403);
+    expect((await w.call('POST', '/api/chat/ssh/approve', { token: w.token, body: { chat: id, id: ib.sshCommands[0]!.id, click: true } })).status).toBe(403);
     // the same browser with the code: a person, who approves
     const pc = await w.code();
     expect((await w.call('GET', '/api/me', { cookie: pc })).json).toMatchObject({ approvals: { you: true, stepUp: false } });
     const chat = (await w.call('GET', `/api/chat/${id}`, { cookie: pc })).json as { messages: { data?: Record<string, unknown> }[] };
-    expect(chat.messages.find((m) => m.data?.ssh)!.data).toMatchObject({ sshApproval: { may: true, confirm: 'db-1', rule: expect.stringContaining('Two-person rule is off') }, sshAllow: { readOnly: true } });
+    expect(chat.messages.find((m) => m.data?.ssh)!.data).toMatchObject({ sshApproval: { may: true, confirm: null, click: true, target: 'db-1', rule: expect.stringContaining('Two-person rule is off') }, sshAllow: { readOnly: true } });
+    // neither the click nor the name: refused
     expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: pc, body: { chat: id, id: ib.sshCommands[0]!.id } })).status).toBe(400);
-    expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: pc, body: { chat: id, id: ib.sshCommands[0]!.id, confirm: 'db-1' } })).status).toBe(202);
+    expect((await w.call('POST', '/api/chat/ssh/approve', { cookie: pc, body: { chat: id, id: ib.sshCommands[0]!.id, click: true } })).status).toBe(202);
     await w.chat.idle();
     expect(w.runs.map((r) => r.argv[0])).toEqual(['du']);
+    expect(w.store.auditOf(['ssh.decided']).at(-1)).toMatchObject({ actor: 'lee', data: { decision: 'approved', confirmed: 'db-1', via: 'click', twoPerson: false } });
   });
 
   it('Allow always: a Policy proposal the same person approves right there; Settings → Permissions lists, tests and removes', async () => {

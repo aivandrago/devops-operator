@@ -1,6 +1,6 @@
 /**
  * FinOps Operator and Ward Operator as sources in a real browser: the Inbox's Security section (rank, new/changed,
- * Seen, a fix task for critical and high only), Fleet's score with its trend and the cluster's cost, both dashboards
+ * Seen, a fix task for critical and high only), the cluster's Status tab with the score, its trend and the cost, both dashboards
  * (one panel per cluster), the Spend page's infrastructure cost kept apart from model spend (the Canvas's Cost layer is
  * in ui.canvas.browser.test.ts), and "poller · N checks today · $0" on Sources. The answers of
  * core are stubbed with page.route in the shape core sends; the rest is a real serve. Sample data only.
@@ -46,7 +46,7 @@ const finding = (name: string, level: string, rank: number) => ({ name, rank, pr
 const security = (score: number, findings: ReturnType<typeof finding>[]) => ({ score, counts: { critical: 1, high: 1, medium: 0, low: 3, info: 0, suppressed: 0, total: 5 }, checks: 23, generatedAt: now - 120_000, error: null, byCategory: {}, findings });
 
 describe.runIf(!!PW)('FinOps and Ward sources in the browser', () => {
-  it('Inbox security, Fleet score and cost, both dashboards, Spend, Sources at $0', async () => {
+  it('Inbox security, the score and cost of a cluster, both dashboards, Spend, Sources at $0', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -95,10 +95,10 @@ describe.runIf(!!PW)('FinOps and Ward sources in the browser', () => {
       expect(posted[0]).toMatch(/^POST \/api\/findings\/act \{"action":"fix","ids":\[11\]\}/);
       expect(posted[1]).toMatch(/^POST \/api\/findings\/12\/seen/);
 
-      // Fleet: the score with its trend, and the cost (unknown: no price yet)
-      await page.goto(`${w.url}/#fleet/clusters`);   // the Fleet page with its Clusters chip; the score is on the card's back
-      await page.click('[data-cluster=own] [data-flip-btn=front]');
-      await page.waitForSelector('[data-cluster=own] [data-cluster-score="68"] svg[data-score-trend="3"]');
+      // the cluster's Status tab in Knowledge (Fleet's card until 2026-12-26): the score with its trend, and the cost (unknown: no price yet)
+      await page.goto(`${w.url}/#fleet/cluster/own`);   // the old address lands on the Status tab of its Knowledge node
+      await page.waitForSelector('[data-knode-panel=status] [data-cluster-page=own] [data-cluster-score="68"] svg[data-score-trend="3"]');
+      expect(new URL(page.url()).hash).toBe('#knowledge/node/cluster/own?tab=status');
       expect(await page.textContent('[data-cluster-cost="unpriced"]')).toContain('infra cost unknown: 1 node without a price');
 
       // the Ward dashboard: one panel per cluster, findings by rank, the trend, the cluster it could not read
@@ -134,7 +134,7 @@ describe.runIf(!!PW)('FinOps and Ward sources in the browser', () => {
       expect(await page.textContent('[data-infra-service=shop]')).toContain('250.00 EUR');
 
       // Sources: every operator source is read by a poller at no model cost
-      await page.goto(`${w.url}/#fleet/operators/skt-staging`);
+      await page.goto(`${w.url}/#settings/infrastructure/operators/skt-staging`);
       await page.waitForSelector('[data-op-drawer] [data-feed="Source/skt-staging"] [data-poller-cost]');
       expect(await page.textContent('[data-feed="Source/skt-staging"] [data-poller-cost]')).toMatch(/poller · \d+ checks? today · \$0/);
       expect(errors).toEqual([]);

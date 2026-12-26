@@ -5,10 +5,12 @@
  */
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from './sqlite-load.js';
 import { canonicalJson, sha256 } from './hash.js';
 import { StateError } from './store.js';
 import { newerSchema } from './sqlite.js';
+import { attachConfigDb, configWritten, detachConfigDb, dirKey } from './store-rows.js';
 
 /**
  * The schema version of config.db, kept in its meta table under `schema`. Raise it with every change of the tables
@@ -89,7 +91,7 @@ export class ConfigStore {
   constructor(readonly path: string, opts: { now?: () => number } = {}) {
     this.now = opts.now ?? Date.now;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
+    this.db = openSqlite(path);
     this.db.exec('PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
     // a newer file is refused before anything is written to it, the journal mode and the tables included
     const hasMeta = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined;
@@ -104,6 +106,8 @@ export class ConfigStore {
     if (!cols.includes('file')) this.db.exec('ALTER TABLE versions ADD COLUMN file TEXT');
     if (!cols.includes('solo')) this.db.exec('ALTER TABLE versions ADD COLUMN solo INTEGER');
     if (schema < CONFIG_SCHEMA) this.setMeta('schema', String(CONFIG_SCHEMA));
+    // part config of the double write: every table of this file kept as rows in the profile's store too (store-rows.ts)
+    if (path !== ':memory:') attachConfigDb(dirKey(path), this.db);
   }
 
   /** A setting of the store itself, e.g. when the folder was imported. */
@@ -121,7 +125,10 @@ export class ConfigStore {
     return !(this.db.prepare('SELECT 1 FROM versions LIMIT 1').get());
   }
 
-  close(): void { this.db.close(); }
+  close(): void {
+    if (this.path !== ':memory:') detachConfigDb(dirKey(this.path), this.db);
+    this.db.close();
+  }
 
   /** Several saves in one transaction: all or none, and one sync to disk (the folder import). */
   batch<T>(fn: () => T): T { return this.tx(fn); }
@@ -135,6 +142,7 @@ export class ConfigStore {
     try {
       const out = fn();
       this.db.exec('COMMIT');
+      configWritten(this.db);
       return out;
     } catch (e) {
       try { this.db.exec('ROLLBACK'); } catch { /* already gone */ }

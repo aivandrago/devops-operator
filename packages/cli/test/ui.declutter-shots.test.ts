@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -27,7 +27,7 @@ describe.runIf(!!PW && !!SHOTS)('declutter screenshots', () => {
     await run(['api', 'token', 'add', 'platform-lead', ...common], { out: (s) => out.push(s), err: () => undefined });
     const token = out[0]!.split('\n')[0]!;
     await run(['task', 'new', 'PLAT-7', 'Resize staging node group', ...common], { out: () => undefined, err: () => undefined });
-    const st = openWorkspaceState(join(dir, 'data'), 'acme');
+    const st = openProfileState(join(dir, 'data'), 'acme');
     const now = Date.now();
     for (let i = 23; i >= 0; i--) {
       const at = now - i * 3_600_000 - 60_000;
@@ -105,7 +105,7 @@ describe.runIf(!!PW && !!SHOTS)('declutter screenshots', () => {
           }
           const stop = page.locator('[data-kill-open]');
           if (await stop.count()) {
-            await page.goto(`http://127.0.0.1:${port}/#fleet/all`);
+            await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/servers`);
             await page.waitForSelector('[data-kill-open]');
             await page.waitForTimeout(900);
             await page.click('[data-kill-open]');

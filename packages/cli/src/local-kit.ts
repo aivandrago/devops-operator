@@ -8,6 +8,9 @@
  * - **source**: inside a checkout of the repository (compose.yaml and images/core/Dockerfile here), or with -f, the
  *   checkout's compose files are used and Compose builds the images, as before.
  *
+ * The engine is Docker or Podman (container-engine.ts): --engine, DOP_CONTAINER_ENGINE, the one of the last up, or the
+ * first that works.
+ *
  * Node's own modules and core's dependency-free discover-paths only: the client binary carries this file.
  */
 import { spawnSync } from 'node:child_process';
@@ -16,19 +19,21 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { mountPlan, type Mount } from '@devops-operator/core/discover-paths';
 import { VERSION } from './tui/remote.js';
+import { captureRun, detectEngine, wantedEngine, type Capture, type Engine, type EngineName, type Env } from './container-engine.js';
+
+export type { Env } from './container-engine.js';
 
 export interface LocalIo { out(s: string): void; err(s: string): void }
-/** Runs a command with the terminal attached; returns its exit code. */
-export type Runner = (argv: string[]) => number;
-export const runInherit: Runner = (argv) => spawnSync(argv[0]!, argv.slice(1), { stdio: 'inherit' }).status ?? 1;
-/** The same without output: is Docker there. */
-export const runQuiet: Runner = (argv) => { const r = spawnSync(argv[0]!, argv.slice(1), { stdio: 'ignore' }); return r.error ? 127 : r.status ?? 1; };
+/** Runs a command with the terminal attached, env added to this process's; returns its exit code. */
+export type Runner = (argv: string[], env?: Env) => number;
+const withEnv = (env?: Env) => (env && Object.keys(env).length ? { ...process.env, ...env } : process.env);
+export const runInherit: Runner = (argv, env) => spawnSync(argv[0]!, argv.slice(1), { stdio: 'inherit', env: withEnv(env) }).status ?? 1;
+/** The same without output. */
+export const runQuiet: Runner = (argv, env) => { const r = spawnSync(argv[0]!, argv.slice(1), { stdio: 'ignore', env: withEnv(env) }); return r.error ? 127 : r.status ?? 1; };
 
 /** Where the released images are: public, anonymous pull, amd64 and arm64. DOP_REGISTRY replaces it. */
 export const RELEASE_REGISTRY = 'ghcr.io/aivandrago';
 export const IMAGE_NAMES = { core: 'dop', hostHelper: 'dop-host-helper', toolbox: 'dop-toolbox' } as const;
-
-export interface Env { [k: string]: string | undefined }
 
 /** The images of this release (each can be replaced: DOP_IMAGE, DOP_HOST_HELPER_IMAGE, DOP_TOOLBOX). */
 export function releaseImages(env: Env = process.env, version = VERSION): { core: string; hostHelper: string; toolbox: string } {
@@ -49,7 +54,7 @@ export function localDir(env: Env = process.env, home = homedir()): string {
 }
 
 /** Settings kept between runs of `local up` (in settings.json of the folder). */
-export interface LocalSettings { soloOwner?: string; noAuth?: boolean; port?: number }
+export interface LocalSettings { soloOwner?: string; noAuth?: boolean; port?: number; engine?: EngineName }
 
 const q = (s: string) => JSON.stringify(s);
 
@@ -96,12 +101,30 @@ export function releaseCompose(o: { image: string; version: string; settings: Lo
   ].join('\n');
 }
 
+/** How the engine changes the host helper's container (container-engine.ts); Docker: nothing. */
+export interface EngineShape { name: EngineName; rootless: boolean }
+
+/**
+ * Podman: its SELinux (the machine on macOS, Fedora and RHEL) labels a volume per container, so the socket volume of
+ * core and the helper is shared (:z); on Linux your own files keep their label, so the helper reads them unlabelled;
+ * rootless on Linux your files belong to uid 0 of the user namespace, which is you, so the helper runs as that.
+ */
+export function engineShape(e: EngineShape | undefined, platform: NodeJS.Platform, uid: number, gid: number): { uid: number; gid: number; share: string; labelOff: boolean; nsRoot: boolean } {
+  const podman = e?.name === 'podman', linux = platform === 'linux';
+  const nsRoot = podman && e.rootless && linux;
+  return { uid: nsRoot ? 0 : uid, gid: nsRoot ? 0 : gid, share: podman ? ':z' : '', labelOff: podman && linux, nsRoot };
+}
+
 /**
  * The compose override of `up --discover`: the host helper as the person's own user, their files read-only. `image`
- * names the helper's image; `build` (the source way) builds it from the checkout instead.
+ * names the helper's image; `build` (the source way) builds it from the checkout instead. `engine`: see engineShape.
  */
-export function discoverOverride(o: { home: string; uid: number; gid: number; mounts: { host: string; container: string }[]; at: string; platform: NodeJS.Platform; image?: string; build?: boolean }): string {
+export function discoverOverride(o: { home: string; uid: number; gid: number; mounts: { host: string; container: string }[]; at: string; platform: NodeJS.Platform; image?: string; build?: boolean; engine?: EngineShape }): string {
   const image = o.image ?? 'dop-host-helper:latest';
+  const sh = engineShape(o.engine, o.platform, o.uid, o.gid);
+  const userNote = sh.nsRoot
+    ? '# uid 0 of rootless Podman is you on the host: files of mode 600 stay readable, still no capability'
+    : `# your own user: files of mode 600 stay readable${o.platform === 'darwin' ? (o.engine?.name === 'podman' ? " (Podman's machine shares /Users)" : ' (Docker Desktop shares /Users)') : ''}`;
   const lines = [
     `# made by \`dop local up --discover\` on ${o.at} (docs/discover.md). Your config files, read-only, for the host helper only:`,
     '# core never mounts them, and dop keeps no secret of them. Re-run up --discover to change the list; delete this file to stop.',
@@ -109,26 +132,26 @@ export function discoverOverride(o: { home: string; uid: number; gid: number; mo
     '  core:',
     '    environment:',
     '      DOP_HOST_HELPER: unix:///run/dop-host/helper.sock',
-    `    group_add: [${q(String(o.gid))}]`,
+    `    group_add: [${q(String(sh.gid))}]`,
     '    volumes:',
-    '      - dop-host:/run/dop-host',
+    `      - dop-host:/run/dop-host${sh.share}`,
     '    depends_on: [host-helper]',
     '  host-helper:',
     `    image: \${DOP_HOST_HELPER_IMAGE:-${image}}`,
     ...(o.build ? ['    build: { context: ., dockerfile: images/host-helper/Dockerfile }'] : []),
     `    command: ["--listen", "/run/dop-host/helper.sock", "--root", "/host/root", "--home", ${q(o.home)}]`,
-    `    user: ${q(`${o.uid}:${o.gid}`)}             # your own user: files of mode 600 stay readable${o.platform === 'darwin' ? ' (Docker Desktop shares /Users)' : ''}`,
+    `    user: ${q(`${sh.uid}:${sh.gid}`)}             ${userNote}`,
     '    read_only: true',
     '    tmpfs: [/tmp]',
     '    cap_drop: [ALL]',
-    '    security_opt: ["no-new-privileges:true"]',
+    sh.labelOff ? '    security_opt: ["no-new-privileges:true", "label=disable"]   # SELinux: your files keep their own label' : '    security_opt: ["no-new-privileges:true"]',
     '    environment:',
     `      HOME: ${q(`/host/root${o.home}`)}`,
     '      CLOUDSDK_CORE_DISABLE_PROMPTS: "1"',
     '      GH_PROMPT_DISABLED: "1"',
     '    restart: unless-stopped',
     '    volumes:',
-    '      - dop-host:/run/dop-host',
+    `      - dop-host:/run/dop-host${sh.share}`,
     ...o.mounts.map((m) => `      - ${q(`${m.host}:${m.container}:ro`)}`),
     'volumes:',
     '  # the socket between core and the helper, in memory, owned by your user and group',
@@ -136,7 +159,7 @@ export function discoverOverride(o: { home: string; uid: number; gid: number; mo
     '    driver_opts:',
     '      type: tmpfs',
     '      device: tmpfs',
-    `      o: ${q(`uid=${o.uid},gid=${o.gid},mode=0770,size=1m`)}`,
+    `      o: ${q(`uid=${sh.uid},gid=${sh.gid},mode=0770,size=1m`)}`,
     '',
   ];
   return lines.join('\n');
@@ -145,6 +168,7 @@ export function discoverOverride(o: { home: string; uid: number; gid: number; mo
 export const LOCAL_HELP = `usage:
   dop local up [--discover] [--solo-owner <name>] [--no-auth|--auth] [--port <n>] [--pull] [--no-wait]
                [--paths <ids>] [--add-path <path>] [--dry-run] [--source|--release] [--build] [-f <compose file>]…
+               [--engine docker|podman|auto]
       start dop with Docker Compose and wait until it answers on http://127.0.0.1:8770.
       Outside a checkout (the release way) dop writes its own compose files to ${'~'}/.local/share/dop/local
       (DOP_LOCAL_DIR) with the images of this version, and pulls them: nothing is built. Inside a checkout of
@@ -153,18 +177,22 @@ export const LOCAL_HELP = `usage:
       --solo-owner    you alone approve your own changes (DOP_SOLO_OWNER); kept for the next up, '' clears it
       --no-auth       no sign-in, for you alone on this machine (compose.no-auth.yaml); --auth switches it back
       --pull          pull the images again even when they are here
+      --engine        Docker or Podman (DOP_CONTAINER_ENGINE); auto, the default: the one of the last up, else the
+                      first that works, Docker then Podman. Podman: its own machine per user on macOS, rootless on Linux
   dop local down [-v]              stop it; -v also deletes its data (state, config, sign-in, the stored key)
   dop local ps | logs [-f] [<service>]   its containers · their logs
-      (in a checkout with other compose files: --file <f> before the command's own arguments, once per file)
+      (in a checkout with other compose files: --file <f> before the command's own arguments, once per file;
+       --engine docker|podman there too)
   dop local admin <command>…       a dop admin command in a core container: e.g. dop local admin api user add
                                    <you> --roles platform-lead, dop local admin doctor
   dop local run <command>…         any other dop command in a core container: e.g. dop local run task new PLAT-1 "…"
-  dop local compose <args>…        docker compose itself, with dop's files
+  dop local compose <args>…        compose itself (docker compose, or the one used with Podman), with dop's files
   dop local dir                    the folder of the release way's compose files`;
 
 interface UpFlags {
   discover: boolean; dry: boolean; files: string[]; only?: string[]; extra: string[]; home: string; root: string;
   pull: boolean; wait: boolean; build: boolean; mode?: 'source' | 'release'; soloOwner?: string; noAuth?: boolean; port?: number;
+  engine?: string;
 }
 
 function upFlags(args: string[], env: Env, home: string): UpFlags | string {
@@ -188,6 +216,7 @@ function upFlags(args: string[], env: Env, home: string): UpFlags | string {
       else if (a === '--solo-owner') f.soloOwner = val().trim();
       else if (a === '--no-auth') f.noAuth = true;
       else if (a === '--auth') f.noAuth = false;
+      else if (a === '--engine') f.engine = val();
       else if (a === '--port') {
         const p = Number(val());
         if (!Number.isInteger(p) || p < 1 || p > 65535) return '--port: a port number';
@@ -219,6 +248,8 @@ export interface LocalCtx {
   run?: Runner;
   /** Runs a check without output (docker compose version); defaults to runQuiet, or to run when run is given. */
   probe?: Runner;
+  /** Runs a check and keeps its output (finding the engine); defaults to probe's code, or to the real command. */
+  capture?: Capture;
   env?: Env;
   cwd?: string;
   home?: string;
@@ -233,6 +264,25 @@ export interface LocalCtx {
 }
 
 const defaultReady = async (url: string) => { try { return (await fetch(url, { signal: AbortSignal.timeout(3000) })).ok; } catch { return false; } };
+
+/** The engine for this command, or what is missing (container-engine.ts). */
+export function engineFor(c: LocalCtx, flag?: string, saved?: EngineName): Engine | string {
+  const probe = c.probe ?? c.run;
+  const capture: Capture = c.capture ?? (probe ? (argv, env) => ({ code: probe(argv, env), out: '', err: '' }) : captureRun);
+  const r = detectEngine({ env: c.env ?? process.env, platform: c.platform ?? process.platform, home: c.home ?? homedir(), capture, ...(flag !== undefined ? { flag } : {}), ...(saved ? { saved } : {}) });
+  return 'error' in r ? r.error : r;
+}
+
+/** The engine shape of a dry run: Podman when it is asked for, without asking it anything. */
+function dryShape(c: LocalCtx, flag?: string, saved?: EngineName): EngineShape | undefined {
+  return dryEngine(c, flag, saved).startsWith('podman') ? { name: 'podman', rootless: true } : undefined;
+}
+
+/** The engine the dry run would name, without asking anything. */
+function dryEngine(c: LocalCtx, flag?: string, saved?: EngineName): string {
+  const w = wantedEngine({ ...(flag !== undefined ? { flag } : {}), env: c.env ?? process.env, ...(saved ? { saved } : {}) });
+  return typeof w !== 'string' && w.want === 'podman' ? 'podman compose' : 'docker compose';
+}
 
 function ids(c: LocalCtx): { uid: number; gid: number } {
   const u = userInfo();
@@ -262,16 +312,22 @@ export async function localUp(args: string[], c: LocalCtx): Promise<number> {
     const files = given.flatMap((x) => ['-f', resolve(cwd, x)]);
     // as plain docker compose does: compose.override.yaml of the checkout, when no -f names the files
     if (!f.files.length && existsSync(join(cwd, 'compose.override.yaml'))) files.push('-f', join(cwd, 'compose.override.yaml'));
+    if (f.dry) {
+      if (f.discover) c.io.out(discoverOverride({ home: f.home, uid, gid, mounts: plan(), at, platform, build: true, engine: dryShape(c, f.engine) }));
+      else c.io.out(`${dryEngine(c, f.engine)} ${files.join(' ')} up -d${f.build ? ' --build' : ''}`);
+      return 0;
+    }
+    const e = engineFor(c, f.engine);
+    if (typeof e === 'string') { c.io.err(`dop local up: ${e}`); return 1; }
+    if (e.name !== 'docker') c.io.out(`engine: ${e.label}`);
     if (f.discover) {
       const mounts = plan();
-      const text = discoverOverride({ home: f.home, uid, gid, mounts, at, platform, build: true });
       const out = join(dirname(compose), 'compose.discover.yaml');
-      if (f.dry) { c.io.out(text); return 0; }
-      writeFileSync(out, text, { mode: 0o644 });
+      writeFileSync(out, discoverOverride({ home: f.home, uid, gid, mounts, at, platform, build: true, engine: e }), { mode: 0o644 });
       c.io.out(`wrote ${out}: ${mounts.length} path${mounts.length === 1 ? '' : 's'} read-only into the host helper (dop discover --print lists them)`);
       files.push('-f', out);
-    } else if (f.dry) { c.io.out(`docker compose ${files.join(' ')} up -d${f.build ? ' --build' : ''}`); return 0; }
-    return run(['docker', 'compose', ...files, 'up', '-d', ...(f.discover || f.build ? ['--build'] : [])]);
+    }
+    return run([...e.compose, ...files, 'up', '-d', ...(f.discover || f.build ? ['--build'] : [])], e.composeEnv);
   }
 
   if (f.build) { c.io.err('dop local up --build: building needs a checkout of the repository (run it there); the release way pulls the images'); return 2; }
@@ -283,13 +339,18 @@ export async function localUp(args: string[], c: LocalCtx): Promise<number> {
   if (f.port !== undefined) settings.port = f.port;
   const images = releaseImages(env);
   const compose = releaseCompose({ image: images.core, version: VERSION, settings, at });
-  const discover = f.discover ? discoverOverride({ home: f.home, uid, gid, mounts: plan(), at, platform, image: images.hostHelper }) : undefined;
+  const discoverFor = (engine: EngineShape | undefined) => (f.discover ? discoverOverride({ home: f.home, uid, gid, mounts: plan(), at, platform, image: images.hostHelper, ...(engine ? { engine } : {}) }) : undefined);
   if (f.dry) {
+    const d = discoverFor(dryShape(c, f.engine, prev.engine));
+    c.io.out(`# ${dryEngine(c, f.engine, prev.engine)}`);
     c.io.out(`# ${join(dir, 'compose.yaml')}\n${compose}`);
-    if (discover) c.io.out(`# ${join(dir, 'compose.discover.yaml')}\n${discover}`);
+    if (d) c.io.out(`# ${join(dir, 'compose.discover.yaml')}\n${d}`);
     return 0;
   }
-  if ((c.probe ?? (c.run ? run : runQuiet))(['docker', 'compose', 'version']) !== 0) { c.io.err('dop local up needs Docker with Compose v2: OrbStack or Docker Desktop on macOS, Docker Engine with the compose plugin on Linux; start it, then run this again'); return 1; }
+  const e = engineFor(c, f.engine, prev.engine);
+  if (typeof e === 'string') { c.io.err(`dop local up: ${e}`); return 1; }
+  settings.engine = e.name;
+  const discover = discoverFor(e);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(join(dir, 'compose.yaml'), compose, { mode: 0o644 });
   writeFileSync(join(dir, 'settings.json'), JSON.stringify(settings, null, 2) + '\n', { mode: 0o600 });
@@ -298,10 +359,15 @@ export async function localUp(args: string[], c: LocalCtx): Promise<number> {
     writeFileSync(disc, discover, { mode: 0o644 });
     const n = (discover.match(/:ro"$/gm) ?? []).length;
     c.io.out(`wrote ${disc}: ${n} path${n === 1 ? '' : 's'} read-only into the host helper (dop discover --print lists them)`);
-  } else if (existsSync(disc)) c.io.out(`using ${disc} from an earlier up --discover (delete it to run without the host helper)`);
+  } else if (existsSync(disc)) {
+    c.io.out(`using ${disc} from an earlier up --discover (delete it to run without the host helper)`);
+    // written for the other engine: the helper's socket would not be shared (Podman) or keeps a needless label
+    if ((e.name === 'podman') !== readFileSync(disc, 'utf8').includes('/run/dop-host:z')) c.io.err(`note: ${disc} was written for ${e.name === 'podman' ? 'Docker' : 'Podman'}: run dop local up --discover again to write it for ${e.name === 'podman' ? 'Podman' : 'Docker'}`);
+  }
   if (!env.CLAUDE_CODE_OAUTH_TOKEN && !env.DOP_MODEL) c.io.err('note: CLAUDE_CODE_OAUTH_TOKEN is not set: dop starts, but works no task until it has Claude (claude setup-token, export it, dop local up again)');
   c.io.out(`dop ${VERSION}: ${images.core}${discover || existsSync(disc) ? `, ${images.hostHelper}` : ''}`);
-  const code = run(['docker', 'compose', '--project-directory', dir, ...releaseFiles(dir).flatMap((p) => ['-f', p]), 'up', '-d', '--pull', f.pull ? 'always' : 'missing']);
+  c.io.out(`engine: ${e.label}`);
+  const code = run([...e.compose, '--project-directory', dir, ...releaseFiles(dir).flatMap((p) => ['-f', p]), 'up', '-d', '--pull', f.pull ? 'always' : 'missing'], e.composeEnv);
   if (code !== 0 || !f.wait) return code;
   const url = `http://127.0.0.1:${settings.port ?? 8770}`;
   const ready = c.ready ?? defaultReady, sleep = c.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -322,28 +388,31 @@ export async function localUp(args: string[], c: LocalCtx): Promise<number> {
 }
 
 /** The compose files the other subcommands use: the checkout's when run in one, else dop's own folder. */
-function composeArgs(c: LocalCtx, args: string[]): { files: string[]; rest: string[] } | string {
+function composeArgs(c: LocalCtx, args: string[]): { files: string[]; rest: string[]; engine?: string; saved?: EngineName } | string {
   const env = c.env ?? process.env, cwd = c.cwd ?? process.cwd();
   const rest: string[] = [];
   const given: string[] = [];
   let mode: 'source' | 'release' | undefined;
+  let engine: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     // --file only: -f is logs' own (follow)
     if (rest.length === 0 && a === '--file') { const v = args[++i]; if (!v) return `${a} needs a value`; given.push(v); }
     else if (rest.length === 0 && a === '--source') mode = 'source';
     else if (rest.length === 0 && a === '--release') mode = 'release';
+    else if (rest.length === 0 && a === '--engine') { const v = args[++i]; if (!v) return `${a} needs a value`; engine = v; }
     else rest.push(a);
   }
   if (mode === 'source' || (mode !== 'release' && (given.length || isCheckout(cwd)))) {
     const fs = given.length ? given.map((x) => resolve(cwd, x)) : [resolve(cwd, 'compose.yaml')];
     if (!given.length) for (const x of ['compose.override.yaml', 'compose.discover.yaml']) if (existsSync(join(cwd, x))) fs.push(join(cwd, x));
-    return { files: fs.flatMap((p) => ['-f', p]), rest };
+    return { files: fs.flatMap((p) => ['-f', p]), rest, ...(engine !== undefined ? { engine } : {}) };
   }
   const dir = localDir(env, c.home ?? homedir());
   const files = releaseFiles(dir);
   if (!files.length) return 'dop is not set up on this machine yet: dop local up';
-  return { files: ['--project-directory', dir, ...files.flatMap((p) => ['-f', p])], rest };
+  const saved = loadSettings(dir).engine;
+  return { files: ['--project-directory', dir, ...files.flatMap((p) => ['-f', p])], rest, ...(engine !== undefined ? { engine } : {}), ...(saved ? { saved } : {}) };
 }
 
 export async function local(args: string[], c: LocalCtx): Promise<number> {
@@ -355,7 +424,9 @@ export async function local(args: string[], c: LocalCtx): Promise<number> {
     if (typeof ca === 'string') { c.io.err(ca); return 1; }
     const e = extra(ca.rest);
     if (typeof e === 'string') { c.io.err(e); return 2; }
-    return run(['docker', 'compose', ...ca.files, ...e]);
+    const en = engineFor(c, ca.engine, ca.saved);
+    if (typeof en === 'string') { c.io.err(`dop local ${sub}: ${en}`); return 1; }
+    return run([...en.compose, ...ca.files, ...e], en.composeEnv);
   };
   switch (sub) {
     case 'up': return localUp(rest, c);
@@ -375,10 +446,12 @@ export async function local(args: string[], c: LocalCtx): Promise<number> {
  * `dop discover` (the scan) where only the client binary is: the scan runs in the core image of this release, with
  * nothing but the paths `up --discover` would mount, read-only, as your own user, without network.
  */
-export function discoverInImage(o: { home: string; mounts: Mount[]; uid: number; gid: number; image: string; json: boolean; only?: string[] }): string[] {
+export function discoverInImage(o: { home: string; mounts: Mount[]; uid: number; gid: number; image: string; json: boolean; only?: string[]; cli?: string; engine?: EngineShape; platform?: NodeJS.Platform }): string[] {
+  const sh = engineShape(o.engine, o.platform ?? process.platform, o.uid, o.gid);
   return [
-    'docker', 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-    '--user', `${o.uid}:${o.gid}`, '--tmpfs', '/tmp', '-e', 'HOME=/tmp',
+    o.cli ?? 'docker', 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+    ...(sh.labelOff ? ['--security-opt', 'label=disable'] : []),
+    '--user', `${sh.uid}:${sh.gid}`, '--tmpfs', '/tmp', '-e', 'HOME=/tmp',
     ...o.mounts.flatMap((m) => ['-v', `${m.host}:${m.container}:ro`]),
     o.image, 'discover', '--root', '/host/root', '--home', o.home, ...(o.json ? ['--json'] : []), ...(o.only ? ['--paths', o.only.join(',')] : []),
   ];
@@ -389,6 +462,7 @@ export function clientScan(o: { home: string; json: boolean; only?: string[]; ex
   const { uid, gid } = ids(c);
   const mounts = mountPlan({ root: '', home: o.home }, { ...(o.only ? { only: o.only } : {}), extra: o.extra, platform: c.platform ?? process.platform });
   if (!mounts.length) { c.io.out('Nothing found in the known config files.'); return 0; }
-  if ((c.probe ?? (c.run ? run : runQuiet))(['docker', 'version', '--format', '{{.Server.Version}}']) !== 0) { c.io.err('dop discover runs its scan in the dop image: start Docker (OrbStack or Docker Desktop), or use dop discover --print (no Docker needed)'); return 1; }
-  return run(discoverInImage({ home: o.home, mounts, uid, gid, image: releaseImages(c.env ?? process.env).core, json: o.json, ...(o.only ? { only: o.only } : {}) }));
+  const e = engineFor(c, undefined, loadSettings(localDir(c.env ?? process.env, c.home ?? homedir())).engine);
+  if (typeof e === 'string') { c.io.err(`dop discover runs its scan in the dop image, and needs Docker or Podman for it (or use dop discover --print, no engine needed): ${e}`); return 1; }
+  return run(discoverInImage({ home: o.home, mounts, uid, gid, image: releaseImages(c.env ?? process.env).core, json: o.json, cli: e.cli, engine: e, platform: c.platform ?? process.platform, ...(o.only ? { only: o.only } : {}) }));
 }

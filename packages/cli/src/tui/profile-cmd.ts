@@ -78,12 +78,12 @@ export function askTty(prompt: string, hidden: boolean): Promise<string> {
   });
 }
 
-class Refused extends Error {}
+/** A refusal of the command line itself (exit 2). */
+export class Refused extends Error {}
 
-function opts(args: string[]): { pos: string[]; flags: Map<string, string | true> } {
+export function opts(args: string[], valued = new Set(['--recipient', '--identity', '--why'])): { pos: string[]; flags: Map<string, string | true> } {
   const pos: string[] = [];
   const flags = new Map<string, string | true>();
-  const valued = new Set(['--recipient', '--identity', '--why']);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a.startsWith('--')) {
@@ -97,7 +97,7 @@ function opts(args: string[]): { pos: string[]; flags: Map<string, string | true
 }
 
 /** The Remote of the context, pointed at the profile: no prefix when the context is that profile already. */
-async function remoteFor(profile: string, context: string | undefined, io: ProfileIo): Promise<Remote> {
+export async function remoteFor(profile: string, context: string | undefined, io: ProfileIo): Promise<Remote> {
   if (!PROFILE.test(profile)) throw new Refused(`not a profile name: ${profile}`);
   const creds = io.creds ?? new CredStore();
   const url = pickUrl(creds, { ...(context ? { context } : {}), ...(io.env ? { env: io.env } : {}) });
@@ -110,7 +110,7 @@ async function remoteFor(profile: string, context: string | undefined, io: Profi
   return r;
 }
 
-async function passphrase(io: ProfileIo, twice: boolean): Promise<string> {
+export async function passphrase(io: ProfileIo, twice: boolean): Promise<string> {
   const env = io.env ?? process.env;
   if (env.DOP_PASSPHRASE_FILE) {
     const v = (io.readFile ?? readFileSync)(env.DOP_PASSPHRASE_FILE).toString('utf8').split(/\r?\n/)[0] ?? '';

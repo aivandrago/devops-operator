@@ -282,8 +282,8 @@ export class Daemon {
     }
     p.replaceGroup('trackers', defs);
     if (this.o.flowScan) p.register({
-      id: 'scan:flow', name: 'Flow scan', service: 'state store', kind: 'scan', unit: 'ticket', everyMs: this.o.flowScan.everyMs ?? 86_400_000, link: { href: '#fleet/findings', label: 'Patterns' }, perRun: 'look', perItem: 'task',
-      does: 'Once a day (and on a click of Scan now in Fleet → Findings) goes through the history of every ticket of this profile: where work waited, what came back, which work repeats. What it finds becomes a finding in Fleet → Findings.',
+      id: 'scan:flow', name: 'Flow scan', service: 'state store', kind: 'scan', unit: 'ticket', everyMs: this.o.flowScan.everyMs ?? 86_400_000, link: { href: '#inbox/findings', label: 'Patterns' }, perRun: 'look', perItem: 'task',
+      does: 'Once a day (and on a click of Scan now in Inbox → Findings) goes through the history of every ticket of this profile: where work waited, what came back, which work repeats. What it finds becomes a finding in Inbox → Findings.',
       saves: 'The scan is arithmetic over the state: no ticket history is sent to a model to look for bottlenecks.',
       calls: [{ method: 'SQL', path: 'tasks, steps, approvals and audit of this profile in state.db', note: 'no network call' }],
     });

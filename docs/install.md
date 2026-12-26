@@ -125,9 +125,14 @@ DOP_SOLO_OWNER=<you>        # compose: environment of core; Kubernetes: an env e
   `<you>`. A second user turns it off at once (and back on when removed); with no user, or with `serve --no-auth`,
   it is off. API tokens (`DOP_TOKEN`, `api token add`, poller, receiver, machine and source tokens) never count as a
   person and can never self-approve, whatever their name or roles.
-- Only `<you>`, signed in with your code, can approve your own change, and only with the separate button
-  "Approve my own change (solo owner)" and the resource or step name typed to confirm (API:
-  `{ "solo": true, "confirm": "<name>" }` on the approve call). The usual Approve still refuses your own change.
+- Only `<you>`, signed in to the dashboard with your code, can approve your own change, and only with the separate
+  button **Approve my own change** (the card says it is your own change and that the audit records a
+  self-approval). Nothing is typed (API: `{ "solo": true }` on the approve call; a `confirm` sent anyway must be the
+  right name). The usual Approve still refuses your own change. From a terminal (`dop login`, the TUI) the name is
+  still typed, with a fresh one-time code.
+- A browser signed in with your code stays signed in 30 days after its last use (90 days at most,
+  `DOP_CODE_SESSION_DAYS` changes the 30), also over a restart of core: you type the code about once a month per
+  browser, not per approval (docs/sign-in.md).
 - The Policy's approver roles still apply: give yourself the role (`api user add <you> --roles platform-lead`).
 - There is no waiting delay. The audit records `config.approved` / `approval.approved` with `solo: true, self: true`;
   the history shows "self-approved (solo owner)", and the header shows a "Solo owner" badge while the mode is on.
@@ -156,17 +161,17 @@ docker compose -f compose.yaml -f compose.workers.yaml config -q
 
 The combinations above are all valid compose; `compose.host-core.yaml` stands alone.
 
-### Experimental: the embedded memory store (`DOP_STORE=embedded`, off by default)
+### Experimental: the embedded memory store (`DOP_STORE=kurwa`, off by default)
 
-With `DOP_STORE=embedded`, knowledge search and the drafts dop keeps for review (the model's answers) go through an
-embedded store in the core process, in `<data>/<profile>/embedded/` next to `state.db`. SQLite stays the record: facts and
+With `DOP_STORE=kurwa`, knowledge search and the drafts dop keeps for review (the model's answers) go through an
+embedded store in the core process, in `<data>/<profile>/kurwa/` next to `state.db`. SQLite stays the record: facts and
 document chunks are written there as always, and the embedded index follows it, so turning the switch off goes back to
 plain SQLite with nothing lost (the drafts made while it was on are made again when asked).
 
 ```sh
-DOP_STORE=embedded
-DOP_EMBEDDED_ADDON=/opt/embedded/core        # the store's Node package (its index.js and the .node addon)
-DOP_EMBED_MODEL=/opt/embedded/potion-base-8M   # optional: a static embedding model (vocab.txt + model.safetensors)
+DOP_STORE=kurwa
+DOP_KURWA_ADDON=/opt/kurwa/core        # the store's Node package (its index.js and the .node addon)
+DOP_EMBED_MODEL=/opt/kurwa/potion-base-8M   # optional: a static embedding model (vocab.txt + model.safetensors)
 ```
 
 With a model, search adds vector similarity to the text index, so a fact worded differently from the question is found
@@ -174,16 +179,16 @@ too, and duplicate checks see paraphrases; embedding is local (no API call, abou
 their text and full-text index in SQLite; the store holds only their vectors. Only one process holds the store; a CLI
 command run next to `serve` searches with SQLite alone.
 
-### The double write (`DOP_STORE=embedded-dual`): moving state into the embedded store
+### The double write (`DOP_STORE=kurwa-dual`): moving state into the embedded store
 
 The switch of the record itself goes part by part, each written to both stores for a release while SQLite still
 answers every read:
 
 ```sh
-DOP_STORE=embedded-dual
+DOP_STORE=kurwa-dual
 DOP_STORE_DUAL=knowledge,spend,audit        # the parts written double (this build: knowledge, spend, audit)
-DOP_EMBEDDED_ADDON=/opt/embedded/core
-DOP_EMBED_MODEL=/opt/embedded/potion-base-8M   # optional, as above
+DOP_KURWA_ADDON=/opt/kurwa/core
+DOP_EMBED_MODEL=/opt/kurwa/potion-base-8M   # optional, as above
 ```
 
 At its start `serve` copies each part into the store (facts and learned nodes and edges as records, their history as
@@ -202,6 +207,148 @@ dop admin migrate-store <data>/<profile>/state.db             # copy (or verify)
 
 Rollback: unset `DOP_STORE`. The next start removes the triggers and the record of the copy; SQLite was complete all
 along. Turning it on again copies again.
+
+**The read switch** (`DOP_STORE_READ`, a list among the parts written double): once a part has had a week of
+side-by-side reads without a difference (and, for knowledge, the search agreement holds), the store answers that
+part's reads and SQLite is asked beside it now and then (at most once a kind of read every 2 s):
+
+```sh
+DOP_STORE_READ=knowledge,spend              # unset or empty: SQLite answers every read
+DOP_STORE_READ_WAIT_HOURS=24                # optional: clean side-by-side hours before a part moves (0–168, default 168)
+```
+
+Before the week is over the part stays on SQLite and Health says until when. A difference sends that part's reads
+back to SQLite (SQLite's answer is returned) until dop starts again, and moves the week; any error of the store
+returns SQLite's answer. Writes still go to SQLite first, so SQLite stays complete. Knowledge searches keep SQLite's
+ranking; quota checks stay on SQLite. **Settings → Health → Embedded store** shows "Reads from the store": the parts
+the store answers, the reads it answered and those that went back to SQLite, and why a part is held. Rollback: unset
+`DOP_STORE_READ` (nothing to copy back).
+
+**Poller telemetry** (`pollers`, phase 3 step 1; off unless named): `DOP_STORE_DUAL=knowledge,spend,audit,pollers`
+also writes the poller runs (the ring of 50 a component), hours and days to the store and compares the Health
+telemetry reads. It needs a store module with schemas (KurwaDB ADR 0017 step 0); an older one leaves the part off and
+Health names why. The first copy gives the store schemas, after which **an older store module cannot open it**: copy
+`<data>/<workspace>/kurwa` aside before the first start with the part, so a rollback to an older image can put it back.
+Rollback of the part alone: remove `pollers` from the list.
+
+**Machine telemetry** (`fleet`, phase 3 step 1; off unless named): `…,fleet` also writes the last report of each
+machine, its events and its quarter-hour gauge (one record per machine and day) to the store and compares the Fleet
+reads (a source's machines, a machine's events and gauge). Same needs and the same format note as `pollers`; rollback:
+remove `fleet` from the list.
+
+**Worker sessions** (`sessions`, phase 3 step 1; off unless named): `…,sessions` also writes every session event to the
+store, as a record (its text trimmed and the session swept as in SQLite) and as a row of the chain
+`agent.session_events` (kind, step, size and the SHA-256 of the text, not the text), and compares the session reads
+(events of a task or a step, the live view's heads, the newest event). Same needs and format note as `pollers`;
+rollback: remove `sessions` from the list (the chain stays in the store directory, unused).
+
+With a store module that has bodies on disk, schemas without the per-field index and chain checkpoints (newer than
+the one `dedup` needs; a module with checkpoints but not `fieldIndex` keeps the layout of before), the part is laid
+out leaner: the event bodies go to a memory-mapped file in the store directory (`coldBodies`) and the records keep no
+per-field index (about 20 MB in memory for 30 000 events instead of 74 MB), and pages are read as JSON texts. A
+copy made with an older module is made again at the first start. **Format:** bodies on disk make the store's
+snapshot `KWS4`: a store module without them refuses the directory, so keep a copy of the store directory (and the
+`VACUUM INTO` copy of `state.db`) before the first start with this layout; rollback is that copy, or removing
+`sessions` from the list and putting the copy back.
+
+Retention of the chain: every hour, once the chain holds more than twice `DOP_STORE_CHAIN_KEEP` rows (default
+20 000), all but the newest `DOP_STORE_CHAIN_KEEP` are closed by a checkpoint signed with the chain key (HMAC-SHA-256
+over the last hash, the count and the time); the closed rows move to an archive file next to the chain, and the rest
+verifies from the checkpoint. The chain key: `DOP_STORE_CHAIN_KEYS_FILE` (lines `<key id> <base64 key>`, 32 bytes or
+more; the first line signs, every line checks: to rotate, put the new key first and keep the old line while
+checkpoints it signed are kept), else derived from the credential store key (`DOP_STORE_KEY_FILE`, HKDF, id
+`store-…`). With neither, nothing is trimmed. Health → Embedded store → *Sessions chain* shows the rows held, the
+checkpoints, the signing key and the last verify (with every key known).
+
+**Effect ledger** (`dedup`, phase 3 step 2; off unless named): `…,dedup` also writes the `seen`, `once_post` and `deny`
+tables to the store as key sets (`fx.seen`, `fx.once_post`, `fx.deny`: a 128-bit hash of each key with its time, expiry
+and reason) and compares "seen?" and "denied?". Needs a store module with key sets; the same format note as `pollers`;
+rollback: remove `dedup` from the list.
+
+**Its metrics: Fleet → Operators → KurwaDB.** With the double write on, Fleet → Operators shows a KurwaDB card beside
+dop core (Healthy; Degraded once a side-by-side read differed or the store failed; Off when it is not written). Its
+Dashboard button opens `#op/kurwadb/<profile>` (a chip per profile you may open, 24 h or 7 days), its gear Settings →
+Health → Embedded store. The page shows calls per second and p50/p99 per kind of call (get, put, list, search, chain),
+**KurwaDB vs SQLite** (the two answers of each side-by-side read timed, and SQLite's write transactions against the
+store applying one change: p50/p99 per kind from hourly histograms, "3.1× faster" or "1.4× slower"), memory (added at
+open, the core process), sizes on disk per file and per part beside state.db, records per collection, chains with
+their last verify, compaction (generation, last one) and the log's growth, side-by-side reads per part, reads served
+and fallbacks with why, search agreement, the read switch per part, the store module's commit (`KURWADB_SHA` beside
+the module) and its snapshot format (KWS2/3/4), errors. Core samples once a minute from counters it already keeps
+(sizes and record counts at most every 5 minutes, one chain verify at most every 6 h) and keeps the samples in memory,
+24 h by the minute and 7 days by ten minutes (about 0.3 MB): a restart starts the charts again. The store module
+reports no compaction duration and no fsync count; the page says so. API: `GET /api/store/metrics?range=24h|7d`
+(`&series=0` without the samples), any signed-in caller of the profile, as Health.
+
+### The store cluster (`DOP_STORE=kurwa-cluster-dual`): the mirror on three replicas
+
+The same double write as `kurwa-dual`, with a KurwaDB cluster (three `kurwa-server` replicas, the `kurwa-cluster`
+chart of KurwaDB) as the mirror instead of the store directory on core's volume. SQLite stays the record; every
+part, check, gate and fallback above works the same.
+
+```
+DOP_STORE=kurwa-cluster-dual
+DOP_STORE_DUAL=knowledge,spend,audit,pollers,fleet,dedup
+DOP_STORE_CLUSTER=kurwa-0.kurwa-peers:7700,kurwa-1.kurwa-peers:7700,kurwa-2.kurwa-peers:7700
+DOP_KURWA_ADDON=/app/kurwa                     # the store module with its cluster client (cluster.js)
+# optional
+DOP_STORE_CLUSTER_PODS=hypersurgery/app.kubernetes.io/name=kurwa-cluster   # placement on the KurwaDB page
+DOP_STORE_CLUSTER_NS=profile                   # profile (names prefixed hs., the default) | none
+DOP_STORE_CLUSTER_TIMEOUT_MS=3000              # the longest one call holds core (200–60000)
+DOP_STORE_CLUSTER_LEASE_MS=30000               # the writer lease, renewed every third of it
+DOP_STORE_CLUSTER_STATUS_MS=5000               # how often core looks at every replica
+DOP_STORE_CLUSTER_READ=linearizable            # | lease | stale:MS
+# security (a store module whose cluster client has 'tls' and 'token' in clusterFeatures; refused with an older one)
+DOP_STORE_CLUSTER_TLS_DIR=/kurwa-tls           # mutual TLS: a mounted client Secret (ca.crt, tls.crt, tls.key)
+DOP_STORE_CLUSTER_CA_FILE / _CERT_FILE / _KEY_FILE   # or the three files (each one given replaces the directory's)
+DOP_STORE_CLUSTER_SERVERNAME=kurwa             # the name to check in the replicas' certificate (default: the host dialled)
+DOP_STORE_CLUSTER_TOKEN_FILE=/kurwa-token/token   # the client token (one of the cluster's clientTokens lines)
+DOP_STORE_CLUSTER_CKPT_KEY_ID=k1               # sessions: the replicas' checkpoint key that signs the chain's checkpoints
+```
+
+- **Seeding.** At its first start in this mode core copies every listed part from SQLite into the cluster (one
+  transaction per part) and verifies counts and contents, as `kurwa-dual` does; its copy records live in the cluster,
+  so the next start only verifies. Several profiles share one cluster: each writes under its own prefix.
+  `dop admin store cluster-seed <state.db>` does the same copy from the command line (core stopped: it takes the
+  writer lease), `--verify` only compares (beside a running core, writes nothing), `--dry-run` counts.
+  A cluster built from a copy of the embedded store (`kurwa-server cluster init --from <dir>` / the chart's
+  `initFrom`; one profile, `DOP_STORE_CLUSTER_NS=none`) is checked with
+  `dop admin store cluster-seed --from <that copy> <state.db>`: every collection, chain head, key set, counter and
+  copy record the same, or the ones that differ named. `dop admin store cluster-status` lists the replicas.
+- **One writer.** Core takes the profile's writer lease in the cluster (`<profile>.mirror.writer`) and every write is
+  fenced by it: a second core, or a command, on the same profile does not write (Health says who holds it).
+- **Failover.** A leader change, a timeout or a lost lease pauses the mirror instead of breaking it: SQLite answers
+  every read (the reads the cluster served are counted as fallbacks, "cluster unavailable"), no side-by-side read is
+  counted while paused, and every 30 s the mirror tries again; back, it checks the cluster's audit chain is still the
+  file's, copies what was not copied and applies the outbox from its marks. A call never holds core longer than
+  `DOP_STORE_CLUSTER_TIMEOUT_MS`; after a timeout calls fail at once until the next try.
+- **What the page shows.** Health → *Store cluster* and the KurwaDB page: leader and term, voters, each replica's
+  applied index and lag, last snapshot, the writer lease, pauses and time paused, "3 of 3 replicas ready, on N
+  nodes" (core lists the pods with its own read rights; one node protects from a replica's crash, not from the
+  node's loss). Disk sizes and compaction are the replicas' (their `/metrics` on 7702).
+- **Mutual TLS and the client token.** The certificate files are given to the cluster client as paths and read
+  again for every new connection, so a renewed Secret needs no restart. A token the cluster refuses
+  (`KURWA_DENIED`) pauses the mirror like an unreachable cluster, with the reason in Health ("the store cluster
+  refused this core's client token…"); the token file is read again at the next try (every 30 s), so correcting the
+  Secret is enough. A store module whose cluster client has no TLS or no tokens is refused for them at open (dop runs
+  on SQLite alone, Health says why): never plain text when TLS was asked for. Without TLS, a NetworkPolicy that
+  admits only core to 7700 is the only boundary.
+- **Key sets and checkpoints over the network** (a client with `setScan`, `setDrop`, `chainCheckpoint`): the dedup
+  part's check compares every key of each set (its count and an order-free digest of the cluster's `setScan`, made
+  beside the client so the entries never reach core's heap) and a copy drops the sets first. The `sessions` part
+  runs over the cluster, laid out lean (bodies on disk, no per-field index), its chain closed past
+  2 × `DOP_STORE_CHAIN_KEEP` rows by a checkpoint the replicas sign with their key of `DOP_STORE_CLUSTER_CKPT_KEY_ID`
+  (the chart's `checkpointKeys.secret`; core holds no key, `DOP_STORE_CHAIN_KEYS_FILE` is not used in this mode).
+  Until every voter applies command version 2 (`KURWA_VERSION`), a copy goes on without `setDrop` and no checkpoint
+  is made, Health says why; a key id the replicas lack is named the same way. With an older client the dedup check
+  samples up to 2000 keys a set and `sessions` keeps its whole chain.
+- **Pollers.** Node pollers (`dop server poller`) with `DOP_POLLERS_CLUSTER=on` and the same `DOP_STORE_CLUSTER`
+  take a lease per poller (`poller.<id>`), mark each period once (`fx.poller_period`) and push only while they hold
+  the lease (a fenced mark): a pod that lost the lease after a long pause drops what it read instead of pushing it
+  late. The cluster away: core's API decides alone, as without it, and the pod tries again after 30 s. Their egress
+  policy must allow the cluster's 7700.
+- **Rollback**: `DOP_STORE=kurwa-dual` (and the old `DOP_STORE_READ`) again. The embedded store directory is caught up
+  from the outbox at the next start, or copied again; SQLite was complete all along.
 
 ## 2. From source
 

@@ -13,7 +13,7 @@
  * - Only hashes are kept, in a 600 file next to the profile's state. Settings → Devices lists and revokes them.
  */
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { profileFile } from '@devops-operator/state';
 
 export const DEVICE_REQUEST_MS = 10 * 60_000;
 export const DEVICE_POLL_S = 5;
@@ -93,11 +93,13 @@ export class DeviceLogins {
   private audit(actor: string, kind: string, data: Record<string, unknown>): void { this.opts.audit?.(actor, kind, data); }
 
   // ------------------------------------------------------------------ the file
+  // on disk, or in the profile's record in the record mode (profile-files.ts); read again when it changed
   private load(): DeviceSession[] {
-    if (!existsSync(this.path)) { this.list = []; this.mtime = -1; return this.list; }
-    const m = statSync(this.path).mtimeMs;
+    const f = profileFile(this.path);
+    const m = f.mtime();
+    if (m < 0) { this.list = []; this.mtime = -1; return this.list; }
     if (m !== this.mtime) {
-      this.list = JSON.parse(readFileSync(this.path, 'utf8')) as DeviceSession[];
+      this.list = JSON.parse(f.read() ?? '[]') as DeviceSession[];
       this.mtime = m;
     }
     return this.list;
@@ -107,12 +109,10 @@ export class DeviceLogins {
     const now = this.now;
     // ended sessions leave the file
     const keep = list.filter((s) => s.refreshUntil > now && s.maxUntil > now);
-    const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(keep, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.path);
+    const f = profileFile(this.path);
+    f.write(JSON.stringify(keep, null, 2));
     this.list = keep;
-    this.mtime = statSync(this.path).mtimeMs;
+    this.mtime = f.mtime();
   }
 
   // ------------------------------------------------------------------ requests

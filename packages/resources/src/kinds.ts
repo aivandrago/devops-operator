@@ -370,6 +370,7 @@ export const CredentialSchema = kind(
       installationId: Type.Optional(Type.Integer({ minimum: 1, description: 'github-app: the installation to mint for; optional when the App has one installation' })),
       sessionPolicy: Type.Optional(Type.String({ description: 'aws-sts: an IAM policy document (JSON) that narrows the session below the role' })),
       repositories: Type.Optional(Strings),
+      writeRepositories: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'gitea-token: the repositories (owner/name or owner/*, within repositories) whose issues and pull requests the gitea tools comment, close, reopen and label; none when left out' })),
       hosts: Type.Optional(Type.Array(Type.Object({ host: Type.String(), user: Type.String(), proxyJump: Type.Optional(Type.String()) }, closed), { minItems: 1 })),
       knownHosts: Type.Optional(Type.String()),
       lifetime: Type.Optional(Type.Union([Type.Literal('task'), Duration])),

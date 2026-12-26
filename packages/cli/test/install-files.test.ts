@@ -80,7 +80,7 @@ describe('compose files', () => {
   it('only the docker-proxy has the Docker socket, and it has no network', () => {
     for (const [f, d] of [['compose.yaml', base], ['compose.workers.yaml', workers], ['compose.keyring.yaml', keyring], ['compose.host-core.yaml', docs('compose.host-core.yaml')[0]!]] as const) {
       for (const [name, s] of Object.entries(d.services as Record<string, Doc>)) {
-        const sock = ((s.volumes ?? []) as string[]).some((v) => typeof v === 'string' && v.includes('docker.sock:'));
+        const sock = ((s.volumes ?? []) as string[]).some((v) => typeof v === 'string' && /docker\.sock\}?:/.test(v));
         expect(sock, `${f}: ${name}`).toBe(name === 'docker-proxy');
       }
     }
@@ -101,7 +101,7 @@ describe('compose files', () => {
     expect(keyring.services.core.user).toBe(workers.services['docker-proxy'].user);
     expect(keyring.services.core.depends_on['own-volumes'].condition).toBe('service_completed_successfully');
     const own = keyring.services['own-volumes'];
-    expect(own.cap_add).toEqual(['CHOWN']);
+    expect(own.cap_add).toEqual(['CHOWN', 'DAC_READ_SEARCH']);   // chown -R must list the folders (key is 700)
     expect(own.network_mode).toBe('none');
     const mounts = (own.volumes as string[]).map((v) => v.split(':')[1]);
     for (const v of [...(base.services.core.volumes as string[]), ...(workers.services.core.volumes as string[])]) {

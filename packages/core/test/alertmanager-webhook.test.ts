@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -148,7 +148,8 @@ describe('Alertmanager webhook: POST /api/sources/<name>/alertmanager', () => {
     // the token is in no row, no finding, no state, no log
     const all = JSON.stringify([w.store.auditRows(1, 1000), w.store.listFindings({ workspace: 'acme' }), w.sources.state('infra-alerts'), w.pollers.view(), w.logs]);
     expect(all).not.toContain(w.token);
-    expect(readFileSync(join(w.dir, 'source-tokens.json'), 'utf8')).not.toContain(w.token);
+    // the record mode keeps the file as a record (state/test/profile-files)
+    if (existsSync(join(w.dir, 'source-tokens.json'))) expect(readFileSync(join(w.dir, 'source-tokens.json'), 'utf8')).not.toContain(w.token);
   });
 
   it('only the token of that source: not without one, not a wrong one, not a person\'s, not another source\'s', async () => {

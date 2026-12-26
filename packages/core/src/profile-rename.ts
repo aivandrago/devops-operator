@@ -16,8 +16,8 @@
  */
 import { existsSync, lstatSync, readlinkSync, renameSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { renameInConfigDb, renameInStateDb, type RenameCounts } from '@devops-operator/state';
+import { createRequire } from 'node:module';
+import { recordMode, renameInConfigDb, renameInStateDb, type RenameCounts } from '@devops-operator/state';
 import { profileRegistry } from './profiles.js';
 
 // ------------------------------------------------------------------ aliases of the profiles of this process
@@ -63,14 +63,16 @@ export interface ProfileRenameOptions {
 export function renamePending(dataRoot: string, from: string, to: string): boolean {
   const a = join(dataRoot, from);
   if (!exists(a) || isLink(a)) return false;
-  return existsSync(join(a, 'state.db')) || existsSync(join(a, 'config.db'));
+  if (existsSync(join(a, 'state.db')) || existsSync(join(a, 'config.db'))) return true;
+  // the record mode: the embedded store's directory (a cluster namespace follows the folder's name: also pending)
+  return recordMode(process.env) !== undefined && (existsSync(join(a, 'kurwa')) || recordMode(process.env) === 'kurwa');
 }
 
 function backup(db: string, to: string): string | undefined {
   if (!existsSync(db)) return undefined;
   let out = to;
   for (let i = 2; existsSync(out); i++) out = to.replace(/\.db$/, `.${i}.db`);
-  const d = new DatabaseSync(db);
+  const d = new (createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')).DatabaseSync(db);
   try { d.exec('PRAGMA busy_timeout = 5000;'); d.prepare('VACUUM INTO ?').run(out); } finally { d.close(); }
   return out;
 }
@@ -82,6 +84,9 @@ function backup(db: string, to: string): string | undefined {
 export function renameProfileData(o: ProfileRenameOptions): ProfileRenameResult | undefined {
   const { dataRoot, from, to } = o;
   if (!renamePending(dataRoot, from, to)) return undefined;
+  // the record mode keeps a profile's data under its name in the store: moving it is not built yet; refused, so the
+  // profile never starts empty under the new name while its data stays under the old one
+  if (recordMode(process.env)) throw new Error(`profile ${from} is renamed to ${to}, but its data is in the store (DOP_STORE=${process.env.DOP_STORE}), where a rename is not supported yet: keep the name ${from}, or move with SQLite (export-sqlite, rename, switch back)`);
   const a = join(dataRoot, from);
   const b = join(dataRoot, to);
   if (exists(b) && !isLink(b)) throw new Error(`profile ${from} is renamed to ${to}, but both data folders exist (${a}, ${b}): move one away by hand`);

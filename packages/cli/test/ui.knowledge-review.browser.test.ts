@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -43,7 +43,7 @@ const shot = async (page: Page, name: string, full = true) => { if (SHOTS) await
 
 /** Sample review items, as the learn step, an agent, an import and a Fill all leave them. */
 function seed(data: string) {
-  const st = openWorkspaceState(data, 'acme');
+  const st = openProfileState(data, 'acme');
   const know = st.knowledge('acme');
   const now = Date.now();
   st.upsertTask({ key: 'globex/billing#21', workspace: 'acme', title: 'Resize the billing workers', state: 'Done' });
@@ -347,14 +347,14 @@ describe.runIf(!!PW)('the review desk in the browser', () => {
       await page.click('[data-vacuum-undo-run]');
       await page.waitForSelector('[data-vacuum-action][data-undone]', { state: 'attached' });
 
-      // ---- Back/Forward elsewhere: Fleet's chip comes back
-      await page.goto(`${w.url}/#fleet/all`);
-      await page.waitForSelector('[data-fleet-chip="clusters"]');
-      await page.click('[data-fleet-chip="clusters"]');
+      // ---- Back/Forward elsewhere: the chip of Servers & clusters comes back
+      await page.goto(`${w.url}/#settings/infrastructure/servers`);
+      await page.waitForSelector('[data-infra-kind="cluster"]');
+      await page.click('[data-infra-kind="cluster"]');
       await page.goto(`${w.url}/#knowledge/review/details`);
       await page.waitForSelector('[data-review-desk]');
       await page.goBack();
-      await page.waitForSelector('[data-fleet-chip="clusters"][aria-pressed="true"]');
+      await page.waitForSelector('[data-infra-kind="cluster"][aria-pressed="true"]');
       expect(errors).toEqual([]);
 
       // ---- a phone: the one item at once, the list in its drawer over the whole screen

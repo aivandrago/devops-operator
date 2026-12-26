@@ -5,6 +5,357 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-26
+
+- **`dop local` runs on Podman too, and says precisely what is missing.** The engine: `--engine docker|podman|auto`,
+  else `DOP_CONTAINER_ENGINE`, else the one the last `up` used (settings.json), else the first that works: Docker whose
+  daemon answers, then Podman; `up` prints `engine: …`, and `down`, `ps`, `logs`, `admin`, `run`, `compose` and the
+  client's `dop discover` scan use the same. With Podman, compose is Docker Compose v2 at Podman's API socket
+  (`podman compose` only when its provider is docker-compose, else `docker-compose` or the `docker compose` plugin with
+  `DOCKER_HOST` at the socket of the machine on macOS, or `$XDG_RUNTIME_DIR/podman/podman.sock` on Linux); the Python
+  podman-compose is refused. Each failure has its own message with the command that fixes it: neither CLI, compose
+  missing, the daemon not running (`open -a OrbStack`, `systemctl start docker`), another user's Docker (a second macOS
+  user: OrbStack and Docker Desktop are per user), permission denied on the socket, no Podman machine (`podman machine
+  init --cpus 4 --memory 4096`), the machine stopped (`podman machine start`), no API socket on Linux (`systemctl
+  --user enable --now podman.socket`). `up --discover` on Podman shares the host helper's socket volume (`:z`, for
+  SELinux in Podman's machine and on Fedora), and on Linux reads your files unlabelled and, rootless, as uid 0 of the
+  user namespace (that is you; still no capability). compose.workers.yaml takes `DOP_DOCKER_SOCK` for Podman's socket.
+  Docs: docs/laptop.md, Podman (a second Mac user without admin rights, Linux rootless, workers).
+- **compose.keyring.yaml: `own-volumes` works again.** It has `DAC_READ_SEARCH` next to `CHOWN`: `chown -R` lists the
+  folders it changes, and the key volume is mode 700 of the image's user, so it stopped with "cannot read directory
+  '/op/key'" (on Docker and Podman alike) and core never started with the keyring.
+- **One page for places; credential checks on Sources → Systems; Health & build only about dop; Sign-ins is
+  Credentials.** Settings → Infrastructure → Servers & clusters has the chips All · Servers · Clusters · Clouds · Needs
+  attention: the cloud accounts are its Clouds chip (the same rows, environment picker, Check and Read now, cards on a
+  phone) and places on All; the Cloud accounts item is gone and `#settings/infrastructure/clouds` (and `#fleet/clouds`)
+  lands on `#settings/infrastructure/servers?kind=cloud`, the query kept. Each row's Access cell says the credential
+  check it rests on ("ok · checked 5m ago", failing, not checked, or "—"), matched through its ssh tool server and the
+  systems its sources read through. Sources → Systems: each card shows its check and Test connection, and **Checks**
+  (`#sources/systems?view=checks`) has every credential check in one table; `#settings/infrastructure/health/credentials`
+  lands there. Health & build keeps the store, the version and build, the drift review and the pollers, with one line
+  "Credentials: N work, M failing · open in Sources → Systems", and no + Add. "+ Add" in the Settings head is
+  contextual (one map per item): Servers & clusters has + Add server, + Add cluster and, on Clouds, + Add cloud
+  account in the head; pages where nothing is added have none; Sources → Systems has + Add connection. Settings →
+  Access → Sign-ins is **Credentials** (`#settings/access/sign-ins[/…][?…]` lands on `#settings/access/credentials`),
+  a card's link reads "Credential: <name>", the column and form field "Signs in with" read "Credential"; the person's
+  own sign-in keeps its name. The settings search finds the new places by "credential checks", "cloud accounts",
+  "probe" and "sign-ins".
+- **Voice: `create_issue` takes `take` (default false), so dop starts on the new issue at once.** It is the chat
+  form's "Create — dop takes it": the issue gets the label the intake of that repository takes, and the read-back before
+  the confirmation says "…, and dop takes it now (label …, intake …)". Where no intake of this profile reads the
+  repository it is refused with the form's own reason ("No intake of this profile reads …", one helper for both) and
+  nothing is created. The prepared step's audit (`mcp.control`) records `take`. Control rules are unchanged: only a
+  person's connector grant, never a static token or a seat.
+- **The agent changes text files of up to 4 MiB in a checkout (#334).** `read_file` (with `from_line`), `edit_file` and
+  `stage_file` without content now take a file of up to 4 MiB (was 1 MiB for reading and editing, 256 KiB for staging
+  from the checkout), so a built page of a few MB can be changed by one passage and go into the pull request whole,
+  redacted and under the same path rules. What the model reads stays one bounded answer (60 000 characters, 100 search
+  lines). Unchanged: `write_file` (a whole content, 1 MiB), a content given to `stage_file` (256 KiB, its refusal now
+  says to stage from the checkout), 20 files per pull request, the checkout limits (50 MiB, 5000 files).
+- **The store cluster over mutual TLS with a client token; key-set scans and chain checkpoints over the network.**
+  With a store module whose cluster client has them (`clusterFeatures`): `DOP_STORE_CLUSTER_TLS_DIR` (a mounted
+  client Secret: `ca.crt`, `tls.crt`, `tls.key`) or `DOP_STORE_CLUSTER_CA_FILE` / `_CERT_FILE` / `_KEY_FILE`, with
+  `DOP_STORE_CLUSTER_SERVERNAME` for another name in the replicas' certificate, and `DOP_STORE_CLUSTER_TOKEN_FILE`.
+  The files go to the client as paths, read again for every new connection (renewals need no restart); a refused
+  token (`KURWA_DENIED`) pauses the mirror with the reason in Health and on the KurwaDB page, and the token file is
+  read again at the next try (every 30 s): no restart, no crash loop, SQLite answers meanwhile. A client without TLS
+  or tokens is refused for them at open (never plain text when TLS was asked for). The dedup part's check over the
+  cluster compares every key of each set (a count and an order-free digest of `setScan`, made beside the client)
+  instead of up to 2 000 sampled keys, and a copy drops the sets first (`setDrop`). The `sessions` part runs over the
+  cluster too, laid out lean, and its chain is closed by checkpoints the replicas sign with their key of
+  `DOP_STORE_CLUSTER_CKPT_KEY_ID` (core holds no key); a cluster whose voters do not all apply command version 2 yet
+  (`KURWA_VERSION`) or that lacks the key id holds the checkpoints with the reason in Health and goes on. The
+  KurwaDB page shows the connection (mutual TLS, token, checkpoint key, refusals); `dop admin store cluster-status`
+  prints it.
+- **The store cluster as the mirror (`DOP_STORE=kurwa-cluster-dual`, off by default).** The double write can go to a
+  KurwaDB cluster of three `kurwa-server` replicas instead of the embedded store: `DOP_STORE_CLUSTER=<host:7700,…>`
+  (TLS/token files are read and refused until the cluster client has them). SQLite stays the record exactly as with
+  `kurwa-dual`: the same parts, the same copy and verify, the same side-by-side reads, read switch, wait gate and
+  fallbacks. Each profile writes its own names (`hs.…`, `DOP_STORE_CLUSTER_NS=profile`), one core per profile holds
+  the writer lease and every write is fenced by it. The cluster away (no leader, a timeout, a lost lease) is a
+  pause, not a failure: SQLite answers (fallbacks counted with "cluster unavailable"), and every 30 s the mirror
+  tries again and applies what SQLite wrote meanwhile from its outbox marks. Health and the KurwaDB page show the
+  cluster: leader, term, voters, applied index and lag per replica, last snapshot, the writer lease, pauses, and on
+  how many nodes the replicas run (`DOP_STORE_CLUSTER_PODS=<namespace>/<selector>`). `dop admin store cluster-seed`
+  copies and verifies (or only verifies, beside a running core), compares a cluster made with
+  `kurwa-server cluster init --from` with the embedded store it came from, and `dop admin store cluster-status`
+  lists the replicas. Node pollers with `DOP_POLLERS_CLUSTER=on` take a lease per poller, mark each period once and
+  push only while they hold the lease (the cluster away: core decides alone, as before). The embedded `kurwa-dual`
+  is unchanged and stays the default.
+- **dop in the Claude app, with voice control.** Add `https://<dop>/api/mcp` in claude.ai → Settings → Connectors →
+  Add custom connector, sign in on dop's page with your name and one-time code, and choose Read, Read and write, or
+  Control (docs/mcp.md §0). OAuth 2.1 inside core: protected resource and authorization server metadata, dynamic
+  client registration (the Claude apps' callbacks and loopback only), PKCE S256, the `resource` check, 1-hour access
+  tokens and rotating refresh tokens (30 days idle, 90 days at most; a reused refresh token ends the connection), all
+  stored as hashes and bound to the person and profile. With Control the app answers what needs you, the brief and a
+  task's status in a sentence, and acts as you: answers dop's questions, remembers and confirms facts, approves or
+  rejects a waiting step, retries or stops a task, runs the read-only server check, mutes a finding or files its
+  ticket, makes an issue from your last chat, and turns the kill switch on. Each change is read back with a
+  confirmation id and done only after you say yes; approvals follow your Policy exactly as the dashboard does, a
+  production step is finished in dop from the link, the kill switch goes off and settings change only in the
+  dashboard. Settings → MCP access lists the connectors with Revoke. Static MCP tokens work as before and never get
+  control.
+- **Fixed: the dashboard of a plain-machine SKT source answered 500** ("Cannot read properties of undefined") when a
+  stored machine report lacked a list, as reports stored by an older version do. Core now reads every stored report
+  field by field (a missing list is empty), so the source's page, its settings and the Fleet show those machines.
+- **Embedded store module: KurwaDB 7068429.** Filtered search narrows through the field index first, hybrid search fuses
+  each side's top N in large collections, a binary-code prefilter with int8 rescoring from 5 000 vectors (exact below).
+  At dop's size the answers are unchanged and searches are faster; no store format change.
+- **Run check on a server (read-only).** A host's Status tab and its row in Settings → Infrastructure → Servers &
+  clusters have **Run check**: dop reads `uptime`, `free -m`, `df -hT`, `df -i` and `docker system df` over the SSH it
+  already has, but only the ones a permission rule of the Policy runs at once on that host (`allow` with `run: auto`);
+  nothing is asked and nothing else runs. The Status tab shows each filesystem with its use and inodes, memory, load,
+  uptime and Docker's disk use, with when and by whom it was checked; the newest check is kept. Each command is audited
+  as an ssh read of the person who pressed it, plus one `server.check` row. One check a host a minute; a person only
+  (an API token gets 403). Without SSH access or without such a rule the button is off and says why. A cluster's
+  **Read now** stays off and says when its next read comes: there is no read on demand.
+- **The environment of a cloud account and a worker pool** is again a choice, now a select in its row of Settings →
+  Infrastructure → Cloud accounts and → Workers, saved as on a Status tab (who and when kept, audited).
+- **Phones:** the rows of Servers & clusters and Cloud accounts are cards at 600 px and narrower; no sideways scrolling.
+
+- **Fleet folded into Settings → Infrastructure.** The top menu is Inbox · Sources · Knowledge · Settings. Settings →
+  Infrastructure gains **Operators** (the tiles and their details, as before), **Servers & clusters** (one compact row a
+  place: kind, environment, access ssh/k8s read-only or write, last seen by dop, open findings linking to Inbox →
+  Findings; chips by kind, a search, + Add server, + Add cluster), **Workers** (the pools and the workers) and **Cloud
+  accounts** (Check, Read now). A host's and a cluster's Knowledge node opens on a new first tab, **Status**: the live
+  state that the Fleet server and cluster pages showed, read from the same APIs; a place dop reads but has learned
+  nothing of gets a small page with that tab only. The Fleet map and its Overview and All tabs are gone (the map is
+  Knowledge's). Every `#fleet…` address lands on its new place with its query kept.
+
+- **Knowledge: a taller 3D map.** The map on the Knowledge overview now fills most of the screen height (560–1100 px; a phone keeps
+  360 px so the page below stays in reach).
+- **The `dedup` check at start no longer costs ~100 MB.** It read every `seen` row as an object, hashed each key in
+  JavaScript and listed the store's set, all at once, at each start; the process kept the memory (Health
+  `addedAtOpenMb` ~90 MB with `dedup` on, ~30 MB without). Now it reads row by row and asks the store for each key:
+  measured on a copy of a live profile with 68 000 keys, the memory added at open goes from +142 MB to +44 MB and the
+  check from ~570 ms to ~310 ms.
+
+- **Worker sessions in the embedded store, leaner (`DOP_STORE_DUAL` part `sessions`, still off unless named).** With a
+  store module that has them: event bodies on disk (a memory-mapped file) and no per-field index on the records
+  (30 000 events: about 20 MB in memory instead of 74 MB), pages read as one JSON text, and the sessions chain closed
+  every hour past twice `DOP_STORE_CHAIN_KEEP` rows (default 20 000) by a checkpoint signed with the chain key
+  (`DOP_STORE_CHAIN_KEYS_FILE`, or derived from the credential store key); the closed rows go to an archive file and
+  the rest still verifies. Health shows the chain, its checkpoints and the last verify. The layout makes the store's
+  format `KWS4` (an older module refuses it): copy the store directory first.
+
+- **Knowledge: a node's facts, findings, tasks and docs are tabs.** On a node's page and beside the Tree the long column
+  became **Facts (N) · Findings (N) · Tasks (N) · Docs (N)** (empty tabs hidden; a dot where a fact waits for review or
+  a finding is open). Facts has section chips with counts; in All each section shows its first 3 facts and "N more →".
+  The tab and section are in the address (`?tab=…&sec=…`): reloads, live redraws and Back/Forward keep them; old links
+  open Facts.
+- **KurwaDB (the embedded store) on Fleet → Operators.** With the double write on, a KurwaDB card beside dop core
+  (Healthy / Degraded / Off, calls/s, p99, size on disk; Dashboard and Settings buttons) and its page
+  `#op/kurwadb/<profile>`: calls and latency per kind, KurwaDB vs SQLite on the same reads and writes (p50/p99 per kind,
+  "× faster / × slower"), memory, disk per file and part beside state.db, records, chains and their last verify,
+  compaction and log, side-by-side reads, reads and fallbacks with why, search agreement, the read switch per part,
+  the store module's commit and format, errors; 24 h and 7 d charts of samples core takes once a minute (kept in
+  memory). API: `GET /api/store/metrics`.
+- **Findings moved into the Inbox.** Fleet → Findings is now the Inbox's third tab, **Findings** with the number of
+  open findings, the chat on the right as on Needs you and Jobs (Discuss opens it there). The long page is in sub-tabs:
+  **Proposals** (By problem, the open findings, bulk actions, Muted), **Filed**, **Resolved alerts**, **Recipes and
+  tags**, each with its count and its own address (`#inbox/findings?view=filed`, …). Every old link lands there with
+  its filter: `#fleet/findings…`, `#improve…`, the links in filed tickets; a finding's link opens the sub-tab that holds
+  it. Needs you keeps the short Fleet findings summary with "All findings →".
+- **A finding link that names a theme or a gone finding no longer breaks the page.** A theme opens the proposals
+  filtered by it; a finding that is no longer open says so, and the page shows the list; an answer that could not be
+  read shows an empty list with a note instead of "Cannot read properties of null".
+- **Knowledge: a node's title keeps its width.** With many buttons (or beside the Tree) the buttons now wrap under the
+  title instead of squeezing it to one letter a line.
+- **Chat "New issue": the assignee is picked from Gitea, not typed.** The Assignee field is a list of the people Gitea
+  says can be assigned in the chosen repository (full name and login; type to filter by either, Up/Down/Enter, "No
+  one" first), loaded again when the repository changes; "Name the repository first" for an `owner/*` place, "No one
+  can be assigned in this repository" when Gitea lists nobody. No free text, so the browser no longer offers its own
+  suggestions. New `GET /api/chat/issue/assignees?target=…[&repo=…]` (signed in, the same repositories as the labels,
+  logins, names and avatars only, kept 5 minutes per repository); Create refuses an assignee Gitea does not list there.
+- **Chat "New issue": two clear buttons, and no bare "502".** The "Let dop take it" checkbox is gone: the form ends with
+  **Create** and **Create — dop takes it** (adds the label an intake takes; off, with the reason, where no intake of
+  the profile reads the place). **Regenerate** is drawn as a real button in light and dark. While dop restarts (a
+  deploy), every read of the page (and the issue draft) tries again by itself after 1, 2, 4 and 8 s; a change such as
+  Create or Approve is never sent twice. Still away, the page says "dop is restarting or unreachable — try again in a
+  moment" instead of a status code, and the issue form loads its options, labels and draft again once dop is back.
+  Sign-in and invite links no longer call a proxy error a wrong code or a broken link.
+- **Embedded store: `DOP_STORE_READ_WAIT_HOURS`.** How long a part's side-by-side reads must run clean before the
+  store answers its reads (0–168 hours, default a week). A difference or an error still sends the part back to SQLite.
+- **The effect ledger in the embedded store (`DOP_STORE_DUAL` part `dedup`, off unless named).** Phase 3 step 2: events
+  seen, messages posted once and denied keys are written double as key sets (a key is kept by a 128-bit hash with its
+  time, expiry and reason, about 49 bytes whatever its length); "seen?" and "denied?" are compared side by side (and
+  answered by the store with `DOP_STORE_READ=dedup` after a week). Health shows the keys of each set and their memory.
+  Needs a store module with key sets (newer than the one `pollers` needs).
+- **Worker sessions in the embedded store (`DOP_STORE_DUAL` part `sessions`, off unless named).** Phase 3 step 1: every
+  session event is written double as a record (trimmed and swept with SQLite) and as a row of a hash-chained log (all
+  but the text, which it keeps as a SHA-256), so the order of what a worker ran is tamper-evident; the session reads are
+  compared (and answered by the store with `DOP_STORE_READ=sessions` after a week). Needs a store module with schemas,
+  as `pollers`. The chain is never trimmed: it grows by one row (about 350 bytes) an event.
+- **Machine telemetry in the embedded store (`DOP_STORE_DUAL` part `fleet`, off unless named).** Phase 3 step 1: the
+  last report of each machine, its events and its gauge (one record per machine and day) are written double and the
+  Fleet reads compared (and answered by the store with `DOP_STORE_READ=fleet` after a week). Needs a store module with
+  schemas, as `pollers`. A machine's events of one time are now listed newest first by arrival on both sides.
+- **Poller telemetry in the embedded store (`DOP_STORE_DUAL` part `pollers`, off unless named).** Phase 3 step 1:
+  the poller runs, hours and days are written double and the Health telemetry reads compared (and answered by the
+  store with `DOP_STORE_READ=pollers` after a week). Needs a store module with schemas; the first copy makes the store
+  unreadable for older store modules. The poller stats now list each component once, sorted by name.
+- **Reads from the embedded store (`DOP_STORE_READ`, off by default).** With `DOP_STORE=kurwa-dual`, the parts named in
+  `DOP_STORE_READ` (knowledge, spend, audit) are answered by the embedded store once they had a week of side-by-side
+  reads without a difference (knowledge also needs the search agreement). SQLite is still written first and asked
+  beside it now and then; a difference sends the part back to SQLite until restart, an error of the store returns
+  SQLite's answer. Health → Embedded store shows which parts the store answers and why the others are held.
+- **Recheck instead of asking.** Before the review questions ask about a learned proposal or a fact untouched for 90
+  days, dop looks with read-only means: the imported docs, the node's sources, and the cluster's Deployments when it
+  runs in one. Found the same: stamped "checked <date>, by <what>" (a proposal is confirmed, nobody is asked); found
+  different: a correction is proposed and only that is asked; not found: asked as before. One small call for up to 6
+  facts, $0.05 a run, 30 facts a day, inside the learning budget; also nightly. Audit `knowledge.checked`,
+  `knowledge.recheck`; `POST /api/knowledge/quick/recheck`.
+- **Sources instead of typing.** A node's page has **Add a source**: a link on an allowed doc site, a file in one of
+  the Services' repositories, or an uploaded .md/.txt. dop reads it with the learn step's small model and proposes the
+  facts it says, each with its quote and the link kept, for review; nothing is confirmed by itself. Links and
+  repository files are read again every day: an unchanged one costs nothing, a changed statement is proposed as a
+  correction, a confirmed fact the source no longer says is listed with Retire and Keep. Audit `knowledge.source.*`;
+  `GET/POST /api/knowledge/sources`.
+- **Knowledge export and import.** Knowledge → Export / Import (and a node's own menu for its branch) and
+  `dop knowledge export|import|imports|undo`: the knowledge base of a profile, or one branch of its tree, as a file and
+  back. Knowledge only: facts with who wrote and confirmed them and when, their sources and stamps, learned nodes and
+  links, optionally the history; no settings. Two formats: JSON (schema `dop.knowledge/v1`, lossless, with a digest)
+  and Markdown, a zip or folder of one file a node that a person reads and edits and that imports again; either may be
+  encrypted with age. Secrets never leave or enter: the redactor masks them and the answer lists what it masked. An
+  import shows its plan first and stores nothing until you confirm: each node known, mapped or unknown (create it,
+  leave it out, or put it on another node), each fact new, changed, the same, a duplicate of one here (by its words),
+  a conflict or invalid. Facts come in as proposed, or, for your own export of the same profile, with their status
+  (audited). The import is one batch: Undo takes it all back. A person only, never an API token. Audit
+  `knowledge.exported`, `knowledge.import.applied`, `knowledge.import.undone`. Docs: docs/knowledge-export.md.
+- **A production server command is approved with one button that names the host, no typing.** With the two-person
+  rule off, a person signed in to the dashboard with a code no longer types the host name: the card has one red
+  button, **Run on db-1 (production)**, with the host, the environment and the command in view (a token's browser,
+  after the one-time code, has *Sign in and run on db-1 (production)*). The audit keeps `confirmed: <host>`, set by
+  the server from the card, with `via: 'click'` (also for the solo owner's own command). API tokens, a token's
+  browser and the terminal still type the host name; seats never approve. Deleting a profile still asks for its name
+  (it removes data; it is not an approval).
+
+- **Confirm all on a node.** A node's page (and the node beside the Tree) has **Confirm all (N)** for the facts that
+  wait for review there, with everything below it when ticked: one preview with a box per fact (a correction of a
+  fact a person confirmed is marked, starter facts with a blank are left out), one Confirm, Undo in the toast. A
+  person in the dashboard only; each fact is checked against what the preview showed. Audit `knowledge.branch.*`;
+  `GET /api/knowledge/branch`, `POST /api/knowledge/branch/confirm`, `/branch/undo`.
+- **Knowledge from your answers.** When you answer dop's questions on a task (the "dop asked" card of a job in
+  Clarifying, or an agent's question), dop reads the answer for facts that last (who owns it, how it is deployed, a
+  change window, who approves) and saves them on the task's service, confirmed as yours, "from your answer on
+  <task>"; what was only about this task stays on the task. The job's chat says "Saved as knowledge: 2 facts · Undo"
+  with each fact. One small call inside the learning budget; code drops anything no answer shows, secrets and logs.
+  The triage prompt now says never to ask what the knowledge already answers. Audit `knowledge.from-answer*`;
+  `POST /api/knowledge/from-answer/<id>/undo`.
+- **Remember this in the chat.** Write `remember: …` or `запомни: …` (also "remember that …", "запомни, что …",
+  "запиши: …") in any chat, or press **＋ Remember** under your own message, and dop keeps it as ONE fact, confirmed at
+  once with you as its author. It goes on the node the text names (a service, host, cluster or runner, then a team),
+  else on what the conversation is about (the task's service, the finding's service, the knowledge chat's node); when
+  it cannot tell it asks "Where should I keep it?" with the places as buttons. The chat shows "✓ Remembered on
+  build-1: … · Undo · Move". When the chat calls its model anyway, the chat agent can keep a "keep in mind that …" said
+  in other words (`remember_fact`). A secret is refused and you are told so; a token, a seat or an agent never stores a
+  fact this way. Audit `knowledge.remember`, `.ask`, `.refused`, `.undo`, `.move`; `POST /api/chat/<id>/remember`,
+  `/remember/choose`, `/remember/undo`, `/remember/move`.
+- **Approving your own change as the solo owner is one click, and the code is asked once a month per browser.**
+  In solo owner mode (`DOP_SOLO_OWNER`) your own change (a settings proposal, a widened SSH rule, an SSH command card,
+  an issue card, a four-eyes step, a SQL change, a profile request or import) has one explicit button, **Approve my
+  own change** (*… and run* on a command card); the card says it is your own change and that the audit records a
+  self-approval. Nothing is typed any more (API: `{ "solo": true }`; a `confirm` sent anyway must still be right). A
+  browser signed in with your one-time code now stays signed in **30 days after its last use**, 90 days at most from
+  the sign-in (`DOP_CODE_SESSION_DAYS`, 1–90), and over a restart of core (`data/browser-sessions.json`, 600, hashed
+  session ids only); a token's browser still lasts 12 hours and never approves, and your code entered there once makes
+  it a 30-day code session. Signing in to another profile keeps the code session of the first. Sign out, removing the
+  person and the new **Sign out my other browsers** (Settings → Access → Devices, `POST /api/session/others`) end it
+  at once. Unchanged: the terminal still types the name and a fresh code; API tokens, MCP tokens, seats and token
+  sessions never approve; the two-person rule and the audit of a self-approval.
+
+- **Inbox: Accept all recommended opens its list in place.** On the Knowledge line of Needs you, "Accept all
+  recommended" led to the same review page as "Answer →". It now opens the list of what dop recommends right on the
+  Inbox: untick what to skip, confirm once (Undo in the toast). "Answer →" still goes one by one.
+- **Suggest answers on dop's questions.** The "dop asked" card of a job in Clarifying has a "✦ Suggest answers"
+  button: the small model proposes an answer to each question from what dop can read for the task (its ticket, the
+  facts and docs of its service and the nodes above, the profile's settings such as the ssh rules and sudo lists of a
+  tool server or the repositories of a credential, never a secret value, and read-only Gitea lookups through the chat
+  agent's granted server). The answers go into the answer box as a numbered draft; under it each item shows its
+  confidence and where it came from (facts, files, settings, with links). What dop cannot find stays an open item for
+  you ("[open: your answer]"), never a guess. Nothing is sent: you edit the draft and press Send the answer; a second
+  press asks again. Its cost, model and time are shown; at most $0.05 a press and 10 a person in ten minutes; off
+  without a model, refused while the kill switch is on or the daily budget is spent; a person in the dashboard only.
+  Audit `ask.suggested` and, when the answer sent came from a draft, `ask.suggestion.used` (unchanged or edited).
+  `POST /api/tasks/<key>/answer/suggest`. Inbox → Jobs, the phone sheet and the task page.
+- **The chat column is one flow: dop's questions no longer overlap the conversation.** When a job waits for answers
+  (Clarifying) and its conversation already has messages, the "dop asked" card was a separate block with a fixed
+  height and its own scroll above the log, so the card was cut off at its answer box and the column's parts ran into
+  each other. The card is now part of the scrolling log at its place in time, in full (no inner scroll), between the
+  messages before and after it; while it waits and its answer box is out of view, a sticky "dop asked · Answer the N
+  questions" bar at the top of the log brings it back with the focus in the answer box. The composer stays at the
+  bottom. Same in Inbox → Jobs, the phone sheet and the task page, whose chat now shows the card (and the access cards)
+  too.
+- **Fleet → Operators: glass operator icons, tiles of one height, Dashboard and Settings buttons.** Each operator kind
+  (dop core, SKT, Subnet, Alert, Alertmanager, FinOps, Ward) has a strong colour of its own and a pictogram redrawn on a
+  24 grid with a light tint fill, on a tile of tinted glass with a light inner edge; the same badge everywhere it shows
+  (the rail, the dashboards' headers, Sources). On Fleet → Operators the icon itself opens the operator's dashboard and
+  lifts with a ring in the kind's gradient on hover; a failing operator has a dot on its icon, an off one a desaturated
+  icon. Every tile of the grid has the same height, with its sparkline and buttons lined up at the bottom: a glass
+  "Dashboard" button at the bottom left and a glass gear at the bottom right ("Settings" as its tooltip) that opens the
+  operator's settings: the Settings tab of its page (`#op/<type>/<name>/settings`), its details with the switch on
+  Fleet when it is off (`#fleet/operators/<name>`), Settings for dop core. Pictograms and edges 3:1, words AA, light
+  and dark; phone: one column.
+
+- **Inbox → Jobs: List | Timeline.** A switch beside the filter chips (above the list on a phone) shows the jobs as the
+  List or as the Timeline of where the time went, which takes the page column while the chat stays on the right. The
+  view is in the address (`#inbox/jobs?view=timeline&period=24h|7d|30d`), expanded (`?wide`) or folded, so a reload and
+  Back keep it; the Jobs tab and older links open the List. Period chips 24 h · 7 days · 30 days; under the chart the
+  period's totals of the jobs that ended in it: done, failed, machine time and cost (tasks), and how the estimates did
+  (median actual / estimate, share within p80), each only when the data has it. A click on a task's lane (or Enter on
+  its key) opens the job, as a row does. The timeline folded under the list is gone (and its `dop-jobs-tl` fold).
+- **Fleet → Findings by problem; a Fleet findings block in the Inbox.** Fleet → Findings shows the open findings one row
+  per problem (a Ward check, an alert name, a FinOps saving kind), never one per host, in place of the tag cloud "What
+  keeps coming back": severity, operator, name, a bar of its hosts, clusters, new findings a day for 14 days, this week
+  against the week before (▲/▼), findings. A row unfolds (click or Enter) to its top 5 hosts and "All N hosts with this
+  problem →", the page of that problem (`#fleet/findings?rule=<id>`) with every host and each finding's Discuss, Fix,
+  Mute and Ticket. The first 12 problems show, the rest fold under "Everything else". Sort by Most hosts, Rising,
+  Severity or Newest, and filter by a problem or a host name; both stay in the address (`?sort=`, `?q=`), as the old
+  `?group=`, `?topic=` and `?tag=` links, which still narrow the proposals. Inbox → Needs you shows a "Fleet findings"
+  block below its rows: open, new today, hosts in N clusters, and at most 5 problems (the most severe first, then the
+  most rising, then the most hosts), each with Open; it is not counted in Needs you ("Nothing needs you" stays) and is
+  hidden with no open finding. Core groups them: `GET /api/findings/groups` (`?hosts=N|all`, `?order=inbox&limit=N`),
+  10,000 findings in a few milliseconds, a few kilobytes for the Inbox instead of every finding. Phone: the rows stack.
+
+- **Fleet: operator icons with a colour and a pictogram each.** Every operator kind has its own colour and its own
+  pictogram in a filled square, as the dop mark at the top: dop core a hex nut, SKT sliders, Subnet a small network,
+  Alert a bell, Alertmanager a ringing bell, FinOps a coin, Ward a shield (Ward moved from indigo to plum so it no
+  longer looks like dop core); an unknown kind keeps its two letters. On Fleet → Operators the Dashboard button around
+  the icon is a tint of that colour with its edge in it and a stronger tint on hover; a failing or warning operator has
+  a dot on the icon's corner, an off one a desaturated icon with a dashed edge (the rest of an off tile stays dimmed).
+  The square is at least 3:1 against the tile and the pictogram at least 3:1 on the square in both themes; the link,
+  label, focus ring and sizes are unchanged. Sources and the other places with an operator badge show the same icons.
+
+- **Fleet: no task counts under the tabs; the Dashboard buttons stand out.** Fleet → All no longer shows the line of
+  task counts under its tabs ("13 tasks failed · 2 tasks done · …"): tasks are the Inbox's. On Fleet → Operators the
+  Dashboard button on each tile (its icon and the word under it) is drawn in the link colour of the design: its border
+  and word in the accent, a light tint of it behind, a stronger tint and border on hover, the 2 px focus ring as before;
+  at least 3:1 against the tile in both themes, the word AA. Sizes are unchanged.
+
+- **Inbox: History is gone, Jobs looks like Needs you.** The Inbox has two tabs, Needs you and Jobs. Jobs shows its
+  jobs in the rows of Needs you (the state chip, the title, where from and what it is at, the age; ⌄ unfolds a card)
+  in three groups: Waits for you, Running and Done, with the filter buttons All, Waits for you, Running, Done and Ours.
+  What History held moved: Done picks its period on its heading (Today · 7 days · 14 days; `&p=7d|14d` in the expanded
+  address), an ended row says what it took against its estimate ("took 31 min, est. 25 min (×1.24)"), the timeline
+  (24 h, 7 or 30 days) sits under the list of Jobs in a fold that stays as it was left, and the answered and withdrawn
+  decisions are in the Decided fold of Needs you (it starts on both now). `#inbox/history` and old links to it land on
+  Jobs with Done over 14 days. A job that waits for you keeps its approval, question or block card in Needs you, where
+  it is answered as before; its row in Jobs unfolds the same card (one request either way). Search, j/k and Enter, a
+  click opening the job's session beside the list, the expanded `#inbox/jobs` with the chat on the right and the phone
+  layout stay as they were.
+
+- **Inbox → Jobs opens the expanded list, with the chat on the right.** `#inbox/jobs` on a desktop goes on to
+  `#inbox/jobs?wide`: the jobs with all their columns in two thirds of the width, the chat in the last third, as on every
+  Inbox tab (from 1101 px the page takes two thirds and the chat one third, at least 360 px, on Needs you, Jobs and
+  History alike). Folding it (⤡ or Esc) is remembered: from then on `#inbox/jobs` shows the list beside the session,
+  until ⤢ expands it again. A filter picked elsewhere (a part of the Jobs tile, All work, `#day`, `#tasks`,
+  `#inbox/work`) still opens the list beside the session with that filter; a phone keeps its own list.
+- **Needs you is the first tab of the Inbox again.** The tabs are Needs you, Jobs, History; `#inbox` opens Needs you
+  while anything waits for a person. With nothing waiting it shows Jobs with the list of jobs unfolded over the empty
+  middle (the chat stays on the right); a job opens beside the list as before. Folded (⤡) while nothing waits, the list
+  stays beside the session until it is expanded again (⤢). Old addresses (`#inbox/jobs`, `#inbox/overview`, `#tasks`,
+  …) land where they did.
+
 ## [1.4.0] - 2026-12-23
 
 - **dop on a laptop with one binary, nothing to build.** `dop local up [--discover]` outside a checkout writes its own
@@ -96,7 +447,7 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
   the quota buckets are copied as counters (micro-dollars, micro-tokens) and kept in step: every change is one atomic,
   durable add of all the counters it touches together with its outbox position, so nothing is counted twice. The budget
   check and the quota still read SQLite; both are compared side by side.
-- **The embedded store, written beside SQLite (`DOP_STORE=embedded-dual`, off by default).** Knowledge facts and learned
+- **The embedded store, written beside SQLite (`DOP_STORE=kurwa-dual`, off by default).** Knowledge facts and learned
   nodes and edges are copied into the embedded store at the first start (history as hash-chained logs), verified
   (counts, contents, sample searches; `store.migrate` in audit) and then kept in step through SQLite triggers, while
   SQLite still answers every read. Reads are compared side by side; Settings → Health has an Embedded store tile

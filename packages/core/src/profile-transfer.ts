@@ -15,7 +15,8 @@
  *   when the two-person rule is off). A placeholder still `<fill in>` is only listed to enter in Sources → Systems → List.
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { profileFile } from '@devops-operator/state';
 import { dirname } from 'node:path';
 import { parseOne, toYaml, type Entry } from '@devops-operator/resources';
 import { canonicalJson, type KnowledgeStore, type StateStore } from '@devops-operator/state';
@@ -255,16 +256,13 @@ export class ProfileTransfer {
   // ---------------------------------------------------------------- import requests (connections with secrets)
   private file(): { next: number; list: ImportRequest[] } {
     if (!this.o.requestsPath) return this.mem;
-    try { return existsSync(this.o.requestsPath) ? JSON.parse(readFileSync(this.o.requestsPath, 'utf8')) : { next: 1, list: [] }; } catch { return { next: 1, list: [] }; }
+    try { const t = profileFile(this.o.requestsPath).read(); return t !== undefined ? JSON.parse(t) : { next: 1, list: [] }; } catch { return { next: 1, list: [] }; }
   }
 
   private save(f: { next: number; list: ImportRequest[] }): void {
     if (!this.o.requestsPath) { this.mem = f; return; }
     mkdirSync(dirname(this.o.requestsPath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.o.requestsPath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(f, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.o.requestsPath);
+    profileFile(this.o.requestsPath).write(JSON.stringify(f, null, 2));
   }
 
   requests(o: { open?: boolean } = {}): (Omit<ImportRequest, 'connections'> & { connections: { name: string; provider: string }[]; tier: 'W1' })[] {

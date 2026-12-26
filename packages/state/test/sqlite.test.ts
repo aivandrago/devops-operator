@@ -35,6 +35,19 @@ describe('sqlite specifics', () => {
     b.close();
   });
 
+  it('a work item reads back its own key (stored after a NUL, which some Node versions stop a text value at)', () => {
+    const s = new SqliteStateStore(':memory:');
+    const d = { workspace: 'w', title: 'T', links: [], status: 'running', createdBy: 'mcp:helper', key: 'release-1' } as const;
+    const a = s.addWork(d);
+    expect(a).toMatchObject({ created: true, item: { key: 'release-1' } });
+    expect(s.addWork(d)).toMatchObject({ created: false, item: { id: a.item.id, key: 'release-1' } });
+    expect(s.getWork(a.item.id)?.key).toBe('release-1');
+    expect(s.findWork('w', 'mcp:helper', 'release-1')?.key).toBe('release-1');
+    expect(s.listWork({ workspace: 'w' }).map((w) => w.key)).toEqual(['release-1']);
+    expect(s.updateWork(a.item.id, { status: 'done', by: 'mcp:helper' })?.key).toBe('release-1');
+    s.close();
+  });
+
   it('audit rows cannot be updated or deleted through SQL', () => {
     const s = new SqliteStateStore(':memory:');
     s.audit({ actor: 'core', kind: 'x' });

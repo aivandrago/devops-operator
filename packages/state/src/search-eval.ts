@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from './sqlite-load.js';
 import { ftsQuery, searchWords } from './knowledge.js';
 
 export { ftsQuery, searchWords };
@@ -85,7 +86,7 @@ export const FTS_TOKENIZE = 'porter unicode61 remove_diacritics 2';
 
 /** SQLite FTS5's own tokenizer on a text (an in-memory table of the same configuration). */
 export class FtsTerms {
-  private readonly db = new DatabaseSync(':memory:');
+  private readonly db = openSqlite(':memory:');
   private readonly ins; private readonly sel; private readonly del;
   constructor() {
     this.db.exec(`CREATE VIRTUAL TABLE t USING fts5(x, tokenize = '${FTS_TOKENIZE}'); CREATE VIRTUAL TABLE v USING fts5vocab(t, 'instance')`);

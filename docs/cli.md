@@ -21,6 +21,7 @@ dop                                      the terminal app (client build: same as
 ├── contexts
 ├── use <context>
 ├── profile export|import <profile> …
+├── knowledge export|import|imports|undo <profile> …   facts and learned items, JSON or Markdown
 ├── cluster add|list|remove …            other clusters through the DOP Cluster Agent
 ├── discover [--print] [--json] [--paths <ids>] [--add-path <path>]
 │                                        client build: --print only
@@ -48,6 +49,7 @@ dop                                      the terminal app (client build: same as
 │   ├── backup [--out <file.tar.gz>]
 │   ├── restore <file.tar.gz>
 │   ├── migrate-store <state.db> [--dry-run] [--part p] [--force] [--json]
+│   ├── store cluster-seed <state.db> [--dry-run | --verify] [--part p] [--from <dir>] [--json] · store cluster-status
 │   ├── migrate-resources [--data <dir>] [--ws <profile>] [--dry-run] [--back] [--json]
 │   ├── audit verify|export <state.db>
 │   ├── secret set|rm|ls …

@@ -1,5 +1,5 @@
 /**
- * Settings → Security → Changes folded away (owner 2026-12-22, "do we need this?"): nothing it showed is lost.
+ * Settings → Security → Changes folded away (owner 2026-12-22): nothing it showed is lost.
  * - what waits for approval: Inbox → Needs you (the same proposals, the same card);
  * - drift (the YAML folder differs from what is in force): a line on Health & build, "Review ▸" opens a drawer;
  * - deleted resources and Restore: "Recently deleted (N) ▸" at the bottom of the Settings start, and each one's own page
@@ -104,7 +104,7 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       await page.waitForFunction(() => location.hash === '#settings/deleted');
       await page.waitForSelector('[data-no-deleted]');
       await page.goto(`${w.url}/#settings/infrastructure/health`);
-      await page.waitForSelector('[data-blk=credentials]');
+      await page.waitForSelector('[data-health-creds]');
       expect(await page.locator('[data-drift-line]').count()).toBe(0);
       await page.goto(`${w.url}/#settings/infrastructure/health/drift`);
       await page.waitForFunction(() => location.hash === '#settings/infrastructure/health');
@@ -115,7 +115,7 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       expect(await page.locator('[data-set-item="security/changes"], [data-set-card="security/changes"]').count()).toBe(0);
       expect(await page.textContent('[data-recently-deleted]')).toBe('Recently deleted (0) ▸');
       expect(await page.locator('[data-set-group=security]').count()).toBe(0);
-      expect(await page.$$eval('[data-settings-side] [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/permissions', 'access/rules', 'access/devices', 'access/sign-ins', 'access/tokens']);
+      expect(await page.$$eval('[data-settings-side] [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/permissions', 'access/rules', 'access/devices', 'access/credentials', 'access/tokens']);
       await page.goto(`${w.url}/#settings/security`);
       await page.waitForFunction(() => location.hash === '#settings/access/rules');
       await page.goto(`${w.url}/#settings/security/rules`);

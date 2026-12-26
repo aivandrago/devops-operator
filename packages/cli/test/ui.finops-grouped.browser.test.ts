@@ -1,6 +1,5 @@
 /**
- * The FinOps page grouped like Ward (owner 2026-12-22 "the same grouping: servers may be many, and so may the
- * infrastructure") in a real browser: one compact flip tile per cluster (the monthly cost with its trend scaled to its
+ * The FinOps page grouped like Ward (owner 2026-12-22) in a real browser: one compact flip tile per cluster (the monthly cost with its trend scaled to its
  * readings, the idle share, the split compute · storage · network · idle, the top saving); the cost grouped cluster →
  * namespace → workload, or cluster → node → namespace → workload, each header with its cost a month, the requests used,
  * the idle or over-requested money and the recommendations as pills by the size of the saving, open when it holds a

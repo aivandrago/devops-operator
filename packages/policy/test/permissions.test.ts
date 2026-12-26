@@ -32,7 +32,7 @@ describe('production and the two-person rule', () => {
     const d = run(h, OPS1, { twoPerson: tp });
     expect(d).toMatchObject({ verdict: 'ask', tier: 'W1', fourEyes: four });
     expect(d.confirm).toBe(confirm);
-    if (h === 'db-1') expect(d.reason).toContain(tp ? 'a second person approves (two-person rule on)' : 'one person approves and types db-1 to confirm (two-person rule off)');
+    if (h === 'db-1') expect(d.reason).toContain(tp ? 'a second person approves (two-person rule on)' : 'one person approves and confirms db-1 by name (two-person rule off)');
   });
 
   it('unset is on (the product default)', () => {

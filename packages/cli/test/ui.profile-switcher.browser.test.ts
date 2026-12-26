@@ -64,7 +64,7 @@ describe.runIf(!!PW)('profile switcher', () => {
     try {
       const page = await b.newPage({ viewport: { width: 1440, height: 860 } });
       page.on('pageerror', (e) => errors.push(e.message));
-      await open(page, w.url, w.token, FOUR, '#fleet/all');
+      await open(page, w.url, w.token, FOUR, '#settings/infrastructure/servers');
       const btn = page.locator('[data-profile-switcher] .psw-btn');
       expect(await btn.getAttribute('aria-expanded')).toBe('false');
       expect(await btn.textContent()).toContain('Hypersurgery');
@@ -82,11 +82,12 @@ describe.runIf(!!PW)('profile switcher', () => {
       expect(await page.isVisible('[data-profile-menu] [data-manage-profiles]')).toBe(true);
       await shot(page, 'switcher-open');
       // click outside closes
-      await page.mouse.click(200, 500);
+      // (an empty spot of the page head: the table below would take the click)
+      await page.mouse.click(720, 100);
       expect(await page.isVisible('[data-profile-menu]')).toBe(false);
       await btn.click();
       await page.click('[data-profile=shop]');
-      await page.waitForURL(/\/w\/shop\/#fleet\/all$/);
+      await page.waitForURL(/\/w\/shop\/#settings\/infrastructure\/servers$/);
       await page.goBack();
       await page.waitForSelector('[data-profile-switcher] .psw-btn');
       await page.click('[data-profile-switcher] .psw-btn');
@@ -209,12 +210,12 @@ describe.runIf(!!PW)('profile switcher', () => {
       expect(await btn.getAttribute('aria-expanded')).toBe('true');
       expect(await page.textContent('[data-user-name]')).toBe('ann');
       await expect.poll(() => page.textContent('[data-user-mode]')).toBe('Anyone approves');
-      // it opens on the theme in force (dusk); Left/Right move in the switch, Down leaves it: Appearance…, Devices, Sign out
-      await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-um-theme'))).toBe('dark');
-      expect(await page.$$eval('[data-user-panel] [data-um-theme]', (xs) => xs.map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`))).toEqual(['Dusk:true', 'Day:false', 'System:false']);
+      // it opens on the theme in force (haze, the default); Left/Right move in the switch, Down leaves it: Appearance…, Devices, Sign out
+      await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-um-theme'))).toBe('haze');
+      expect(await page.$$eval('[data-user-panel] [data-um-theme]', (xs) => xs.map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`))).toEqual(['Haze:true', 'Dusk:false', 'Day:false', 'System:false']);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'user-menu.png') });
       await page.keyboard.press('ArrowRight');
-      await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-um-theme'))).toBe('light');
+      await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-um-theme'))).toBe('dark');
       await page.keyboard.press('ArrowDown');
       await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-user-appearance'))).toBe(true);
       await page.keyboard.press('ArrowDown');

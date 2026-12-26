@@ -1,5 +1,5 @@
 /**
- * The embedded agent-memory store as the knowledge index and the answer cache (DOP_STORE=embedded; off by default).
+ * The embedded agent-memory store as the knowledge index and the answer cache (DOP_STORE=kurwa-knowledge; off by default).
  *
  * SQLite stays the record of every fact and chunk; this store keeps an index of them, in the same process:
  * BM25 plus, when an embedding model is given (DOP_EMBED_MODEL, a static model directory), vector similarity, fused
@@ -18,10 +18,13 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { KnowledgeStore, ftsQuery, tokensOf, type Fact, type KnowledgeHit, type KnowledgeQuery } from './knowledge.js';
 
 /** A chain row as the native store keeps it: dop's audit shape, `data` as canonical JSON text. */
-export interface EmbeddedChainRow { seq: number; at: number; task?: string | null; actor: string; kind: string; data: string; prev: string; hash: string }
+export interface KurwaChainRow { seq: number; at: number; task?: string | null; actor: string; kind: string; data: string; prev: string; hash: string }
+
+/** A chain checkpoint: rows `..= seq` closed, `hash`/`at` of row `seq`, signed with key `keyId` (empty: unsigned). */
+export interface KurwaCheckpoint { seq: number; hash: string; at: number; made: number; rows: number; prev: string; keyId: string; sig: string; id: string }
 
 /** The part of the native store's interface dop uses. */
-export interface EmbeddedStore {
+export interface KurwaStore {
   put(coll: string, records: { id: number; body: string; fields?: Record<string, string | number | (string | number)[]>; text?: string | { weight: number; text: string }[]; terms?: string[]; vector?: Float32Array | number[]; embed?: boolean; indexOnly?: boolean }[]): void;
   get(coll: string, id: number): { id: number; body: string; text: string[] } | undefined;
   getBodies(coll: string, ids: number[]): string[];
@@ -41,28 +44,64 @@ export interface EmbeddedStore {
   cacheScan(prefix: string, limit?: number): { key: string; value: string }[];
   counterAdd(items: { name: string; delta: number; limit?: number; expiresAt?: number }[]): { ok: boolean; values: number[]; refused?: number };
   counterGet(name: string): number;
-  chainImportMany(stream: string, rows: EmbeddedChainRow[]): number;
-  chainRead(stream: string, fromSeq?: number, limit?: number): EmbeddedChainRow[];
+  chainImportMany(stream: string, rows: KurwaChainRow[]): number;
+  chainRead(stream: string, fromSeq?: number, limit?: number): KurwaChainRow[];
   chainLast(stream: string): { seq: number; hash: string };
-  chainVerify(stream: string): { ok: boolean; rows: number; brokenAt?: number; reason?: string };
+  /** `keys`: key id → key, to check the signatures of the chain's checkpoints (a module without checkpoints ignores it). */
+  chainVerify(stream: string, keys?: Record<string, Buffer>): { ok: boolean; rows: number; brokenAt?: number; reason?: string; from?: number; checkpoints?: number; unchecked?: number };
+  /** Chain retention (ADR 0017 §5.1 need 3): close rows `..= upto` with a checkpoint signed by `key` (HMAC-SHA-256), the rows moved to an archive file; a module without it has none. */
+  chainCheckpoint?(stream: string, upto: number, o?: { keyId?: string; key?: Buffer; archive?: boolean }): KurwaCheckpoint;
+  chainCheckpoints?(stream: string): KurwaCheckpoint[];
+  /** The first row a chain still holds (1 until a checkpoint). */
+  chainFirst?(stream: string): number;
+  /** Step-0 features (schemas, ordered indexes, unique keys, sequences): a store module without them has none of these. */
+  schemaSet?(coll: string, def?: { version?: number; unique?: { name: string; fields: string[] }[]; indexes?: { name: string; fields: string[] }[]; keepLast?: { by: string[]; keep: number }; ttlMs?: number; coldBodies?: boolean; fieldIndex?: boolean }): void;
+  schema?(coll: string): { version: number; coldBodies?: boolean; fieldIndex?: boolean } | undefined;
+  /** The parsed bodies (JSON) of the records an ordered index read finds, in one call (a module without it: listIndex + getBodies). */
+  listIndexJson?(coll: string, q: { index: string; prefix?: (string | number)[]; gte?: string | number; lte?: string | number; limit?: number; desc?: boolean }): unknown[];
+  listIndex?(coll: string, q: { index: string; prefix?: (string | number)[]; gte?: string | number; lte?: string | number; limit?: number; desc?: boolean }): number[];
+  getUnique?(coll: string, name: string, key: (string | number)[]): { id: number; body: string } | undefined;
+  seqNext?(name: string, n?: number): number;
+  /** Key sets (ADR 0017 step 2): a store module without them has none of these. */
+  setPut?(set: string, items: { key: string; at?: number; exp?: number; val?: string }[]): void;
+  setGet?(set: string, key: string): { at: number; exp: number; val?: string } | undefined;
+  setFirst?(set: string, keys: string[], now: number): { key: string; index: number; at: number; exp: number; val?: string } | undefined;
+  setDel?(set: string, keys: string[]): number;
+  setDrop?(set: string): void;
+  setCount?(set: string): number;
+  setScan?(set: string): { hash: string; at: number; exp: number; val?: string }[];
+  setMemory?(): number;
+  /**
+   * Several writes as one (step 0): all or none. `put`/`delete` name a collection, a condition that fails (or a unique
+   * key taken) writes nothing and says which. A store module older than step 0 has none.
+   */
+  txn?(ops: KurwaTxnOp[], conds?: KurwaTxnCond[]): { ok: boolean; failed?: { index: number; kind: string; message: string }; lsn?: number };
   sync(): void;
   stats(): { collections: number; docs: number; vectors: number; cacheEntries: number; counters: number; chains: number; chainRows: number; walBytes: number; chainBytes: number; generation: number; recoveredCut: number };
   close(): void;
 }
 
-export interface EmbeddedModule { Store: { open(dir: string, o?: { durability?: 'group' | 'always' | 'never'; groupMs?: number }): EmbeddedStore } }
+export type KurwaTxnOp = { put: string; record: { id: number; body: string; fields?: Record<string, string | number | (string | number)[]>; terms?: string[]; text?: string | { weight: number; text: string }[]; vector?: Float32Array | number[]; embed?: boolean } } | { delete: string; id: number }
+  /** A chain row with the transaction (the audit row and its chain row as one). */
+  | { chain: string; row: { at: number; task?: string; actor: string; kind: string; data: string } };
+export type KurwaTxnCond = { coll: string; id: number; version: number } | { coll: string; id: number; exists: true } | { coll: string; id: number; absent: true };
 
-/** DOP_STORE=embedded turns the adapter on. */
-export const embeddedOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.DOP_STORE === 'embedded';
+export interface KurwaModule { Store: { open(dir: string, o?: { durability?: 'group' | 'always' | 'never'; groupMs?: number }): KurwaStore } }
 
-/** The native module: DOP_EMBEDDED_ADDON (the package directory or its index.js), else the package `@embedded/core`. */
-export function loadEmbedded(env: NodeJS.ProcessEnv = process.env): EmbeddedModule {
+/**
+ * DOP_STORE=kurwa-knowledge turns this phase-1 adapter on (never live; kept to compare with). DOP_STORE=kurwa names the
+ * record mode now (ADR docs/adr/0001-store-record.md), where SQLite is not opened at all.
+ */
+export const kurwaOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.DOP_STORE === 'kurwa-knowledge';
+
+/** The native module: DOP_KURWA_ADDON (the package directory or its index.js), else the package `@kurwa/core`. */
+export function loadKurwa(env: NodeJS.ProcessEnv = process.env): KurwaModule {
   const req = createRequire(import.meta.url);
-  const from = env.DOP_EMBEDDED_ADDON || '@embedded/core';
+  const from = env.DOP_KURWA_ADDON || '@kurwa/core';
   try {
-    return req(from) as EmbeddedModule;
+    return req(from) as KurwaModule;
   } catch (e) {
-    throw new Error(`DOP_STORE=embedded: the store module "${from}" cannot be loaded (${String((e as Error).message).split('\n')[0]}); set DOP_EMBEDDED_ADDON or unset DOP_STORE`);
+    throw new Error(`DOP_STORE=kurwa: the store module "${from}" cannot be loaded (${String((e as Error).message).split('\n')[0]}); set DOP_KURWA_ADDON or unset DOP_STORE`);
   }
 }
 
@@ -72,14 +111,14 @@ const NEVER = Number.MAX_SAFE_INTEGER;
 
 type Row = Record<string, SQLInputValue>;
 
-export class EmbeddedKnowledgeStore extends KnowledgeStore {
+export class KurwaKnowledgeStore extends KnowledgeStore {
   private readonly facts: string;
   private readonly chunkColl: string;
   private readonly clock: () => number;
   private seen = { facts: '', chunks: '' };
   private readonly vectors: boolean;
 
-  constructor(private readonly sql: DatabaseSync, workspace: string, private readonly kv: EmbeddedStore, opts: { now?: () => number; vectors?: boolean } = {}) {
+  constructor(private readonly sql: DatabaseSync, workspace: string, private readonly kv: KurwaStore, opts: { now?: () => number; vectors?: boolean } = {}) {
     super(sql, workspace, opts);
     this.clock = opts.now ?? Date.now;
     this.vectors = !!opts.vectors;
@@ -233,13 +272,13 @@ export class EmbeddedKnowledgeStore extends KnowledgeStore {
 }
 
 /** Opens the store of a state directory once per process; a second process gets undefined (the plain store is used). */
-export function openEmbeddedFor(dir: string, env: NodeJS.ProcessEnv = process.env): { kv: EmbeddedStore; vectors: boolean } | undefined {
-  const mod = loadEmbedded(env);
-  let kv: EmbeddedStore;
+export function openKurwaFor(dir: string, env: NodeJS.ProcessEnv = process.env): { kv: KurwaStore; vectors: boolean } | undefined {
+  const mod = loadKurwa(env);
+  let kv: KurwaStore;
   try {
     kv = mod.Store.open(dir, { durability: 'group', groupMs: 20 });
   } catch (e) {
-    if (/\b[A-Z]+_LOCKED\b/.test((e as Error).message)) {
+    if (/KURWA_LOCKED/.test((e as Error).message)) {
       process.stderr.write(`dop: ${dir} is held by another dop process; this one uses SQLite only\n`);
       return undefined;
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { HELP, audit, get, migrateStore, schema, validate, type Io } from './commands.js';
+import { HELP, audit, get, migrateStore, schema, storeAdmin, validate, type Io } from './commands.js';
 import { task } from './task.js';
 import { secret } from './secret.js';
 import { dockerProxy } from './docker-proxy.js';
@@ -23,6 +23,7 @@ import { cluster } from './tui/cluster.js';
 import { login, logout, whoami } from './tui/login.js';
 import { contexts, use } from './tui/contexts.js';
 import { profile } from './tui/profile-cmd.js';
+import { knowledge } from './tui/knowledge-cmd.js';
 import { envFromFiles } from './env-files.js';
 import { migrateResources } from './migrate-resources.js';
 import { discover, hostHelperCmd, up } from './discover-cmd.js';
@@ -46,7 +47,7 @@ export const SERVER: Record<string, Cmd> = {
   serve, poller, receiver, toolbox, 'docker-proxy': dockerProxy, 'egress-relay': egressRelay, 'host-helper': hostHelperCmd,
 };
 export const ADMIN: Record<string, Cmd> = {
-  doctor, backup, restore, 'migrate-store': migrateStore, 'migrate-resources': migrateResources, audit, secret, validate, schema, config, licence, mcp, api,
+  doctor, backup, restore, 'migrate-store': migrateStore, store: storeAdmin, 'migrate-resources': migrateResources, audit, secret, validate, schema, config, licence, mcp, api,
 };
 const localSub = (sub: string): Cmd => (rest, io) => local([sub, ...rest], { io });
 export const LOCAL: Record<string, Cmd> = {
@@ -56,7 +57,7 @@ export const LOCAL: Record<string, Cmd> = {
 const NO_FLAT = new Set(['down', 'ps', 'logs', 'admin', 'run', 'compose', 'dir']);
 export const TOP: Record<string, Cmd> = {
   // the terminal client of a remote dop (docs/tui.md); the same commands as the small `dop` binary
-  login, logout, whoami, tui, contexts, use, profile, cluster, clusters: cluster, version, discover, watch,
+  login, logout, whoami, tui, contexts, use, profile, knowledge, cluster, clusters: cluster, version, discover, watch,
   // resources and work of a dop
   get, task, source, operators, kube, connection, findings,
 };

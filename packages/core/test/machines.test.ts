@@ -133,4 +133,25 @@ describe('skt-agent reports of plain machines', () => {
     // plain machines are no cluster; the example sources name one they cannot read
     expect((await get('/api/fleet/clusters')).json.clusters.map((c: { name: string; state: string }) => [c.name, c.state])).toEqual([['eks-staging', 'unread']]);
   });
+
+  it('a stored report without some lists (an older core wrote it) still gives the dashboard, the settings and the Fleet', async () => {
+    const w = await world();
+    // as an older version stored it: no rolledBack, no symptoms or suggested, a held entry without its fields
+    w.store.putMachineReport({ workspace: 'acme', source: 'servers', node: 'old-1', improvement: 12, events: [],
+      report: { node: 'old-1', mode: 'auto', improvement: 12, disabled: false, held: [{ key: 'net.core.somaxconn', phase: 'kept', gain: 12 }, 'junk'] } });
+    w.store.putMachineReport({ workspace: 'acme', source: 'servers', node: 'old-2', improvement: 0, events: [], report: {} });
+    await w.sources.tick();
+    const get = async (path: string) => {
+      const r = await fetch(`http://127.0.0.1:${w.port}${path}`, { headers: { Authorization: `Bearer ${w.person}` } });
+      return { status: r.status, json: await r.json() as Record<string, any> };
+    };
+    const d = await get('/api/operators/servers/dashboard');
+    expect(d.status).toBe(200);
+    expect(d.json.dashboard.tiles).toMatchObject({ machines: 2, improved: 1, rolledBack: 0 });
+    expect(d.json.dashboard.nodes.map((n: { name: string; kind: string }) => [n.name, n.kind])).toEqual([['old-1', 'machine'], ['old-2', 'machine']]);
+    expect(d.json.dashboard.nodes[1]).toMatchObject({ mode: 'unknown', applied: [], recommendations: [], rejected: [], symptoms: [] });
+    expect((await get('/api/operators/servers/settings')).status).toBe(200);
+    expect((await get('/api/fleet/servers')).status).toBe(200);
+    expect((await get('/api/fleet')).status).not.toBe(500);
+  });
 });

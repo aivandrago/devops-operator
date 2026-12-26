@@ -9,6 +9,8 @@
  * - Only that person, signed in with their code, may self-approve. Tokens (API tokens, DOP_TOKEN, poller, receiver,
  *   machine and source tokens) are never a person here: they cannot self-approve, whatever their name or roles.
  * - Role checks stay: the person must be an approver of the change as before. No waiting delay.
+ * - In the dashboard (a browser session opened with the code) one explicit button "Approve my own change" is the
+ *   confirmation: nothing is typed. A terminal (dop login) still types the name and a fresh code (owner 2026-12-25).
  */
 
 export interface SoloState {
@@ -42,6 +44,11 @@ export interface SoloApproval {
   via: 'code' | 'token' | 'none';
   /** What the person typed to confirm: the resource or step name. */
   confirm?: string;
+  /**
+   * True: the dashboard, a browser session opened with the person's one-time code. The button "Approve my own change"
+   * is the confirmation there, so `confirm` is not needed. Absent (a terminal, any other caller): the name is typed.
+   */
+  dashboard?: boolean;
 }
 
 export class SoloError extends Error {
@@ -57,5 +64,7 @@ export function checkSolo(a: SoloApproval, by: string, own: boolean, expected: s
   if (by !== a.state.owner) throw new SoloError(`only the solo owner ${a.state.owner} may approve their own change`);
   if (a.via !== 'code') throw new SoloError('a self-approval needs the solo owner signed in with a code, not a token');
   if (!own) throw new SoloError('this change is not your own: approve it the usual way');
+  // the dashboard: the explicit button confirms; a name sent anyway must still be the right one
+  if (a.dashboard && a.confirm === undefined) return;
   if ((a.confirm ?? '').trim() !== expected) throw new SoloError(`type "${expected}" to confirm your own approval`);
 }

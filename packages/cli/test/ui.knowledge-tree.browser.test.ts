@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openWorkspaceState } from '@devops-operator/state';
+import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -66,7 +66,7 @@ async function world(big = false) {
   await run(['api', 'token', 'add', 'anna', '--roles', 'platform-lead', '--ws', 'acme', ...common], { out: (s) => out.push(s), err: () => undefined });
   const anna = out.join('\n').split('\n')[0]!;
   const now = Date.now();
-  const st = openWorkspaceState(join(dir, 'data'), 'acme');
+  const st = openProfileState(join(dir, 'data'), 'acme');
   const k = st.knowledge('acme');
   const p = { kind: 'person' as const, by: 'anna' };
   const learned = { kind: 'learned' as const, by: 'learn', confidence: 0.8, origin: { kind: 'task' as const, ref: 'PAY-1', title: 'Slow deploy of billing', at: now - DAY } };

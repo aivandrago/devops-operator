@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
-import { ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, Settings, soloState, stepAt, totp, type Runner, type Script, type SoloApproval } from '../src/index.js';
+import { ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, Settings, checkSolo, soloState, stepAt, totp, type Runner, type Script, type SoloApproval } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
@@ -48,6 +48,33 @@ describe('solo owner mode: when it is on', () => {
     expect(soloState('anna', ['boris'])).toMatchObject({ on: false, why: expect.stringContaining('boris, not anna') });
     expect(soloState('anna', ['anna'], { noAuth: true }).on).toBe(false);
     expect(soloState('bad name', ['bad name']).on).toBe(false);
+  });
+});
+
+describe('solo owner mode: the dashboard approves with one button (owner 2026-12-25)', () => {
+  const dash = (o: Partial<SoloApproval> = {}): SoloApproval => ({ state: ON, via: 'code', dashboard: true, ...o });
+  it('signed in with the code in the dashboard: no typed name; a name sent anyway must be right', () => {
+    expect(() => checkSolo(dash(), 'anna', true, 'alert-prom-staging')).not.toThrow();
+    expect(() => checkSolo(dash({ confirm: 'alert-prom-staging' }), 'anna', true, 'alert-prom-staging')).not.toThrow();
+    expect(() => checkSolo(dash({ confirm: 'nope' }), 'anna', true, 'alert-prom-staging')).toThrow('to confirm');
+  });
+  it('everything else stays: a token, someone else, not their own, the mode off', () => {
+    expect(() => checkSolo(dash({ via: 'token' }), 'anna', true, 'x')).toThrow('not a token');
+    expect(() => checkSolo(dash({ via: 'none' }), 'anna', true, 'x')).toThrow('not a token');
+    expect(() => checkSolo(dash(), 'boris', true, 'x')).toThrow('only the solo owner anna');
+    expect(() => checkSolo(dash(), 'mcp:anna', true, 'x')).toThrow('only the solo owner anna');
+    expect(() => checkSolo(dash(), 'anna', false, 'x')).toThrow('not your own');
+    expect(() => checkSolo(dash({ state: soloState('anna', ['anna', 'boris']) }), 'anna', true, 'x')).toThrow('solo owner mode is off');
+    expect(() => checkSolo(dash({ state: soloState(undefined, ['anna']) }), 'anna', true, 'x')).toThrow('DOP_SOLO_OWNER is not set');
+  });
+  it('a terminal (no dashboard flag) still types the name', () => {
+    expect(() => checkSolo(solo({ confirm: undefined }), 'anna', true, 'alert-prom-staging')).toThrow('type "alert-prom-staging"');
+  });
+  it('the role check stays in every path: a settings proposal of the owner without an approver role', () => {
+    const { settings } = world();
+    const { id } = settings.set('Source', 'alert-prom-staging', true, 'anna') as { id: number };
+    expect(() => settings.approve(id, 'anna', ['anna'], undefined, dash())).toThrow('may not approve');
+    expect(settings.approve(id, 'anna', LEAD, undefined, dash())).toMatchObject({ status: 'running' });
   });
 });
 
@@ -142,7 +169,12 @@ async function served(o: { owner?: string; people?: string[] } = {}) {
     expect(r.status).toBe(200);
     return r.headers.get('set-cookie')!.split(';')[0]!;
   };
-  return { ...w, call, signIn, service };
+  const signInToken = async (token: string) => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+    expect(r.status).toBe(200);
+    return r.headers.get('set-cookie')!.split(';')[0]!;
+  };
+  return { ...w, call, signIn, signInToken, service, tokens };
 }
 
 describe('solo owner mode: the API', () => {
@@ -156,23 +188,35 @@ describe('solo owner mode: the API', () => {
     expect((await w.call('GET', '/api/me', { cookie: await w.signIn('anna') })).json!.solo).toEqual({ on: false, owner: null, you: false });
   });
 
-  it('a settings proposal: { solo: true, confirm } from the owner signed in with a code; a token is refused', async () => {
+  it('a settings proposal: { solo: true } from the owner signed in with a code, nothing typed; a token and its browser are refused', async () => {
     const w = await served({ owner: 'anna' });
     const c = await w.signIn('anna');
     const { id } = w.settings.set('Source', 'alert-prom-staging', true, 'anna') as { id: number };
     const plain = await w.call('POST', `/api/settings/proposals/${id}/approve`, { cookie: c, body: {} });
     expect(plain.status).toBe(403);
     expect(String(plain.json!.error)).toContain('a second person');
-    const noConfirm = await w.call('POST', `/api/settings/proposals/${id}/approve`, { cookie: c, body: { solo: true } });
-    expect(noConfirm.status).toBe(403);
-    expect(String(noConfirm.json!.error)).toContain('to confirm');
     const byToken = await w.call('POST', `/api/settings/proposals/${id}/approve`, { token: w.service, body: { solo: true, confirm: 'alert-prom-staging' } });
     expect(byToken.status).toBe(403);
     expect(String(byToken.json!.error)).toContain('not a token');
+    // a dashboard session opened with the same name's token is still a token
+    const tc = await w.signInToken(w.service);
+    const byTokenBrowser = await w.call('POST', `/api/settings/proposals/${id}/approve`, { cookie: tc, body: { solo: true } });
+    expect(byTokenBrowser.status).toBe(403);
+    expect(String(byTokenBrowser.json!.error)).toContain('not a token');
     expect((await w.call('POST', `/api/settings/proposals/${id}/approve`, { cookie: c, body: { solo: 'yes' } })).status).toBe(400);
-    const ok = await w.call('POST', `/api/settings/proposals/${id}/approve`, { cookie: c, body: { solo: true, confirm: 'alert-prom-staging' } });
+    expect((await w.call('POST', `/api/settings/proposals/${id}/approve`, { cookie: c, body: { solo: true, confirm: 'wrong' } })).status).toBe(403);
+    const ok = await w.call('POST', `/api/settings/proposals/${id}/approve`, { cookie: c, body: { solo: true } });
     expect(ok.status).toBe(200);
-    expect(w.store.auditOf(['config.approved']).at(-1)!.data).toMatchObject({ solo: true, self: true });
+    expect(w.store.auditOf(['config.approved']).at(-1)).toMatchObject({ actor: 'anna', data: { id, proposedBy: 'anna', solo: true, self: true } });
+  });
+
+  it('another token with the owner\'s name among its roles never self-approves (seats: checkSolo above)', async () => {
+    const w = await served({ owner: 'anna' });
+    const seat = w.tokens.add('helper', ['anna', 'platform-lead']);
+    const { id } = w.settings.set('Source', 'alert-prom-staging', true, 'anna') as { id: number };
+    const r = await w.call('POST', `/api/settings/proposals/${id}/approve`, { token: seat, body: { solo: true } });
+    expect(r.status).toBe(403);
+    expect(w.settings.list().find((o) => o.name === 'alert-prom-staging')!.enabled).toBe(false);
   });
 
   it('a second person who signs in turns it off; so does no DOP_SOLO_OWNER', async () => {
@@ -202,7 +246,8 @@ describe('solo owner mode: the API', () => {
     expect((await w.call('POST', '/api/tasks/PLAT-3/approve', { cookie: c, body: {} })).status).toBe(403);
     expect((await w.call('POST', '/api/tasks/PLAT-3/approve', { token: w.service, body: { solo: true, confirm: out.step } })).status).toBe(403);
     expect((await w.call('POST', '/api/tasks/PLAT-3/approve', { cookie: c, body: { solo: true, confirm: 'nope' } })).status).toBe(403);
-    const ok = await w.call('POST', '/api/tasks/PLAT-3/approve', { cookie: c, body: { solo: true, confirm: out.step } });
+    // the dashboard's one button: the step and solo, nothing typed
+    const ok = await w.call('POST', '/api/tasks/PLAT-3/approve', { cookie: c, body: { step: out.step, solo: true } });
     expect(ok.status).toBe(202);
     await api!.idle();
     expect(w.store.auditOf(['approval.approved'], { task: 'PLAT-3' }).at(-1)).toMatchObject({ actor: 'anna', data: { solo: true, self: true, comment: 'self-approved (solo owner)' } });

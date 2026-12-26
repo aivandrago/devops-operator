@@ -69,6 +69,11 @@ function scriptFrom(file: string) {
     agentCalls?: Record<string, { tool: string; input: Record<string, string> }[]>;
     /** The answer text per "chat:<words>" key of agentCalls. */
     agentTexts?: Record<string, string>;
+    /** Suggest answers: the answers it gives (answer_questions), and the lookups before them. */
+    askSuggest?: unknown[];
+    askSuggestCalls?: { tool: string; input: Record<string, string> }[];
+    /** Knowledge from answers (knowledge-answers.ts): the facts it splits an answer into. */
+    answerFacts?: unknown[];
   };
   return {
     structured: {
@@ -77,9 +82,11 @@ function scriptFrom(file: string) {
         steps: (req.schema as { properties: { steps: { items: { properties: { id: { enum: string[] } } } } } }).properties.steps.items.properties.id.enum.map((id) => ({ id, detail: '' })),
         risks: [], rollback: 'revert the change',
       }),
-      report: () => j.report ?? { outcome: 'done', summary: 'finished', links: [] },
+      report: (req: { system?: string }) => (j.answerFacts && /A person answered questions/.test(req.system ?? '') ? { facts: j.answerFacts } : j.report ?? { outcome: 'done', summary: 'finished', links: [] }),
     },
-    agent: (req: { prompt: string; role?: string }) => {
+    agent: (req: { prompt: string; role?: string; use?: string; tools?: { name: string }[] }) => {
+      // Suggest answers (ask-suggest.ts): the scripted answers through its answer_questions tool
+      if (req.use === 'suggest' && req.tools?.some((t) => t.name === 'answer_questions')) return { calls: [...(j.askSuggestCalls ?? []), { tool: 'answer_questions', input: { answers: JSON.stringify(j.askSuggest ?? []) } }], text: '' };
       // after a person approved an SSH command the chat goes on with "(core) … approved …": chatAfter, when given, is that turn
       if (req.role === 'chat') {
         const after = j.agentCalls?.chatAfter && (req.prompt.split('Their new question:\n\n').at(-1) ?? '').startsWith('(core) ');
@@ -115,19 +122,20 @@ export async function profilesKnown(agents: string, data: string, o: { archived?
   const aliases: Record<string, string> = {};
   for (const e of wsEntries) for (const a of (e.resource as { spec?: { aliases?: string[] } } | undefined)?.spec?.aliases ?? []) if (!folder.includes(a) && !aliases[a]) aliases[a] = e.name;
   const { profileRegistry } = await import('@devops-operator/core');
+  const { profileDataExists } = await import('@devops-operator/state');
   let made: string[] = [];
   let archived: string[] = [];
   try {
     const r = profileRegistry(data).read();
     archived = Object.keys(r.archived);
-    made = r.profiles.map((p) => p.name).filter((n) => !folder.includes(n) && existsSync(`${data}/${n}/config.db`) && (o.archived || !archived.includes(n)));
+    made = r.profiles.map((p) => p.name).filter((n) => !folder.includes(n) && profileDataExists(`${data}/${n}`) && (o.archived || !archived.includes(n)));
   } catch { /* no registry, or a broken one: doctor says so */ }
   for (const m of made) delete aliases[m];
   return { folder, made, archived, aliases };
 }
 
 /** Open a workspace. `exec` builds the real execution path (serve, task run): keyring bridge, workers, egress. */
-export async function open(flags: Flags, io: Io, exec?: import('./execution.js').ExecutionConfig, opts: { noHost?: boolean; /** Tests: how psql and mysql run (a fake), and where names resolve. */ db?: { exec?: import('@devops-operator/core').DbExec; resolve?: (host: string) => Promise<string[]> } } = {}) {
+export async function open(flags: Flags, io: Io, exec?: import('./execution.js').ExecutionConfig, opts: { noHost?: boolean; /** serve opens it: wait for the store's lease (a one-shot command does not wait). */ serve?: boolean; /** Tests: how psql and mysql run (a fake), and where names resolve. */ db?: { exec?: import('@devops-operator/core').DbExec; resolve?: (host: string) => Promise<string[]> } } = {}) {
   const agents = flags.f.agents ?? 'agents';
   if (!existsSync(agents)) { io.err(`no resource folder ${agents} (use --agents)`); return undefined; }
   const { loadCatalogue } = await import('@devops-operator/resources');
@@ -153,19 +161,20 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
     }
   }
   // once imported, config.db is the source of truth and a broken folder file changes nothing
-  const known = existsSync(`${flags.f.data ?? 'data'}/${ws}/config.db`);
+  // in the record mode (DOP_STORE=kurwa | kurwa-embedded) the config is in the store: its files stand for config.db
+  const known = (await import('@devops-operator/state')).profileDataExists(`${flags.f.data ?? 'data'}/${ws}`);
   if (!cat.ok && !known) { io.err(`the resources in ${agents} have errors; run: dop admin validate ${agents}`); return undefined; }
   const core = await import('@devops-operator/core');
-  const { openWorkspaceState, openConfigStore, ConnectionStore, PeopleStore } = await import('@devops-operator/state');
-  const store = openWorkspaceState(flags.f.data ?? 'data', ws);
+  const { openProfileState, openProfileConfig, connectionStoreFor, peopleStoreFor } = await import('@devops-operator/state');
+  const store = openProfileState(flags.f.data ?? 'data', ws, opts.serve ? {} : { waitLeaseMs: 0 });
   for (const r of renamed) store.audit({ actor: 'core', kind: 'profile.renamed', data: { workspace: ws, from: r.from, to: r.to, state: r.state, config: r.config, backups: r.backups.map((b) => b.split('/').pop()) } });
   // the catalogue in force: the folder with config.db's versions over it (Settings → Operators, SPEC §5.10.6)
-  const config = openConfigStore(flags.f.data ?? 'data', ws);
+  const config = openProfileConfig(flags.f.data ?? 'data', ws);
   let op: import('@devops-operator/core').Operator | undefined;
   const masterKey = storeKey(storeKeyPath(flags.f['store-key']), flags.f.data ?? 'data');
-  const stored = new ConnectionStore(config.db, ws, masterKey);
+  const stored = connectionStoreFor(config, ws, masterKey);
   // the people who sign in with a code: in config.db, their seeds under the same key (the older api-users.json read in once)
-  const people = new core.People({ store: new PeopleStore(config.db, ws, masterKey), legacyPath: join(flags.f.data ?? 'data', ws, 'api-users.json'), label: `devops-operator ${ws}` });
+  const people = new core.People({ store: peopleStoreFor(config, ws, masterKey), legacyPath: join(flags.f.data ?? 'data', ws, 'api-users.json'), label: `devops-operator ${ws}` });
   const settings = new core.Settings({
     config, store, workspace: ws,
     load: (overrides, o) => loadCatalogue(agents, { overrides, ...(o?.folder === false ? { folder: false } : {}) }),

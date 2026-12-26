@@ -21,7 +21,16 @@ export interface Draft {
 
 export const MAX_COMMENT = 20_000;
 export const MAX_FILES = 20;
+/** The largest file content the agent writes itself into a pull request (`stage_file` with `content`), in bytes. */
 export const MAX_FILE = 256 * 1024;
+/**
+ * The largest text file the agent changes in a checkout and puts into a pull request as it is there (`read_file`,
+ * `edit_file`, `stage_file` without content), in bytes: a built page of a few MB (#334). What the model reads of it
+ * stays bounded by the read and search answers (file-tools.ts).
+ */
+export const MAX_CHANGE_FILE = 4 * 1024 * 1024;
+/** A byte limit in words: 4 MiB, 256 KiB. */
+export const sizeText = (bytes: number): string => (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0 ? `${bytes / 1024 / 1024} MiB` : `${bytes / 1024} KiB`);
 const DAY = 86_400_000;
 /** An access grant ends at the latest after this; "forever" is not a choice (P1). */
 export const MAX_EXPIRY_DAYS = 365;
@@ -94,7 +103,7 @@ export function draftTools(output: StepOutput, draft: Draft, o: {
     'pull-request': [
       {
         name: 'stage_file',
-        description: 'Put the whole new content of one file into the pull request this step drafts. Call once per file; the same path again replaces it. Leave content out to take the file as it is now in the checkout core made of this repository in your work folder (after your changes there). Nothing is written until core opens the pull request.',
+        description: `Put the whole new content of one file into the pull request this step drafts. Call once per file; the same path again replaces it. Leave content out to take the file as it is now in the checkout core made of this repository in your work folder (after your changes there): up to ${sizeText(MAX_CHANGE_FILE)}, while a content you give is at most ${sizeText(MAX_FILE)}. Nothing is written until core opens the pull request.`,
         schema: str({ repo: 'owner/name', path: 'the path in the repository, e.g. src/app.js', content: 'the complete new content of the file; left out: the file as it is in your checkout of the repository' }, ['path']),
         run: async (i) => {
           try {
@@ -102,6 +111,7 @@ export function draftTools(output: StepOutput, draft: Draft, o: {
             if (draft.pr && draft.pr.repo !== repo) throw new Error(`the pull request is for ${draft.pr.repo}`);
             const path = checkPath(i.path ?? '');
             let raw = i.content;
+            const max = raw === undefined ? MAX_CHANGE_FILE : MAX_FILE;
             if (raw === undefined) {
               const read = o.checkedOut?.(repo, path);
               if (!read) throw new Error(`give the content: there is no checkout of ${repo} in this task`);
@@ -109,7 +119,8 @@ export function draftTools(output: StepOutput, draft: Draft, o: {
               if (raw.includes('\u0000')) throw new Error(`${path} is a binary file: a pull request of a step holds text files only`);
             }
             const content = o.redact(raw);
-            if (Buffer.byteLength(content) > MAX_FILE) throw new Error(`${path} is larger than ${MAX_FILE / 1024} KiB`);
+            const hint = i.content === undefined ? '' : `: change it in your checkout and stage it without content (up to ${sizeText(MAX_CHANGE_FILE)})`;
+            if (Buffer.byteLength(content) > max) throw new Error(`${path} is larger than ${sizeText(max)}${hint}`);
             const at = draft.files.findIndex((f) => f.path === path);
             if (at < 0 && draft.files.length >= MAX_FILES) throw new Error(`a pull request of a step has at most ${MAX_FILES} files`);
             if (at >= 0) draft.files[at] = { path, content }; else draft.files.push({ path, content });

@@ -1,6 +1,6 @@
 /**
  * Links back to the dashboard in what core writes outside (SPEC §5.11.4): a filed ticket points at its finding on
- * Fleet → Findings, a comment on a task's ticket at the task. Only when the Workspace names its public address
+ * Inbox → Findings, a comment on a task's ticket at the task. Only when the Workspace names its public address
  * (`spec.dashboardUrl`); without it there is no link: core never guesses a host name.
  */
 import type { Catalogue, Workspace } from '@devops-operator/resources';
@@ -22,10 +22,10 @@ export function taskLink(cat: Catalogue, workspace: string, task: string): strin
   return base ? `${page(base, workspace)}#task/${encodeURIComponent(task)}` : undefined;
 }
 
-/** A link to a finding on Fleet → Findings (its key), or undefined. */
+/** A link to a finding on Inbox → Findings (its key), or undefined. */
 export function findingLink(cat: Catalogue, workspace: string, finding: string): string | undefined {
   const base = dashboardUrl(cat, workspace);
-  return base ? `${page(base, workspace)}#fleet/findings/${encodeURIComponent(finding)}` : undefined;
+  return base ? `${page(base, workspace)}#inbox/findings/${encodeURIComponent(finding)}` : undefined;
 }
 
 /** A link to a conversation of the chat (it opens beside the Inbox), or undefined. */

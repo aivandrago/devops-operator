@@ -248,7 +248,7 @@ function scanAws(l: HostLayout, out: Finding[], problems: string[]): void {
     // a role profile in a region: the same role as a read-only cloud account by federation, once its trust allows dop
     if (p.role_arn && acct && /^arn:aws:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_/-]{1,512}$/.test(p.role_arn) && p.region && /^[a-z]{2}-[a-z]+-[0-9]$/.test(p.region) && !admin) {
       const an = slug('aws', name, 'account');
-      drafts.push({ kind: 'CloudAccount', name: an, label: `CloudAccount ${an}: read-only by federation (the role must trust dop: Settings → Cloud accounts → templates)`, checked: false,
+      drafts.push({ kind: 'CloudAccount', name: an, label: `CloudAccount ${an}: read-only by federation (the role must trust dop: Settings → Access → Credentials → Cloud accounts → templates)`, checked: false,
         doc: { apiVersion: API, kind: 'CloudAccount', metadata: { name: an }, spec: { provider: 'aws', title: `AWS ${name}`, mode: 'read-only', aws: { accountId: acct, roleArn: p.role_arn, region: p.region } } } });
     }
     out.push(finding({

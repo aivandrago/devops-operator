@@ -4,7 +4,7 @@
  * - Environment is an attribute of every server, cluster, worker pool, cloud account, source and service. It is read
  *   from what exists (a CloudAccount's environment, an ssh host's environment or production flag, an Intake's
  *   environment, a Service's environments, the labels a DOP Cluster Agent reports, alert labels, knowledge facts) and a
- *   person may set it by hand (Fleet card back); a person's choice wins. Code only: no model is asked.
+ *   person may set it by hand (the Status tab of its Knowledge node); a person's choice wins. Code only: no model is asked.
  * - Signals, code only, $0: a firing alert of a production place at severity warning or more; a production server or
  *   cluster whose agent is silent; a production source that fails; a new critical or high Ward finding on a production
  *   cluster; an SKT rollback on a production server; a dop task that worked on production and failed; a failing probe
@@ -14,7 +14,8 @@
  * - Mute per signal with a reason and a duration (the finding mutes' table, key `prod:<id>`).
  * - Nothing is sent outside yet: `onChange` is the hook a notifier (Telegram, later) attaches to.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { profileFile } from '@devops-operator/state';
 import { dirname } from 'node:path';
 import type { Finding, FindingMute, StateStore } from '@devops-operator/state';
 import { hostOf } from './alertmanager.js';
@@ -281,7 +282,7 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
       where: sv ? `server ${sv}` : probe ? host! : cl ? `cluster ${cl}` : host ? `host ${host}` : src ? `source ${src}` : 'an alert',
       ...(sv ? { subject: subjectKey('server', sv) } : cl ? { subject: subjectKey('cluster', cl) } : {}),
       ...(Number.isFinite(since) ? { since } : {}),
-      link: sv ? `#fleet/server/${enc(sv)}` : src ? `#op/alertmanager/${enc(src)}` : '#fleet/findings',
+      link: sv ? `#knowledge/node/host/${enc(sv)}?tab=status` : src ? `#op/alertmanager/${enc(src)}` : '#inbox/findings',
       finding: f.id, ...(src ? { source: src } : {}), fp: `${sev}|${str(f.data.state)}` });
   }
   // a production server whose agent is silent
@@ -289,14 +290,14 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
     const env = envOf('server', s.name);
     if (!env || !WATCHED.has(env) || !s.machine?.stale) continue;
     out.push({ id: `silent:server:${s.name}`, kind: 'silent', env, severity: 'high', title: `No report from its skt-agent since ${new Date(s.machine.at).toISOString().slice(0, 16).replace('T', ' ')} UTC`,
-      where: `server ${s.name}`, subject: subjectKey('server', s.name), since: s.machine.at, link: `#fleet/server/${enc(s.name)}`, source: s.machine.source, fp: 'silent' });
+      where: `server ${s.name}`, subject: subjectKey('server', s.name), since: s.machine.at, link: `#knowledge/node/host/${enc(s.name)}?tab=status`, source: s.machine.source, fp: 'silent' });
   }
   // a production cluster whose DOP Cluster Agent is silent
   for (const c of inp.clusters) {
     const env = envOf('cluster', c.name);
     if (!env || !WATCHED.has(env) || c.agent?.state !== 'silent') continue;
     out.push({ id: `silent:cluster:${c.name}`, kind: 'silent', env, severity: 'critical', title: 'Its cluster agent is silent: the cluster cannot be read',
-      where: `cluster ${c.name}`, subject: subjectKey('cluster', c.name), ...(c.agent.lastSeen ? { since: c.agent.lastSeen } : {}), link: `#fleet/cluster/${enc(c.name)}`, fp: 'silent' });
+      where: `cluster ${c.name}`, subject: subjectKey('cluster', c.name), ...(c.agent.lastSeen ? { since: c.agent.lastSeen } : {}), link: `#knowledge/node/cluster/${enc(c.name)}?tab=status`, fp: 'silent' });
   }
   // a production source that fails or a pushed one that went stale
   for (const s of inp.sources) {
@@ -326,7 +327,7 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
     if (!back.length) continue;
     const last = back.reduce((a, b) => (b.at > a.at ? b : a));
     out.push({ id: `skt:${s.name}:${last.at}`, kind: 'skt', env, severity: 'warning', title: `SKT rolled back: ${last.message}`.slice(0, 200), where: `server ${s.name}`,
-      subject: subjectKey('server', s.name), since: last.at, link: `#fleet/server/${enc(s.name)}`, source: s.machine.source, fp: String(back.length) });
+      subject: subjectKey('server', s.name), since: last.at, link: `#knowledge/node/host/${enc(s.name)}?tab=status`, source: s.machine.source, fp: String(back.length) });
   }
   // dop's own embedded store: it fails, or it answered a read differently from SQLite in the last 24 hours
   if (inp.store && (inp.store.error || (inp.store.lastDiffAt && now - inp.store.lastDiffAt < 24 * HOUR))) {
@@ -406,8 +407,8 @@ export class ProdWatch {
   constructor(private readonly o: ProdWatchOptions) {
     this.now = o.now ?? Date.now;
     this.mem = { v: 1, overrides: {}, signals: {}, status: 'grey', since: this.now() };
-    if (o.path && existsSync(o.path)) {
-      try { const f = JSON.parse(readFileSync(o.path, 'utf8')) as ProdFile; if (f && f.v === 1) this.mem = { ...this.mem, ...f }; } catch { /* a broken file: start again */ }
+    if (o.path) {
+      try { const t = profileFile(o.path).read(); const f = t === undefined ? undefined : JSON.parse(t) as ProdFile; if (f && f.v === 1) this.mem = { ...this.mem, ...f }; } catch { /* a broken file (or none): start again */ }
     }
   }
 
@@ -418,10 +419,7 @@ export class ProdWatch {
     if (!this.o.path) return;
     try {
       mkdirSync(dirname(this.o.path), { recursive: true, mode: 0o700 });
-      const tmp = `${this.o.path}.tmp`;
-      writeFileSync(tmp, JSON.stringify(this.mem), { mode: 0o600 });
-      chmodSync(tmp, 0o600);
-      renameSync(tmp, this.o.path);
+      profileFile(this.o.path).write(JSON.stringify(this.mem));
     } catch (e) { this.o.log?.(`production watch: cannot keep its state: ${(e as Error).message}`); }
   }
 

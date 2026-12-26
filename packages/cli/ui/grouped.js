@@ -1,4 +1,4 @@
-// dop · the grouped pages (Ward, FinOps; owner 2026-12-22 "the same grouping, servers may be many"): what they share.
+// dop · the grouped pages (Ward, FinOps; owner 2026-12-22): what they share.
 // A page keeps one filter object `F`, read from and written to the address (#op/<type>/<source>?k=v,v&…); its groups
 // are one-line headers (a button) with pills on the right and a coloured left edge, open by default by the page's own
 // rule and flipped by hand (`t` in the address); Expand all and Collapse all set `g`. A group lists at most PAGE rows,

@@ -1,5 +1,5 @@
 /**
- * Sources → Systems (owner 2026-12-22: "Connections and Tickets and chats are one thing: group them by system") in a
+ * Sources → Systems (owner 2026-12-22) in a
  * real browser: one section, one card per outside system with how dop signs in and whether that works (Test
  * connection), and under it what dop uses it for: tickets from (the intake's feed row with its switch, 24 h of volume
  * and the hour of the last one), code access (the agents and playbooks a credential is given to), tools, operators
@@ -131,7 +131,7 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
       expect(await page.textContent(`[data-service="conn:gitea-main"] [data-code-users]`)).toBe('no agent or playbook has it yet');
       // tools with their tiers and who has them; operators read through a system link to their tile; the model
       expect(await page.locator('[data-service=cluster] [data-use=tools] .tier').count()).toBe(4);
-      expect(await page.getAttribute('[data-service=cluster] [data-use=operators] [data-op-link=skt-staging]', 'href')).toBe('#fleet/operators/skt-staging');
+      expect(await page.getAttribute('[data-service=cluster] [data-use=operators] [data-op-link=skt-staging]', 'href')).toBe('#settings/infrastructure/operators/skt-staging');
       expect(await page.locator('[data-service="conn:claude"] [data-use=model] [data-item="ModelConfig/default"]').count()).toBe(1);
 
       // ---- a stored connection nothing uses: says so, and where to remove it
@@ -170,8 +170,8 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
 
       // ---- the raw lists, both ways
       expect(await page.getAttribute('[data-raw-conns]', 'href')).toBe('#sources/systems?view=list');
-      expect(await page.getAttribute('[data-raw-creds]', 'href')).toBe('#settings/access/sign-ins');
-      await page.goto(`${w.url}/#settings/access/sign-ins`);
+      expect(await page.getAttribute('[data-raw-creds]', 'href')).toBe('#settings/access/credentials');
+      await page.goto(`${w.url}/#settings/access/credentials`);
       await page.waitForSelector('[data-systems-link]');
       expect(await page.getAttribute('[data-systems-link]', 'href')).toBe('#sources/systems');
 
@@ -189,7 +189,7 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
       await page.waitForSelector('[data-conn-table] tr[data-conn]');
       expect(await page.getAttribute('[data-sys-view=list]', 'aria-pressed')).toBe('true');
       expect(await page.locator('[data-service]').count()).toBe(0);
-      expect(await page.$$eval('[data-conn-table] thead th', (xs) => xs.map((x) => x.textContent))).toEqual(['Name', 'Kind', 'Address', 'Signs in with', 'Status', 'Last check', 'Used by', '']);
+      expect(await page.$$eval('[data-conn-table] thead th', (xs) => xs.map((x) => x.textContent))).toEqual(['Name', 'Kind', 'Address', 'Credential', 'Status', 'Last check', 'Used by', '']);
       expect(await page.$$eval('[data-conn-table] tr[data-conn]', (xs) => xs.map((x) => x.getAttribute('data-conn')))).toEqual(CONNS.connections.map((c) => c.name));
       expect(await page.textContent('[data-conn=gitea-main] td.addr')).toBe('https://git.example.com');
       expect(await page.textContent('[data-conn=jira-acme]')).toContain('test failed');
@@ -202,8 +202,9 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
         const want = sv.items.length ? String(sv.items.length) : '0';
         expect([sv.id, await page.getAttribute(`[data-conn="${sv.connection!.name}"] [data-conn-used]`, 'data-conn-used')]).toEqual([sv.id, want]);
       }
-      // one add button, top right: "+ Add", with a system or a connection in its chooser; the page's links are one line
-      expect(await page.locator('[data-add-source] > summary').textContent()).toBe('+ Add');
+      // one add button, top right: on Sources → Systems it is "+ Add connection" (owner 2026-12-26: contextual); the page's links are one line
+      expect(await page.locator('[data-add-source]').count()).toBe(0);
+      expect(await page.textContent('.phd [data-add="#connection/new"]')).toBe('+ Add connection');
       expect(await page.locator('main .btn:has-text("+ Add a system"), main .btn:has-text("+ Connect a service")').count()).toBe(0);
       expect(await page.textContent('[data-sources-more]')).toBe('Agents · Pollers · Credential checks · Hyperhands service · MCP access');
       for (const c of CONNS.connections) {

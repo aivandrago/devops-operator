@@ -63,7 +63,7 @@ export function envsOf(text: string, node: string, known: string[]): string[] {
 
 /** The dashboard page of the work a fact or a learned item came from. */
 function originHref(o: LearnedOrigin): string {
-  return o.kind === 'task' ? `#task/${encodeURIComponent(o.ref)}` : o.kind === 'chat' ? `#chat/${encodeURIComponent(o.ref)}` : o.kind === 'cluster' ? `#fleet/cluster/${encodeURIComponent(o.ref)}` : '#inbox/work';
+  return o.kind === 'task' ? `#task/${encodeURIComponent(o.ref)}` : o.kind === 'chat' ? `#chat/${encodeURIComponent(o.ref)}` : o.kind === 'cluster' ? `#knowledge/node/cluster/${encodeURIComponent(o.ref)}?tab=status` : o.kind === 'import' ? '#knowledge/transfer' : '#inbox/work';
 }
 
 export interface NodeQuery { below?: boolean; q?: string; filter?: FactFilter; group?: FactGroup; env?: string; offset?: number; limit?: number }
@@ -130,7 +130,7 @@ export function nodeView(o: { store: StateStore; know: KnowledgeStore; tree: Kno
     return {
       id: f.id, text: f.text, status: f.status, always: f.always, node: f.node, where: tree.labelOf(f.node), group,
       envs: envsOf(f.text, f.node, envNames), topic: f.source.topic ?? null,
-      source: { kind: f.source.kind, by: f.source.by, ...(f.source.task ? { task: f.source.task } : {}) }, origin,
+      source: { kind: f.source.kind, by: f.source.by, ...(f.source.task ? { task: f.source.task } : {}), ...(f.source.note?.startsWith('src:') ? { note: f.source.note, evidence: (f.source.evidence ?? []).slice(0, 1) } : {}) }, origin,
       // who stands behind it: the person who confirmed it, or the person who wrote it (a person's fact counts at once)
       confirmedBy: f.status === 'confirmed' ? (f.decidedBy ?? (learned ? null : f.by)) : null,
       learned, confidence: typeof f.source.confidence === 'number' ? f.source.confidence : null,

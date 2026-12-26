@@ -3,10 +3,11 @@
  * choice), the signals (alerts, silent agents, failing sources, Ward, SKT, failed tasks, probes), the flapping guard,
  * clearing, mutes, and GET /api/prod. Sample data only.
  */
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { profileFile } from '@devops-operator/state';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore, type Finding } from '@devops-operator/state';
 import {
@@ -105,7 +106,7 @@ describe('signals', () => {
     expect(by('skt')).toEqual(['production|warning|server web-1']);
     expect(by('task')).toEqual(['production|high|task OPS-1']);
     const a = sig.find((s) => s.kind === 'alert')!;
-    expect(a).toMatchObject({ link: '#fleet/server/web-1', since: Date.parse('2026-12-21T09:55:00Z'), finding: expect.any(Number), source: 'am' });
+    expect(a).toMatchObject({ link: '#knowledge/node/host/web-1?tab=status', since: Date.parse('2026-12-21T09:55:00Z'), finding: expect.any(Number), source: 'am' });
     expect(prodSeverity('')).toBe('warning');
     expect(prodSeverity('none')).toBeNull();
     expect(prodSeverity('P1')).toBe('critical');
@@ -232,7 +233,7 @@ describe('the watch', () => {
     await expect(x.w.setEnv('server:web-1', 'no way', 'ann')).rejects.toThrow(/env is a word/);
     expect(await x.w.setEnv('server:web-1', 'prod', 'ann', 'runs the shop')).toEqual({ key: 'server:web-1', env: 'production' });
     expect(x.w.subjects().find((s) => s.key === 'server:web-1')).toMatchObject({ env: 'production', from: 'set by ann', set: { reason: 'runs the shop' } });
-    expect(JSON.parse(readFileSync(path, 'utf8')).overrides['server:web-1']).toMatchObject({ env: 'production', by: 'ann' });
+    expect(JSON.parse(profileFile(path).read() ?? '{}').overrides['server:web-1']).toMatchObject({ env: 'production', by: 'ann' });
     const again = new ProdWatch({ store: x.store, workspace: 'acme', now: () => now, inputs: () => inputs({ findings: [alert({ labels: { env: 'prod' } })], sources: [{ name: 'am', type: 'alertmanager', kind: 'Source', enabled: true }] }), path });
     now += 31_000;
     const v = await again.get();
@@ -277,7 +278,7 @@ describe('the API: /api/prod', () => {
     expect((await call('GET', '/api/prod', { token: ann })).json).toMatchObject({ status: 'grey', pending: 1 });
     now += 31_000;
     const v = (await call('GET', '/api/prod?subjects=1', { token: ann })).json;
-    expect(v).toMatchObject({ status: 'red', count: 1, problems: [{ kind: 'alert', env: 'production', severity: 'critical', title: 'ApiDown: api is down', where: 'server api-1', link: '#fleet/server/api-1' }] });
+    expect(v).toMatchObject({ status: 'red', count: 1, problems: [{ kind: 'alert', env: 'production', severity: 'critical', title: 'ApiDown: api is down', where: 'server api-1', link: '#knowledge/node/host/api-1?tab=status' }] });
     expect(v.subjects).toEqual(expect.any(Array));
     const pid = v.problems[0].id;
     // a token reads, never changes
