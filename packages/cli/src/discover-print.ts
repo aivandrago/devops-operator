@@ -4,6 +4,7 @@
  */
 import { homedir } from 'node:os';
 import { mountPlan, type HostLayout } from '@devops-operator/core/discover-paths';
+import { takeSend } from './discover-send.js';
 
 export interface PrintIo { out(s: string): void; err(s: string): void }
 
@@ -17,8 +18,14 @@ export function printMounts(layout: HostLayout, o: { only?: string[]; extra: str
   return 0;
 }
 
-/** The client's `dop discover`: --print here (with --json, --paths, --add-path, --home); the scan through `scan` (in dop's image). */
-export function clientDiscover(args: string[], io: PrintIo, full: string, scan?: (o: { home: string; json: boolean; only?: string[]; extra: string[] }) => number): number {
+/**
+ * The client's `dop discover`: --print here (with --json, --paths, --add-path, --home); the scan through `scan` (in
+ * dop's image); --send [<context|address>] through `send`: the scan's names to a dop signed in to (discover-send.ts).
+ */
+export function clientDiscover(args: string[], io: PrintIo, full: string, scan?: (o: { home: string; json: boolean; only?: string[]; extra: string[] }) => number,
+  send?: (o: { home: string; only?: string[]; extra: string[]; target?: string }) => Promise<number>): number | Promise<number> {
+  const s = takeSend(args);
+  args = s.args;
   let print = false, json = false, only: string[] | undefined;
   const extra: string[] = [];
   let home = process.env.DOP_HOST_HOME ?? homedir();
@@ -31,6 +38,11 @@ export function clientDiscover(args: string[], io: PrintIo, full: string, scan?:
     else if (a === '--add-path') { const v = val(); if (v) extra.push(v); }
     else if (a === '--home') home = val() ?? home;
     else { io.err(`dop discover: unknown argument ${a}`); return 2; }
+  }
+  if (s.send) {
+    if (print || json) { io.err('dop discover: --send sends the scan itself; leave out --print and --json'); return 2; }
+    if (!send) { io.err(`dop discover --send scans the config files: ${full}`); return 2; }
+    return send({ home, ...(only ? { only } : {}), extra, ...(s.send.target ? { target: s.send.target } : {}) });
   }
   if (!print) {
     if (scan) return scan({ home, json, ...(only ? { only } : {}), extra });

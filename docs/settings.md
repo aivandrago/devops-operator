@@ -964,7 +964,49 @@ takes it**.
   and the conversation). With `outbox.issueTier: W1` it becomes an approval card for the Policy's W1 approvers (in the
   chat and in their Inbox); the person who asked cannot approve it, except the solo owner, with the button **Approve my own change**.
   Dry-run and the kill switch file nothing. Creating needs the Policy's W0 approvers (else W1) when they are listed.
-- The chat agent may suggest one: a card "Create an issue?"; it never creates one itself.
+- The chat agent may suggest one: a card "Create an issue?". It creates one itself only when you ask for it in your
+  own words (below).
+
+### The chat creates when you ask
+
+Write it in the chat ("create it", "open a ticket in acme/infra", «создай задачу», "create a dop task to rotate the
+certs", "open a separate chat about the backups") and the chat creates the issue, the dop task or the new conversation
+at once. The answer shows its link, **Created at your request in this chat** and **Undo**: Undo closes the issue (Gitea;
+Jira and Linear move it to the intake's done status), stops the task, or archives the new chat.
+
+It does so only when all of this holds; otherwise you get a card and create it with one click:
+
+- the message is yours, the latest one in the conversation, and you are signed in with your one-time code (the
+  dashboard) or in your terminal. An API token, an MCP token, the Claude connector or an agent never gets a direct
+  create; neither does anything the chat read (a ticket, a log, a page), even when it says "create an issue";
+- your message itself asks for it: quoted lines (`> …`) and code blocks do not count, "don't create" does not count;
+- the place is allowed and clear: you named the repository or tracker, it is the only place allowed, or it is the one of
+  the conversation's task or finding; you may create there (the Policy's W0 approvers, else W1); issues only while
+  `outbox.issueTier` is W0;
+- at most 5 per conversation (then cards again) and 3 per message;
+- your switch **Chat creates issues when I ask** (Settings → Access → **Rules & approvals**) is on. It is on by default
+  in a solo owner profile and off in a team profile; each person switches it for themselves.
+
+The places and the limit are the Policy's (a Policy change, so W1):
+
+```yaml
+kind: Policy
+spec:
+  chat:
+    directCreate:
+      on: true                    # false: off for everyone, whatever they switch (cards only)
+      targets: ["gitea:acme/infra", "gitea:tools/*", "tracker:jira:platform-jira", "dop:task", "dop:chat"]
+                                  # or ["*"]: every place this profile can file in; unset: * for a solo
+                                  #   owner profile, none for a team
+      limit: 5                    # per conversation; 0: never directly
+```
+
+Every direct create is audited `chat.direct.created` ("created at anna's request in chat <id>, message <id>"), every
+card instead `chat.direct.carded` with the reason, every Undo `chat.direct.undone`, every switch `chat.direct.setting`.
+It approves nothing: a W1 issue, a command or a change still waits for its approvers.
+
+**Switching it off:** your own switch in Rules & approvals; for the whole profile `chat.directCreate.on: false` (or
+`limit: 0`, or `targets: []`) in the Policy.
 
 ## Worker screens: what each worker did
 

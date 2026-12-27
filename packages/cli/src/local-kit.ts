@@ -457,6 +457,24 @@ export function discoverInImage(o: { home: string; mounts: Mount[]; uid: number;
   ];
 }
 
+/**
+ * The scan in dop's image as JSON, kept instead of printed (`dop discover --send`): the same container as clientScan
+ * (no network, read-only, only the known config files, your own user), its output parsed here.
+ */
+export function clientScanJson(o: { home: string; only?: string[]; extra: string[] }, c: LocalCtx & { grab?: (argv: string[]) => { code: number; out: string; err: string } }): { code: number; scan?: unknown; err?: string } {
+  const { uid, gid } = ids(c);
+  const mounts = mountPlan({ root: '', home: o.home }, { ...(o.only ? { only: o.only } : {}), extra: o.extra, platform: c.platform ?? process.platform });
+  if (!mounts.length) return { code: 0, scan: { at: Date.now(), home: o.home, paths: [], findings: [], problems: [] } };
+  const e = engineFor(c, undefined, loadSettings(localDir(c.env ?? process.env, c.home ?? homedir())).engine);
+  if (typeof e === 'string') return { code: 1, err: `dop discover runs its scan in the dop image, and needs Docker or Podman for it: ${e}` };
+  const argv = discoverInImage({ home: o.home, mounts, uid, gid, image: releaseImages(c.env ?? process.env).core, json: true, cli: e.cli, engine: e, platform: c.platform ?? process.platform, ...(o.only ? { only: o.only } : {}) });
+  // the first run may pull the image: minutes, not the 30 s of a probe
+  const grab = c.grab ?? ((a: string[]) => { const r = spawnSync(a[0]!, a.slice(1), { encoding: 'utf8', timeout: 600_000, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] }); return { code: r.status ?? 1, out: r.stdout ?? '', err: r.error?.message ?? '' }; });
+  const r = grab(argv);
+  if (r.code !== 0) return { code: r.code || 1, err: `the scan did not finish (exit ${r.code})${r.err ? `: ${r.err}` : ''}` };
+  try { return { code: 0, scan: JSON.parse(r.out) }; } catch { return { code: 1, err: 'the scan did not come out as JSON' }; }
+}
+
 export function clientScan(o: { home: string; json: boolean; only?: string[]; extra: string[] }, c: LocalCtx): number {
   const run = c.run ?? runInherit;
   const { uid, gid } = ids(c);

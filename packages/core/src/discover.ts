@@ -36,7 +36,8 @@ export const GROUP_TITLES: Record<DiscoverGroup, string> = {
 
 // ---------------------------------------------------------------- findings
 
-export type WarningCode = 'admin' | 'secret-in-file' | 'keychain-only' | 'oauth' | 'static-keys' | 'exec-plugin' | 'needs-image' | 'sse' | 'env-ref' | 'unreadable';
+export const WARNING_CODES = ['admin', 'secret-in-file', 'keychain-only', 'oauth', 'static-keys', 'exec-plugin', 'needs-image', 'sse', 'env-ref', 'unreadable'] as const;
+export type WarningCode = typeof WARNING_CODES[number];
 export interface DiscoverWarning {
   code: WarningCode;
   text: string;
@@ -130,7 +131,8 @@ const ADMIN = /(^|[^a-z])(admin|administrator|administratoraccess|poweruser|powe
 export const adminLooking = (...names: (string | undefined)[]) => names.some((n) => !!n && ADMIN.test(n));
 const READONLY = /(read[-_ ]?only|readonly|viewonly|view[-_ ]?only|viewer|auditor|securityaudit|reader)/i;
 
-function finding(f: Omit<Finding, 'fingerprint'>): Finding {
+/** A finding with its fingerprint (also for a scan sent from another machine: the fingerprint is made here again). */
+export function finding(f: Omit<Finding, 'fingerprint'>): Finding {
   // the fingerprint: what is shown, never a value (there is none)
   return { ...f, fingerprint: sha(JSON.stringify([f.title, f.facts, f.warnings.map((w) => w.code), f.drafts.map((d) => [d.kind, d.name, d.doc])])) };
 }

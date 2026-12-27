@@ -147,9 +147,37 @@ file; `MEMORY.md`, the index, is skipped) into candidate facts:
 Imported facts land in **Knowledge → To review** (not confirmed), source `laptop memory: <file>`; you confirm or edit
 each. An edit is scanned again. Importing again skips what was imported already (by the content hash of each piece).
 
+## 8. A dop on a server or in a cluster: `dop discover --send`
+
+A dop that runs elsewhere (Kubernetes, a server, the hosted one) has no host helper and cannot read your machine. It
+should not: your config files stay where they are. Instead the scan runs on your machine and only its names go there.
+
+```sh
+dop login https://dop.example.com                 # once: sign this terminal in as you
+dop discover --send                               # to the last signed-in dop (or: --send <context|address>)
+```
+
+`--send` runs the same scan as `dop discover` (in dop's image with the client build, with only the known config files,
+read-only, no network) and makes one POST to that dop as you. Sources → **Found on this machine** there shows the
+findings with the same Propose; the page offers the command with a Copy button when no scan is there yet. Without the
+`dop` CLI signed in: `dop discover --json > scan.json`, then drop the file on that page (the browser reads only the
+file you drop).
+
+What arrives is cleaned again on the server: the groups, kinds and warnings discover knows, bounded sizes, links inside
+the dashboard only, the four kinds discover proposes. A finding with anything that looks like a secret value is
+dropped whole and named ("dropped claude:mcp:…: a value looks like a secret"), never its value. The scan is yours: it
+replaces your last one, others do not see it, it is kept 30 days or until **Forget this scan**. Proposals follow the
+usual path: tiers, approvals, nothing in force before a person approves.
+
+Two things need dop on your own machine: credentials by reference (`host-config`, §4) ask your CLI for a short-lived
+credential at use time, so on a server they are shown but not ticked ("needs dop on that machine"; store a token in a
+connection instead), and the memory import (§7) keeps the text of your notes on your machine.
+
 ## API
 
 `GET /api/discover`, `POST /api/discover/seen`, `POST /api/discover/propose {picks: ["Kind/name", …]}`,
-`GET /api/discover/memory`, `POST /api/discover/memory/import {items: [{hash, node?, text?}]}`. The profile's people
+`GET /api/discover/memory`, `POST /api/discover/memory/import {items: [{hash, node?, text?}]}`,
+`POST /api/discover/upload {scan}` (no host helper only; the JSON of `dop discover --json`, at most 4 MB),
+`POST /api/discover/forget`. The view says `source: helper | upload`. The profile's people
 and API tokens; MCP tokens and seats never. `DOP_HOST_HELPER`: `unix:///run/dop-host/helper.sock` (compose), or `local`
 when core runs on the machine itself (`DOP_HOST_ROOT`, `DOP_HOST_HOME`).

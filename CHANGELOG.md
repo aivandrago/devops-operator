@@ -5,6 +5,47 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-27
+
+- **The chat creates when you ask.** "create it", "open a ticket in acme/infra", «создай задачу», "open a separate chat
+  about X": the Inbox chat creates the issue (Gitea, Jira, Linear), the dop task or the new conversation at once, with a
+  link and **Undo** (closes the issue, stops the task, archives the chat), instead of only offering a card. Core checks
+  that the ask is the signed-in person's own latest message (a one-time-code sign-in, never a token, MCP or agent; never
+  something the chat read), that the place is allowed (`Policy.chat.directCreate.targets`) and named, and the limit
+  (5 per conversation); otherwise it is a card with one-click Create. Your switch **Chat creates issues when I ask** in
+  Settings → Rules & approvals: on by default in a solo owner profile, off in a team. Audited `chat.direct.*`.
+- **Discover from a dop on a server: `dop discover --send`.** A dop in a cluster or on a server cannot read your
+  machine (it has no host helper there, and it should not). Sources → Found on this machine now says so in one line
+  and offers one command with a Copy button, `dop discover --send <this dop>`: the scan runs on your machine (in dop's
+  image, as before) and only its names go to that dop as the person signed in with `dop login`; or drop the JSON of
+  `dop discover --json` on the page. The findings then show with the same Propose: proposals of the usual approval
+  path, nothing in force before a person approves. The server cleans what arrives (`POST /api/discover/upload`): known
+  groups, kinds and warnings, bounded sizes, links inside the dashboard only, and a finding with anything that looks
+  like a secret value is dropped whole and named. A sent scan is the sender's own, kept 30 days or until **Forget this
+  scan**. Credentials by reference (`host-config`) and servers that use one are shown but not ticked there ("needs dop
+  on that machine"): they ask your CLI for a credential at use time. Memory import stays with the host helper.
+- **"New …" forms: icons and widths by what a field holds.** Connection types (`#connection/new`) carry the same drawn
+  marks as Sources → Systems (no vendor logos; new marks for databases and Jenkins), with three lines of description
+  each (the whole text in the tip and on the type's page); template cards and a template's page carry the mark of
+  the system they are for, or of their kind (agent, recipe, rules, tools, …). Controls are no longer all full width:
+  numbers and durations are short, names and picks small, lists and ids medium, addresses, tokens and queries (JQL)
+  wide, several-line values the widest; the same kind has the same width on the connection form, template forms and
+  the resource editor (one shared rule, `fieldSize`), never wider than a phone.
+- **Knowledge → Tree: the node's page in a drawer.** The tree takes the whole width until a node is selected; the
+  selected node's page then slides in from the right as the chat drawer does. On a wide screen the page makes room for
+  it (nothing of the tree under it), narrower it lies over the tree, on a phone it covers the screen (rows no longer
+  leave the tree for the node's page). × or Esc closes it as a step of its own, so Back opens it again; the address keeps
+  the node, so a reload or a link opens it; ⤢ opens the page on its own; its left edge sets its width (kept in the
+  browser). Live redraws keep it open; the Map keeps its drawing in place when the drawer opens or closes.
+- **Help in the person's menu.** Help (with a ? icon, before Sign out) opens `#help`: short user documentation of what
+  each part of dop does, in the menu's order (Inbox, Sources, Knowledge, the five Settings groups, chat and the Claude
+  connector, the terminal, keyboard shortcuts, where data lives), each section with its main actions, a safety line
+  where it matters and links to its pages. A contents list on the left with a search; deep links `#help/<section>`;
+  `?` opens it from any page (not while typing). The Settings search lists the help sections that match under the
+  groups. The text is one JSON block (`dop-help`) in the page, easy to edit; a test opens every address it links to.
+- **`dop help` names `--engine docker|podman|auto` for `dop local up`.** The client's own help said "with Docker" only;
+  `dop local help` had the flag already.
+
 ## [1.5.0] - 2026-12-26
 
 - **`dop local` runs on Podman too, and says precisely what is missing.** The engine: `--engine docker|podman|auto`,

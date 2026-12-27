@@ -160,10 +160,10 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.waitForSelector('[data-q=rules] [data-modes]');
       expect(await page.inputValue('[data-settings-search]')).toBe('');
 
-      // the person's menu: name and mode, the theme as four, Appearance…, Devices, Sign out; no theme button in the bar
+      // the person's menu: name and mode, the theme as four, Appearance…, Devices, Help, Sign out; no theme button in the bar
       expect(await page.locator('.top button[title=theme]').count()).toBe(0);
       await page.click('[data-user-menu] .um-btn');
-      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices', 'Sign out']);
+      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices', 'Help', 'Sign out']);
       expect(await page.getAttribute('[data-um-theme=haze]', 'aria-checked')).toBe('true');
       await shot(page, 'user-menu-1440-haze');
       // Day: at once, kept on the server for the person, still after a reload

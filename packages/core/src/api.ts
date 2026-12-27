@@ -37,6 +37,7 @@ import { AccessError, accessCard, checkRequest, requestOfCredential, type Access
 import { checkRules, cleanupChange, cleanupSuggestions, permissionHits, PermissionError, ruleFromCard, ruleId, ruleView, STARTER_PERMISSIONS, testCommand, withRules } from './permissions.js';
 import { parseArgv } from './ssh-tools.js';
 import { ChatIssueError, unreadReason, type ChatIssues } from './chat-issue.js';
+import { ChatDirectError, type ChatDirect } from './chat-direct.js';
 import { SSH_DEFAULT_PATHS, SSH_DEFAULT_R, SSH_DEFAULT_SUDO, SSH_DEFAULT_W0, SSH_DEFAULT_W1, SSH_NEVER } from '@devops-operator/policy';
 import { fingerprintCommand, parseKeyscan } from './ssh-keys.js';
 import { CHECK_EVERY_MS, CheckError, checkPlan, lastCheck, runServerCheck } from './server-check.js';
@@ -232,6 +233,8 @@ export interface ApiOptions {
   chat?: ChatService;
   /** Issues made from the chat (Gitea, Jira, Linear), through the outbox. */
   chatIssues?: ChatIssues;
+  /** The chat creates when the person asks (chat-direct.ts): the switch, Undo, and Create on its cards. */
+  chatDirect?: ChatDirect;
   /** Conversations about a node of the knowledge tree and the fact actions a person confirms there (knowledge-chat.ts). */
   knowledgeChat?: KnowledgeChat;
   /** Sources of a node (knowledge-sources.ts): links, repository files, uploads read for facts. */
@@ -2459,6 +2462,8 @@ export class ApiServer {
         try { return { ...this.connections().sshPublic(url.searchParams.get('connection') ?? '', from || undefined), egress: this.o.sshEgress ?? null }; } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(422, (e as Error).message); }
       }
       // an issue from the chat: where it may go (and the default), the labels of a repository and who can be assigned there
+      // the chat creates when you ask (chat-direct.ts): this person's switch and what the profile allows
+      if (p === '/api/chat/direct') return this.directing((d) => ({ ...d.state(who.name), you: this.directPerson(who) }));
       if (p === '/api/chat/issue/options') return this.issuing((x) => x.options(who.name, url.searchParams.get('chat') ?? ''));
       if (p === '/api/chat/issue/labels') return this.issuing(async (x) => ({ labels: await x.labels(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
       if (p === '/api/chat/issue/assignees') return this.issuing(async (x) => ({ assignees: await x.assignees(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
@@ -2711,7 +2716,8 @@ export class ApiServer {
       // "remember: …" keeps a fact only for a person signed in; a token's words are answered, never stored
       let person = true;
       try { this.personOnlyFacts(who); } catch { person = false; }
-      return this.chatting((c) => c.ask(who.name, str('text') ?? '', str('chat'), str('context'), str('scope'), { person }));
+      // only a person signed in with a code (or their terminal) asks the chat to create directly (chat-direct.ts)
+      return this.chatting((c) => c.ask(who.name, str('text') ?? '', str('chat'), str('context'), str('scope'), { person, direct: this.directPerson(who), roles }));
     }
     // "Remember" on a person's own message, and Undo, Move and the place of an ask card (SPEC §5.6.14): a person only
     const rm = /^\/api\/chat\/([0-9a-f-]{36})\/remember(?:\/(undo|move|choose))?$/.exec(p);
@@ -2794,6 +2800,19 @@ export class ApiServer {
       const solo = sshCard[1] === 'approve' ? this.soloOf(who, b) : undefined;
       res.statusCode = 202;
       return this.chatting((c) => c.decideCard(str('chat') ?? '', str('id') ?? '', who.name, roles, sshCard[1] === 'approve' ? 'approved' : 'rejected', str('comment'), solo, this.anyoneOf(who), { twoPerson: this.twoPerson().on, ...(str('confirm') ? { confirm: str('confirm')! } : {}), ...(b.click === true && this.clicks(who) ? { click: true } : {}) }));
+    }
+    // the chat creates when you ask (chat-direct.ts): your own switch, Undo of a direct create, Create on its card
+    if (p === '/api/chat/direct/setting') {
+      this.directOnly(who);
+      if (typeof b.on !== 'boolean') throw new HttpError(400, 'on is true or false');
+      return this.directing((d) => d.set(who.name, b.on as boolean));
+    }
+    if (p === '/api/chat/direct/undo') { this.directOnly(who); return this.directing((d) => d.undo(who.name, str('chat') ?? '', str('id') ?? '')); }
+    if (p === '/api/chat/direct/confirm') {
+      this.directOnly(who);
+      const r = await this.directing((d) => d.confirm(who.name, roles, str('chat') ?? '', Number(b.message)));
+      if (r.kind === 'task') void this.kick(r.key);
+      return r;
     }
     // an issue from the chat (chat-issue.ts): the model drafts it; the person creates it; an approver decides a W1 one
     if (p === '/api/chat/issue/draft') return this.issuing((x) => x.draft(who.name, str('chat') ?? '', { ...(str('instruction') ? { instruction: str('instruction')! } : {}), previous: { ...(str('title') ? { title: str('title')! } : {}), ...(str('body') ? { body: str('body')! } : {}) } }));
@@ -3352,12 +3371,15 @@ export class ApiServer {
       }
     };
     if (method === 'GET') {
-      if (p === '/api/discover') return wrap(() => d.view());
+      if (p === '/api/discover') return wrap(() => d.view(who.name));
       if (p === '/api/discover/memory') return wrap(() => d.memoryPreview(who.name));
       throw new HttpError(404, 'not found');
     }
     if (method !== 'POST') throw new HttpError(405, 'GET or POST');
-    const b = await this.body(req, 1024 * 1024);
+    const b = await this.body(req, p === '/api/discover/upload' ? 4 * 1024 * 1024 : 1024 * 1024);
+    // a scan sent from the person's own machine (dop discover --send, or its JSON dropped on the page): names only
+    if (p === '/api/discover/upload') return wrap(async () => d.upload(who.name, roles, b));
+    if (p === '/api/discover/forget') return wrap(async () => d.forget(who.name));
     if (p === '/api/discover/seen') return wrap(() => d.markSeen(who.name));
     if (p === '/api/discover/propose') return wrap(() => d.propose(who.name, roles, b.picks, typeof b.why === 'string' && b.why.trim() ? b.why.trim().slice(0, 300) : undefined));
     if (p === '/api/discover/memory/import') return wrap(() => d.memoryImport(who.name, roles, b.items));
@@ -4342,6 +4364,24 @@ export class ApiServer {
   private async issuing<T>(f: (x: ChatIssues) => T | Promise<T>): Promise<T> {
     if (!this.o.chatIssues) throw new HttpError(404, 'issues from the chat are not set up in this install');
     try { return await f(this.o.chatIssues); } catch (e) { throw e instanceof ChatIssueError || e instanceof ChatError ? new HttpError(e.status, e.message) : e; }
+  }
+
+  /**
+   * A person who may ask the chat to create directly: signed in to the dashboard with a one-time code, or a terminal a
+   * person signed in. Never an API token (nor a dashboard opened with one), MCP, the Claude connector or a seat.
+   */
+  private directPerson(who: Who): boolean {
+    if (this.o.noAuth || isSeat(who.name) || who.roles.some(isSeat)) return false;
+    return (who.via === 'cookie' && !!who.code) || who.via === 'device';
+  }
+
+  private directOnly(who: Who): void {
+    if (!this.directPerson(who)) throw new HttpError(403, `${who.name} may not do this: only a person signed in with a one-time code (the dashboard or their terminal); an API token, MCP or an agent cannot`);
+  }
+
+  private async directing<T>(f: (d: ChatDirect) => T | Promise<T>): Promise<T> {
+    if (!this.o.chatDirect) throw new HttpError(404, 'the chat does not create directly in this install');
+    try { return await f(this.o.chatDirect); } catch (e) { throw e instanceof ChatDirectError || e instanceof ChatIssueError ? new HttpError(e.status, e.message) : e; }
   }
 
   private chatting<T>(f: (c: ChatService) => T): T {

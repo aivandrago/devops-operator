@@ -202,6 +202,7 @@ details.aa{margin:6px 0 0}details.aa>summary{display:inline-block;list-style:non
 @media(max-width:700px){.perm-t,.perm-t tbody,.perm-t tr,.perm-t td{display:block;width:auto!important}.perm-t tr:first-child{display:none}.perm-t tr{padding:8px 10px;border-bottom:1px solid var(--line)}.perm-t td{border:0;padding:2px 0}.perm-t td[data-l]::before{content:attr(data-l) ": ";color:var(--ink2);font-size:12px}}.perm-t th:nth-child(1){width:30%}.perm-t th:nth-child(7){width:150px}
 [data-perm-test-result]{margin-top:6px}
 .issuecard,.issueform{padding:10px 12px;margin:8px 0 2px;border-left:3px solid var(--blk-indigo,#4f46e5)}
+.issuecard[data-state=undone]{border-left-color:var(--line)}.issuecard .direct-acts{margin-top:4px}
 .issuecard[data-state=waiting]{border-left-color:var(--amber,#d97706)}.issuecard[data-state=created],.issuecard[data-state=approved]{border-left-color:var(--green,#2f9e44)}.issuecard[data-state=rejected],.issuecard[data-state=failed]{border-left-color:var(--line)}
 .issuecard .hd,.issueform .hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.issuecard .hd b,.issueform .hd b{flex:1;min-width:0;overflow-wrap:anywhere}
 .issueform label.f{display:block;margin:8px 0 2px;font-size:12.5px;color:var(--muted)}
@@ -1240,6 +1241,16 @@ a.tab{text-decoration:none;display:inline-block}
 .fld label.inline{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.fld label.inline .help{flex-basis:100%;margin:0}
 .fld input[type=checkbox]{width:16px;height:16px;vertical-align:middle}
 .fld.bad input,.fld.bad .dd-btn{border-color:var(--bad)}
+/* control widths by what they hold (fieldSize): one width per kind on every "new …" form; never wider than the screen */
+.sz-xs{--fw:8.5rem}.sz-s{--fw:17rem}.sz-m{--fw:26rem}.sz-l,.sz-full{--fw:36rem}
+.fld[data-size] input[type=text],.fld[data-size] input[type=password],.fld[data-size] .dd,.fld[data-size] textarea,
+.form label[data-size] input,.form label[data-size] textarea{width:var(--fw);max-width:100%;min-width:0}
+.fld[data-size] input[type=checkbox],.form label[data-size] input[type=checkbox]{width:16px}
+.card.form{max-width:820px}
+.clamp3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.mono.sysg{color:#fff}.mono.sysg svg{width:62%;height:62%;display:block}
+.edhd .edico .mono{width:36px;height:36px;border-radius:9px}
+.tpl.blank .blank-ico .mono{opacity:.55;filter:saturate(.4)}
 .ferr{color:var(--badt);font-size:12.5px;margin-top:4px}.ferr:empty{display:none}
 .more{margin-top:6px}.more>summary{cursor:pointer;padding:10px 0 4px;color:var(--ink2);font-weight:550}
 table.rows{width:auto;min-width:min(100%,520px);box-shadow:none;margin-top:2px}
@@ -2175,6 +2186,11 @@ html{scroll-padding-top:72px}.fcard .fch h3 a:hover{text-decoration:underline}
 
 /* Sources → Discover */
 .disc-sum{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin:0 0 8px;font-size:13.5px}
+.disc-send{display:flex;flex-direction:column;gap:8px;max-width:760px}.disc-send p{margin:0}
+.disc-cmd{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.disc-cmd code{flex:1 1 280px;min-width:0;overflow-wrap:anywhere;padding:8px 11px;border-radius:8px;background:var(--sunk);border:1px solid var(--line2);font:12.5px/1.4 var(--mono)}
+.disc-drop{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;min-height:72px;padding:12px;border:1.5px dashed var(--line);border-radius:10px;cursor:pointer;color:var(--ink2);text-align:center}
+.disc-drop:hover,.disc-drop.over{border-color:var(--focus);background:var(--hov)}.disc-drop:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.disc-again{margin:0 0 10px}.disc-again>summary{cursor:pointer;color:var(--ink2);font-size:13.5px;padding:4px 0}.disc-again[open]>summary{margin-bottom:8px}
 .disc-wsum{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px;font-size:13px}
 .disc-fchip{border:1px solid var(--line);background:none;color:var(--ink2);border-radius:12px;padding:2px 10px;font-size:12.5px;cursor:pointer}
 .disc-fchip.on{background:var(--youbg);color:var(--yout);border-color:transparent}
@@ -2656,6 +2672,42 @@ dialog.apsheet{width:min(440px,calc(100vw - 24px));border-top:1px solid var(--li
   .fd-ibl li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}.fd-ibl li>.fd-name{flex:1 1 calc(100% - 60px);white-space:normal}.fd-ibl li>.fd-hc{flex:1 1 100%;padding-left:48px}.fd-ibl li>.fd-spk{margin-left:48px;width:110px}.fd-ibl li>.fd-go{margin-left:auto}
   .fd-ibh .btn{margin-left:0}
 }
+/* Help (owner 2026-12-26): #help[/<section>], from the person's menu or "?"; the text is the dop-help data block */
+.hlp{display:grid;grid-template-columns:220px minmax(0,1fr);gap:28px;align-items:start;margin-top:8px}
+.hlp-side{position:sticky;top:68px;max-height:calc(100vh - 84px);overflow-y:auto;padding:0 4px 12px 0;scrollbar-width:thin}
+.hlp-q{width:100%;height:34px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit;font-size:13.5px;margin:0 0 10px}
+.hlp-q:focus-visible,.hlp-t:focus-visible,.hlp-go a:focus-visible,.hlp-sec a:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.hlp-toc{display:flex;flex-direction:column;gap:1px}
+.hlp-g{padding:8px 9px 2px;font-size:11.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--ink2)}
+.hlp-t{display:block;padding:5px 9px;border-radius:7px;color:var(--ink);text-decoration:none;font-size:13.5px;line-height:1.35}
+.hlp-t.hlp-t2{padding-left:16px}
+.hlp-t:hover{background:var(--hov)}.hlp-t.on{background:var(--sel);font-weight:600}
+.hlp-t[hidden],.hlp-g[hidden],.hlp-sec[hidden]{display:none}
+.hlp-none{color:var(--ink2);font-size:13px;padding:4px 9px}
+.hlp-main{min-width:0;max-width:780px}
+.hlp-sec{padding:2px 0 14px;margin:0 0 12px;border-bottom:1px solid var(--line2);scroll-margin-top:calc(var(--toph,56px) + 10px)}
+.hlp-sec:last-child{border-bottom:0}
+.hlp-sec h2{font-size:16.5px;font-weight:600;margin:0 0 6px;color:var(--ink)}
+.hlp-sec h2 small{font-size:12px;font-weight:500;color:var(--ink2);margin-left:8px;letter-spacing:.03em;text-transform:uppercase}
+.hlp-sec p,.hlp-sec li{font-size:14px;line-height:1.5;color:var(--ink);margin:0 0 6px;overflow-wrap:anywhere}
+.hlp-sec ul{margin:0 0 6px;padding-left:18px}
+.hlp-sec code{font-family:var(--mono);font-size:12.5px;background:var(--sunk);padding:0 4px;border-radius:4px;color:var(--ink)}
+.hlp-sec a{color:var(--pri)}
+.hlp-sec .hlp-safe{border-left:3px solid var(--you);padding:4px 0 4px 10px;color:var(--ink2);font-size:13.5px}
+.hlp-go{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;margin:8px 0 0}
+.hlp-go a{color:var(--pri);text-decoration:none;font-weight:600}.hlp-go a:hover{text-decoration:underline}
+.hlp-hit{outline:2px solid var(--focus);outline-offset:6px;border-radius:4px}
+.um-i.um-ic{display:flex;align-items:center;gap:8px}
+.um-i.um-ic svg{flex:none;color:var(--ink2)}
+.sg-help{margin:6px 0 0;padding:8px 0 0;border-top:1px solid var(--line2)}.sg-help[hidden]{display:none}
+.sg-help .sg-gl{pointer-events:none}
+@media (max-width:760px){
+  .hlp{display:block;margin-top:4px}
+  .hlp-side{position:static;max-height:none;overflow:visible;padding:0;margin:0 0 12px}
+  .hlp-toc{flex-direction:row;flex-wrap:wrap;gap:4px}
+  .hlp-g{display:none}
+  .hlp-t,.hlp-t.hlp-t2{padding:5px 10px;border:1px solid var(--line);font-size:13px}
+}
 </style>
 <link rel="stylesheet" href="space.css">
 <script src="space.js"></script>
@@ -2671,6 +2723,147 @@ dialog.apsheet{width:min(440px,calc(100vw - 24px));border-top:1px solid var(--li
 <body>
 <div id="app"></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<!-- Help (#help): the text of the in-app documentation, one section a part of dop. Easy to edit: plain JSON.
+     Each body line is a paragraph; "- " starts a list item, "! " a safety line. Inline: **bold**, `code`, [text](#address).
+     Every address in "links" and in the text must be a page of the dashboard (ui.help.browser.test.ts opens each). -->
+<script type="application/json" id="dop-help">
+{
+  "sections": [
+    {
+      "id": "inbox", "title": "Inbox",
+      "links": [["Needs you", "#inbox/needs"], ["Jobs", "#inbox/jobs"], ["Findings", "#inbox/findings"]],
+      "body": [
+        "Where you start. What waits for a person, what dop is working on, and what it found. The number on the menu item counts what waits for you.",
+        "- **Needs you**: steps and settings changes that wait for approval, questions a task asked, decisions for the profile's people, blocked tasks. **Approve** or **Reject** (with a reason, kept in the history); answer a question in its form; pick an option of a decision, or answer in words.",
+        "- **Jobs**: every task with its state. Filters: Today, All, Ours (our own development work), Done (14 days), and a timeline. A job opens its plan with the tier of each step, the worker's screen, its conversation and **Context** (what each model call was given).",
+        "- **Findings**: what the operators, the alerts and the recurring-work scan found, grouped by problem. On each finding, or on several at once: **Mute** (with a reason and a span), **Ticket** (an issue in its service's repository), **Fix** (dop proposes the change as a task).",
+        "- **Stop everything** (top bar, every page): give a reason, and no command runs and no credential is minted in this profile until someone presses **Turn off** on the banner. Tasks, approvals and settings stay.",
+        "! While the two-person rule is on, you never approve your own W1 change. Agents, API tokens and MCP tokens never approve."
+      ]
+    },
+    {
+      "id": "sources", "title": "Sources",
+      "links": [["Sources", "#sources"], ["Systems: list", "#sources/systems?view=list"], ["Credential checks", "#sources/systems?view=checks"], ["Connect a service", "#connection/new"]],
+      "body": [
+        "Where dop's data and work come from, and whether it flows. One card per outside system (Gitea, Jira, Slack, Claude, a cloud, monitoring): its sign-in and what dop uses it for. The menu item counts what is failing.",
+        "- **Systems**: Cards, List or Checks. A green dot works, red fails now, amber is not checked yet, grey is never set up or off.",
+        "- **Connections**: a stored sign-in. Values are encrypted and never shown again. **Test** makes one read-only call to the service.",
+        "- **Credential checks** (Checks): every credential is test-minted every 30 minutes and revoked at once. You see how it was checked, when, the detail and the fix.",
+        "- **Intakes**: **+ Add → Tickets or a chat** reads Jira, Linear, Gitea issues or Slack. Each new ticket becomes a job. **An operator or alerts** reads SKT, Alert or Subnet Operator, or an Alertmanager. **Found on this machine** offers the sign-ins your own CLIs already have, by reference; a dop on a server gets them from `dop discover --send` run on your machine (names only).",
+        "! A connection gives an agent nothing by itself. That takes a Credential and an Agent granted it, and the grant is a W1 change."
+      ]
+    },
+    {
+      "id": "knowledge", "title": "Knowledge",
+      "links": [["Overview (map)", "#knowledge"], ["Tree", "#knowledge/tree"], ["To review", "#knowledge/review"]],
+      "body": [
+        "What the team knows, on a tree: company, department, team, service, with hosts and clusters. A task's steps get the facts of their service, the units above it and its dependencies.",
+        "- **Overview**: the map of the tree. **Tree**: the same as a list, with **+ Fact** on each node. **To review**: what waits for a person.",
+        "- **Facts and proposals**: a fact a person adds counts at once. Agents, imports and learning from finished work only propose. Their proposals wait under To review until a person accepts, edits or rejects them.",
+        "- **Remember**: write `remember: …` in any chat, or press **＋ Remember** under your own message. The fact goes on the node the text names. The card says where, with **Undo** and **Move**.",
+        "- **Review**: each item comes with dop's draft and its possible duplicates. Merge, keep or drop, one at a time or many at once.",
+        "! Facts never hold secrets: a fact that looks like it holds one is refused."
+      ]
+    },
+    {
+      "id": "access", "title": "Access", "group": "Settings",
+      "links": [["People", "#settings/access/people"], ["Permissions", "#settings/access/permissions"], ["Rules & approvals", "#settings/access/rules"], ["Devices & sessions", "#settings/access/devices"], ["Credentials", "#settings/access/credentials"], ["Tokens for dop", "#settings/access/tokens"]],
+      "body": [
+        "Who may act here, what dop does alone and what waits for a person.",
+        "- **People**: who signs in (a name and a 6-digit code from an authenticator app), their roles and sessions. **Add** makes a one-time invite link (24 hours, works once). Nothing is mailed.",
+        "- **Tiers**: every step and command gets one, decided by code outside the model. **R** reads and runs at once. **W0** writes to non-production and runs as the Policy says. **W1** (production, or anything that grants access) waits for a person. **X** is never allowed.",
+        "- **Rules & approvals**: the Policy. Autonomy (dry-run, assisted, auto) and the allow, ask and deny rules for server commands. Every change of it is W1.",
+        "- **Two-person rule** (on by default): a W1 change waits for a second person with the W1 role, never its author. A team may turn it off in the Policy. Then any person signed in approves, their own changes too.",
+        "- **Solo owner**: when you are the only person of the profile, your own change shows one button, **Approve my own change**. The audit records a self-approval.",
+        "- **Credentials**: how dop signs in to other things (stored tokens and keys, keyless cloud accounts). **Tokens for dop**: what lets other things in (MCP clients, Alertmanager webhooks).",
+        "! Every install starts in dry-run: dop reads and plans, and writes nothing until the Policy says otherwise."
+      ]
+    },
+    {
+      "id": "infrastructure", "title": "Infrastructure", "group": "Settings",
+      "links": [["Operators", "#settings/infrastructure/operators"], ["Servers & clusters", "#settings/infrastructure/servers"], ["Workers", "#settings/infrastructure/workers"], ["Health & build", "#settings/infrastructure/health"]],
+      "body": [
+        "What dop connects to and works on, and whether that works.",
+        "- **Operators**: one card per operator dop reads, and one for dop itself: state, last read, findings, its dashboard and its settings.",
+        "- **Servers & clusters**: one row per place: kind, environment, access with its credential check, when dop last read it, open findings. Chips: **All · Servers · Clusters · Clouds · Needs attention**. **+ Add server**, **+ Add cluster** in the head. **Run check** reads a host now (uptime, free, df, docker system df). A cluster reports by itself every minute.",
+        "- **Workers**: the worker pools, the workers running now and before, and each worker's screen.",
+        "- **Health & build**: dop itself. The store, this version and build, drift from the YAML folder, the pollers.",
+        "! Run check runs only the commands a rule lets run at once on that host, and never asks for an approval."
+      ]
+    },
+    {
+      "id": "finance", "title": "Finance", "group": "Settings",
+      "links": [["Spend & budget", "#settings/finance/spend"]],
+      "body": [
+        "- **Spend & budget**: tokens and dollars by day, task and model. With a Claude subscription the price is an estimate at API rates, not a bill.",
+        "- **Budget**: the Policy's `budgets` (`usdPerTask`, `usdPerDay`). A task whose budget, or the day's budget, is spent goes to Blocked with that reason.",
+        "- Reading trackers and chats, waiting for checks and the daily scan are plain code: they use no tokens."
+      ]
+    },
+    {
+      "id": "ai", "title": "AI", "group": "Settings",
+      "links": [["Agents", "#settings/ai/agents"], ["Models", "#settings/ai/models"], ["Knowledge settings", "#settings/ai/knowledge"], ["Estimates", "#settings/ai/estimates"]],
+      "body": [
+        "- **Agents**: each agent is a role and the problems it solves: its recipes (playbooks), the tools and credentials it has, its limits. Giving an agent more tools or credentials is a W1 change.",
+        "- **Models**: what the agents run on (Claude first), and your own models (vLLM or Ollama) for work without tools. **Local only** keeps every prompt inside your network.",
+        "- **Knowledge**: accept all, auto-apply and the allowed doc sites. **Estimates**: how long tasks take, and how right the estimates were."
+      ]
+    },
+    {
+      "id": "workspace", "title": "Workspace", "group": "Settings",
+      "links": [["Profiles", "#settings/workspace/profiles"]],
+      "body": [
+        "- **Profiles**: one profile is one job, fully separate: its own people, data, credentials and settings. The one you are in comes first, with its settings. Export and import are here. Switch profiles with the switcher in the top bar: the page stays.",
+        "- **Theme**: in your menu (top right): **Haze** (the default), **Dusk**, **Day** or **System**. **Appearance…** also sets the background, where the chat sits and the Canvas. Kept for you on the server, so every browser of yours gets it."
+      ]
+    },
+    {
+      "id": "chat", "title": "Chat, voice and MCP",
+      "links": [["Chat beside the Inbox", "#inbox/needs"], ["MCP access", "#settings/access/tokens/mcp"]],
+      "body": [
+        "- **Chat**: the right-hand column of the Inbox, beside a task, and a drawer over other pages. A conversation is about what you selected: a task, a finding, or a free question. The chat only reads. A change it proposes becomes a task that waits for approval.",
+        "- **It creates when you ask**: \"create it\", \"open a ticket in acme/infra\", «создай задачу», \"open a separate chat about X\" creates the issue, the dop task or the chat at once, with a link and **Undo**. Only your own latest message counts (signed in with your code), never something the chat read; otherwise it shows a card. Your switch: **Chat creates issues when I ask** in [Rules & approvals](#settings/access/rules).",
+        "- **Claude connector (MCP)**: add `/api/mcp` of your dop as a custom connector in the Claude app (web, desktop, mobile, voice). Sign in to dop yourself and pick a level: **Read**, **Read and write** (comments, plans, new tasks) or **Control (voice)**.",
+        "- **Two-phase confirm**: with Control, every change is read back to you first (\"Approve step apply (W1) of task 28… Say yes to confirm\"). It is done only after you say yes. The prepared action lives 2 minutes, works once and only for you.",
+        "- MCP tokens (for Claude Code and scripts) are made under **Tokens for dop → MCP access**, where each connector can also be revoked.",
+        "! Never by voice: turning the kill switch off, settings, SSH command cards and SQL changes, a production step, reading a secret. A token never approves anything."
+      ]
+    },
+    {
+      "id": "cli", "title": "The terminal: dop",
+      "links": [["Devices & sessions", "#settings/access/devices"]],
+      "body": [
+        "- **On your laptop**: `dop local up` starts dop in containers and waits until http://127.0.0.1:8770 answers. `--discover` lets it see your CLIs' sign-ins (read-only), `--solo-owner <you>` makes you the solo owner. Then `dop local admin api user add <you> --roles platform-lead` makes your sign-in.",
+        "- **Podman**: `dop local up --engine podman` (or `DOP_CONTAINER_ENGINE=podman`). Without a flag dop takes the engine of the last `up`, else the first that works.",
+        "- **Every day**: `dop local up` again after a reboot; `dop local logs -f core`; `dop local ps`; `dop local down` stops it; `dop local admin doctor` checks it.",
+        "- **A remote dop**: `dop login <address>` shows a code and opens the page where you confirm it. `dop tui` is the terminal app; `dop logout` ends the session. Your terminals are listed under Devices & sessions."
+      ]
+    },
+    {
+      "id": "keys", "title": "Keyboard shortcuts",
+      "links": [["Jobs", "#inbox/jobs"], ["To review", "#knowledge/review"]],
+      "body": [
+        "- `?`: this page (not while typing).",
+        "- `j` / `k`: next / previous job in Jobs; `Enter` opens it. `Esc` folds the wide list.",
+        "- Review desk (an item open under To review): `←` / `→` move, `x` selects, `k` keeps, `f` fixes the wording, `d` drops, `/` searches.",
+        "- Quick answers (To review): `1`–`9` answer, `s` skips, `e` edits, `u` undoes.",
+        "- Chat: `Enter` sends, `Shift+Enter` is a new line. Message drafts and issue forms: `Ctrl+Enter` sends.",
+        "- Menus: arrows move, `Enter` picks, `Esc` closes. `Alt+←` / `Alt+→`: back and forward, the page as you left it."
+      ]
+    },
+    {
+      "id": "data", "title": "Where data lives",
+      "links": [["Health & build", "#settings/infrastructure/health"]],
+      "body": [
+        "- Each profile has its own data folder: `state.db` (tasks, audit, knowledge, chats) and `config.db` (resources and their versions, stored connections, encrypted).",
+        "- **KurwaDB** is dop's embedded store. It keeps a copy of the state beside SQLite and is compared on reads. Its state is on Health & build, with a page of its own.",
+        "- **Backup**: `dop admin backup --out <file.tar.gz>` while core runs; `dop admin restore <file>` with core stopped (it never deletes: the old data moves aside).",
+        "! The key of the credential store is not in a backup unless you add `--include-key`. Keep it apart: without it the stored connections must be entered again."
+      ]
+    }
+  ]
+}
+</script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- tiny helpers (data only ever goes in as text)
@@ -3628,7 +3821,7 @@ function switcher() {
 /**
  * The person (top right, last): a small circle with the initial. It opens the name, one muted line with the modes that
  * apply (solo owner, anyone approves), the theme as a 4-way switch (Haze, Dusk, Day, System), Appearance… (a small sheet with
- * the background, the chat and the Canvas), Devices and Sign out. Keyboard: Enter/Space/ArrowDown open, arrows move
+ * the background, the chat and the Canvas), Devices, Help (#help, also "?") and Sign out. Keyboard: Enter/Space/ArrowDown open, arrows move
  * (Left/Right too, in the theme switch), Enter/Space pick, Esc closes back to the button; a click outside closes. The
  * open state survives a re-render (umw).
  */
@@ -3659,12 +3852,14 @@ function userMenu() {
   const themes = THEMES.map(([v, label, note]) => h('button', { type: 'button', role: 'menuitemradio', tabindex: '-1', class: 'um-seg', 'aria-checked': String(cur === v), title: note, 'data-um-theme': v, onclick: () => setTheme(v) }, label));
   const look = h('button', { type: 'button', role: 'menuitem', tabindex: '-1', class: 'um-i', 'aria-haspopup': 'dialog', 'data-user-appearance': '' }, 'Appearance…');
   const devices = h('a', { href: '#settings/access/devices', role: 'menuitem', tabindex: '-1', class: 'um-i', 'data-user-devices': '' }, 'Devices');
+  // Help: what each part of dop does (#help; "?" from any page)
+  const help = h('a', { href: '#help', role: 'menuitem', tabindex: '-1', class: 'um-i um-ic', 'data-user-help': '', 'aria-keyshortcuts': '?', title: 'How dop works (?)' }, ico('M8 14.500A6.500 6.500 0 1 0 8 1.500a6.500 6.500 0 0 0 0 13zM6.100 6.200a1.950 1.950 0 1 1 2.700 1.800c-.5.2-.8.6-.8 1.100v.4M8 11.400v.2', 14), 'Help');
   const out = h('button', { type: 'button', role: 'menuitem', tabindex: '-1', class: 'um-i', 'data-sign-out': '' }, 'Sign out');
-  const items = [...themes, look, devices, out];
+  const items = [...themes, look, devices, help, out];
   const menu = h('div', { id: 'um-menu', class: 'um-menu', role: 'menu', 'aria-label': name, hidden: !umw.open, 'data-user-panel': '' },
     h('div', { class: 'um-who', role: 'presentation' }, h('b', { 'data-user-name': '' }, name), modes.length ? h('div', { class: 'um-mode', 'data-user-mode': '' }, modes.flatMap((m, i) => (i ? [' · ', m] : [m]))) : null),
     h('div', { class: 'um-th', role: 'group', 'aria-label': 'Theme', 'data-user-theme': '' }, h('span', { class: 'um-l', 'aria-hidden': 'true' }, 'Theme'), h('div', { class: 'um-segs' }, themes)),
-    look, h('div', { class: 'um-sep', role: 'separator' }), devices, out);
+    look, h('div', { class: 'um-sep', role: 'separator' }), devices, help, out);
   const box = h('div', { class: 'um', 'data-user-menu': '' }, btn, menu);
   const focusAt = (i) => { umw.active = (i + items.length) % items.length; items[umw.active].focus(); };
   // the menu opens on the theme now in force
@@ -3689,6 +3884,7 @@ function userMenu() {
   });
   look.addEventListener('click', () => { close(false); appearanceSheet(btn); });
   devices.addEventListener('click', () => close(false));
+  help.addEventListener('click', () => close(false));
   out.addEventListener('click', async () => {
     close(false);
     try { await fetch(`${BASE}/api/session`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-DOP': '1' } }); } catch { /* signed out here anyway */ }
@@ -5103,13 +5299,61 @@ function sshCard(d, chat, redraw, msg) {
 // ---------------------------------------------------------------- an issue from the chat
 const httpUrl = (u) => (typeof u === 'string' && /^https?:\/\/[^\s]+$/.test(u) ? u : null);
 /** An issue made from a conversation: its key (a link to the tracker), where, labels, and whether dop takes it as a task. */
-function issueDoneCard(i) {
+function issueDoneCard(i, m, chat, draw) {
   const url = httpUrl(i.url);
-  return h('div', { class: 'card issuecard', 'data-issue': i.key, 'data-state': 'created' },
-    h('div', { class: 'hd' }, h('span', { class: 'pill ok' }, 'Issue created'), url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', 'data-issue-link': '' }, i.key) : h('b', {}, i.key), h('span', { class: 'muted small' }, i.where || '')),
+  const dr = m && m.data && m.data.direct;
+  const undone = !!(dr && m.data.directNow && m.data.directNow.undone);
+  return h('div', { class: 'card issuecard', 'data-issue': i.key, 'data-state': undone ? 'undone' : 'created', ...(dr ? { 'data-direct': dr.id } : {}) },
+    h('div', { class: 'hd' }, h('span', { class: `pill ${undone ? '' : 'ok'}` }, undone ? 'Issue closed (undone)' : 'Issue created'), url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', 'data-issue-link': '' }, i.key) : h('b', {}, i.key), h('span', { class: 'muted small' }, i.where || '')),
     h('div', {}, i.title || ''),
     i.labels && i.labels.length ? h('div', { class: 'muted small' }, `Labels: ${i.labels.join(', ')}`) : null,
-    i.dop ? h('div', { class: 'muted small', 'data-issue-dop': i.watched ? 'watched' : 'unwatched' }, i.watched ? 'dop takes it as a task; this conversation continues as its chat.' : 'No intake of this profile reads it: dop does not see it.') : null);
+    i.dop ? h('div', { class: 'muted small', 'data-issue-dop': i.watched ? 'watched' : 'unwatched' }, i.watched ? 'dop takes it as a task; this conversation continues as its chat.' : 'No intake of this profile reads it: dop does not see it.') : null,
+    dr ? directActs(dr, m, chat, draw) : null);
+}
+/**
+ * The chat created it at your own ask (chat-direct.ts): "at your request" and Undo (closes the issue, stops the task,
+ * archives the new chat). Undone: says so, and when.
+ */
+function directActs(dr, m, chat, draw) {
+  const now = (m.data && m.data.directNow) || {};
+  const err = h('span', { class: 'err', role: 'alert' });
+  if (now.undone) return h('div', { class: 'muted small direct-acts', 'data-direct-state': 'undone' }, `Undone by ${now.by || 'you'} ${ago(now.at)}.`);
+  const undo = h('button', { type: 'button', class: 'linkish', 'data-direct-undo': dr.id }, 'Undo');
+  undo.addEventListener('click', async () => {
+    undo.disabled = true; err.textContent = '';
+    try { await api('POST', '/api/chat/direct/undo', { chat, id: dr.id }); toast(dr.kind === 'issue' ? `${dr.key} closed` : dr.kind === 'task' ? `${dr.key} stopped` : 'chat archived'); await draw(); }
+    catch (e) { err.textContent = e.message; undo.disabled = false; }
+  });
+  return h('div', { class: 'muted small direct-acts', 'data-direct-state': 'created' }, 'Created at your request in this chat · ', undo, ' ', err);
+}
+/** A dop task or a separate chat the chat made at your ask: its link, and Undo. */
+function directCard(m, chat, draw) {
+  const dr = m.data.direct;
+  const undone = !!(m.data.directNow && m.data.directNow.undone);
+  const label = dr.kind === 'task' ? 'Task created' : 'Chat opened';
+  const link = dr.kind === 'chat'
+    ? h('a', { href: dr.href, 'data-direct-link': dr.kind }, dr.title)
+    : h('a', { href: dr.href, 'data-direct-link': dr.kind }, dr.key);
+  return h('div', { class: 'card issuecard', 'data-direct': dr.id, 'data-direct-kind': dr.kind, 'data-state': undone ? 'undone' : 'created' },
+    h('div', { class: 'hd' }, h('span', { class: `pill ${undone ? '' : 'ok'}` }, undone ? `${label} (undone)` : label), link, h('span', { class: 'muted small' }, dr.kind === 'task' ? 'dop' : '')),
+    dr.kind === 'task' ? h('div', {}, dr.title) : null,
+    directActs(dr, m, chat, draw));
+}
+/** The agent offered a dop task or a separate chat, but did not make it (why): Create makes it, your click is the yes. */
+function directSuggestCard(m, chat, draw) {
+  const sg = m.data.directSuggest;
+  const now = m.data.directNow || {};
+  const err = h('p', { class: 'err', role: 'alert' });
+  const go = h('button', { type: 'button', class: 'btn pri', 'data-direct-confirm': m.id }, sg.kind === 'task' ? 'Create the task' : 'Open the chat');
+  go.addEventListener('click', async () => {
+    go.disabled = true; err.textContent = '';
+    try { const r = await api('POST', '/api/chat/direct/confirm', { chat, message: m.id }); toast(sg.kind === 'task' ? `${r.key} created` : 'chat opened'); await draw(); }
+    catch (e) { err.textContent = e.message; go.disabled = false; }
+  });
+  return h('div', { class: 'card issuecard', 'data-direct-suggest': sg.kind, 'data-state': now.created ? 'created' : 'waiting' },
+    h('div', { class: 'hd' }, h('b', {}, sg.kind === 'task' ? 'Create a dop task?' : 'Open a separate chat?')),
+    h('div', {}, sg.title), sg.why ? h('div', { class: 'muted small', 'data-direct-why': '' }, `Not created directly: ${sg.why}.`) : null,
+    now.created ? h('div', { class: 'muted small', 'data-direct-done': '' }, `Created${now.key && sg.kind === 'task' ? `: ${now.key}` : ''}.`) : h('div', { class: 'row' }, go), err);
 }
 /** Where a W1 issue card is now: waiting, or what a later message of the conversation says (approved, rejected, failed). */
 function issueState(msgs, id) {
@@ -5528,7 +5772,7 @@ function chatPanel(d, o) {
       if (i < 0) tail.push(sqlCard(ch)); else cards.set(i, [...(cards.get(i) || []), sqlCard(ch)]);
     }
     const made = c.messages.some((m) => m.data && m.data.issue);
-    const own = (m) => m.data && (m.data.issue || m.data.issueCard || m.data.issueSuggest || m.data.secretRefused || m.data.remembered); // a card says it all
+    const own = (m) => m.data && (m.data.issue || m.data.issueCard || m.data.issueSuggest || m.data.secretRefused || m.data.remembered || m.data.direct || m.data.directSuggest); // a card says it all
     // the Remember button of a person's own message: dop keeps it as one fact, confirmed as theirs (SPEC §5.6.14)
     const kept = new Set(c.messages.map((m) => m.data && m.data.remembered && m.data.remembered.of).filter(Boolean));
     const rememberBtn = (m) => (m.role === 'person' && !kept.has(m.id) && (!me || m.by === me.name) ? h('button', { type: 'button', class: 'linkish remember-me', 'data-remember-msg': m.id, title: 'Keep what you wrote as a fact dop knows (confirmed as yours, with Undo)',
@@ -5541,7 +5785,10 @@ function chatPanel(d, o) {
       m.data && Array.isArray(m.data.kfacts) ? factActionsCard(m, id, draw) : null,
       m.data && m.data.ssh ? sshCard(m.data, id, draw, m.id) : null,
       m.data && m.data.permissions ? h('div', { class: 'row' }, h('a', { class: 'btn small', href: '#settings/access/permissions', 'data-open-permissions': '' }, 'Open Settings → Permissions')) : null,
-      m.data && m.data.issue ? issueDoneCard(m.data.issue) : null,
+      m.data && m.data.issue ? issueDoneCard(m.data.issue, m, id, draw) : null,
+      m.data && m.data.direct && !m.data.issue ? directCard(m, id, draw) : null,
+      m.data && m.data.directSuggest ? directSuggestCard(m, id, draw) : null,
+      m.data && m.data.openedFrom ? h('p', { class: 'muted small', 'data-opened-from': '' }, 'Opened from ', h('a', { href: `#chat/${encodeURIComponent(m.data.openedFrom.chat)}` }, 'another conversation'), ' at your request.') : null,
       m.data && m.data.access ? accessEl(m.data.access, { key: `msg:${m.id}`, chat: id }) : null,
       m.data && m.data.accessAsk ? h('div', { class: 'row', 'data-access-examples': '' }, ['/access github.com/acme/api read', '/access github.com/acme pr', '/access server web-1 as deploy'].map((x) => h('button', { type: 'button', class: 'chip', onclick: () => { box.value = x; box.focus(); } }, x))) : null,
       m.data && m.data.accessProposed ? accessProposedEl(m.data.accessProposed) : null,
@@ -8450,7 +8697,7 @@ async function viewKnowledgeLearned() {
 }
 /**
  * The Tree tab (also the Overview while there is no tree yet: it offers the templates): knowledge-tree.js draws it.
- * #knowledge/tree/<node id> selects that node (its page beside the tree); ?add=1 puts the cursor in "Add a fact" there.
+ * #knowledge/tree/<node id> selects that node (its page in the drawer beside the tree); ?add=1 puts the cursor in "Add a fact" there.
  */
 const viewKnowledgeTree = (tab) => window.dopKTree.view(tab);
 // ---------------------------------------------------------------- knowledge map: the tree on a sphere (or on rings)
@@ -13655,6 +13902,15 @@ const SYS_GLYPH = {
   chart: [['path', {d: 'M4.5 19.5h15'}], ['path', {d: 'M5.5 15l4-4.2 3 3 6-6.8'}]],
   cube: [['path', {d: 'M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7z'}], ['path', {d: 'M4.5 7.7L12 12l7.5-4.3M12 12v8.5'}]],
   plug: [['path', {d: 'M9 3.5v4M15 3.5v4M7 7.5h10v3.5a5 5 0 0 1-10 0z'}], ['path', {d: 'M12 16v4.5'}]],
+  // the kinds of a form or a template (owner 2026-12-27: icons on the "new …" pages too), same pen
+  db: [['ellipse', {cx: '12', cy: '6.5', rx: '6.5', ry: '2.5'}], ['path', {d: 'M5.5 6.5v11c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5v-11M5.5 12c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5'}]],
+  shield: [['path', {d: 'M12 3.5l7 2.8v5.2c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6.3z'}], ['path', {d: 'M9 12l2.2 2.2 3.8-4'}]],
+  agent: [['path', {d: 'M7.5 8.5h9A1.5 1.5 0 0 1 18 10v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 17v-7a1.5 1.5 0 0 1 1.5-1.5zM12 8.5V5.5'}], ['circle', {cx: '12', cy: '4.6', r: '1'}], ['circle', {cx: '9.6', cy: '12.6', r: '.9', fill: 'currentColor'}], ['circle', {cx: '14.4', cy: '12.6', r: '.9', fill: 'currentColor'}], ['path', {d: 'M10.2 15.6h3.6'}]],
+  recipe: [['path', {d: 'M9 4h6v2.6H9z'}], ['path', {d: 'M8 5.3H6.5A1.5 1.5 0 0 0 5 6.8v12.2a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5V6.8a1.5 1.5 0 0 0-1.5-1.5H16M8.5 11h7M8.5 14h7M8.5 17h4'}]],
+  wrench: [['path', {d: 'M14.6 6.1a4 4 0 0 0-4.9 5.1l-5.1 5.1a1.8 1.8 0 0 0 2.6 2.6l5.1-5.1a4 4 0 0 0 5.1-4.9l-2.5 2.5-2.2-.4-.4-2.2z'}]],
+  gear: [['circle', {cx: '12', cy: '12', r: '4.6'}], ['circle', {cx: '12', cy: '12', r: '1.6'}], ['path', {d: 'M12 3.5v2.9M12 17.6v2.9M3.5 12h2.9M17.6 12h2.9M6 6l2 2M16 16l2 2M6 18l2-2M16 8l2-2'}]],
+  org: [['path', {d: 'M10 4h4v3.5h-4zM4 16.5h4V20H4zM10 16.5h4V20h-4zM16 16.5h4V20h-4z'}], ['path', {d: 'M12 7.5V12M6 16.5V12h12v4.5'}]],
+  server: [['path', {d: 'M5 5.5h14A1.5 1.5 0 0 1 20.5 7v10a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17V7A1.5 1.5 0 0 1 5 5.5z'}], ['path', {d: 'M7.5 10l2.5 2-2.5 2M12.5 14.5h4'}]],
 };
 /** provider → [glyph, accent]; the accents keep the two-letter tiles' colours where there was one. */
 const SYS_ICON = {
@@ -13664,7 +13920,28 @@ const SYS_ICON = {
   alertmanager: ['bell', '#a8501e'], prometheus: ['chart', '#a8501e'], loki: ['chart', '#7a5a1e'], grafana: ['chart', '#a8501e'],
   aws: ['cloud', '#b36200'], gcloud: ['cloud', '#2f6fe0'], gcp: ['cloud', '#2f6fe0'], azure: ['cloud', '#0067b8'],
   operator: ['cube', '#56667a'], mcp: ['plug', '#56667a'], hyperhands: ['plug', '#3f7a78'], other: ['plug', '#5b6470'],
+  database: ['db', '#33658a'], jenkins: ['gear', '#b5312b'],
 };
+/** The glyph tile alone (no state ring, no tip): a connection type, a template, a form's kind. A kind without a glyph keeps its letters. */
+function glyphTile(g, ac, letters) {
+  if (!g || !SYS_GLYPH[g]) return h('span', { class: 'mono', style: `background:${ac}`, 'aria-hidden': 'true' }, letters || '?');
+  const tile = h('span', { class: 'mono sysg', style: `background:${ac}`, 'aria-hidden': 'true', 'data-glyph': g });
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, v);
+  for (const [tag, at] of SYS_GLYPH[g]) { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(at)) e.setAttribute(k, v); s.append(e); }
+  tile.append(s);
+  return tile;
+}
+/** A resource kind's glyph and accent: the header of its form and the cards of its templates. */
+const KIND_GLYPH = { Intake: ['ticket', '#3d5a99'], Source: ['bell', '#a8501e'], Credential: ['key', '#5b6470'], ToolServer: ['wrench', '#56667a'], Agent: ['agent', '#3f6f8f'],
+  Playbook: ['recipe', '#5a6b3a'], Policy: ['shield', '#6b4f8a'], ModelConfig: ['sparkle', '#b3552f'], ModelProvider: ['sparkle', '#6a5a8c'], OrgUnit: ['org', '#3f7a78'],
+  Service: ['cube', '#56667a'], Workspace: ['org', '#3f7a78'], CloudAccount: ['cloud', '#2f6fe0'] };
+/** Template tags that name a system: its glyph wins over the kind's ("linear" on an Intake is the Linear mark). */
+const TAG_ICON = { ...Object.fromEntries(Object.entries(SYS_ICON).filter(([k]) => !['operator', 'mcp', 'hyperhands', 'other', 'keychain', 'ssh'].includes(k))),
+  gitlab: ['branch', '#c4492b'], kubectl: ['wheel', '#2f5fc4'], helm: ['wheel', '#2f5fc4'], argocd: ['wheel', '#2f5fc4'], postgres: ['db', '#33658a'], mysql: ['db', '#33658a'], sqlite: ['db', '#33658a'],
+  sql: ['db', '#33658a'], ssh: ['server', '#4a5560'], servers: ['server', '#4a5560'], linux: ['server', '#4a5560'], terraform: ['cube', '#5c4ee5'], iac: ['cube', '#5c4ee5'] };
+const tplIcon = (t) => { const hit = (t.tags || []).map((g) => TAG_ICON[g]).find(Boolean) || KIND_GLYPH[t.kind] || ['plug', '#5b6470']; return glyphTile(hit[0], hit[1]); };
+const kindIcon = (kind) => { const k = KIND_GLYPH[kind] || ['plug', '#5b6470']; return glyphTile(k[0], k[1]); };
 const SYS_STATE_WORD = { ok: 'works', failing: 'failing', unknown: 'not checked yet', unset: 'never set up', off: 'off' };
 /** The tip of a system icon: "Jira · failing: 401 Unauthorized · last check 9m ago". */
 function sysTip(title, state, reason, at) {
@@ -13822,6 +14099,8 @@ function settingsSide(at) {
       : h('a', { href: setHref(g, it), ...a }, it.label);
   };
   const none = h('p', { class: 'sg-none', hidden: '', 'data-set-none': '' }, 'No setting matches.');
+  // the Help sections that match the search, under the groups (links to #help/<section>; never list items, so the count of settings stays)
+  const inHelp = h('div', { class: 'sg-help', hidden: '', 'data-set-help': '' });
   const list = h('div', { class: 'sg-list', role: 'navigation', 'aria-label': 'Settings groups' }, SETTINGS.map((g) => h('div', { class: 'sg-g', 'data-set-group': g.id },
     h('a', { class: `sg-gl${at.g === g && !at.it ? ' on' : ''}${at.g === g ? ' here' : ''}`, href: setHref(g), 'aria-current': at.g === g && !at.it ? 'page' : null }, g.label),
     h('ul', {}, g.items.map((it) => h('li', { 'data-set-li': `${g.id}/${it.id}` }, link(g, it)))))), none);
@@ -13834,6 +14113,9 @@ function settingsSide(at) {
       list.querySelector(`[data-set-group=${g.id}]`).hidden = !n; any = any || n > 0;
     }
     none.hidden = any;
+    const hits = q ? helpData().filter((x) => helpMatch(x, q)) : [];
+    inHelp.hidden = !hits.length;
+    inHelp.replaceChildren(...(hits.length ? [h('div', { class: 'sg-gl' }, 'In Help'), ...hits.map((x) => h('a', { class: 'sg-i', href: `#help/${x.id}`, 'data-set-help-hit': x.id }, x.group ? `${x.group} › ${x.title}` : x.title))] : []));
   };
   const q = h('input', { type: 'search', class: 'sg-q', placeholder: 'Search settings', 'aria-label': 'Search settings', 'data-settings-search': '', value: sgq, autocomplete: 'off', spellcheck: 'false' });
   q.addEventListener('input', () => { sgq = q.value; filter(sgq); });
@@ -13842,7 +14124,7 @@ function settingsSide(at) {
     else if (e.key === 'Escape' && q.value) { e.preventDefault(); e.stopPropagation(); q.value = sgq = ''; filter(''); }
   });
   filter(sgq);
-  const side = h('aside', { class: 'sg-side', 'data-settings-side': '' }, q, list);
+  const side = h('aside', { class: 'sg-side', 'data-settings-side': '' }, q, list, inHelp);
   side._at = at;
   return side;
 }
@@ -13873,6 +14155,110 @@ async function viewSettingsHome() {
 function viewSettingsGroup(g) {
   shell([settingsTabs(g.id), h('div', { class: 'sg-cards wide', 'data-set-intro': g.id }, g.items.map((it) => setCard(g, it)))]);
 }
+// ---------------------------------------------------------------- Help (owner 2026-12-26): what each part of dop does
+/**
+ * #help[/<section>]: short user documentation, opened from the person's menu (Help) or with "?". The text is the
+ * JSON block #dop-help in this file (one section a part of dop, in the menu's order); this only draws it. A left
+ * contents list with a search (it hides the sections that do not match), each section with links to its pages.
+ * Inline markup is drawn as nodes, never as HTML: **bold**, `code`, [text](#address).
+ */
+let helpCache = null;
+let helpQ = '';
+function helpData() {
+  if (helpCache) return helpCache;
+  try { helpCache = JSON.parse(document.getElementById('dop-help').textContent).sections; } catch { helpCache = []; }
+  return helpCache;
+}
+/** The plain text of a section (title, lines, link labels), lower case: what the searches look through. */
+const helpText = (x) => `${x.group || ''} ${x.title} ${x.body.join(' ')} ${x.links.map((l) => l[0]).join(' ')}`.replace(/[*`]|\]\([^)]*\)|\[/g, '').toLowerCase();
+const helpMatch = (x, q) => q.split(/\s+/).filter(Boolean).every((w) => helpText(x).includes(w));
+function helpInline(str) {
+  const out = [];
+  const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((#[^)\s]+)\)/g;
+  let at = 0, m;
+  while ((m = re.exec(str))) {
+    if (m.index > at) out.push(str.slice(at, m.index));
+    out.push(m[1] !== undefined ? h('b', {}, m[1]) : m[2] !== undefined ? h('code', {}, m[2]) : h('a', { href: m[4], 'data-help-link': m[4] }, m[3]));
+    at = re.lastIndex;
+  }
+  if (at < str.length) out.push(str.slice(at));
+  return out;
+}
+function helpSection(x) {
+  const kids = [];
+  let list = null;
+  for (const line of x.body) {
+    if (line.startsWith('- ')) { if (!list) { list = h('ul', {}); kids.push(list); } list.append(h('li', {}, helpInline(line.slice(2)))); continue; }
+    list = null;
+    kids.push(line.startsWith('! ') ? h('p', { class: 'hlp-safe', 'data-help-safety': '' }, helpInline(line.slice(2))) : h('p', {}, helpInline(line)));
+  }
+  return h('section', { class: 'hlp-sec', id: `help-${x.id}`, 'data-help-section': x.id, 'aria-labelledby': `help-h-${x.id}` },
+    h('h2', { id: `help-h-${x.id}` }, x.title, x.group ? h('small', {}, x.group) : null), kids,
+    x.links.length ? h('p', { class: 'hlp-go', 'data-help-go': x.id }, x.links.map(([label, href]) => h('a', { href, 'data-help-link': href }, `${label} →`))) : null);
+}
+function viewHelp(arg) {
+  const all = helpData();
+  const cur = all.find((x) => x.id === arg) ? arg : null;
+  const secs = all.map(helpSection);
+  const toc = [];
+  let group = null;
+  for (const x of all) {
+    if ((x.group || null) !== group) { group = x.group || null; if (group) toc.push(h('div', { class: 'hlp-g', 'data-help-g': group }, group)); }
+    toc.push(h('a', { href: `#help/${x.id}`, class: `hlp-t${x.group ? ' hlp-t2' : ''}${cur === x.id ? ' on' : ''}`, 'data-help-toc': x.id, 'aria-current': cur === x.id ? 'location' : null }, x.title));
+  }
+  const none = h('p', { class: 'hlp-none', hidden: '', 'data-help-none': '' }, 'Nothing in Help matches.');
+  // a div with the navigation role: the top menu's "nav a" look stays off it
+  const nav = h('div', { class: 'hlp-toc', role: 'navigation', 'aria-label': 'Help contents' }, toc);
+  const filter = (q) => {
+    q = q.trim().toLowerCase();
+    let any = false;
+    for (const [i, x] of all.entries()) { const ok = !q || helpMatch(x, q); secs[i].hidden = !ok; nav.querySelector(`[data-help-toc="${x.id}"]`).hidden = !ok; any = any || ok; }
+    for (const g of nav.querySelectorAll('[data-help-g]')) g.hidden = !!q && !all.some((x, i) => x.group === g.dataset.helpG && !secs[i].hidden);
+    none.hidden = any;
+  };
+  const q = h('input', { type: 'search', class: 'hlp-q', placeholder: 'Search help', 'aria-label': 'Search help', 'data-help-search': '', value: helpQ, autocomplete: 'off', spellcheck: 'false' });
+  q.addEventListener('input', () => { helpQ = q.value; filter(helpQ); });
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { const f = nav.querySelector('[data-help-toc]:not([hidden])'); if (f) { e.preventDefault(); location.hash = f.getAttribute('href'); } }
+    else if (e.key === 'Escape' && q.value) { e.preventDefault(); e.stopPropagation(); q.value = helpQ = ''; filter(''); }
+  });
+  filter(helpQ);
+  shell([h('div', { class: 'phd' }, h('h1', {}, 'Help')),
+    h('div', { class: 'hlp', 'data-help': cur || '' }, h('aside', { class: 'hlp-side', 'data-help-side': '' }, q, nav, none), h('div', { class: 'hlp-main' }, secs))]);
+}
+/** After the person opened #help/<section>: that section at the top, marked for a moment (a live redraw keeps the scroll). */
+function helpJump(arg) {
+  const el = arg && document.getElementById(`help-${arg}`);
+  if (!el) { if (!arg) scrollTo({ top: 0 }); return; }
+  if (el.hidden) { helpQ = ''; const q = document.querySelector('[data-help-search]'); if (q) { q.value = ''; q.dispatchEvent(new Event('input')); } }
+  // the page settles for a moment after it is drawn (the bell, a redraw by itself): it is put at the top again then,
+  // unless the person scrolled (wheel, touch, a key) or went on meanwhile
+  const at = location.hash;
+  let moved = false;
+  const mine = () => { moved = true; };
+  for (const t of ['wheel', 'touchmove', 'keydown', 'pointerdown']) addEventListener(t, mine, { once: true, passive: true, capture: true });
+  // the window's scroll, set outright: just under the top bar when it stays on screen (scrollIntoView aligns in main first)
+  const go = () => {
+    const sec = document.getElementById(`help-${arg}`);
+    if (!sec || moved || location.hash !== at) return;
+    const bar = document.querySelector('.top');
+    const over = bar && getComputedStyle(bar).position !== 'static' ? bar.getBoundingClientRect().bottom : 0;
+    scrollTo({ top: Math.max(0, scrollY + sec.getBoundingClientRect().top - over - 10), behavior: 'instant' });
+  };
+  go();
+  requestAnimationFrame(go);
+  setTimeout(go, 300);
+  setTimeout(() => { for (const t of ['wheel', 'touchmove', 'keydown', 'pointerdown']) removeEventListener(t, mine, { capture: true }); }, 400);
+  el.classList.add('hlp-hit');
+  setTimeout(() => document.getElementById(`help-${arg}`)?.classList.remove('hlp-hit'), 1200);
+}
+// "?" opens Help from any page (Shift+/ on most keyboards): never while typing, over a dialog or with a modifier
+addEventListener('keydown', (e) => {
+  if (e.key !== '?' || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || !me) return;
+  if (document.querySelector('dialog[open]') || (e.target.closest && e.target.closest('input,textarea,select,[contenteditable],dialog')) || document.activeElement?.isContentEditable) return;
+  e.preventDefault();
+  if (!/^#help(\/|$)/.test(location.hash)) location.hash = '#help';
+});
 /** Settings → AI → Estimates: per playbook how long its tasks take and how right the estimates were (SPEC §5.10.18). */
 async function viewEstimates() {
   const a = await api('GET', '/api/estimates/accuracy');
@@ -15286,16 +15672,55 @@ const DISC_PLAN = { new: ['run', 'new'], changed: ['you', 'changed'], same: ['',
 const DISC_WARN = { admin: 'Admin-looking', 'secret-in-file': 'Secret in a file', 'keychain-only': 'Keychain only', oauth: 'OAuth', 'static-keys': 'Long-lived keys', 'exec-plugin': 'Exec plugin', 'needs-image': 'Sandbox image', sse: 'Old transport', 'env-ref': 'From your shell', unreadable: 'Unreadable' };
 /** The short chip of a warning on a row, and its plural in the summary line. */
 const DISC_CHIP = { admin: ['⚠ admin', 'admin-looking', 'bad'], 'secret-in-file': ['🔑 secret in file', 'secrets in files', 'you'], 'keychain-only': ['keychain', 'keychain-only', 'you'], oauth: ['OAuth', 'OAuth sign-ins', ''], 'static-keys': ['long-lived keys', 'long-lived keys', 'you'], 'exec-plugin': ['exec plugin', 'exec plugins', ''], 'needs-image': ['sandbox', 'run in the sandbox', ''], sse: ['old transport', 'old transports', ''], 'env-ref': ['from your shell', 'from your shell', ''], unreadable: ['unreadable', 'unreadable', 'bad'] };
+/**
+ * A dop on a server or in a cluster cannot see the person's machine (and should not): the scan runs there and only its
+ * names come here. One command with a copy button (`dop discover --send <this dop>`, as the person signed in with
+ * dop login), or the JSON of `dop discover --json` dropped on the page. The browser reads only the file dropped.
+ */
+function discSend(o = {}) {
+  const here = `${location.origin}${location.pathname.replace(/\/+$/, '')}`;
+  const cmd = `dop discover --send ${here}`;
+  const copy = h('button', { type: 'button', class: 'btn', 'data-disc-copy': '', onclick: async () => { try { await navigator.clipboard.writeText(cmd); toast('copied'); } catch { toast('select and copy it by hand'); } } }, 'Copy');
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: '', 'data-disc-file': '' });
+  const zone = h('div', { class: 'disc-drop', tabindex: '0', role: 'button', 'data-disc-upload': '', 'aria-label': 'Drop the JSON of dop discover --json here, or choose the file' },
+    h('b', {}, 'Drop scan.json here'), h('span', { class: 'muted small' }, ' or '), h('span', { class: 'linkbtn' }, 'choose the file'));
+  const send = async (text) => {
+    let scan;
+    try { scan = JSON.parse(text); } catch { toast('not JSON: the file of dop discover --json'); return; }
+    try {
+      const r = await api('POST', '/api/discover/upload', { scan });
+      discPicks = null;
+      toast(`${many(r.findings, 'finding')} read${r.dropped ? `; ${many(r.dropped, 'dropped', 'dropped')}: a value looked like a secret` : ''}`);
+      refresh();
+    } catch (x) { failed(x); }
+  };
+  const read = (f) => { if (!f) return; if (f.size > 4 * 1024 * 1024) { toast('larger than 4 MB: not a discover scan'); return; } f.text().then(send); };
+  file.addEventListener('change', () => read(file.files[0]));
+  zone.addEventListener('click', () => file.click());
+  zone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); read(e.dataTransfer.files[0]); });
+  return h('div', { class: 'disc-send', 'data-disc-send': '' },
+    o.lead === false ? null : h('p', {}, 'This dop runs on a server, so it cannot see your machine. Run the scan there: only names come back, never a token, key or password.'),
+    h('div', { class: 'disc-cmd' }, h('code', { 'data-disc-cmd': '' }, cmd), copy),
+    h('p', { class: 'muted small' }, 'Sign in with ', h('code', {}, `dop login ${here}`), ' first. No dop on that machine? ', h('a', { href: 'https://hypersurgery.dev/dop/install/', target: '_blank', rel: 'noopener' }, 'Install it'), ', or run ', h('code', {}, 'dop discover --json > scan.json'), ' and drop the file:'),
+    zone, file);
+}
+
 async function viewDiscover() {
   let v;
   try { v = await api('GET', '/api/discover'); } catch (e) {
     if (e.message === 'sign in') throw e;
     shell([crumbTrail(['Sources', '#sources'], 'Found on this machine'), h('div', { class: 'phd' }, h('h1', {}, 'Found on this machine')),
-      h('div', { class: 'card', 'data-discover-off': '' }, h('p', {}, e.status === 404 ? 'Discover needs dop on your own machine, started with your config files mounted read-only for the host helper:' : `The host helper did not answer: ${e.message}`),
-        h('pre', { class: 'draft' }, 'dop discover --print     # what would be mounted (names only, no network)\ndop local up --discover        # start dop with them'),
-        h('p', { class: 'muted' }, 'Only the known config files are mounted, read-only, never your home folder: no ~/.ssh key, no Claude transcript. dop keeps no password, key, token or second factor of yours: it connects to the credentials your CLIs already have.'))]);
+      e.status === 404 ? h('div', { class: 'card', 'data-discover-off': '' }, discSend(),
+        h('p', { class: 'muted small' }, 'The findings then show here, with the same Propose: nothing is in force until a person approves it. dop on your own machine reads them itself: ', h('code', {}, 'dop local up --discover'), '.'))
+        : h('div', { class: 'card', 'data-discover-off': '' }, h('p', {}, `The host helper did not answer: ${e.message}`),
+          h('pre', { class: 'draft' }, 'dop discover --print     # what would be mounted (names only, no network)\ndop local up --discover        # start dop with them'),
+          h('p', { class: 'muted' }, 'Only the known config files are mounted, read-only, never your home folder: no ~/.ssh key, no Claude transcript. dop keeps no password, key, token or second factor of yours: it connects to the credentials your CLIs already have.'))]);
     return;
   }
+  const sent = v.source === 'upload';
   const can = (d) => d.plan === 'new' || d.plan === 'changed';
   const all = v.groups.flatMap((g) => g.findings.flatMap((f) => f.drafts));
   if (!discPicks) discPicks = new Set(all.filter((d) => d.checked && can(d)).map((d) => d.key));
@@ -15311,7 +15736,8 @@ async function viewDiscover() {
   }));
   const seen = h('button', { class: 'btn', 'data-disc-seen': '', title: 'The next scan is compared with this one' }, 'Mark as seen');
   seen.addEventListener('click', () => act(seen, () => api('POST', '/api/discover/seen', {}), 'marked as seen'));
-  const again = h('button', { class: 'btn', 'data-disc-rescan': '', onclick: () => refresh() }, 'Scan again');
+  const again = sent ? h('button', { class: 'btn', 'data-disc-forget': '', title: 'Forget the scan you sent; what was proposed from it stays', onclick: (e) => act(e.currentTarget, async () => { await api('POST', '/api/discover/forget', {}); discPicks = null; }, 'scan forgotten') }, 'Forget this scan')
+    : h('button', { class: 'btn', 'data-disc-rescan': '', onclick: () => refresh() }, 'Scan again');
   // a warning in the details: one plain line, the colour only on its label
   const warnLine = (w) => h('div', { class: 'disc-warn', 'data-disc-warn': w.code }, h('b', {}, DISC_WARN[w.code] || w.code), ' ', w.text);
   const draftRow = (d) => {
@@ -15324,6 +15750,7 @@ async function viewDiscover() {
       box, h('span', { class: 'dl' }, d.label,
         h('span', { class: `pill ${p[0]}`, 'data-plan': d.plan }, d.plan === 'waiting' ? `proposal #${d.pending} waits` : p[1]),
         ok ? h('span', { class: 'pill', title: d.tier === 'W1' ? 'a second person approves it (W1)' : 'any person approves it, you too' }, d.tier === 'W1' ? 'needs approval (W1)' : 'needs approval') : null,
+        d.hostOnly ? h('span', { class: 'pill you', 'data-disc-hostonly': d.key, title: 'It asks the CLI on your machine for a short-lived credential at use time: that needs dop running there (dop local up --discover). Here, store a token in a connection instead.' }, 'needs dop on that machine') : null,
         d.errors && d.errors.length && d.plan === 'invalid' ? h('span', { class: 'ferr' }, d.errors[0]) : null,
         d.alternative ? h('a', { class: 'alt', href: d.alternative.href, 'data-disc-alt': d.key }, d.alternative.label) : null));
   };
@@ -15353,6 +15780,7 @@ async function viewDiscover() {
         h('span', { class: 'disc-chips' },
           f.change !== 'same' && v.seen ? h('span', { class: `pill ${f.change === 'new' ? 'run' : 'you'}`, 'data-disc-chg': f.change }, f.change) : null,
           codes(f).map((k) => h('span', { class: `pill ${(DISC_CHIP[k] || [])[2] || ''}`, 'data-disc-chip': k, title: DISC_WARN[k] || k }, (DISC_CHIP[k] || [k])[0])),
+          f.drafts.length && f.drafts.every((d) => d.hostOnly) ? h('span', { class: 'pill you', 'data-disc-row-hostonly': '', title: 'It asks the CLI on your machine for a credential at use time: that needs dop running there (dop local up --discover).' }, 'needs dop on that machine') : null,
           waits ? h('span', { class: 'pill you' }, 'waits for approval') : mine.length ? h('span', { class: 'pill' }, mine.some((d) => d.tier === 'W1') ? 'needs approval (W1)' : 'needs approval') : null),
         action ? h('a', { class: 'disc-act-l', href: action.action.href, 'data-disc-action': action.code }, action.action.label) : null),
       det);
@@ -15379,13 +15807,15 @@ async function viewDiscover() {
   for (const g of v.groups) for (const f of g.findings) for (const k of codes(f)) byCode[k] = (byCode[k] || 0) + f.warnings.filter((w) => w.code === k).length;
   const chip = (k) => h('button', { type: 'button', class: `disc-fchip${discFilter === k ? ' on' : ''}`, 'aria-pressed': String(discFilter === k), 'data-disc-filter': k, onclick: () => { discFilter = discFilter === k ? null : k; refresh(); } }, `${byCode[k]} ${byCode[k] === 1 ? (DISC_CHIP[k] || [k])[0].replace(/^⚠ |^🔑 /, '') : (DISC_CHIP[k] || [k, k])[1]}`);
   const order = Object.keys(DISC_CHIP).filter((k) => byCode[k]);
-  const memBlock = h('section', { class: 'dg dg-mem', 'data-blk': 'discover-memory' },
+  const memBlock = sent ? h('p', { class: 'muted small', 'data-disc-mem-off': '' }, 'CLAUDE.md and memory notes are imported by dop on your own machine (dop local up --discover): their text stays there.')
+    : h('section', { class: 'dg dg-mem', 'data-blk': 'discover-memory' },
     h('div', { class: 'dg-h static' }, h('b', {}, 'Instructions and memory → Knowledge'), h('span', { class: 'dg-n' }, 'candidate facts to review; secrets dropped first')),
     h('div', { class: 'dg-b', 'data-mem': '' }, discMem ? memView(discMem) : h('div', { class: 'disc-r' }, h('span', { class: 'muted small' }, 'Each CLAUDE.md section and memory note on the node its text names; your feedback and user notes stay yours.'), h('button', { class: 'btn', 'data-mem-preview': '', onclick: async (e) => { e.target.disabled = true; try { discMem = await api('GET', '/api/discover/memory'); refresh(); } catch (x) { failed(x); e.target.disabled = false; } } }, 'Preview the import'))));
   const list = h('div', { class: 'disc-list' }, v.groups.map(group));
   sync();
   shell([crumbTrail(['Sources', '#sources'], 'Found on this machine'), h('div', { class: 'phd' }, h('h1', {}, 'Found on this machine')),
-    h('p', { class: 'sub' }, 'Names only, read from your config files; no network. dop never copies a password, key or token: a proposal refers to the sign-in that is there. Nothing is in force until approved.'),
+    h('p', { class: 'sub' }, sent ? 'Names only, from the scan you sent from your machine. dop never copies a password, key or token. Nothing is in force until approved.' : 'Names only, read from your config files; no network. dop never copies a password, key or token: a proposal refers to the sign-in that is there. Nothing is in force until approved.'),
+    sent ? h('details', { class: 'disc-again', 'data-disc-again': '' }, h('summary', {}, `Sent ${ago(v.sent.at)} · send a new scan`), discSend({ lead: false })) : null,
     h('div', { class: 'disc-sum', 'data-disc-summary': '' },
       h('span', {}, h('b', {}, String(c.findings)), ' found'),
       v.seen ? [h('span', { 'data-disc-n': 'new' }, h('b', {}, String(c.new)), ' new'), h('span', { 'data-disc-n': 'changed' }, h('b', {}, String(c.changed)), ' changed'), h('span', { 'data-disc-n': 'removed' }, h('b', {}, String(c.removed)), ' removed')] : h('span', { class: 'muted' }, 'first scan'),
@@ -15670,7 +16100,8 @@ function sourceHow(r, s) {
 // the auto-filing item reads one finding for its rule, not all of them (megabytes at thousands)
 /** The items of Settings made of what the Setup tab held: tool servers, findings → tickets, rules… */
 async function viewSetupItem(at) {
-  const [fs, d] = await Promise.all([at === 'infrastructure/findings-tickets' ? api('GET', '/api/findings?limit=1').catch(() => null) : null, resourceData()]);
+  const [fs, d, dc] = await Promise.all([at === 'infrastructure/findings-tickets' ? api('GET', '/api/findings?limit=1').catch(() => null) : null, resourceData(),
+    at === 'access/rules' ? api('GET', '/api/chat/direct').catch(() => null) : null]);
   // one block per question; its tone says what kind of question it is (the --blk-* tokens)
   const Q_TONE = { approvals: 'amber', work: 'teal', watch: 'rose', services: 'green', workers: 'slate', rules: 'amber' };
   const q = (id, title, n, sub, ...body) => {
@@ -15695,10 +16126,35 @@ async function viewSetupItem(at) {
         h('div', { class: 'modes', 'data-modes': '' }, h('b', {}, 'How much it does on its own: '),
           KIND_UI.Policy.fields[0].options.map(([k, label]) => h('div', { class: k === mode ? 'on' : 'muted', 'data-mode': k }, k === mode ? h('b', {}, `${label} (now)`) : label))),
         kindGroup('Policy', d, true),
-        h('p', { class: 'muted small' }, 'Who may approve what, by role: ', h('a', { href: '#settings/access/permissions' }, 'Permissions'), '. The two-person rule is ', h('b', { 'data-two-person-rule': twoPersonOff() ? 'off' : 'on' }, twoPersonOff() ? 'off' : 'on'), '.'))];
+        h('p', { class: 'muted small' }, 'Who may approve what, by role: ', h('a', { href: '#settings/access/permissions' }, 'Permissions'), '. The two-person rule is ', h('b', { 'data-two-person-rule': twoPersonOff() ? 'off' : 'on' }, twoPersonOff() ? 'off' : 'on'), '.'),
+        dc ? h('div', { class: 'card ownline', 'data-direct-block': '' }, ...directSettingEls(dc)) : null)];
   }
   else body = [h('div', { class: 'empty' }, 'Nothing here.')];
   shell([settingsTabs(at), ...body]);
+}
+
+/**
+ * Settings → Access → Rules & approvals: "Chat creates issues when I ask" (chat-direct.ts). The person's own switch
+ * (default on in a solo owner profile, off in a team); the places and the limit come from the Policy (chat.directCreate).
+ */
+function directSettingEls(dc) {
+  const on = dc.mine === null ? dc.byDefault : dc.mine;
+  const box = h('input', { type: 'checkbox', 'data-direct-switch': '', ...(on ? { checked: true } : {}), ...(dc.locked || !dc.you ? { disabled: true } : {}) });
+  box.checked = on;
+  const err = h('span', { class: 'err', role: 'alert' });
+  box.addEventListener('change', async () => {
+    box.disabled = true; err.textContent = '';
+    try { await api('POST', '/api/chat/direct/setting', { on: box.checked }); toast(box.checked ? 'the chat creates when you ask' : 'the chat shows cards only'); refresh(); }
+    catch (e) { err.textContent = e.message; box.checked = !box.checked; box.disabled = false; }
+  });
+  const places = dc.targets.includes('*') ? 'every place this profile can file in, dop tasks and new chats' : dc.targets.length ? dc.targets.join(', ') : 'none yet';
+  return [
+    h('label', { class: 'row', 'data-direct-setting': dc.on ? 'on' : 'off' }, box, ' ', h('b', {}, 'Chat creates issues when I ask'), ' ', err),
+    h('p', { class: 'small' }, 'When your own latest message in the chat explicitly asks for it (“create it”, “open a ticket”, «создай задачу», “open a separate chat about X”), the chat creates the issue, the dop task or the chat at once and shows a link and ', h('b', {}, 'Undo'), '. Otherwise, and when something you read or a tool returned says so, it only shows a card. It approves nothing: W1 keeps its approvers.'),
+    h('p', { class: 'muted small', 'data-direct-places': '' }, `Where: ${places} · at most ${dc.limit} per conversation (Policy chat.directCreate${dc.listed ? '' : ', default'}) · default for people who did not switch: ${dc.byDefault ? 'on' : 'off'}${dc.solo ? ' (solo owner profile)' : ' (team profile)'}.`),
+    dc.why ? h('p', { class: 'muted small', 'data-direct-why': '' }, `Off now: ${dc.why}.`) : null,
+    !dc.you ? h('p', { class: 'muted small' }, 'Only a person signed in with a one-time code switches it.') : null,
+  ];
 }
 
 // ---------------------------------------------------------------- settings: profiles
@@ -16079,7 +16535,8 @@ function transferBox(r, why) {
 
 // ---------------------------------------------------------------- settings: connections
 const BRAND = { aws: ['AWS', '#c26a00'], azure: ['Az', '#0067b8'], gcloud: ['GC', '#2f6fe0'], jira: ['Ji', '#1d5fd1'], linear: ['Li', '#5e6ad2'], slack: ['Sl', '#611f69'], github: ['GH', '#24292f'], 'github-app': ['GA', '#24292f'], bitbucket: ['BB', '#0c5bd1'], git: ['git', '#c8391f'], gitea: ['Gi', '#4f7a1f'], claude: ['Cl', '#b3552f'], jenkins: ['Je', '#b5312b'] };
-const mono = (id) => h('span', { class: 'mono', style: `background:${(BRAND[id] || ['', '#64676e'])[1]}`, 'aria-hidden': 'true' }, (BRAND[id] || ['?'])[0]);
+// a connection type: its glyph on its accent (the same marks as Sources → Systems); a type without one keeps its letters
+const mono = (id) => (SYS_ICON[id] ? glyphTile(SYS_ICON[id][0], SYS_ICON[id][1]) : h('span', { class: 'mono', style: `background:${(BRAND[id] || ['', '#64676e'])[1]}`, 'aria-hidden': 'true' }, (BRAND[id] || ['?'])[0]));
 // a subscription token has no free test call: the first answer shows whether it works
 const untestable = (c) => c.provider === 'claude' && c.public.route === 'subscription';
 const connState = (c) => (untestable(c) ? h('span', { class: 'pill', title: 'a subscription token has no free test call: ask something in the Chat' }, 'no test for it') : c.test ? h('span', { class: `pill ${c.test.ok ? 'ok' : 'bad'}`, 'data-test': c.test.ok ? 'ok' : 'failed' }, c.test.ok ? 'works' : 'test failed') : h('span', { class: 'pill' }, 'not tested'));
@@ -16763,7 +17220,8 @@ async function viewConnection(arg) {
   const d = await api('GET', '/api/connections');
   const back = crumbTrail(['Sources', '#sources'], ['Systems', '#sources/systems?view=list', { 'data-conn-back': '' }], arg === 'new' || (arg || '').startsWith('new/') ? 'Connect a service' : arg);
   if (arg === 'new') {
-    const group = (title, l) => [h('h2', {}, title), h('div', { class: 'conns' }, l.map((p) => h('a', { class: 'card conn', href: `#connection/new/${p.id}`, 'data-provider': p.id }, mono(p.id), h('div', { class: 'body' }, h('div', { class: 'ti' }, p.title), h('div', { class: 'muted' }, p.what)))))];
+    // short tiles (owner 2026-12-27): three lines of what each is, the whole text on its page and in the tip
+    const group = (title, l) => [h('h2', {}, title), h('div', { class: 'conns' }, l.map((p) => h('a', { class: 'card conn', href: `#connection/new/${p.id}`, 'data-provider': p.id, title: p.what }, mono(p.id), h('div', { class: 'body' }, h('div', { class: 'ti' }, p.title), h('div', { class: 'muted clamp3' }, p.what)))))];
     shell([back, h('h1', {}, 'Connect a service'),
       group('Tickets and the model', d.providers.filter((p) => p.usedBy === 'core' && p.group !== 'monitoring')), group('For agents', d.providers.filter((p) => p.usedBy === 'agents')),
       group('Monitoring (read-only, optional)', d.providers.filter((p) => p.group === 'monitoring')),
@@ -16778,7 +17236,7 @@ async function viewConnection(arg) {
   const taken = new Set(d.connections.map((x) => x.name));
   let free = wanted && /^[a-z0-9][a-z0-9-]{0,62}$/.test(wanted) ? wanted : p.id;
   for (let i = 2; taken.has(free); i++) free = `${wanted || p.id}-${i}`;
-  const name = h('input', { type: 'text', 'data-field': 'name', value: c ? c.name : free, disabled: !!c });
+  const name = h('input', { type: 'text', 'data-field': 'name', value: c ? c.name : free, disabled: !!c, spellcheck: 'false', autocomplete: 'off' });
   const inputs = p.fields.map((f) => [f, h(f.multiline ? 'textarea' : 'input', { type: f.multiline ? null : f.secret ? 'password' : 'text', 'data-field': f.name, placeholder: f.placeholder, autocomplete: f.secret ? 'new-password' : 'off', spellcheck: 'false', value: c && !f.secret ? c.public[f.name] : null })]);
   const err = h('div', { class: 'err', role: 'alert' });
   const check = async (n, skip) => { if (skip) { toast(`${n} saved. A subscription token has no test: ask something in the Chat`); return; } const r = await api('POST', '/api/connections/test', { name: n }); toast(r.ok ? `${n} works: ${r.note}` : `${n}: ${r.note}`); };
@@ -16809,8 +17267,8 @@ async function viewConnection(arg) {
       h('div', { class: 'row' }, test, del)) : null,
     c && MON_PROVIDERS.includes(c.provider) ? [h('h2', {}, 'Try a query'), monTry(c)] : null,
     c ? h('h2', {}, 'Replace the credential') : null,
-    h('div', { class: 'card form', 'data-draft': '' }, h('label', {}, 'Name', name),
-      inputs.map(([f, e]) => h('label', {}, f.label, f.optional ? ' (optional)' : '', f.help ? h('span', {}, f.help) : null, e)), err, h('div', { class: 'row' }, save))]);
+    h('div', { class: 'card form', 'data-draft': '' }, h('label', { class: 'sz-s', 'data-size': 's' }, 'Name', name),
+      inputs.map(([f, e]) => { const z = fieldSize(f); return h('label', { class: z ? `sz-${z}` : null, 'data-size': z || null }, f.label, f.optional ? ' (optional)' : '', f.help ? h('span', {}, f.help) : null, e); }), err, h('div', { class: 'row' }, save))]);
 }
 let draftYaml = null;
 
@@ -17271,14 +17729,14 @@ function renderForm(box) {
   const s = d.spec;
   const meta = d.metadata || {};
   const changed = (redraw) => { if (redraw) renderForm(box); else markProblems(); scheduleCheck({ doc: ed.doc }); };
-  const fieldBox = (f, control) => h('div', { class: 'fld', 'data-fieldbox': f.k },
+  const fieldBox = (f, control) => { const z = f.type === 'rows' ? '' : fieldSize(f); return h('div', { class: `fld${z ? ` sz-${z}` : ''}`, 'data-fieldbox': f.k, 'data-size': z || null },
     h('label', {}, f.label, needed(f, s) ? h('em', { title: 'needed' }, ' *') : null, f.help ? h('span', { class: 'help' }, f.help) : null, control),
-    h('div', { class: 'ferr', role: 'alert' }));
+    h('div', { class: 'ferr', role: 'alert' })); };
   const nameIn = h('input', { type: 'text', 'data-field': 'metadata.name', 'aria-label': 'Name', spellcheck: 'false', autocomplete: 'off' });
   nameIn.value = meta.name || '';
   nameIn.disabled = !!ed.res;
   nameIn.addEventListener('input', () => { ed.doc.metadata = { ...(ed.doc.metadata || {}), name: nameIn.value.trim() }; changed(false); });
-  const basics = [fieldBox({ k: 'metadata.name', label: 'Name', req: true, help: ed.res ? 'A name cannot change; make a new resource instead.' : 'Lower case letters, digits and dashes, e.g. gitea-issues.' }, nameIn)];
+  const basics = [fieldBox({ k: 'metadata.name', label: 'Name', type: 'name', req: true, help: ed.res ? 'A name cannot change; make a new resource instead.' : 'Lower case letters, digits and dashes, e.g. gitea-issues.' }, nameIn)];
   const more = [];
   if (!ui) { box.replaceChildren(h('div', { class: 'empty' }, 'No form for this kind: use Advanced.')); return; }
   for (const f of ui.fields) {
@@ -17418,9 +17876,10 @@ const needLine = (t) => {
 function tplCard(t) {
   const needs = needLine(t);
   return h('a', { class: 'card conn tpl', href: `#config/new/t/${t.id}`, 'data-template': t.id },
+    tplIcon(t),
     h('div', { class: 'body' },
       h('div', { class: 'ti' }, t.title, t.exists ? h('span', { class: 'pill', style: 'margin-left:6px', title: 'One with the default name exists; a new one gets another name' }, 'have one') : null),
-      h('div', { class: 'muted' }, t.description),
+      h('div', { class: 'muted clamp3', title: t.description }, t.description),
       t.steps ? h('div', { class: 'tiers', 'data-tiers': t.steps.map((s) => s.tier).join(',') }, tierBadges(t.steps)) : null,
       needs.length ? h('div', { class: 'small muted', 'data-needs': '' }, 'Needs: ', needs.join(', ')) : null,
       h('div', { class: 'tags' }, t.tags.slice(0, 4).map((g) => h('span', { class: 'tg' }, g)))));
@@ -17428,6 +17887,7 @@ function tplCard(t) {
 
 function blankCard(kind) {
   return h('a', { class: 'card conn tpl blank', href: `#config/new/blank/${kind}`, 'data-blank': kind },
+    h('span', { class: 'blank-ico' }, kindIcon(kind)),
     h('div', { class: 'body' }, h('div', { class: 'ti' }, `Blank ${(KIND_UI[kind] ? KIND_UI[kind].title : kind).toLowerCase()}`), h('div', { class: 'muted' }, 'Start from nothing in the form or YAML.')));
 }
 
@@ -17514,6 +17974,33 @@ async function viewNewGallery(kinds, title) {
     h('p', { class: 'sub' }, 'Pick a template. Its card says what it needs; anything missing is added with it.'), gallery(kinds, list.templates)]);
 }
 
+/**
+ * How wide a form control is, by what it holds (owner 2026-12-27: short fields short, the same kind the same width on
+ * every "new …" form): xs a number or a duration, s a name or a pick of a few words, m a list, an id or an e-mail,
+ * l an address, a token or a query; full a several-line value. A checkbox or a row of chips keeps its own width.
+ * Works for connection fields ({ name, secret, multiline }), template inputs ({ name, type }) and resource fields ({ k, type }).
+ */
+function fieldSize(f) {
+  const t = f.type || (f.multiline ? 'textarea' : 'text');
+  if (t === 'bool' || t === 'rows') return '';
+  if (t === 'textarea' || f.multiline) return 'full';
+  const words = `${f.name || f.k || ''} ${f.label || ''}`.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  const ph = String(f.placeholder ?? f.ph ?? (Array.isArray(f.default) ? '' : f.default ?? ''));
+  const pat = f.pattern ? String(Array.isArray(f.pattern) ? f.pattern[0] : f.pattern) : '';
+  if (t === 'number' || /^\d+(\.\d+)?[smhd]?$/.test(ph) || /\[0-9\]\+\(s\|m/.test(pat) || /\b(valid for|time limit|time range|timeout|ttl|port)\b/.test(words)) return 'xs';
+  if (t === 'select') { if (inputSegmented(f)) return ''; const longest = Math.max(0, ...(f.options || []).map((o) => String(Array.isArray(o) ? (/^(.+?): /.exec(o[1]) || [, o[1]])[1] : o).length)); return longest > 22 ? 'l' : longest > 12 ? 'm' : 's'; }
+  if (/https?:\/\//.test(ph) || /https/.test(pat) || /\b(url|address|site|jql|endpoint|query|queries)\b/.test(words)) return 'l';
+  if (f.secret) return /\bpassword\b/.test(words) ? 'm' : 'l';
+  if (t === 'list' || t === 'chan') return 'm';
+  if (t === 'ref' || t === 'conn' || t === 'name') return 's';
+  if (t === 'combo') return 'm';
+  if (/\b(id|uid|arn|account|e-?mail|host|role|repository|project|cluster|description|title|model|server|path|command|image)\b/.test(words)) return 'm';
+  if (/\b(name|user|workspace|region|key|colour|color|namespace|environment|zone|team)\b/.test(words)) return 's';
+  return 'm';
+}
+/** A template's select is a row of chips (segmented); a resource form's select is a dropdown. */
+const inputSegmented = (f) => !!f.name && !f.k;
+
 function segmented(inp, value, set) {
   const box = h('div', { class: 'segm', role: 'radiogroup', 'aria-label': inp.label, 'data-input': inp.name });
   for (const [v, label] of inp.options) {
@@ -17539,7 +18026,8 @@ function inputForm(inputs, values, changed, refsOf) {
       box.addEventListener('input', () => { values[inp.name] = t === 'list' ? box.value.split(',').map((x) => x.trim()).filter(Boolean) : box.value.trim(); changed(); });
       ctl = dl ? [box, h('datalist', { id: dl }, refsOf(inp.ref).map((n) => h('option', { value: n })))] : box;
     }
-    return h('div', { class: 'fld', 'data-fieldbox': inp.name },
+    const z = fieldSize(inp);
+    return h('div', { class: `fld${z ? ` sz-${z}` : ''}`, 'data-fieldbox': inp.name, 'data-size': z || null },
       h('label', {}, inp.label, inp.optional ? h('span', { class: 'muted' }, ' (optional)') : null, inp.hint ? h('span', { class: 'help' }, inp.hint) : null, ctl),
       h('div', { class: 'ferr', role: 'alert' }));
   });
@@ -17653,7 +18141,7 @@ async function viewNewTemplate(id) {
   }));
   const kindKey = PURPOSES.find((p) => p.kinds.includes(t.kind));
   shell([crumbTrail(['Settings', '#settings'], ['Add', '#config/new'], kindKey ? [kindKey.title, `#config/new/for/${kindKey.id}`] : null, t.title),
-    h('div', { class: 'edhd' }, h('span', { class: 'pill' }, KIND_UI[t.kind] ? KIND_UI[t.kind].title : t.kind), h('h1', {}, t.title), t.steps ? h('span', { class: 'tiers' }, tierBadges(t.steps)) : null),
+    h('div', { class: 'edhd' }, h('span', { class: 'edico', 'data-tpl-icon': '' }, tplIcon(t)), h('h1', {}, t.title), h('span', { class: 'pill' }, KIND_UI[t.kind] ? KIND_UI[t.kind].title : t.kind), t.steps ? h('span', { class: 'tiers' }, tierBadges(t.steps)) : null),
     h('p', { class: 'sub' }, t.description), KIND_UI[t.kind] ? h('div', { class: 'explain' }, h('div', { class: 'appr' }, h('b', {}, 'Approval: '), KIND_UI[t.kind].approval)) : null,
     formBox,
     h('h2', { 'data-blk': 'what-will-be-created' }, 'What will be created'), summary,
@@ -18044,6 +18532,7 @@ async function drawPage(byItself) {
     else if (view === 'hyperhands') location.replace('#settings/infrastructure/hyperhands');
     else if (view === 'mcp') location.replace('#settings/access/tokens/mcp');
     else if (view === 'config' && arg) await viewConfig(arg);
+    else if (view === 'help') { viewHelp(arg); if (byItself !== true && !nav.restoring()) helpJump(arg); }
     else { location.hash = '#inbox'; }
   } catch (e) { if (e.message !== 'sign in') shell([h('div', { class: 'kill' }, e.message)]); }
   // the menu's numbers (Knowledge to review, the failing feeds on Sources) are read after the page, never before it:

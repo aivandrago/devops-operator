@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { serve } from '../src/serve.js';
 import { run } from '../src/main.js';
-import { HOME, SECRET_VALUES, TREE, fakeHome } from '../../core/test/discover-fixture.js';
+import { HOME, SECRETS, SECRET_VALUES, TREE, fakeHome } from '../../core/test/discover-fixture.js';
 import { guardRealClouds, offline } from './no-real-cloud.js';
 
 const guard = guardRealClouds();
@@ -133,20 +133,69 @@ describe('Sources → Discover, the API', () => {
     } finally { await w.stop(); }
   }, 60_000);
 
-  it('without a host helper: 404 with how to start one', async () => {
+  it('without a host helper (a dop on a server): 404 with --send, then a scan sent from the machine, proposals, forget; no secret anywhere', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-discover-off-'));
+    const root = join(dir, 'host');
+    fakeHome(root);
+    const agents = join(dir, 'agents');
+    cpSync(EXAMPLES, agents, { recursive: true });
     const token = 'e'.repeat(40);
-    Object.assign(process.env, { DOP_TOKEN: token, DOP_TOKEN_NAME: 'anna', DOP_CLOUD_POLLER: 'off' });
+    Object.assign(process.env, { DOP_TOKEN: token, DOP_TOKEN_NAME: 'anna', DOP_TOKEN_ROLES: 'platform-lead', DOP_CLOUD_POLLER: 'off' });
     const ac = new AbortController();
     let done!: Promise<number>;
-    const port = await new Promise<number>((r) => { done = serve(['--listen', '127.0.0.1:0', '--agents', EXAMPLES, '--data', join(dir, 'data'), '--ws', 'acme', '--store-key', join(dir, 'k'), '--model', 'none'], { out: () => undefined, err: () => undefined }, { signal: ac.signal, onListen: r, cloudFetch: offline }); });
-    delete process.env.DOP_TOKEN; delete process.env.DOP_TOKEN_NAME; delete process.env.DOP_CLOUD_POLLER;
+    const logs: string[] = [];
+    const port = await new Promise<number>((r) => { done = serve(['--listen', '127.0.0.1:0', '--agents', agents, '--data', join(dir, 'data'), '--ws', 'acme', '--store-key', join(dir, 'k'), '--model', 'none'], { out: (x) => logs.push(x), err: (x) => logs.push(x) }, { signal: ac.signal, onListen: r, cloudFetch: offline }); });
+    for (const k of ['DOP_TOKEN', 'DOP_TOKEN_NAME', 'DOP_TOKEN_ROLES', 'DOP_CLOUD_POLLER']) delete process.env[k];
+    const bodies: string[] = [];
+    const call = async (method: string, path: string, body?: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'X-DOP': '1', 'Content-Type': 'application/json' }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      const t = await r.text();
+      bodies.push(t);
+      return { status: r.status, j: JSON.parse(t) as any };
+    };
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/api/discover`, { headers: { Authorization: `Bearer ${token}` } });
-      expect(r.status).toBe(404);
-      expect((await r.json() as { error: string }).error).toMatch(/up --discover/);
+      const off = await call('GET', '/api/discover');
+      expect(off.status).toBe(404);
+      expect(off.j.error).toMatch(/dop discover --send/);
+      // the scan as `dop discover --json` prints it on the person's machine, with one planted secret
+      const out: string[] = [];
+      expect(await run(['discover', '--json', '--root', root, '--home', HOME], { out: (x) => out.push(x), err: () => undefined })).toBe(0);
+      const scan = JSON.parse(out.join('\n'));
+      const planted = scan.findings.find((f: any) => f.id === 'ssh:host:web-1') ?? scan.findings.at(-1);
+      planted.facts.push(`password ${SECRETS.mcpHeader}`);
+      const up = await call('POST', '/api/discover/upload', { scan });
+      expect(up.status).toBe(200);
+      expect(up.j.findings).toBe(scan.findings.length - 1);
+      expect(up.j.dropped).toBe(1);
+      const v = await call('GET', '/api/discover');
+      expect(v.status).toBe(200);
+      expect(v.j.source).toBe('upload');
+      expect(v.j.problems.some((x: string) => x.startsWith(`dropped ${planted.id}: a value looks like a secret (in facts.`))).toBe(true);
+      const drafts = v.j.groups.flatMap((g: any) => g.findings.flatMap((f: any) => f.drafts));
+      // credentials by reference need the helper at use time: shown, not ticked, said
+      const host = drafts.filter((d: any) => d.kind === 'Credential' && d.doc.spec.type === 'host-config');
+      expect(host.length).toBeGreaterThan(0);
+      expect(host.every((d: any) => d.hostOnly === true && d.checked === false)).toBe(true);
+      expect(drafts.some((d: any) => d.kind === 'Policy' && !d.hostOnly)).toBe(true);
+      // the memory import stays with the helper
+      expect((await call('GET', '/api/discover/memory')).status).toBe(404);
+      // proposals wait as usual
+      const pick = drafts.find((d: any) => d.kind === 'Policy').key;
+      const p = await call('POST', '/api/discover/propose', { picks: [pick] });
+      expect(p.status).toBe(200);
+      expect(p.j.proposals).toHaveLength(1);
+      expect((await call('GET', '/api/config/proposals')).j.some((x: any) => x.id === p.j.proposals[0].id)).toBe(true);
+      // proposing marked the scan as seen: the same scan again shows nothing new
+      expect((await call('GET', '/api/discover')).j.counts.new).toBe(0);
+      // not JSON of a scan
+      expect((await call('POST', '/api/discover/upload', { scan: { hello: 1 } })).status).toBe(400);
+      expect((await call('POST', '/api/discover/forget', {})).j.forgotten).toBe(true);
+      expect((await call('GET', '/api/discover')).status).toBe(404);
+      for (const b of bodies) noSecret('API answer', b);
+      noSecret('serve log', logs.join('\n'));
+      for (const f of filesUnder(join(dir, 'data'))) noSecret(f, readFileSync(f).toString('latin1'));
     } finally { ac.abort(); await done; }
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('discover and up --discover, the CLI', () => {

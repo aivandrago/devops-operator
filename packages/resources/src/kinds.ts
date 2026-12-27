@@ -73,6 +73,25 @@ export const OutboxSettingsSchema = Type.Object(
 );
 export type OutboxSettings = Static<typeof OutboxSettingsSchema>;
 
+// ---------------------------------------------------------------- the chat creates when asked (SPEC §5.10.14)
+export const ChatSettingsSchema = Type.Object(
+  {
+    directCreate: Type.Optional(Type.Object(
+      {
+        on: Type.Optional(Type.Boolean({ description: 'false: the chat never creates directly in this profile, whatever a person switches (cards only). Unset: on for a solo owner profile, off for a team (each person may switch it for themselves)' })),
+        targets: Type.Optional(Type.Array(Type.String({ pattern: '^(\\*|dop:task|dop:chat|gitea:[A-Za-z0-9_.-]+/(\\*|[A-Za-z0-9_.-]+)|tracker:[A-Za-z0-9_.:-]+)$' }), {
+          uniqueItems: true, maxItems: 100,
+          description: 'where the chat may create without a card: gitea:owner/name, gitea:owner/*, tracker:<intake source>, dop:task, dop:chat, or * (every place this profile can file in). Unset: * for a solo owner profile, none for a team',
+        })),
+        limit: Type.Optional(Type.Integer({ minimum: 0, maximum: 50, description: 'direct creates per conversation, then cards again; default 5' })),
+      },
+      { ...closed, description: 'the chat creates an issue, a dop task or a new chat at once when the signed-in person explicitly asks for it in their latest message (W0, with Undo); otherwise a card' },
+    )),
+  },
+  { ...closed, description: 'the Inbox chat' },
+);
+export type ChatSettings = Static<typeof ChatSettingsSchema>;
+
 // ---------------------------------------------------------------- context of a step (SPEC §5.6)
 export const ContextSettingsSchema = Type.Object(
   {
@@ -610,6 +629,7 @@ export const PolicySchema = kind(
       wip: Type.Optional(Type.Integer({ minimum: 1 })),
       improve: Type.Optional(Type.Object({ autoFile: Type.Optional(AutoFileSchema) }, { ...closed, description: 'Improve (SPEC §5.11): autoFile files matching findings as tickets by itself' })),
       outbox: Type.Optional(OutboxSettingsSchema),
+      chat: Type.Optional(ChatSettingsSchema),
       context: Type.Optional(ContextSettingsSchema),
       models: Type.Optional(ModelsSettingsSchema),
       knowledge: Type.Optional(TaskKnowledgeSchema),

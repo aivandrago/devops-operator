@@ -11,7 +11,8 @@
  * the person approves (the solo owner may approve their own: one button in the dashboard, typing the repository from a terminal). Dry-run and the kill switch file
  * nothing. Every step is audited: who, where, the issue's number and the conversation it came from.
  *
- * The chat agent may only suggest one (a card "Create an issue?"); it never files anything itself.
+ * The chat agent suggests one (a card "Create an issue?"); it files one itself only when the signed-in person
+ * explicitly asked for it in their latest message and the place is allowed (chat-direct.ts): then that ask is the Send.
  */
 import { randomUUID } from 'node:crypto';
 import type { Catalogue, Intake, Policy, Workspace } from '@devops-operator/resources';
@@ -89,6 +90,8 @@ export interface ChatIssueInput {
   labels?: string[];
   dop?: boolean;
   assignee?: string;
+  /** Made at the person's own ask in the chat (chat-direct.ts): its id and the person's message, shown with Undo. */
+  direct?: { id: string; message: number };
 }
 
 export class ChatIssueError extends Error { constructor(readonly status: number, message: string) { super(message); } }
@@ -210,6 +213,17 @@ export class ChatIssues {
   /** The repository or tracker of the conversation's task or finding, else the one this person used last, else the first. */
   defaultTarget(by: string, context: string, targets = this.targets()): string | undefined {
     const ids = new Set(targets.map((t) => t.id));
+    const own = this.fromContext(context, targets);
+    if (own) return own;
+    const last = this.o.store.auditOf(['chat.issue.created', 'chat.issue.asked']).filter((r) => sameWorkspace(this.o.workspace, ((r.data as { workspace?: string; by?: string })).workspace) && (r.data as { by?: string }).by === by).at(-1);
+    const was = last ? String((last.data as { target?: string }).target ?? '') : '';
+    if (ids.has(was)) return was;
+    return targets.find((t) => !t.pattern)?.id ?? targets[0]?.id;
+  }
+
+  /** The repository or tracker of the conversation's task or finding, or undefined. */
+  private fromContext(context: string, targets: IssueTarget[]): string | undefined {
+    const ids = new Set(targets.map((t) => t.id));
     const giteaOf = (key: string | null | undefined) => { const m = key ? /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#\d+$/.exec(key) : null; return m ? targets.find((t) => t.provider === 'gitea' && !t.pattern && t.repo!.toLowerCase() === m[1]!.toLowerCase())?.id : undefined; };
     const m = /^(task|finding):(.+)$/.exec(context);
     if (m?.[1] === 'task') {
@@ -222,11 +236,17 @@ export class ChatIssues {
       const g = giteaOf(this.o.store.getFinding(Number(m[2]))?.ticket);
       if (g) return g;
     }
-    const last = this.o.store.auditOf(['chat.issue.created', 'chat.issue.asked']).filter((r) => sameWorkspace(this.o.workspace, ((r.data as { workspace?: string; by?: string })).workspace) && (r.data as { by?: string }).by === by).at(-1);
-    const was = last ? String((last.data as { target?: string }).target ?? '') : '';
-    if (ids.has(was)) return was;
-    return targets.find((t) => !t.pattern)?.id ?? targets[0]?.id;
+    return undefined;
   }
+
+  /**
+   * The one place the conversation's own context names (the repository of its task's or finding's issue, the tracker
+   * its task came from), or undefined: never the person's last or the first one (chat-direct.ts, "unambiguous").
+   */
+  contextTarget(context: string): string | undefined { return this.fromContext(context, this.targets()); }
+
+  /** The place an id names (a pattern with the repository the person named), or why it cannot be one. */
+  target(id: string, repo?: string): IssueTarget { return this.resolve(id, repo); }
 
   /** What the draft card needs: the targets, the default one, the tier and why it cannot file now. */
   options(by: string, chat: string): { targets: IssueTarget[]; default: string | null; tier: 'W0' | 'W1'; blocked: string | null } {
@@ -335,6 +355,40 @@ export class ChatIssues {
     return { ...out, source, once: randomUUID() };
   }
 
+  /** Why this person may not create one here, or undefined (the Policy's W0 approvers, else W1). */
+  refusal(by: string, roles: string[]): string | undefined { return this.mayCreate(by, roles); }
+
+  /** A body with the links back to the conversation and its task or finding (as a draft ends). */
+  withLinks(chat: string, context: string, body: string): string {
+    const links = this.links(chat, context);
+    return this.redact(`${body.trim()}${links.length ? `\n\n## Links\n\n${links.join('\n')}` : ''}`).slice(0, 20_000);
+  }
+
+  /**
+   * Undo of an issue the chat created at the person's ask (chat-direct.ts): Gitea closes it with a comment; Jira and
+   * Linear move it to the intake's done status (else Done / Canceled). The kill switch stops it like any write.
+   */
+  async undo(target: string, repo: string | undefined, key: string, by: string): Promise<string> {
+    const why = this.o.store.isDenied([`workspace:${this.o.workspace}`]) ? 'the kill switch is on' : undefined;
+    if (why) throw new ChatIssueError(409, `nothing is changed: ${why}`);
+    const t = this.resolve(target, repo);
+    const note = `Closed: ${by} undid it in the dop chat right after it was created there.`;
+    if (t.provider === 'gitea') {
+      const c = this.o.gitea?.issues(t.repo!);
+      if (!c) throw new ChatIssueError(409, `${t.repo}: no connection may write there`);
+      try { await c.closeIssue(key, note); } catch (e) { throw new ChatIssueError(502, (e as Error).message); }
+      return `closed ${key}`;
+    }
+    const tr = this.o.trackers().find((x) => `tracker:${x.source}` === t.id);
+    if (!tr) throw new ChatIssueError(409, `${t.label} cannot be written now`);
+    const to = tr.doneStatus ?? (t.provider === 'linear' ? 'Canceled' : 'Done');
+    try {
+      await tr.comment(key, `chat-undo:${key}`, note);
+      await tr.transition(key, to);
+    } catch (e) { throw new ChatIssueError(502, (e as Error).message); }
+    return `moved ${key} to ${to}`;
+  }
+
   /** Who may create one: W0 the Policy's W0 approvers (else W1); nobody listed means anyone signed in. */
   private mayCreate(by: string, roles: string[]): string | undefined {
     const pol = this.policy();
@@ -383,7 +437,7 @@ export class ChatIssues {
     const q = known ? { draft: known, sent: false } : await this.o.outbox.queue({
       workspace: this.o.workspace, once, target: t.provider, where: { via: 'chat-issue', source: t.id, label: t.label }, kind: 'new-ticket',
       ...(task ? { task } : {}),
-      facts: { title, body, by, chat: i.chat, context: c.context, target: t.id, provider: t.provider, ...(t.repo ? { repo: t.repo } : {}), labels, ...(assignee ? { assignee } : {}), dop: !!i.dop, tier, ...(card ? { card } : {}) },
+      facts: { title, body, by, chat: i.chat, context: c.context, target: t.id, provider: t.provider, ...(t.repo ? { repo: t.repo } : {}), labels, ...(assignee ? { assignee } : {}), dop: !!i.dop, tier, ...(card ? { card } : {}), ...(i.direct ? { direct: i.direct } : {}) },
       author: by, context: [title, body], text: `${title}\n\n${body}`,
     });
     if (tier === 'W1' && !known) return { state: 'waiting', card: this.ask(by, i.chat, q.draft, t, labels, assignee, card!) };
@@ -495,7 +549,7 @@ export class ChatIssues {
 
   /** The outbox sends it: filed by the tracker's own client; the conversation gets the issue's card and is linked to it. */
   private async file(d: OutboxDraft, text: string, by: string): Promise<{ ref: string; url?: string }> {
-    const f = d.facts as { chat: string; context: string; by: string; target: string; repo?: string; labels?: string[]; assignee?: string; dop?: boolean; tier?: string; card?: string };
+    const f = d.facts as { chat: string; context: string; by: string; target: string; repo?: string; labels?: string[]; assignee?: string; dop?: boolean; tier?: string; card?: string; direct?: { id: string; message: number } };
     const t = this.resolve(f.target, f.repo);
     const draft = splitTicketText(text);
     let made: { key: string; url?: string; note?: string };
@@ -514,14 +568,14 @@ export class ChatIssues {
     this.o.store.audit({ actor: by, kind: 'chat.issue.created', data: {
       workspace: this.o.workspace, chat: f.chat, context: f.context, by: f.by, target: t.id, where: t.label, provider: t.provider, ...(t.repo ? { repo: t.repo } : {}),
       key: made.key, ...(number ? { number: Number(number) } : {}), ...(made.url ? { url: made.url } : {}), labels: f.labels ?? [], ...(f.assignee ? { assignee: f.assignee } : {}),
-      dop: !!f.dop, tier: f.tier ?? 'W0', outbox: d.id, ...(made.note ? { note: made.note } : {}),
+      dop: !!f.dop, tier: f.tier ?? 'W0', outbox: d.id, ...(made.note ? { note: made.note } : {}), ...(f.direct ? { direct: f.direct.id } : {}),
     } });
     this.o.store.audit({ task: made.key, actor: f.by, kind: 'chat.from', data: { workspace: this.o.workspace, chat: f.chat, context: f.context } });
     const ctxTask = /^task:(.+)$/.exec(f.context)?.[1];
     if (ctxTask) this.o.store.audit({ task: ctxTask, actor: f.by, kind: 'chat.issue', data: { workspace: this.o.workspace, chat: f.chat, key: made.key, ...(made.url ? { url: made.url } : {}) } });
     const watched = !!f.dop && !!t.intake;
     this.o.chat.post(f.chat, `Created ${made.key}${by !== f.by ? ` (approved by ${by})` : ''}: ${draft.summary}${f.dop ? watched ? `\n\ndop takes it as a task: this conversation continues as its chat.` : `\n\nIt has the label ${t.dopLabel}, but no intake of this profile reads ${t.label}: dop does not see it.` : ''}`,
-      { issue: { key: made.key, ...(made.url ? { url: made.url } : {}), where: t.label, provider: t.provider, title: draft.summary, labels: f.labels ?? [], dop: !!f.dop, watched }, ...(f.card ? { issueDone: f.card, decision: 'approved', decidedBy: by } : {}) });
+      { issue: { key: made.key, ...(made.url ? { url: made.url } : {}), where: t.label, provider: t.provider, title: draft.summary, labels: f.labels ?? [], dop: !!f.dop, watched }, ...(f.direct ? { direct: { id: f.direct.id, kind: 'issue', key: made.key, ...(made.url ? { url: made.url } : {}), title: draft.summary, where: t.label, message: f.direct.message } } : {}), ...(f.card ? { issueDone: f.card, decision: 'approved', decidedBy: by } : {}) });
     this.o.log?.(`chat issue ${made.key} created in ${t.label} by ${f.by}${by !== f.by ? `, approved by ${by}` : ''}`);
     return { ref: made.key, ...(made.url ? { url: made.url } : {}) };
   }

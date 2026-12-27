@@ -58,6 +58,14 @@ export class GiteaIssues {
     return { key: giteaKey(this.o.repository, r.number), ...(r.html_url ? { url: String(r.html_url) } : {}) };
   }
 
+  /** Close an issue of this repository (the chat's Undo of an issue it created), with a comment that says why first. */
+  async closeIssue(key: string, comment?: string): Promise<void> {
+    const n = this.number(key);
+    if (!n) throw new GiteaError(`${key} is not an issue of ${this.o.repository}`, 400);
+    if (comment) await this.request('POST', `${this.at}/issues/${n}/comments`, { body: comment });
+    await this.request('PATCH', `${this.at}/issues/${n}`, { state: 'closed' });
+  }
+
   /** The names of the labels an issue here may get: the repository's, then its organisation's (a user's repository has none). */
   async labelNames(): Promise<string[]> {
     const out = new Map<string, string>();

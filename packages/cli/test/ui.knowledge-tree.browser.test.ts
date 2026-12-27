@@ -1,6 +1,8 @@
 /**
  * The Tree tab of Knowledge in a real browser (SPEC §5.6): a hierarchical tree with connector lines, chevrons, kind
- * icons, counters and a health dot; the node's page beside it on a wide screen; keyboard (↑ ↓ ← → Enter /); a search
+ * icons, counters and a health dot; the tree the whole width, a selected node's page in a drawer from the right (the
+ * page makes room on a wide screen, a phone gets it full screen; × and Esc close it, Back opens it again, a live redraw
+ * keeps it, the Map keeps its drawing when it opens and closes); keyboard (↑ ↓ ← → Enter Esc /); a search
  * that opens the ancestors of its matches and dims the rest; selection, folds and scroll in the address (Back and
  * Forward); the Map (a horizontal tidy tree); 500+ nodes; a 390 px phone. Sample data only, a real serve.
  * With DOP_SHOTS=<dir> it also writes the previews (1440 dusk and day, 390 dusk, the 500-node tree, the Map).
@@ -120,10 +122,17 @@ const contrastOf = (sel: string) => `(() => {
   return [...document.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.offsetParent && e.textContent.trim() && !e.closest('[data-dim]')).map((e) => { const a = lum(getComputedStyle(e).color), b = lum(bgOf(e)); return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100; });
 })()`;
 const rows = (page: Page) => page.$$eval('[data-tree] [data-node]', (xs) => xs.map((x) => x.getAttribute('data-node')));
+/** Redraws by themselves, as live news makes them. */
+const burst = (page: Page) => page.evaluate(async () => {
+  const w = window as unknown as { refresh(byItself?: boolean): Promise<void> };
+  await Promise.all(Array.from({ length: 5 }, () => w.refresh(true)));
+  await new Promise((r) => setTimeout(r, 300));
+});
+const box = async (page: Page, sel: string) => (await page.locator(sel).first().boundingBox())!;
 const active = (page: Page) => page.evaluate(() => document.activeElement?.closest('[data-node]')?.getAttribute('data-node') ?? null);
 
 describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
-  it('rows with lines, chevrons, icons, counters, health; the pane; folds; keyboard; search; Back and Forward; + Fact; Map; contrast', async () => {
+  it('rows with lines, chevrons, icons, counters, health; the drawer; folds; keyboard; search; Back and Forward; + Fact; Map; contrast', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -157,16 +166,28 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       expect(await page.getAttribute('[data-node="service:auth"] [data-health]', 'data-health')).toBe('warn');
       expect(await page.getAttribute('[data-node="service:auth"] [data-health]', 'aria-label')).toBe('1 starter fact to fill in · 1 open question');
       expect(await page.$('[data-node="service:ledger"] [data-health]')).toBeNull();
-      // nothing chosen: the company is shown beside the tree
-      expect(await page.getAttribute('[data-node="org:northwind"]', 'aria-selected')).toBe('true');
-      await page.waitForSelector('[data-tree-pane] [data-knode="org:northwind"]');
-      expect(await page.$('[data-tree-pane] [data-knode-back]')).toBeNull();
+      // nothing chosen: no drawer, the tree has the whole width; the first row takes the keys
+      expect(await page.$('[data-tree] [aria-selected=true]')).toBeNull();
+      expect(await page.getAttribute('[data-node="org:northwind"]', 'tabindex')).toBe('0');
+      expect(await page.isVisible('[data-tree-pane]')).toBe(false);
+      const wide = (await box(page, '.kt-left')).width;
+      expect(wide).toBeGreaterThan(1250);
 
-      // ---- a click selects: its page beside the tree, its dependencies under the row, a new history entry
+      // ---- a click selects: its page in the drawer, its dependencies under the row, a new history entry
       const len0 = await page.evaluate(() => history.length);
       await page.click('[data-node="service:billing"] .kt-ic');
       await page.waitForSelector('[data-tree-pane] [data-knode="service:billing"]');
       expect(page.url()).toMatch(/#knowledge\/tree\/service%3Abilling$/);
+      expect(await page.$('[data-tree-pane] [data-knode-back]')).toBeNull();
+      // the drawer at the right edge; on a wide screen the page makes room for it (nothing of the tree under it)
+      const dr = await box(page, '[data-tree-pane]');
+      expect(dr.x + dr.width).toBeGreaterThan(1420);
+      expect(dr.width).toBeGreaterThan(500);
+      const lt1 = await box(page, '.kt-left');
+      expect(lt1.x + lt1.width).toBeLessThanOrEqual(dr.x);
+      expect(await page.textContent('[data-tree-drawer-kind]')).toBe('Service');
+      expect(await page.getAttribute('[data-tree-drawer-open]', 'href')).toBe('#knowledge/node/service/billing');
+      expect(await page.isVisible('[data-tree-pane] [data-knode-open]')).toBe(false);
       // the node beside the tree is calm: no form until asked, one line of numbers, the links folded, empty sections one line
       expect(await page.isVisible('[data-tree-pane] [data-fact-form]')).toBe(false);
       expect(await page.textContent('[data-tree-pane] [data-knode-line]')).toMatch(/^5 facts · no docs · no open findings · learned now · owners? /);
@@ -175,12 +196,13 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       expect(await page.textContent('[data-tree-pane] [data-knode-none]')).toBe('No gaps, findings or recent tasks.');
       await page.click('[data-tree-pane] [data-knode-add]');
       await page.waitForFunction(() => document.activeElement?.hasAttribute('data-fact-text'));
-      // the tree stays in view while the page scrolls
-      await page.evaluate(() => scrollTo(0, 300));
-      expect(await page.evaluate(() => scrollY)).toBe(300);
+      // the tree stays in view while the page scrolls (the drawer scrolls inside itself)
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      expect(await page.evaluate(() => scrollY)).toBeGreaterThan(100);
+      expect(await page.evaluate(() => { const b = document.querySelector('[data-tree-pane] .kt-db')!; return b.scrollHeight > b.clientHeight; })).toBe(true);
       await page.waitForTimeout(100);
       const lt = (await page.locator('.kt-left').boundingBox())!;
-      expect(lt.y).toBeGreaterThan(40); expect(lt.y).toBeLessThan(80);
+      expect(lt.y).toBeGreaterThan(40); expect(lt.y + lt.height).toBeLessThanOrEqual(1000);
       await page.evaluate(() => scrollTo(0, 0));
       expect(await page.evaluate(() => history.length)).toBe(len0 + 1);
       expect(await page.getAttribute('[data-node="service:billing"]', 'aria-selected')).toBe('true');
@@ -201,6 +223,28 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       await page.waitForSelector('[data-tree-pane] [data-knode="org:payments"]');
       expect(await page.getAttribute('[data-node="org:payments"]', 'aria-selected')).toBe('true');
       expect(await page.locator('nav a[href="#knowledge"]').count()).toBe(1);
+
+      // ---- the drawer stays through live redraws; × closes it (a step: Back opens it again), the tree the whole width; Esc closes it
+      await burst(page);
+      expect(await page.isVisible('[data-tree-pane] [data-knode="org:payments"]')).toBe(true);
+      expect(page.url()).toMatch(/#knowledge\/tree\/org%3Apayments$/);
+      await page.click('[data-tree-drawer-close]');
+      await page.waitForSelector('[data-tree-pane]', { state: 'hidden' });
+      expect(page.url()).toMatch(/#knowledge\/tree$/);
+      expect(await page.$('[data-tree] [aria-selected=true]')).toBeNull();
+      expect(await active(page)).toBe('org:payments');
+      expect((await box(page, '.kt-left')).width).toBeCloseTo(wide, 0);
+      await burst(page);
+      expect(await page.isVisible('[data-tree-pane]')).toBe(false);
+      await page.goBack();
+      await page.waitForSelector('[data-tree-pane] [data-knode="org:payments"]');
+      expect(await page.isVisible('[data-tree-pane]')).toBe(true);
+      await page.click('[data-tree-pane] .knode-h h1');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-tree-pane]', { state: 'hidden' });
+      expect(await active(page)).toBe('org:payments');
+      await page.goBack();
+      await page.waitForSelector('[data-tree-pane] [data-knode="org:payments"]');
 
       // ---- folds: the chevron opens a service's environments; Collapse all, Level 2, Expand all; Back undoes a bulk fold
       await page.click('[data-tree-toggle="service:billing"]');
@@ -296,6 +340,22 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       await page.click('[data-ktree-map] [data-map-node="service:gateway"] circle.c');
       await page.waitForSelector('[data-tree-pane] [data-knode="service:gateway"]');
       expect(await page.getAttribute('[data-map-node="service:gateway"]', 'class')).toContain('sel');
+      // the Map beside the drawer, the selected node in sight; closing gives it the width back without moving the drawing
+      const mb = await box(page, '[data-ktree-map]');
+      const pb = await box(page, '[data-tree-pane]');
+      expect(mb.x + mb.width).toBeLessThanOrEqual(pb.x + 1);
+      const gb = await box(page, '[data-map-node="service:gateway"] circle.c');
+      expect(gb.x).toBeGreaterThan(mb.x); expect(gb.x + gb.width).toBeLessThan(mb.x + mb.width);
+      const t1 = await page.getAttribute('[data-map-g]', 'transform');
+      await page.click('[data-tree-drawer-close]');
+      await page.waitForSelector('[data-tree-pane]', { state: 'hidden' });
+      await page.waitForTimeout(150);
+      expect((await box(page, '[data-ktree-map]')).width).toBeGreaterThan(mb.width + 300);
+      expect(await page.getAttribute('[data-map-g]', 'transform')).toBe(t1);
+      await page.goBack();
+      await page.waitForSelector('[data-tree-pane] [data-knode="service:gateway"]');
+      await page.waitForTimeout(150);
+      expect(await page.getAttribute('[data-map-g]', 'transform')).toBe(t1);
       const before = await page.getAttribute('[data-map-g]', 'transform');
       await page.click('[data-map-zoom=in]');
       expect(await page.getAttribute('[data-map-g]', 'transform')).not.toBe(before);
@@ -322,7 +382,7 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       }
       await theme(page, 'dark');
 
-      // ---- a phone: one pane, the tree as an indented list; a tap opens the page, Back comes back
+      // ---- a phone: the tree as an indented list; a tap opens the drawer over the whole screen, × or Back comes back
       const phone = await b.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
       phone.on('pageerror', (e) => errors.push(e.message));
       await signIn(phone, w);
@@ -331,8 +391,16 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       expect(await phone.isVisible('[data-tree-pane]')).toBe(false);
       expect(await fits(phone)).toBe(true);
       await phone.click('[data-node="service:billing"] .kt-name');
-      await phone.waitForSelector('[data-knode="service:billing"] [data-knode-crumbs]');
+      await phone.waitForSelector('[data-tree-pane] [data-knode="service:billing"] [data-knode-crumbs]');
+      const pd = await box(phone, '[data-tree-pane]');
+      expect(pd.x).toBeLessThan(1); expect(pd.y).toBeLessThan(1); expect(pd.width).toBeGreaterThan(388);
+      expect(await fits(phone)).toBe(true);
+      await phone.click('[data-tree-drawer-close]');
+      await phone.waitForSelector('[data-tree-pane]', { state: 'hidden' });
+      await phone.click('[data-node="service:billing"] .kt-name');
+      await phone.waitForSelector('[data-tree-pane] [data-knode="service:billing"]');
       await phone.goBack();
+      await phone.waitForSelector('[data-tree-pane]', { state: 'hidden' });
       await phone.waitForSelector('[data-tree] [data-node="service:billing"]');
       expect(await fits(phone)).toBe(true);
       expect(errors, errors.join(' | ')).toEqual([]);
@@ -411,13 +479,27 @@ describe.runIf(!!PW && ONLY_SHOTS)('the knowledge tree: previews only (also of t
         const go = async (at: string) => { await page.goto(`${w.url}/${at}`); await page.waitForSelector('[data-tree] [data-node]'); };
         if (!big) {
           await go('#knowledge/tree/service%3Abilling');
-          await shot(page, `${tag}-1440-dusk`);
-          await theme(page, 'light'); await shot(page, `${tag}-1440-day`); await theme(page, 'dark');
+          await page.waitForSelector('[data-tree-pane] [data-knode]');
+          await shot(page, `${tag}-1440-dusk`, tag === 'before');
+          await theme(page, 'light'); await shot(page, `${tag}-1440-day`, tag === 'before'); await theme(page, 'dark');
+          if (tag !== 'before') {
+            await go('#knowledge/tree');
+            await shot(page, `${tag}-closed-1440-dusk`, false);
+            await page.setViewportSize({ width: 1024, height: 800 });
+            await go('#knowledge/tree/service%3Abilling');
+            await page.waitForSelector('[data-tree-pane] [data-knode]');
+            await shot(page, `${tag}-1024-dusk`, false);
+          }
           await page.setViewportSize({ width: 390, height: 844 });
           await go('#knowledge/tree');
-          await shot(page, `${tag}-390-dusk`);
+          await shot(page, `${tag}-390-dusk`, tag === 'before');
+          if (tag !== 'before') {
+            await go('#knowledge/tree/service%3Abilling');
+            await page.waitForSelector('[data-tree-pane] [data-knode]');
+            await shot(page, `${tag}-390-drawer-dusk`, false);
+          }
           await page.setViewportSize({ width: 1440, height: 1000 });
-          if (tag === 'new') {
+          if (tag !== 'before') {
             await go('#knowledge/tree?find=ledger');
             await shot(page, `${tag}-search-1440-dusk`, false);
             await go('#knowledge/tree/service%3Abilling?show=map');
@@ -427,8 +509,8 @@ describe.runIf(!!PW && ONLY_SHOTS)('the knowledge tree: previews only (also of t
           }
         } else {
           await go('#knowledge/tree');
-          await shot(page, `${tag}-500-1440-dusk`, tag !== 'new');
-          if (tag === 'new') {
+          await shot(page, `${tag}-500-1440-dusk`, tag === 'before');
+          if (tag !== 'before') {
             await go('#knowledge/tree?show=map&x=all');
             await page.waitForSelector('[data-ktree-map] svg');
             await shot(page, `${tag}-500-map-1440-dusk`, false);

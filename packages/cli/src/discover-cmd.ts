@@ -1,8 +1,9 @@
 /**
  * `discover`, `up --discover` and `host-helper` (docs/discover.md).
  *
- *   dop discover [--print] [--json] [--paths a,b] [--add-path p] [--home dir]
- *       what this machine is signed in to, names only, no network ($0); --print: what `up --discover` would mount
+ *   dop discover [--print] [--json] [--send [<context|address>]] [--paths a,b] [--add-path p] [--home dir]
+ *       what this machine is signed in to, names only, no network ($0); --print: what `up --discover` would mount;
+ *       --send: the scan's names to a dop signed in to with `dop login` (one that cannot see this machine)
  *   dop local up [--discover] [--paths a,b] [--add-path p] [--dry-run] [-f compose.yaml]…
  *       start dop with Docker Compose; --discover also starts the host helper with your config files mounted read-only
  *   dop server host-helper --listen <socket> [--root /host/root] --home <abs>
@@ -13,14 +14,18 @@ import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import type { Io } from './commands.js';
 import { printMounts } from './discover-print.js';
+import { sendScan, takeSend } from './discover-send.js';
+import { takeContext } from './tui/contexts.js';
 import { localUp } from './local-kit.js';
 
 export const DISCOVER_HELP = `usage:
-  dop discover [--print] [--json] [--paths <ids>] [--add-path <path>] [--home <dir>]
+  dop discover [--print] [--json] [--send [<context|address>]] [--paths <ids>] [--add-path <path>] [--home <dir>]
       what this machine is signed in to: gh, gcloud, aws, kubectl, bkt, jira-cli, glab, az, doctl, ssh hosts,
       docker registries, git, Claude Code (MCP servers, permissions, CLAUDE.md, memory). Names only: no value of a
       token, key or password is read into the output. No network, no model.
       --print   the read-only mounts \`up --discover\` would make (nothing else of your home folder)
+      --send    the scan's names to the dop you signed in to (dop login), e.g. one in a cluster that cannot see
+                this machine; then Sources → Found on this machine there. The only network call: that one POST
       --paths   only these (ids: gh,gcloud,aws,kube,bkt,jira,glab,az,doctl,ssh,docker,git,claude)
   dop local up [--discover] [--paths <ids>] [--add-path <path>] [--dry-run] [-f <compose file>]…
       docker compose up -d; with --discover it writes compose.discover.yaml beside the compose file: the host helper
@@ -53,15 +58,20 @@ function flags(args: string[], io: Io): DiscoverFlags | undefined {
   return f;
 }
 
-export async function discover(args: string[], io: Io): Promise<number> {
-  const f = flags(args, io);
+export async function discover(args: string[], io: Io, deps: { send?: typeof sendScan } = {}): Promise<number> {
+  const tc = takeContext(args);
+  if (tc.error) { io.err(`dop discover: ${tc.error}`); return 2; }
+  const sent = takeSend(tc.args);
+  const f = flags(sent.args, io);
   if (!f) return args.includes('-h') || args.includes('--help') ? 0 : 2;
   const core = await import('@devops-operator/core');
   const layout = { root: f.root, home: f.home };
+  if (sent.send && (f.print || f.json)) { io.err('dop discover: --send sends the scan itself; leave out --print and --json'); return 2; }
   if (f.print) return printMounts(layout, { ...(f.only ? { only: f.only } : {}), extra: f.extra, json: f.json }, io);
   const d = core.scanHost(layout);
   const only = f.only;
   const findings = only ? d.findings.filter((x) => only.some((o) => x.id.startsWith(`${o === 'kube' ? 'kube' : o}:`) || (o === 'claude' && x.tool === 'claude'))) : d.findings;
+  if (sent.send) return (deps.send ?? sendScan)({ ...d, findings }, sent.send.target, io, tc.context ? { context: tc.context } : {});
   if (f.json) { io.out(JSON.stringify({ ...d, findings }, null, 2)); return 0; }
   if (!findings.length) io.out('Nothing found in the known config files.');
   for (const [g, title] of Object.entries(core.GROUP_TITLES)) {
@@ -76,7 +86,7 @@ export async function discover(args: string[], io: Io): Promise<number> {
     }
   }
   for (const p of d.problems) io.out(`problem: ${p}`);
-  io.out('\nNothing is proposed from here: open Sources → Discover in dop (started with up --discover) to propose what you tick.');
+  io.out('\nNothing is proposed from here: open Sources → Discover in dop (started with up --discover) to propose what you tick, or send these names to a dop elsewhere: dop discover --send');
   return 0;
 }
 

@@ -654,6 +654,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const ssh = { runner: sshRunner, key: (credential: string, usedFor: string) => w.connections.forAgent(credential, usedFor).value };
     // issues from the chat (Gitea, Jira, Linear): written through the outbox with the intakes' own clients
     let chatIssues: InstanceType<typeof core.ChatIssues> | undefined;
+    // the chat creates when the person asks (chat-direct.ts): issues, dop tasks and new chats, with Undo
+    let chatDirect: InstanceType<typeof core.ChatDirect> | undefined;
     // a conversation about a node of the knowledge tree (SPEC §5.6.12): answered from its facts and docs, fact changes only proposed
     // "remember: …" in any chat (SPEC §5.6.14): one confirmed fact of the person, Undo and Move on its card
     const memory = new core.ChatMemory({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
@@ -661,11 +663,28 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const branch = new core.BranchConfirm({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
     const answerKnowledge = new core.AnswerKnowledge({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, log });
     const knowledgeChat: InstanceType<typeof core.KnowledgeChat> = new core.KnowledgeChat({ store: w.store, know: w.knowledge, workspace: w.ws, view: () => knowledge, model: w.model, modelId: (): string => chat.modelOf() ?? core.LEARN_DEFAULTS.model });
-    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked() });
+    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked(), direct: () => chatDirect });
     chatIssues = new core.ChatIssues({
       store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, chat, outbox, model: w.model, blocked, log,
       writes: () => policyWrites(w.settings.catalogue, w.ws), trackers: () => w.connections.trackers(),
       gitea: { repos: () => w.connections.giteaRepos(), issues: (repo) => w.connections.giteaIssues(repo) },
+    });
+    chatDirect = new core.ChatDirect({
+      store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, issues: () => chatIssues, log,
+      solo: () => !!apiRef?.solo().on,
+      tasks: {
+        // as `dop task new`: CHAT-n, the loop picks it up
+        open: (by, i) => {
+          const re = /^CHAT-(\d+)$/;
+          const key = `CHAT-${1 + Math.max(0, ...w.store.listTasks({ workspace: w.ws }).map((t) => Number(re.exec(t.key)?.[1] ?? 0)))}`;
+          const t = w.op.intake({ key, title: i.title, ...(i.body ? { body: i.body } : {}), requester: by }, 'chat');
+          if (!t) throw new Error(`${key} was taken already; try again`);
+          void runs.kick(key);
+          return { key };
+        },
+        stop: (key, by, reason) => w.op.stop(key, by, reason),
+        state: (key) => w.store.getTask(key)?.state,
+      },
     });
     // Suggest with AI on Fill all: the chat's model proposes values for blanks from what this profile can read
     const suggester = new core.FactSuggester({
@@ -715,15 +734,16 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const transfer = new core.ProfileTransfer({ workspace: w.ws, store: w.store, settings: () => w.settings, connections: w.connections, know: w.knowledge, requestsPath: join(dataRoot, w.ws, 'imports.json') });
     // Sources → Discover (docs/discover.md): the person's machine through the host helper, names only, as proposals
     const hostHelper = core.hostHelperFromEnv();
-    const discover = hostHelper ? new core.DiscoverService({ workspace: w.ws, store: w.store, settings: () => w.settings, know: w.knowledge, helper: () => hostHelper, statePath: join(dataRoot, w.ws, 'discover.json') }) : undefined;
+    // without a host helper (dop in a cluster or on a server) the person sends the scan from their own machine
+    const discover = new core.DiscoverService({ workspace: w.ws, store: w.store, settings: () => w.settings, know: w.knowledge, helper: () => hostHelper, statePath: join(dataRoot, w.ws, 'discover.json') });
     // cloud accounts by federation (SPEC §5.18): read-only, credentials in memory only; nothing minted without the issuer
     const cloud = cloudOff ? undefined : new core.CloudService({ workspace: w.ws, catalogue: () => w.settings.catalogue, ...(issuer ? { issuer } : {}), store: w.store, pollers: w.pollers, log, ...(opts.cloudFetch ? { fetch: opts.cloudFetch } : {}) });
     cloud?.register();
     const server = new core.ApiServer({
       ...(cloud ? { cloud } : {}), ...(issuer ? { issuer } : {}),
-      licence, hyperhands, prefs, transfer, ...(discover ? { discover } : {}), ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
+      licence, hyperhands, prefs, transfer, discover, ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
       ...(w.model instanceof core.RoutedModel ? { models: w.model } : {}),
-      replier: (a) => slack.replier(a), sources, chat, chatIssues, knowledgeChat, memory, answerKnowledge, branch, knowSources, recheck, suggester, askSuggester, learner, reviewer, quick, autoApply, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
+      replier: (a) => slack.replier(a), sources, chat, chatIssues, chatDirect, knowledgeChat, memory, answerKnowledge, branch, knowSources, recheck, suggester, askSuggester, learner, reviewer, quick, autoApply, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
       build: buildId(), store: w.store, operator: w.op, runs, wip, ...(w.exec?.pools ? { workerPools: w.exec.pools } : {}), sessions, catalogue: w.settings.catalogue, settings: w.settings, connections: w.connections, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}), ...(soloOwner ? { soloOwner } : {}), ...(twoPerson !== undefined ? { twoPerson } : {}), canvas: canvasIn(w.ws),
       trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), filer, autoFiler, outbox, profiles,
       health: () => core.credentialHealth(w.store, w.ws, (n) => !!w.settings.catalogue.find('Credential', n, w.ws)?.resource), log, ui: (p) => uiFile(p),

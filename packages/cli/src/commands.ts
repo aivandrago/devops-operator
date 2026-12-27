@@ -305,7 +305,8 @@ the terminal client of a remote dop (also in the small dop binary, docs/tui.md):
   dop cluster add|list|remove              other clusters through the DOP Cluster Agent
   dop discover [--print] [--json]          what this machine is signed in to (names only, no network): gh, gcloud,
                                            aws, kubectl, ssh, docker, Claude Code MCP, permissions, memory;
-                                           --print: the read-only mounts of dop local up --discover
+                                           --print: the read-only mounts of dop local up --discover;
+                                           --send [<context>]: the names to the dop you signed in to (dop login)
   dop watch claude|file|run|token|install  your own coding agents, live in a work item's Terminal (metadata only,
                                            redacted; docs/watch.md)
   dop version [--json]                     version, commit and build date

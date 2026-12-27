@@ -9,7 +9,8 @@
  *   dop profile export|import …                                  a profile as YAML, or encrypted with its secrets
  *   dop knowledge export|import|imports|undo …                   the knowledge of a profile (or a branch) as JSON or Markdown
  *   dop cluster add|list|remove                                  other clusters through the DOP Cluster Agent
- *   dop discover [--print]                                       what this machine is signed in to (the scan runs in dop's image)
+ *   dop discover [--print] [--send [<context>]]                  what this machine is signed in to (the scan runs in dop's image);
+ *                                                                --send: its names to a dop signed in to (a cluster, a server)
  *   dop local up [--discover] · down · admin … · run …           dop itself on this machine, from the released images
  *   dop watch claude|file|run|token|install                      your own coding agents, live in dop (docs/watch.md)
  *   dop version
@@ -29,7 +30,8 @@ import { profile } from './tui/profile-cmd.js';
 import { knowledge } from './tui/knowledge-cmd.js';
 import { Remote, SignInNeeded, VERSION } from './tui/remote.js';
 import { clientDiscover } from './discover-print.js';
-import { clientScan, local } from './local-kit.js';
+import { clientScan, clientScanJson, local } from './local-kit.js';
+import { sendScan } from './discover-send.js';
 import { watch } from './watch.js';
 
 /** Where the full dop is: server, admin and resource commands. */
@@ -64,13 +66,15 @@ export const DOP_HELP = `dop ${VERSION}: the terminal app of dop
   dop knowledge import <profile> <file|folder> [--keep-status] [--yes] · imports · undo <id>
         the plan first; facts come in as proposed (--keep-status: your own export keeps them)
 ${CLUSTER_HELP}
-  dop discover [--print] [--json] [--paths <ids>] [--add-path <path>]
+  dop discover [--print] [--json] [--send [<context|address>]] [--paths <ids>] [--add-path <path>]
         what this machine is signed in to, names only, no network; the scan runs in dop's
         image with only these files, read-only. --print: the files \`dop local up --discover\`
-        would mount (no Docker needed)
-  dop local up [--discover] [--solo-owner <you>] [--no-auth]
-        dop itself on this machine with Docker: the images of this version are pulled,
-        nothing is built (dop local help: down, ps, logs, admin, run)
+        would mount (no Docker needed). --send: the scan's names (never a token, key or
+        password) to the dop you signed in to with dop login, e.g. one in a cluster that
+        cannot see this machine; then Sources → Found on this machine there
+  dop local up [--discover] [--solo-owner <you>] [--no-auth] [--engine docker|podman|auto]
+        dop itself on this machine with Docker or Podman: the images of this version are
+        pulled, nothing is built (dop local help: down, ps, logs, admin, run)
   dop watch claude|file|run|token|install
         your own coding agents, live in a work item's Terminal in dop: what they run and say,
         as metadata, redacted; never output, file contents or the environment (docs/watch.md)
@@ -133,7 +137,15 @@ export async function dop(argv: string[], io: DopIo): Promise<number> {
     case 'use': return use(rest, io);
     case 'profile': return profile(rest, io);
     case 'knowledge': return knowledge(rest, io);
-    case 'discover': return clientDiscover(rest, io, CLIENT_BUILD_HINT, (o) => clientScan(o, { io }));
+    case 'discover': {
+      const tc = takeContext(rest);
+      if (tc.error) { io.err(`dop discover: ${tc.error}`); return 2; }
+      return clientDiscover(tc.args, io, CLIENT_BUILD_HINT, (o) => clientScan(o, { io }), async (o) => {
+        const r = clientScanJson(o, { io });
+        if (r.err || r.code) { io.err(`dop discover --send: ${r.err ?? `exit ${r.code}`}`); return r.code || 1; }
+        return sendScan(r.scan, o.target, io, tc.context ? { context: tc.context } : {});
+      });
+    }
     case 'local': return local(rest, { io });
     case 'watch': return watch(rest, io);
     case undefined: return tui([], io);

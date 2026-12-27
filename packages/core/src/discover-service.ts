@@ -12,6 +12,11 @@
  *   Imported facts are proposed (Knowledge → To review), source "laptop memory: <file>"; a piece imported once is
  *   never imported again (by its content hash). The person's own preferences (memory of type feedback or user) are
  *   kept for that person only, not as workspace facts, unless they move one to a node.
+ * - `upload`: a dop that runs elsewhere (a cluster, a server) has no host helper and cannot read anyone's files. The
+ *   person runs the scan on their own machine (`dop discover --send`, or drops the JSON of `dop discover --json`) and
+ *   only its names come here (discover-upload.ts cleans them). The scan is that person's own: view, propose and the
+ *   diff use it while there is no helper. Credentials by reference (host-config) need the helper at use time, so such
+ *   drafts are shown, not ticked, and say so. Memory import stays with the helper.
  */
 import { mkdirSync } from 'node:fs';
 import { profileFile } from '@devops-operator/state';
@@ -23,6 +28,7 @@ import { GROUP_TITLES, memorySecretWhy, type DiscoverGroup, type Discovery, type
 import type { HostHelper } from './host-helper.js';
 import { KnowledgeTree, type TreeNode } from './knowledge.js';
 import { refuseSeat } from './seats.js';
+import { ScanError, cleanScan } from './discover-upload.js';
 import type { Settings } from './settings.js';
 
 type Doc = Record<string, unknown>;
@@ -32,9 +38,13 @@ export class DiscoverError extends Error {
 }
 
 interface Personal { hash: string; file: string; title: string; text: string; at: number }
+interface Seen { at: number; by: string; fingerprints: Record<string, string>; titles: Record<string, string> }
 interface DiscoverFile {
   /** The scan the person marked as seen: fingerprints and titles by finding id. */
-  last?: { at: number; by: string; fingerprints: Record<string, string>; titles: Record<string, string> };
+  last?: Seen;
+  /** A scan sent from a person's own machine (no host helper here), by person; and the scan each marked as seen. */
+  uploads?: Record<string, { at: number; received: number; scan: Discovery }>;
+  lastBy?: Record<string, Seen>;
   /** Content hashes of memory pieces imported already. */
   imported: string[];
   /** Preferences of a person (memory of type feedback or user): theirs only. */
@@ -53,7 +63,11 @@ export interface DiscoverServiceOptions {
 }
 
 export type DraftPlan = 'new' | 'changed' | 'same' | 'invalid' | 'waiting';
-export interface DraftView extends Omit<Draft, 'doc'> { key: string; doc: Doc; plan: DraftPlan; tier: 'now' | 'W1'; errors: string[]; pending?: number }
+export interface DraftView extends Omit<Draft, 'doc'> { key: string; doc: Doc; plan: DraftPlan; tier: 'now' | 'W1'; errors: string[]; pending?: number; hostOnly?: boolean }
+/** Where the findings came from: the host helper on this machine, or a scan the person sent from theirs. */
+export type ScanSource = 'helper' | 'upload';
+/** How long a sent scan is kept: it is a picture of a machine at one time. */
+export const UPLOAD_KEEP_MS = 30 * 24 * 3600 * 1000;
 export interface FindingView extends Omit<Finding, 'drafts'> { change: 'new' | 'changed' | 'same'; drafts: DraftView[] }
 
 export class DiscoverService {
@@ -73,12 +87,56 @@ export class DiscoverService {
 
   private helper(): HostHelper {
     const h = this.o.helper();
-    if (!h) throw new DiscoverError(404, 'discover needs the host helper: start dop on your machine with `dop local up --discover` (docs/discover.md)');
+    if (!h) throw new DiscoverError(404, 'memory import needs the host helper: dop on your own machine, started with `dop local up --discover` (docs/discover.md)');
     return h;
   }
 
-  private async scan(): Promise<Discovery> {
-    try { return await this.helper().scan(); } catch (e) { if (e instanceof DiscoverError) throw e; throw new DiscoverError(503, (e as Error).message); }
+  /** Is there a host helper here (dop on the person's machine)? Without one, scans are sent from the person's machine. */
+  hasHelper(): boolean { return !!this.o.helper(); }
+
+  private uploaded(by: string): { at: number; received: number; scan: Discovery } | undefined {
+    const u = this.file().uploads?.[by];
+    return u && this.now() - u.received <= UPLOAD_KEEP_MS ? u : undefined;
+  }
+
+  private async scan(by: string): Promise<{ d: Discovery; source: ScanSource }> {
+    const h = this.o.helper();
+    if (h) {
+      try { return { d: await h.scan(), source: 'helper' }; } catch (e) { throw new DiscoverError(503, (e as Error).message); }
+    }
+    const u = this.uploaded(by);
+    if (!u) throw new DiscoverError(404, 'no scan yet: this dop cannot read your machine; run `dop discover --send` there, or drop the JSON of `dop discover --json` here (docs/discover.md)');
+    return { d: u.scan, source: 'upload' };
+  }
+  private seenKey(source: ScanSource, by: string): string { return source === 'helper' ? '' : by; }
+  private seenOf(f: DiscoverFile, source: ScanSource, by: string): Seen | undefined { return source === 'helper' ? f.last : f.lastBy?.[this.seenKey(source, by)]; }
+
+  /**
+   * A scan sent from the person's own machine: cleaned (names only, see discover-upload.ts), kept as theirs, replacing
+   * their last one. Refused where a host helper runs (the helper reads this machine itself) and for seats.
+   */
+  upload(by: string, roles: string[], raw: unknown): { at: number; findings: number; dropped: number } {
+    refuseSeat(by, 'send a discover scan', roles);
+    if (this.o.helper()) throw new DiscoverError(409, 'this dop reads your machine through its host helper: Scan again instead');
+    let scan: Discovery;
+    try { scan = cleanScan(raw, this.now()); } catch (e) { if (e instanceof ScanError) throw new DiscoverError(400, e.message); throw e; }
+    const dropped = scan.problems.filter((p) => p.startsWith('dropped ')).length;
+    const f = this.file();
+    f.uploads = { ...(f.uploads ?? {}), [by]: { at: scan.at, received: this.now(), scan } };
+    this.save(f);
+    this.o.store.audit({ actor: by, kind: 'discover.uploaded', data: { workspace: this.o.workspace, findings: scan.findings.length, dropped } });
+    return { at: scan.at, findings: scan.findings.length, dropped };
+  }
+
+  /** Forget the person's sent scan (and what they marked as seen of it). */
+  forget(by: string): { forgotten: boolean } {
+    const f = this.file();
+    const had = !!f.uploads?.[by];
+    if (f.uploads) delete f.uploads[by];
+    if (f.lastBy) delete f.lastBy[by];
+    this.save(f);
+    if (had) this.o.store.audit({ actor: by, kind: 'discover.forgotten', data: { workspace: this.o.workspace } });
+    return { forgotten: had };
   }
 
   /** A draft as this profile would have it: its workspace, and for permission rules the profile's Policy with them added. */
@@ -104,7 +162,19 @@ export class DiscoverService {
     return doc;
   }
 
-  private draftView(d: Draft, also: Doc[]): DraftView {
+  private draftView(d: Draft, also: Doc[], source: ScanSource = 'helper', hostCreds: Set<string> = new Set()): DraftView {
+    const v = this.draftView1(d, also);
+    if (source !== 'upload') return v;
+    // no host helper here: a credential by reference (and a server that uses one) cannot be resolved at use time
+    const spec = (d.doc.spec ?? {}) as Doc;
+    const hostOnly = (d.kind === 'Credential' && spec.type === 'host-config') || (d.kind === 'ToolServer' && typeof spec.credential === 'string' && hostCreds.has(spec.credential));
+    return hostOnly ? { ...v, hostOnly, checked: false } : v;
+  }
+  private static hostCreds(d: Discovery): Set<string> {
+    return new Set(d.findings.flatMap((x) => x.drafts).filter((y) => y.kind === 'Credential' && (y.doc.spec as Doc | undefined)?.type === 'host-config').map((y) => y.name));
+  }
+
+  private draftView1(d: Draft, also: Doc[]): DraftView {
     const s = this.o.settings();
     const doc = this.docOf(d);
     const key = `${d.kind}/${d.name}`;
@@ -117,14 +187,15 @@ export class DiscoverService {
   }
 
   /** The findings by group with the diff against the scan marked as seen. */
-  async view() {
-    const d = await this.scan();
+  async view(by = '') {
+    const { d, source } = await this.scan(by);
     const f = this.file();
-    const last = f.last;
+    const last = this.seenOf(f, source, by);
     const docs = d.findings.flatMap((x) => x.drafts.map((y) => this.docOf(y)).filter((y): y is Doc => !!y));
+    const hc = DiscoverService.hostCreds(d);
     const findings: FindingView[] = d.findings.map((x) => ({
       ...x, change: !last ? 'new' : !(x.id in last.fingerprints) ? 'new' : last.fingerprints[x.id] !== x.fingerprint ? 'changed' : 'same',
-      drafts: x.drafts.map((y) => this.draftView(y, docs)),
+      drafts: x.drafts.map((y) => this.draftView(y, docs, source, hc)),
     }));
     const removed = last ? Object.keys(last.fingerprints).filter((id) => !d.findings.some((x) => x.id === id)).map((id) => ({ id, title: last.titles[id] ?? id })) : [];
     const groups = (Object.keys(GROUP_TITLES) as DiscoverGroup[]).map((g) => ({ id: g, title: GROUP_TITLES[g], findings: findings.filter((x) => x.group === g) })).filter((g) => g.findings.length);
@@ -132,14 +203,16 @@ export class DiscoverService {
       at: d.at, home: d.home, paths: d.paths, problems: d.problems, groups, removed,
       counts: { findings: findings.length, new: findings.filter((x) => x.change === 'new').length, changed: findings.filter((x) => x.change === 'changed').length, removed: removed.length, warnings: findings.reduce((n, x) => n + x.warnings.length, 0) },
       seen: last ? { at: last.at, by: last.by } : null,
+      source, ...(source === 'upload' ? { sent: { at: this.uploaded(by)!.received } } : {}),
     };
   }
 
   /** Mark this scan as seen: the next one is compared with it. */
   async markSeen(by: string): Promise<{ at: number }> {
-    const d = await this.scan();
+    const { d, source } = await this.scan(by);
     const f = this.file();
-    f.last = { at: d.at, by, fingerprints: Object.fromEntries(d.findings.map((x) => [x.id, x.fingerprint])), titles: Object.fromEntries(d.findings.map((x) => [x.id, x.title])) };
+    const seen: Seen = { at: d.at, by, fingerprints: Object.fromEntries(d.findings.map((x) => [x.id, x.fingerprint])), titles: Object.fromEntries(d.findings.map((x) => [x.id, x.title])) };
+    if (source === 'helper') f.last = seen; else f.lastBy = { ...(f.lastBy ?? {}), [by]: seen };
     this.save(f);
     return { at: d.at };
   }
@@ -151,7 +224,7 @@ export class DiscoverService {
   async propose(by: string, roles: string[], picks: unknown, why?: string): Promise<{ proposals: { id: number; kind: string; name: string; tier: 'now' | 'W1' }[]; failed: string[]; skipped: string[] }> {
     refuseSeat(by, 'propose from discover', roles);
     if (!Array.isArray(picks) || !picks.length || !picks.every((p) => typeof p === 'string')) throw new DiscoverError(400, 'picks: the Kind/name of the drafts to propose');
-    const d = await this.scan();
+    const { d, source } = await this.scan(by);
     const all = d.findings.flatMap((x) => x.drafts.map((y) => ({ f: x, d: y })));
     const docs = all.map((x) => this.docOf(x.d)).filter((y): y is Doc => !!y);
     const proposals: { id: number; kind: string; name: string; tier: 'now' | 'W1' }[] = [];
@@ -172,7 +245,7 @@ export class DiscoverService {
       }
       const hit = rest.find((x) => `${x.d.kind}/${x.d.name}` === key);
       if (!hit) { skipped.push(`${key}: not found in this scan`); continue; }
-      this.one(hit.d, docs, by, why ?? `found on ${by}'s machine: ${hit.f.title} (${hit.f.file})`, proposals, failed, skipped);
+      this.one(hit.d, docs, by, why ?? `found on ${by}'s machine${source === 'upload' ? ' (a scan sent from there)' : ''}: ${hit.f.title} (${hit.f.file})`, proposals, failed, skipped);
     }
     this.o.store.audit({ actor: by, kind: 'discover.proposed', data: { workspace: this.o.workspace, proposals: proposals.map((p) => p.id), picked: (picks as string[]).length, failed: failed.length } });
     await this.markSeen(by);

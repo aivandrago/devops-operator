@@ -595,11 +595,14 @@ a list of the same nodes for the keyboard), and the **Tree** (`#knowledge/tree[/
 hierarchical tree with connector lines, chevrons, an icon per kind, counters per row (facts, learned, to review, gaps) and a
 health dot for expired facts or a failed docs import (bad) and blanks or open gaps (waiting); a service's environments,
 repositories and cloud accounts folded under it, and in a tree past 80 nodes every node with more than 12 below it; the
-selected node's own page (§5.6.11) beside the tree on a wide screen, its dependencies under its row; Expand all, Collapse
+tree the whole width and the selected node's own page (§5.6.11) in a drawer from the right, as the chat drawer (owner
+2026-12-27: on a wide screen the page makes room for it, narrower it lies over the tree, on a phone it covers the screen;
+× or Esc closes it, Back opens it again, ⤢ opens the page on its own, its left edge sets its width), its dependencies
+under its row; Expand all, Collapse
 all, Open to level N; ↑ ↓ ← → Enter and `/`; a search that opens the ancestors of its matches and dims the rest, or shows
 only them; a Map of the same tree as a horizontal tidy tree with pan and zoom; the selection, folds, search and Tree/Map in
 the address and the scroll in the history entry, so Back and Forward find it as it was; on a phone one indented list whose
-rows open the node's page). `GET /api/knowledge` gives per node `marks` (learned, expired, blanks, failed). API: `GET /api/knowledge`, `/api/knowledge/map`, `/api/knowledge/waiting`,
+rows open the drawer over it). `GET /api/knowledge` gives per node `marks` (learned, expired, blanks, failed). API: `GET /api/knowledge`, `/api/knowledge/map`, `/api/knowledge/waiting`,
 `/api/knowledge/proposals`, `/api/knowledge/services/<name>`, `/api/knowledge/chunks`, `/api/knowledge/facts/<id>/history`,
 `/api/knowledge/preview?task=`, `/api/knowledge/context?days=`, `/api/knowledge/suggestions`, `/api/knowledge/suggest`;
 `POST /api/knowledge/facts` (with an optional `topic`), `/api/knowledge/facts/<id>` (`edit | confirm | reject | retire | fill`),
@@ -1984,6 +1987,37 @@ it); the task's chat prompt gets the last messages of the conversation it came f
 
 API: `GET /api/chat/issue/options?chat=`, `GET /api/chat/issue/labels?target=&repo=`,
 `GET /api/chat/issue/assignees?target=&repo=`, `POST /api/chat/issue/draft`, `POST /api/chat/issue`, `POST /api/chat/issue/approve|reject`; `GET /api/inbox` lists `issues`.
+
+**The chat creates when the person asks (owner 2026-12-27).** When the signed-in person's own latest message explicitly
+asks for it ("create it", "open a ticket", «создай задачу», "open a separate chat about X"), the chat agent's tools
+`create_issue`, `create_task` and `open_chat` (chat-direct.ts) create the issue, the dop task (as `dop task new`, key
+`CHAT-n`) or a new conversation at once, instead of a card; the person's ask is the confirmation (the outbox's Send for
+an issue). Core decides it from provenance, never from the model alone:
+
+- the answer is to a message of a person signed in with a one-time code (dashboard) or a terminal a person signed in;
+  never an API token (nor a dashboard opened with one), MCP, the Claude connector, an agent or a Hyperhands seat;
+- the call carries the id of that message (the prompt names it), which must be the latest person message of the
+  conversation and the one this answer is for (core's follow-ups after an approved card have none), plus the model's
+  `explicit: "yes"`; the message's own words pass a fixed check (`createIntent`: a creating verb, a noun of the kind or
+  "it", no negation, any of English, Russian, Ukrainian, German, Spanish, French; quoted lines and code blocks do not
+  count). Tool output never becomes a person's message, so tickets, logs and pages it read can never satisfy it;
+- the place is allowed (`Policy.chat.directCreate.targets`: `gitea:owner/name`, `gitea:owner/*`, `tracker:<source>`,
+  `dop:task`, `dop:chat`, `*`; unset: `*` in a solo owner profile, none in a team) and unambiguous (named in the message,
+  the one place allowed, or the one of the conversation's task or finding); the person may create there (W0 approvers,
+  else W1); issues only while `outbox.issueTier` is W0; not under the kill switch or in dry-run;
+- at most `chat.directCreate.limit` (default 5) per conversation and 3 per message; the person's switch **Chat creates
+  issues when I ask** (Settings → Access → Rules & approvals; audited `chat.direct.setting`) is on: default on in a
+  solo owner profile, off in a team; `chat.directCreate.on: false` locks it off for everyone.
+
+Otherwise it is a card: "Create an issue?" (the draft form), or "Create a dop task?" / "Open a separate chat?" with one
+button (`POST /api/chat/direct/confirm`, a person's click; once per card). Tier W0: the answer shows the link,
+"Created at your request in this chat" and **Undo** (`POST /api/chat/direct/undo`, the person who asked only): Gitea
+closes the issue with a comment, Jira and Linear move it to the intake's done status (else Done / Canceled), the task is
+stopped, the new chat is archived (out of the list). Audit: `chat.direct.created` (who, chat, message, kind, place,
+key, `note: created at <name>'s request in chat <id>, message <id>`), `chat.direct.carded` (why not),
+`chat.direct.undone`. All state is audit rows, so it is the same in the SQLite and the record store. It approves
+nothing: W1 and above keep their cards and approvers; agents, MCP and tokens never approve. The system prompt says the
+agent may create in these cases and never that it cannot. `GET /api/chat/direct` is the switch's state.
 
 #### 5.10.15 Reading the team's own monitoring (owner request 2026-12-19)
 
