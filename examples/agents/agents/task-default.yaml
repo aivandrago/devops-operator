@@ -10,8 +10,6 @@ spec:
       allow: [get_*, list_*, create_branch, create_pull_request, add_comment]
     - server: aws-cli
       allow: [describe, logs]
-    - server: kagent-prod-k8s
-      allow: [ask]
   credentials: [aws-nonprod, gh-app]
   memory: { read: [service, ancestors, dependencies], propose: [service] }   # the knowledge tree (SPEC §5.6)
   limits: { maxTurns: 40, budgetUsd: 2, wallClock: 1h }

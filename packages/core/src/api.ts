@@ -13,16 +13,19 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { profileFile } from '@devops-operator/state';
 import http from 'node:http';
 import type net from 'node:net';
-import { jsonSchemas, type Catalogue, type Credential, type PermissionRule, type Policy, type Source, type ToolServer, type Workspace } from '@devops-operator/resources';
+import { jsonSchemas, type Agent, type Catalogue, type Credential, type Intake, type ModelConfig, type ModelProvider, type PermissionRule, type Policy, type Source, type ToolServer, type Workspace } from '@devops-operator/resources';
 import type { Ask, Finding, FindingLink, OutboxDraft, SessionSummary, StateStore, Task, TaskState } from '@devops-operator/state';
 import { Outbox, OutboxError, commentSender } from './outbox.js';
-import type { CredentialProbe } from './broker.js';
+import { credentialHistory, type CredentialProbe } from './broker.js';
 import type { Operator, Outcome } from './operator.js';
+import type { QuestionWait } from './question-reminders.js';
 import type { SlackReplier } from './slack-reply.js';
 import type { Settings } from './settings.js';
 import { TemplateError, Templates } from './templates.js';
-import { spendByDay, usageByService, usageView } from './usage.js';
+import { spendByDay, usageView } from './usage.js';
 import { servicesView } from './services.js';
+import { agentToolRows, builtinServers, builtinSpec, withLevel, type AgentToolRow } from './agent-tools.js';
+import { SYSTEMS, connectionCards, planBundle, removalPlan, signInHow, systemOf, systemsView, type BundleContext, type BundleRequest, type ConnectionCard, type ReadState, type SystemsView } from './connect-system.js';
 import type { ConnectionService } from './connection-service.js';
 import { People, PERSON_NAME, type UserDirectory } from './people.js';
 import { dayView, fleetView, improveView } from './views.js';
@@ -38,6 +41,9 @@ import { checkRules, cleanupChange, cleanupSuggestions, permissionHits, Permissi
 import { parseArgv } from './ssh-tools.js';
 import { ChatIssueError, unreadReason, type ChatIssues } from './chat-issue.js';
 import { ChatDirectError, type ChatDirect } from './chat-direct.js';
+import { ChatAccessError, type ChatAccess, type AccessScope } from './chat-access.js';
+import { ChatAnswersError, type AnswerCard, type ChatAnswers } from './chat-answers.js';
+import { composeAnswers, isOpenAnswer, joinAnswers, OPEN_TEXT, openChoiceOf, partialAnswers, questionsNow, sameQuestion, splitAnswers, type OpenChoice, type TaskQuestions } from './task-questions.js';
 import { SSH_DEFAULT_PATHS, SSH_DEFAULT_R, SSH_DEFAULT_SUDO, SSH_DEFAULT_W0, SSH_DEFAULT_W1, SSH_NEVER } from '@devops-operator/policy';
 import { fingerprintCommand, parseKeyscan } from './ssh-keys.js';
 import { CHECK_EVERY_MS, CheckError, checkPlan, lastCheck, runServerCheck } from './server-check.js';
@@ -55,6 +61,7 @@ import { findingGroups, inboxRank } from './finding-groups.js';
 import { FindingMutes, findingService, findingTicket, fixKindOf, fixTask, isMuteFor, opsTask, isWard, linkView, muteView, refreshTicketState, repoOptions, wardIgnoreTask, type MuteFor } from './finding-actions.js';
 import { OPS_SOURCE } from './fit.js';
 import { KnowledgeTree } from './knowledge.js';
+import { repositoriesView } from './repositories.js';
 import { findingLink, withLink } from './links.js';
 import { buildInfo } from './build-info.js';
 import { licenceView, readOnlyReason, type LicenceState } from './licence.js';
@@ -70,6 +77,7 @@ import { AnswerKnowledgeError, type AnswerKnowledge } from './knowledge-answers.
 import { BranchError, type BranchConfirm } from './knowledge-branch.js';
 import { SourceError, type KnowledgeSources } from './knowledge-sources.js';
 import type { Recheck } from './knowledge-recheck.js';
+import type { AfterTask } from './knowledge-after.js';
 import { SuggestError, type FactSuggester } from './knowledge-suggest.js';
 import { askedOf, AskSuggestError, type AskSuggester } from './ask-suggest.js';
 import type { Reviewer } from './knowledge-review.js';
@@ -80,7 +88,9 @@ import type { Arbiter } from './knowledge-arbiter.js';
 import { ARBITER_AGENT } from './knowledge-arbiter.js';
 import type { Vacuum } from './knowledge-vacuum.js';
 import type { Learner } from './knowledge-learn.js';
-import { KnowledgeError, StateError } from '@devops-operator/state';
+import { CATEGORY_LABEL, FailureAnalyzer, failureLine } from './failures.js';
+import { AutoFixer, AutofixError, WEEK_DAYS, failureNeeds, fixLine, type AutofixConfig } from './autofix.js';
+import { KnowledgeError, StateError, storeAway } from '@devops-operator/state';
 import { SoloError, soloState, type SoloApproval, type SoloState } from './solo.js';
 import { twoPersonRule, type TwoPersonRule } from './two-person.js';
 import { DbError, type DbService } from './db-service.js';
@@ -105,10 +115,19 @@ import { sameWorkspace, workspaceAliases } from './profile-rename.js';
 import { PrefError, type UiPrefs } from './prefs.js';
 import { TransferError, type ProfileTransfer } from './profile-transfer.js';
 import { DiscoverError, type DiscoverService } from './discover-service.js';
+import { CliCredsError, type CliCredsService } from './cli-creds-service.js';
+import { CredsFileLockedError, type CredsFileService } from './creds-file-service.js';
+import { LocalFoldersError } from './local-mounts.js';
+import type { NativeRuntime } from './native-runtime.js';
+import { WholeHomeError } from './whole-home.js';
 import { modelsInForce, type RoutedModel } from './model-router.js';
 import { CloudError, cloudAccountYaml, cloudTemplates, type CloudService } from './cloud-accounts.js';
 import type { OidcIssuer } from './cloud-identity.js';
 import { ProdError, ProdWatch, isProdMuteFor, type ProdInputs } from './prod.js';
+import { OnCall, OnCallError, type OnSignal, type PageChannel, type RoundWatch } from './oncall.js';
+import { HOLIDAY_CALENDARS } from './holidays.js';
+import { scheduleProblems } from './schedule.js';
+import { taskLink as taskLinkOf } from './links.js';
 import { inCluster } from './k8s.js';
 
 /** The task key of a path segment, decoded and checked; undefined for anything that is no task key. */
@@ -216,13 +235,13 @@ export interface ApiOptions {
    * installed; the Policy's approvals.twoPerson overrides it.
    */
   twoPerson?: boolean;
-  /**
-   * DOP_CANVAS: whether the Canvas view (SPEC §11.4) is on for people of this profile who did not choose themselves;
-   * shown on /api/me as ui.canvas. Each person turns it on or off for themselves in Settings → Appearance.
-   */
-  canvas?: boolean;
   /** The licence (docs/licence.md): read-only while it says so; absent = no check. */
   licence?: () => LicenceState;
+  /**
+   * Is a newer dop out (/api/release, the dashboard's quiet "dop X is out" line): asked by the server at most once a
+   * day, never when air-gapped (DOP_AIR_GAPPED=1) or switched off (DOP_UPDATE_CHECK=off). Absent: the line never shows.
+   */
+  release?: () => Promise<unknown>;
   /**
    * No sign-in: every request from this machine acts as this name (`serve --no-auth`). Only requests whose Host is
    * localhost answer, so a web page cannot reach it by DNS rebinding, and writes still need the X-DOP header.
@@ -235,12 +254,18 @@ export interface ApiOptions {
   chatIssues?: ChatIssues;
   /** The chat creates when the person asks (chat-direct.ts): the switch, Undo, and Create on its cards. */
   chatDirect?: ChatDirect;
+  /** Rights from the chat (chat-access.ts): the person's switch, and Approve / Reject on its cards. */
+  chatAccess?: ChatAccess;
+  /** Answers from the chat (chat-answers.ts): Send / Discard on its cards, the task page's answer box filled with a draft. */
+  chatAnswers?: ChatAnswers;
   /** Conversations about a node of the knowledge tree and the fact actions a person confirms there (knowledge-chat.ts). */
   knowledgeChat?: KnowledgeChat;
   /** Sources of a node (knowledge-sources.ts): links, repository files, uploads read for facts. */
   knowSources?: KnowledgeSources;
   /** Recheck instead of asking (knowledge-recheck.ts): read-only looks before a question about a fact. */
   recheck?: Recheck;
+  /** Knowledge after a task (knowledge-after.ts): the facts a task used or touched, checked once it changed something. */
+  afterTask?: AfterTask;
   /** Confirm all on a node of the tree (knowledge-branch.ts): one preview, one confirm, Undo. */
   branch?: BranchConfirm;
   /** Knowledge from answers (knowledge-answers.ts): durable facts from a person's answers to dop's questions on a task. */
@@ -277,7 +302,7 @@ export interface ApiOptions {
   outbox?: Outbox;
   /** Settings → Operators (SPEC §5.11.2); its catalogue is the one in force. */
   settings?: Settings;
-  /** Sources → Systems → List: the stored credentials of this profile. Values go in, never out. */
+  /** Connections → All sign-ins: the stored credentials of this profile. Values go in, never out. */
   connections?: ConnectionService;
   /** The team's own monitoring, read-only (SPEC §5.10.15): off while no monitoring connection is stored. */
   monitoring?: MonitoringService;
@@ -318,6 +343,10 @@ export interface ApiOptions {
   vacuum?: Vacuum;
   /** The learn step (SPEC §5.6.5): learned knowledge, its review list and the backfill. */
   learner?: Learner;
+  /** Why tasks failed (SPEC §5.10.21): the analyzer with the model; without it the API classifies by the rules only. */
+  failures?: FailureAnalyzer;
+  /** Fixing failures by itself (SPEC §5.10.22): the one the loop runs (with the model), else one over the same store. */
+  autofix?: AutoFixer;
   /**
    * Tokens of poller pods and the webhook receiver: each may only use `/api/internal/…`, never sign in, read a task,
    * approve or change anything. Roles `group:<g>` limit the groups a token may run; `receiver` lets it forward webhooks.
@@ -339,7 +368,7 @@ export interface ApiOptions {
   oauth?: OAuthStore;
   /** The issuer of the OAuth server and root of the MCP addresses (DOP_OAUTH_ISSUER); else the address a request came to. */
   oauthIssuer?: string;
-  /** Sources → Systems → List → Hyperhands service (SPEC §5.14): the link of this profile, off until a person links it. */
+  /** Connections → All sign-ins → Hyperhands service (SPEC §5.14): the link of this profile, off until a person links it. */
   hyperhands?: HyperhandsLink;
   /**
    * Device sign-in (devices.ts, SPEC §11.3): `dop login` and the TUI sign in as a person, confirmed in the dashboard by
@@ -357,6 +386,12 @@ export interface ApiOptions {
   transfer?: ProfileTransfer;
   /** Sources → Discover (discover-service.ts, docs/discover.md): /api/discover… */
   discover?: DiscoverService;
+  /** Credentials from the person's own CLIs, with consent (cli-creds-service.ts, docs/cli-credentials.md): /api/cli-creds… */
+  cliCreds?: CliCredsService;
+  /** The encrypted credentials file (creds-file-service.ts, dop local up --creds-file): /api/creds-file… */
+  credsFile?: CredsFileService;
+  /** A native dop (native-runtime.ts, dop local up --native): /api/local-folders, /api/whole-home… */
+  native?: NativeRuntime;
   /** Static files of the dashboard (path -> content), served at / . */
   ui?: (path: string) => { type: string; body: Buffer } | undefined;
   /** This server's build: a hash of the page and the code it runs. Sent on every event-stream connect; a page from another build offers a reload. */
@@ -366,6 +401,11 @@ export interface ApiOptions {
    * and the signals' first-seen times; without it they live in memory. `facts`: the knowledge facts read for "env: …".
    */
   prod?: { path?: string; facts?: () => { node: string; text: string }[]; everyMs?: number; graceMs?: number };
+  /**
+   * On call (oncall.ts, SPEC §5.21): how a page leaves the dashboard (Slack, e-mail, Telegram) and which of those this
+   * install can send through. Without it a page is on the bell only.
+   */
+  page?: { send: (channel: Exclude<PageChannel, 'bell'>, to: string, text: string) => Promise<{ ok: boolean; note?: string }>; channels: () => Partial<Record<Exclude<PageChannel, 'bell'>, boolean>> };
   /** How often SSE looks for new audit rows. */
   pollMs?: number;
   now?: () => number;
@@ -423,6 +463,8 @@ export class ApiServer {
   private readonly closing = new AbortController();
   /** Production health (SPEC §11.6): the bell in the top bar, GET /api/prod. */
   readonly prod: ProdWatch;
+  /** On call (SPEC §5.21): the agents with a schedule, their rounds, incidents, pages and night reports. */
+  readonly oncall: OnCall;
 
   constructor(private readonly o: ApiOptions) {
     this.now = o.now ?? Date.now;
@@ -442,6 +484,154 @@ export class ApiServer {
     this.runs = o.runs ?? new TaskRuns((k) => o.operator.run(k), { ...(o.log ? { log: o.log } : {}) });
     this.prod = new ProdWatch({ store: o.store, workspace: o.workspace, now: this.now, inputs: () => this.prodInputs(), ...(o.log ? { log: o.log } : {}),
       ...(o.prod?.path ? { path: o.prod.path } : {}), ...(o.prod?.everyMs ? { everyMs: o.prod.everyMs } : {}), ...(o.prod?.graceMs !== undefined ? { graceMs: o.prod.graceMs } : {}) });
+    this.oncall = new OnCall({
+      store: o.store, workspace: o.workspace, now: this.now,
+      agents: () => this.scheduledAgents(),
+      signals: (w) => this.oncallSignals(w),
+      incident: (agent, sig) => this.oncallIncident(agent, sig),
+      people: () => (o.users?.list() ?? []).map((u) => ({ name: u.name, roles: u.roles, ...(u.email ? { email: u.email } : {}) })),
+      ...(o.page ? { send: o.page.send, channels: o.page.channels } : {}),
+      nightActions: () => ({ policy: this.policyName(), actions: this.policySpec()?.nightActions ?? [] }),
+      kick: (k) => { void this.kick(k); },
+      link: (hash) => (hash.startsWith('task/') ? taskLinkOf(this.catalogue, o.workspace, decodeURIComponent(hash.slice(5))) : undefined),
+      ...(o.log ? { log: o.log } : {}),
+    });
+  }
+
+  // ---------------------------------------------------------------- on call (oncall.ts, SPEC §5.21)
+  private policyName(): string {
+    const ws = this.catalogue.find('Workspace', this.o.workspace)?.resource as Workspace | undefined;
+    return ws?.spec.policy ?? 'default';
+  }
+  /** The agents of this profile with a schedule, with their titles. */
+  private scheduledAgents() {
+    return [...this.mine<Agent>('Agent').entries()].filter(([, a]) => a.spec.schedule).map(([name, a]) => ({ name, title: a.metadata.annotations?.['dop.hypersurgery.dev/title'] ?? name, schedule: a.spec.schedule! }));
+  }
+  /**
+   * What a round sees (code only): the production bell's signals (alerts, probes, silent agents, failing sources,
+   * Ward, SKT, the store's backups, failed production tasks) by their severity; staging, warnings, other failed
+   * tasks and certificate alerts elsewhere as lower ones for the morning.
+   */
+  private async oncallSignals(watch: RoundWatch[]): Promise<OnSignal[]> {
+    const out = new Map<string, OnSignal>();
+    const CERT = /cert|tls|ssl/i;
+    const want = new Set(watch);
+    const add = (x: OnSignal) => { if (want.has(x.watch) && !out.has(x.id)) out.set(x.id, x); };
+    try {
+      const v = await this.prod.get();
+      for (const p of v.problems) {
+        const w: RoundWatch = p.kind === 'store' ? 'backups' : p.kind === 'task' ? 'failures' : p.kind === 'alert' ? (CERT.test(p.title) && /expir/i.test(p.title) ? 'certs' : 'alerts') : 'health';
+        const sev = p.env !== 'production' ? 'low' : p.severity === 'critical' ? 'critical' : p.severity === 'high' ? 'high' : 'low';
+        add({ id: `prod:${p.id}`, severity: sev, title: p.title, watch: w, ...(p.where ? { where: p.where } : {}), ...(p.link ? { link: p.link } : {}), ...(p.finding ? { finding: p.finding } : {}), ...(p.task ? { task: p.task } : {}) });
+      }
+    } catch (e) { this.o.log?.(`on call: the production watch: ${(e as Error).message}`); }
+    const { store } = this.o;
+    const day = this.now() - 86_400_000;
+    // failed tasks of the last day that are not production problems (those are above): for the morning
+    for (const t of store.listTasks({ workspace: this.o.workspace, states: ['Failed'] })) if (t.updated >= day && ![...out.values()].some((x) => x.task === t.key)) add({ id: `task:${t.key}`, severity: 'low', title: `${t.key} failed: ${t.title}`, watch: 'failures', task: t.key, link: `#task/${encodeURIComponent(t.key)}` });
+    // certificates that expire (an alert anywhere), not a production problem already
+    for (const f of store.listFindings({ workspace: this.o.workspace, status: 'open' })) {
+      if (f.kind !== 'alert' || !(CERT.test(f.title) && /expir/i.test(f.title)) || this.mutes.active(f) || [...out.values()].some((x) => x.finding === f.id)) continue;
+      add({ id: `finding:${f.id}`, severity: 'low', title: f.title, watch: 'certs', finding: f.id, link: `#inbox/findings` });
+    }
+    return [...out.values()];
+  }
+  /** The incident task of a signal: the task it is about, the one its finding has, or a new read-first ops task. */
+  private oncallIncident(agent: string, sig: OnSignal): { task: string; joined: boolean } | undefined {
+    const { store } = this.o;
+    const ws = this.o.workspace;
+    if (sig.task && store.getTask(sig.task)) return { task: sig.task, joined: true };
+    const who: Who = { name: 'dop-oncall', roles: [], via: 'bearer' };
+    if (sig.finding) {
+      const f = store.getFinding(sig.finding);
+      if (f && f.workspace === ws) {
+        const l = store.getFindingLink(ws, f.key);
+        if (l?.task && store.getTask(l.task)) return { task: l.task, joined: true };
+        const r = this.opsFor(f, who, l?.ticket ?? f.ticket);
+        return { task: String(r.task), joined: false };
+      }
+    }
+    const key = this.nextKey('OPS');
+    const body = [`The on-call round of ${agent} saw this (${sig.watch}, ${sig.severity}): ${sig.title}${sig.where ? `, on ${sig.where}` : ''}.`, sig.link ? `Where to look: ${sig.link}` : '',
+      'Read first: find out what is wrong and propose the fix as one exact step with its risk. Nothing is changed without a person (W1), at night too.'].filter(Boolean).join('\n');
+    const t = this.o.operator.intake({ key, title: sig.title.slice(0, 200), body, requester: 'dop-oncall' }, OPS_SOURCE);
+    if (!t) return undefined;
+    store.audit({ actor: 'dop-oncall', kind: 'oncall.task', task: key, data: { workspace: ws, agent, signal: sig.id } });
+    void this.kick(key);
+    return { task: key, joined: false };
+  }
+
+  /** The on-call API: the status, an agent's schedule (read and save), a test page, acknowledging, the night actions. */
+  private async oncallApi(req: http.IncomingMessage, res: http.ServerResponse, method: string, p: string, who: Who): Promise<unknown> {
+    const oc = this.oncall;
+    try {
+      if (method === 'GET' && p === '/api/oncall') {
+        return { agents: oc.status(), pages: oc.pages(), reports: oc.reports(), calendars: HOLIDAY_CALENDARS, channels: { bell: true, ...(this.o.page?.channels() ?? {}) } };
+      }
+      const sm = /^\/api\/agents\/([a-z0-9][a-z0-9-]{0,62})\/schedule(\/test)?$/.exec(p);
+      if (sm) {
+        const name = sm[1]!;
+        const entry = this.catalogue.find('Agent', name, this.o.workspace);
+        if (!entry?.resource) throw new HttpError(404, `no agent ${name} in this profile`);
+        const a = entry.resource as Agent;
+        if (method === 'GET' && !sm[2]) {
+          const people = (this.o.users?.list() ?? []).map((u) => ({ name: u.name, roles: u.roles }));
+          const pend = this.o.settings?.pendingFor('Agent', name, entry.workspace || undefined);
+          const na = this.policySpec()?.nightActions ?? [];
+          return {
+            agent: name, schedule: a.spec.schedule ?? null, status: oc.status().find((x) => x.agent === name) ?? null, report: oc.report(name) ?? null,
+            pages: oc.pages({ agent: name, all: true }).slice(0, 20), problems: a.spec.schedule ? scheduleProblems(a.spec.schedule, this.o.users ? people : undefined) : [],
+            people, calendars: HOLIDAY_CALENDARS, channels: { bell: true, ...(this.o.page?.channels() ?? {}) },
+            nightActions: na.filter((x) => !x.agent || x.agent === name), policy: this.policyName(), ...(pend ? { pending: { id: pend.id } } : {}),
+          };
+        }
+        if (method !== 'POST') throw new HttpError(405, 'GET or POST', { Allow: 'GET, POST' });
+        if (sm[2]) { this.personOnly(who); return await oc.test(name, who.name); }
+        const b = await this.body(req, 64 * 1024);
+        const cur = this.settings().resource('Agent', name, entry.workspace || undefined);
+        if (!cur.doc) throw new HttpError(409, `Agent ${name} does not read: open it in YAML`);
+        const doc = structuredClone(cur.doc) as { spec: Record<string, unknown> };
+        if (b.schedule === null) delete doc.spec.schedule;
+        else if (b.schedule && typeof b.schedule === 'object' && !Array.isArray(b.schedule)) doc.spec.schedule = b.schedule;
+        else throw new HttpError(400, 'schedule: the schedule, or null to take it away');
+        const why = typeof b.why === 'string' && b.why.trim() ? b.why.trim() : b.schedule === null ? `schedule of ${name} taken away` : `schedule of ${name} changed`;
+        try { const r = this.settings().save({ doc: doc as unknown as Record<string, unknown>, ...(entry.workspace ? {} : { shared: true }) }, who.name, why); if (r.status === 'proposed') res.statusCode = 202; return r; } catch (e) { throw this.pendingConflict(e, who) ?? new HttpError(422, (e as Error).message); }
+      }
+      const ack = /^\/api\/oncall\/pages\/(pg-[0-9a-f]{8})\/ack$/.exec(p);
+      if (ack && method === 'POST') { this.personOnly(who); return oc.ack(ack[1]!, who.name); }
+      if (p === '/api/policy/night-actions' && method === 'POST') {
+        // the list lives in the Policy: adding to it or taking from it is a Policy change, so it is proposed and waits
+        // for approval (a second person under the two-person rule), like every Policy change (editor.ts)
+        this.personOnly(who);
+        const b = await this.body(req, 32 * 1024);
+        const pol = this.policyName();
+        const pe = this.catalogue.find('Policy', pol, this.o.workspace);
+        if (!pe?.resource) throw new HttpError(409, `Policy ${pol} is not in force: fix it first`);
+        const pws = pe.workspace || undefined;
+        const cur = this.settings().resource('Policy', pol, pws);
+        if (!cur.doc) throw new HttpError(409, `Policy ${pol} does not read: open it in YAML`);
+        const doc = structuredClone(cur.doc) as { spec: { nightActions?: Record<string, unknown>[] } };
+        const list = doc.spec.nightActions ?? [];
+        let why: string;
+        if (typeof b.remove === 'string') {
+          if (!list.some((x) => x.id === b.remove)) throw new HttpError(404, `no night action ${b.remove}`);
+          doc.spec.nightActions = list.filter((x) => x.id !== b.remove);
+          why = `night action ${b.remove} taken away`;
+        } else if (b.add && typeof b.add === 'object') {
+          const n = b.add as Record<string, unknown>;
+          if (list.some((x) => x.id === n.id)) throw new HttpError(409, `a night action ${String(n.id)} is there already`);
+          doc.spec.nightActions = [...list, n];
+          why = `night action ${String(n.id)} added: ${String(n.why ?? '')}`.slice(0, 300);
+        } else throw new HttpError(400, 'add: a night action, or remove: its id');
+        if (!doc.spec.nightActions.length) delete doc.spec.nightActions;
+        let r: ReturnType<Settings['save']>;
+        try { r = this.settings().save({ doc: doc as unknown as Record<string, unknown>, ...(pws ? {} : { shared: true }) }, who.name, typeof b.why === 'string' && b.why.trim() ? b.why.trim() : why); } catch (e) { throw this.pendingConflict(e, who) ?? new HttpError(422, (e as Error).message); }
+        if (r.status === 'proposed') res.statusCode = 202;
+        this.o.store.audit({ actor: who.name, kind: 'oncall.night-actions.changed', data: { workspace: this.o.workspace, policy: pol, status: r.status, ...(r.status === 'proposed' ? { id: r.id } : {}), why } });
+        return r;
+      }
+      throw new HttpError(404, 'not found');
+    } catch (e) { throw e instanceof OnCallError ? new HttpError(e.status, e.message) : e; }
   }
 
   /** The resources of one kind this profile sees: its own, and the shared ones it has none of the same name of. */
@@ -486,6 +676,7 @@ export class ApiServer {
       services, ssh, inventories, findings,
       findingMuted: (f) => !!this.mutes.active(f),
       tasks: store.listTasks({ workspace: this.o.workspace, states: ['Failed'] }).map((t) => ({ key: t.key, title: t.title, state: t.state, updated: t.updated, ...(t.env ? { env: t.env } : {}) })),
+      questions: this.questionWaits().filter((w) => w.reminders > 0 && !w.paused).map((w) => ({ task: w.task, title: w.title, at: w.at, reminders: w.reminders, ...(w.env ? { env: w.env } : {}) })),
       facts,
       machineEvents: (source, node, since) => store.machineHistory(this.o.workspace, source, node, since).events,
       ...this.storeSignal(),
@@ -525,14 +716,19 @@ export class ApiServer {
     if (!h) return {};
     const shadow = 'shadow' in h ? h.shadow : undefined;
     const own = this.o.sources?.ownCluster;
-    return { store: { ...(h.error ? { error: h.error } : {}), diffs: shadow?.diffs ?? 0, ...(shadow?.lastDiffAt ? { lastDiffAt: shadow.lastDiffAt } : {}), ...(own ? { cluster: own } : {}) } };
+    // the record mode on the store cluster: its newest backup past Health's gate (late after 26 h, bad after 50 h or none)
+    const rec = h as unknown as { mode?: string; backend?: string; backup?: { ok: boolean; accepted?: boolean; stale?: boolean; why?: string; lastOkAt?: number } };
+    const late = rec.mode === 'record' && rec.backend === 'kurwa' && rec.backup && (!rec.backup.ok || rec.backup.accepted || rec.backup.stale);
+    const stale = late && rec.backup
+      ? { why: rec.backup.why || 'the store cluster reports no recent backup', level: rec.backup.ok && !rec.backup.accepted ? 'late' as const : 'bad' as const, ...(rec.backup.lastOkAt ? { lastOkAt: rec.backup.lastOkAt } : {}) } : undefined;
+    return { store: { ...(h.error ? { error: h.error } : {}), diffs: shadow?.diffs ?? 0, ...(shadow?.lastDiffAt ? { lastDiffAt: shadow.lastDiffAt } : {}), ...(own ? { cluster: own } : {}), ...(stale ? { backup: stale } : {}) } };
   }
 
   /** GET /api/prod and its actions: what is wrong with production now; a person sets environments and mutes. */
   private async prodApi(method: string, p: string, who: Who, b: Record<string, unknown>, url: URL): Promise<unknown> {
     try {
       if (method === 'GET' && p === '/api/prod') {
-        const all = this.prodFixes(await this.prod.get());
+        const all = { ...this.prodFixes(await this.prod.get()), pages: this.oncall.pages() };
         // ?limit=N: at most N problems and N muted ones are sent (the count stays whole; `more`: how many were left out)
         const page = pageOf(url);
         const v = page ? { ...all, problems: all.problems.slice(page.from, page.from + page.limit), muted: all.muted.slice(0, page.limit),
@@ -577,6 +773,31 @@ export class ApiServer {
   /** The catalogue in force (Settings may have changed it since start). */
   private get catalogue(): Catalogue { return this.o.settings?.catalogue ?? this.o.catalogue; }
   /** The estimates of this profile (SPEC §5.10.18), with the playbooks of the catalogue in force. */
+  /** Why a task failed (SPEC §5.10.21): the one the loop runs, else a rules-only one over the same store. */
+  /**
+   * The daily brief's weekly line (owner 2026-12-28): on the day `spec.context.autofix.weekly` names (Monday by
+   * default; off: never), last week's failures, how many dop fixed (the re-run ended Done) and the top cause.
+   */
+  weeklyFailures(): { failed: number; fixed: number; top: string | null; label: string | null; link: string; say: string } | null {
+    const day = this.autofix().settings().weekly;
+    if (!day || day === 'off' || WEEK_DAYS[new Date(this.now()).getUTCDay()] !== day) return null;
+    // the tasks that failed or blocked in the last 7 days, those dop fixed since included (Why tasks fail's 7 days)
+    const week = this.now() - 7 * 86_400_000;
+    const items = this.autofix().list(7).items.filter((i) => (i.failure?.updated ?? i.fix?.at ?? 0) >= week);
+    const n = new Map<keyof typeof CATEGORY_LABEL, number>();
+    for (const i of items) { const c = i.failure?.category ?? i.fix?.category; if (c) n.set(c, (n.get(c) ?? 0) + 1); }
+    const top = [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    const label = top ? CATEGORY_LABEL[top] : null;
+    const fixed = this.autofix().log(7).helped;
+    const say = `Last week: ${items.length} failure${items.length === 1 ? '' : 's'}, ${fixed} fixed by dop${label ? `, top cause: ${label}` : ''} → Why tasks fail.`;
+    return { failed: items.length, fixed, top, label, link: '#tasks/failures?days=7', say };
+  }
+  failures(): FailureAnalyzer { return this.o.failures ?? new FailureAnalyzer({ store: this.o.store, workspace: this.o.workspace, catalogue: () => this.catalogue, now: () => this.now() }); }
+  /** Fixing failures (SPEC §5.10.22): the loop's, else one without a model over the same store and operator. */
+  autofix(): AutoFixer {
+    return this.o.autofix ?? new AutoFixer({ store: this.o.store, workspace: this.o.workspace, catalogue: () => this.catalogue, failures: this.failures(), ops: this.o.operator,
+      ...(this.o.settings ? { config: this.o.settings as unknown as AutofixConfig } : {}), track: (k, p) => this.runs.track(k, p), now: () => this.now() });
+  }
   estimates(): Estimates { return new Estimates({ store: this.o.store, workspace: this.o.workspace, prior: playbookEstimate(() => this.catalogue), now: () => this.now() }); }
   private settings(): Settings {
     if (!this.o.settings) throw new HttpError(409, 'settings are not available on this server');
@@ -772,9 +993,20 @@ export class ApiServer {
       usage: usageView(store, { from: 0, task: key }),
       outbox: store.listOutbox({ task: key }).filter((d) => d.workspace === this.o.workspace).map((d) => this.outboxView(d)),
       comments: [...new Map(store.auditOf(['ticket.comment'], { task: key }).map((r) => [(r.data as { id: string }).id, r.data])).values()],
+      // what dop chose for the questions a person left to it (SPEC §5.6.20): "dop assumed" on the task page
+      assumptions: store.auditOf(['task.assumption'], { task: key }).map((r) => { const d = r.data as { questions?: string[]; assumptions?: string[] }; return { at: r.at, questions: d.questions ?? [], assumptions: d.assumptions ?? [] }; }),
       errors: this.o.operator.errors(key),
+      // why it failed or blocked (SPEC §5.10.21): category, evidence, the fix and where it is made
+      failure: this.failures().of(key) ?? null,
+      // what dop did or proposes about it (SPEC §5.10.22): the newest fix of the task
+      autofix: this.autofix().fixOf(key) ?? null,
       // which playbooks triage was offered, and why the others were left out (the newest triage)
       offered: (store.auditOf(['triage.offered'], { task: key }).at(-1)?.data as { text?: string } | undefined)?.text ?? null,
+      // the built-in fallback triage took (SPEC §7.3), and for a task that needs a playbook the choices of its card
+      fallback: (store.auditOf(['triage.fallback', 'triage.picked'], { task: key }).at(-1)?.data as object | undefined) ?? null,
+      playbookChoice: task.state === 'NeedsPlaybook' || (task.state === 'Blocked' && !store.getPlan(key)) ? this.playbookChoice(key) : null,
+      // how long its question waits, the reminders sent, who else was asked, when it pauses (SPEC §7.4)
+      questionWait: this.questionWaits().find((w) => w.task === key) ?? null,
       // which Service it is about (a person may change it) and what each model call was given (SPEC §5.6)
       service: this.o.knowledge ? this.o.knowledge.taskService(key) : null,
       context: store.auditOf(['step.context'], { task: key }).map((r) => ({ at: r.at, ...(r.data as object) })),
@@ -782,11 +1014,25 @@ export class ApiServer {
       // numbers measured in the team's monitoring for this task, before and after its change (SPEC §5.10.15)
       evidence: store.auditOf(['evidence.before', 'evidence.look', 'evidence.after', 'evidence.skipped'], { task: key }).map((r) => ({ phase: r.kind.slice(9), ...(r.data as object), recordedAt: r.at })),
       // what dop asked the requester, unanswered (Clarifying), and the access it could not get: the job's chat shows both
-      asked: task.state === 'Clarifying' ? this.taskAsked(key) : null,
+      asked: task.state === 'Clarifying' || task.state === 'Waiting' ? this.taskAsked(key) : null,
+      // the open questions of its steps (an ask a plan step waits for, Before I start, Ask a person): answered on the task page too
+      questions: ['Done', 'Failed'].includes(task.state) ? [] : ((open) => (open.length ? ((tree) => open.map((a) => askView(a, tree, task.title)))(this.o.operator.knowledgeTree()) : []))(this.o.operator.asks({ task: key }).filter((a) => a.status === 'open')),
       // what the person's answers on this task saved as knowledge (7 days): "Saved as knowledge: 2 facts · Undo"
       answerFacts: this.o.answerKnowledge ? this.o.answerKnowledge.list({ task: key }).filter((r) => r.kind === 'clarify') : [],
       access: task.state === 'Done' ? [] : this.taskAccess(key),
     };
+  }
+
+  /** Every question dop asked that waits (SPEC §7.4); empty when it cannot be read. */
+  private questionWaits(): QuestionWait[] {
+    try { return this.o.operator.questionReminders().waits(); } catch { return []; }
+  }
+
+  /** The card of a task that needs a playbook (SPEC §7.3): why, what a person may pick, and the three ways on. */
+  private playbookChoice(key: string): { reason: string; playbooks: ReturnType<Operator['pickablePlaybooks']>; investigate: boolean; draft: string } {
+    const moved = this.o.store.auditOf(['task.state'], { task: key }).at(-1);
+    const playbooks = this.o.operator.pickablePlaybooks();
+    return { reason: String((moved?.data as { reason?: string } | undefined)?.reason ?? 'no playbook fits'), playbooks, investigate: playbooks.some((p) => p.name === 'investigate'), draft: '#config/new/Playbook' };
   }
 
   // ---------------------------------------------------------------- knowledge (SPEC §5.6)
@@ -795,7 +1041,7 @@ export class ApiServer {
     return this.o.knowledge;
   }
   private async knowing<T>(fn: () => T | Promise<T>): Promise<T> {
-    try { return await fn(); } catch (e) { throw e instanceof KnowledgeError || e instanceof SuggestError ? new HttpError(e.status, e.message) : e; }
+    try { return await fn(); } catch (e) { throw e instanceof KnowledgeError || e instanceof SuggestError || e instanceof SeatError ? new HttpError(e.status, e.message) : e; }
   }
   private vacuumOf(): Vacuum {
     if (!this.o.vacuum) throw new HttpError(404, 'the knowledge vacuum is not set up in this install');
@@ -838,6 +1084,10 @@ export class ApiServer {
     if (!this.o.suggester) throw new HttpError(404, 'suggestions with AI are not set up in this install');
     return this.o.suggester;
   }
+  private afterOf(): AfterTask {
+    if (!this.o.afterTask) throw new HttpError(404, 'the knowledge re-check after a task is not set up in this install');
+    return this.o.afterTask;
+  }
   private learner(): Learner {
     if (!this.o.learner) throw new HttpError(404, 'the learn step is not set up in this install');
     return this.o.learner;
@@ -855,6 +1105,14 @@ export class ApiServer {
       return this.learner().view(days);
     }
     if (p === '/api/knowledge/learn') return this.learner().state();
+    // knowledge after a task (SPEC §5.6.21): To review's cards (14 days), or every check of one task
+    if (p === '/api/knowledge/after') {
+      const task = url.searchParams.get('task');
+      if (task !== null) { if (!isTaskKey(task)) throw new HttpError(400, 'task is a task key'); return this.afterOf().forTask(task); }
+      const days = Number(url.searchParams.get('days') ?? '14');
+      if (!Number.isInteger(days) || days < 1 || days > 90) throw new HttpError(400, 'days is 1 to 90');
+      return this.afterOf().list({ days });
+    }
     if (p === '/api/knowledge/review') return this.reviewer().view();
     if (p === '/api/knowledge/quick') return this.quickOf().view();
     if (p === '/api/knowledge/quick/recommended') return this.autoOf().view();
@@ -920,8 +1178,10 @@ export class ApiServer {
     const group = q('group');
     if (group && !FACT_GROUPS.some((g) => g[0] === group)) throw new HttpError(400, `group is one of ${FACT_GROUPS.map((g) => g[0]).join(', ')}`);
     const num = (n: string, d: number) => { const v = Number(q(n) ?? d); if (!Number.isInteger(v) || v < 0) throw new HttpError(400, `${n} is a whole number`); return v; };
+    // "not checked for a while" (SPEC §5.6.21): neither changed nor found still true by a check for staleDays
+    const fresh = this.o.afterTask ? { verified: this.o.afterTask.verifiedAt(), staleMs: this.o.afterTask.staleMs() } : {};
     const v = k.node(kind, id, { below: q('below') === '1' || q('below') === 'true', ...(q('q') ? { q: q('q')!.slice(0, 200) } : {}), filter: filter as FactFilter, ...(group ? { group: group as FactGroup } : {}),
-      ...(q('env') ? { env: q('env')! } : {}), offset: num('offset', 0), limit: Math.min(200, Math.max(1, num('limit', 50))) });
+      ...(q('env') ? { env: q('env')! } : {}), offset: num('offset', 0), limit: Math.min(200, Math.max(1, num('limit', 50))), ...fresh });
     // the recheck's stamp on each fact (SPEC §5.6.19): "checked <date>, by <what>"; a fact found the same is fresh again
     if (this.o.recheck) {
       const stamps = this.o.recheck.stamps();
@@ -929,7 +1189,7 @@ export class ApiServer {
         const c = stamps.get(f.id);
         if (!c) continue;
         f.checked = { at: c.at, verdict: c.verdict, by: c.by, ...(c.correction ? { correction: c.correction } : {}) };
-        if (c.verdict === 'same') f.stale = false;
+        if (c.verdict === 'same' && !this.o.afterTask) f.stale = false;
       }
     }
     // its open findings: those whose service is in its subtree, or that name it (a host, a cluster); muted ones left out
@@ -975,12 +1235,6 @@ export class ApiServer {
   private async knowledgePost(p: string, b: Record<string, unknown>, by: string): Promise<unknown> {
     const k = this.kv();
     const str = (n: string) => (typeof b[n] === 'string' && (b[n] as string).trim() ? (b[n] as string).trim() : undefined);
-    const ts = /^\/api\/tasks\/([^/]+)\/service$/.exec(p);
-    if (ts) {
-      const key = taskKeyIn(ts[1]!);
-      if (!key) throw new HttpError(404, 'not found');
-      return k.setTaskService(by, key, str('service') ?? null);
-    }
     if (p === '/api/knowledge/doc-sites') return this.proposeDocSites(by, b);
     if (p === '/api/knowledge/facts') {
       const task = str('task');
@@ -991,6 +1245,15 @@ export class ApiServer {
     if (p === '/api/knowledge/vacuum/undo') return this.vacuumOf().undo(by, { ...(str('run') ? { run: str('run')! } : {}), ...(Number.isInteger(b.combine) ? { combine: b.combine as number } : {}) });
     // Check now (SPEC §5.6.19): read-only looks at what dop would ask about, before a person is asked
     if (p === '/api/knowledge/quick/recheck') { if (!this.o.recheck) throw new HttpError(404, 'recheck is not set up in this install'); return await this.o.recheck.run(by, Array.isArray(b.facts) ? { facts: (b.facts as unknown[]).map(Number).filter(Number.isInteger).slice(0, 30) } : {}); }
+    // knowledge after a task (SPEC §5.6.21): Check now, Accept all, Undo; a person only (checked inside)
+    if (p === '/api/knowledge/after/check') {
+      const task = str('task');
+      if (!task || !isTaskKey(task)) throw new HttpError(400, 'task is a task key');
+      if (isSeat(by)) throw new HttpError(403, `${by} may not start a knowledge check: a person of the profile does`);
+      return this.afterOf().view(await this.afterOf().run(task, { trigger: 'person', by }));
+    }
+    const af = /^\/api\/knowledge\/after\/(\d+)\/(accept|undo)$/.exec(p);
+    if (af) return af[2] === 'accept' ? this.afterOf().accept(by, Number(af[1])) : this.afterOf().undo(by, Number(af[1]));
     if (p === '/api/knowledge/quick/prepare') return this.quickOf().prepare(by);
     if (p === '/api/knowledge/quick/answer') return this.o.autoApply ? this.o.autoApply.answer(by, b) : this.quickOf().answer(by, b);
     // accept all recommended, its undo, the standing policy, the second opinion (SPEC §5.6.9, §5.6.10): a person only
@@ -1080,6 +1343,13 @@ export class ApiServer {
       if (rp?.replan) return { task: t.key, title: t.title, since: movedAt(t.key), step: rp.step, reason: why, replan: rp.replan, retry: false };
       return { task: t.key, title: t.title, since: movedAt(t.key), reason: why, retry: false };
     });
+    // tasks that need a playbook (SPEC §7.3): a person picks how they go on; also a task Blocked before it had a plan
+    // (the old "no playbook fits", a refused playbook): it is listed here with the choice, not under Blocked
+    const choosing = (t: (typeof tasks)[number]) => t.state === 'NeedsPlaybook' || (t.state === 'Blocked' && !store.getPlan(t.key) && !blocked.find((b) => b.task === t.key && ('source' in b || 'step' in b && b.step)));
+    const needsPlaybook = tasks.filter(choosing).map((t) => ({ task: t.key, title: t.title, since: movedAt(t.key), state: t.state, ...this.playbookChoice(t.key) }));
+    // dop's questions that wait for a person, with their age, reminders and pause (SPEC §7.4): Clarifying and Waiting tasks
+    // (a step's ask is in `questions` of /api/inbox already, with its own age)
+    const waitingQuestions = this.questionWaits().filter((w) => w.kind === 'clarify');
     const weekAgo = this.now() - 7 * 86_400_000;
     // asks belong to the Slack intake: while every Slack intake is off they leave the inbox
     const cat = this.catalogue;
@@ -1094,7 +1364,7 @@ export class ApiServer {
     const outbox = store.listOutbox({ workspace: this.o.workspace, status: 'draft' }).filter((d) => !waiting.has(d.id)).map((d) => this.outboxView(d));
     // Ward's findings that are new or changed since a person marked them seen, by rank (SPEC §5.11.2)
     const sec = this.securityInbox();
-    return { approvals, sshCommands: this.o.chat?.sshPending() ?? [], sql: this.o.db?.pending() ?? [], issues, security: sec.items, securityMore: sec.more, securityMuted: sec.muted, blocked, asks, outbox, answeredAutomatically: answered, config: this.o.settings?.proposals({ open: !this.twoPerson().on }) ?? [], profiles: (this.o.profiles?.waiting(this.o.workspace) ?? 0) + (this.o.transfer?.requests({ open: true }).length ?? 0), killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
+    return { approvals, sshCommands: this.o.chat?.sshPending() ?? [], sql: this.o.db?.pending() ?? [], issues, security: sec.items, securityMore: sec.more, securityMuted: sec.muted, blocked, needsPlaybook, waitingQuestions, asks, outbox, answeredAutomatically: answered, config: this.o.settings?.proposals({ open: !this.twoPerson().on }) ?? [], profiles: (this.o.profiles?.waiting(this.o.workspace) ?? 0) + (this.o.transfer?.requests({ open: true }).length ?? 0), killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
   }
 
   /** Open Ward findings new or changed since seen: critical first, then by Ward's rank; at most 20 shown. */
@@ -2172,6 +2442,8 @@ export class ApiServer {
     if (/^\/api\/knowledge\/(export|import|imports)(\/|$)/.test(p)) return this.knowledgeTransferApi(req, method, p, who);
     // production health (SPEC §11.6): the bell; a person sets environments and mutes
     if (p === '/api/prod' || p.startsWith('/api/prod/')) return this.prodApi(method, p, who, method === 'GET' ? {} : await this.body(req, 8192), url);
+    // on call (oncall.ts, SPEC §5.21): schedules, pages and their acknowledgement, the night actions of the Policy
+    if (p === '/api/oncall' || p.startsWith('/api/oncall/') || /^\/api\/agents\/[^/]+\/schedule(\/test)?$/.test(p) || p === '/api/policy/night-actions') return this.oncallApi(req, res, method, p, who);
     // permission rules for server commands (permissions.ts, SPEC §5.10.17): list, test, propose
     if (p === '/api/permissions' || p.startsWith('/api/permissions/')) {
       try { return this.permissionsApi(method, p, who, method === 'GET' ? {} : await this.body(req, 64 * 1024), url.searchParams); } catch (e) {
@@ -2187,6 +2459,10 @@ export class ApiServer {
 
     // Sources → Discover (discover-service.ts, docs/discover.md): what the person's machine is signed in to, as proposals
     if (p === '/api/discover' || p.startsWith('/api/discover/')) return this.discoverApi(req, method, p, who, roles);
+    // the sign-ins of the person's own CLIs (cli-creds-service.ts): found at start, connected only by a person, by reference
+    if (p === '/api/cli-creds' || p.startsWith('/api/cli-creds/')) return this.cliCredsApi(req, method, p, who, roles);
+    // the encrypted credentials file, and a native dop's local folders and whole-home consent (docs/cli-credentials.md, docs/laptop.md)
+    if (p === '/api/creds-file' || p.startsWith('/api/creds-file/') || p === '/api/local-folders' || p === '/api/whole-home' || p.startsWith('/api/whole-home/')) return this.nativeApi(req, method, p, who, roles);
 
     if (method === 'GET') {
       if (p === '/api/me') {
@@ -2198,12 +2474,15 @@ export class ApiServer {
           // the two-person rule (two-person.ts); `you`: it is off and this is a person, who approves anything, their own too
           // `stepUp`: signed in with a token while this name also signs in with a code: the code makes them a person here
           approvals: { twoPerson: tp.on, from: tp.from, you: this.anyoneOf(who), stepUp: this.stepUp(who) },
-          // the profile's default for the Canvas view; a person's own choice is in their preferences (/api/me/prefs)
-          ui: { canvas: !!this.o.canvas },
           // preferences kept on the server for this caller (/api/me/prefs): a person, and a server that keeps them
           prefs: !!this.o.prefs && this.mayPrefs(who),
+          // the banner of a locked credentials file, and a native dop's sandbox line (names only)
+          ...(this.o.credsFile && !isSeat(who.name) ? { credsFile: (() => { const v = this.o.credsFile!.view(); return { name: v.name, locked: v.locked, count: v.count, ...(v.problem ? { problem: v.problem } : {}) }; })() } : {}),
+          ...(this.o.native ? { native: { sandbox: this.o.native.sandbox.on, ...(this.o.native.sandbox.why ? { why: this.o.native.sandbox.why } : {}), wholeHome: !!this.o.native.wholeHome, ...(this.o.native.wholeHome?.gate() ? { waiting: this.o.native.wholeHome.gate() } : {}) } } : {}),
           ...(who.via === 'device' ? { device: who.device } : {}) };
       }
+      // a newer release of dop, for the quiet line of the dashboard; any signed-in caller (nothing secret in it)
+      if (p === '/api/release') return this.o.release ? await this.o.release() : { off: 'off' };
       // only the profiles this person may open: the name of another client is not shown either
       if (p === '/api/profiles') return this.profiles().filter((x) => x === this || x.who(req)).map((x) => x.profile());
       if (p === '/api/profiles/manage') return this.profilesView(req, roles, who);
@@ -2225,14 +2504,7 @@ export class ApiServer {
         };
       }
       if (p === '/api/fleet/servers' || p === '/api/fleet/clusters' || p.startsWith('/api/fleet/servers/')) return this.fleetPlaces(p, url);
-      // the Canvas's Cost layer: today's (since 00:00 UTC) or the last 30 days' model spend by service
-      if (p === '/api/usage/services') {
-        const days = Number(url.searchParams.get('days') ?? '1');
-        if (![1, 30].includes(days)) throw new HttpError(400, 'days is 1 or 30');
-        const from = days === 1 ? new Date(this.now()).setUTCHours(0, 0, 0, 0) : this.now() - 30 * 86_400_000;
-        return { days, ...usageByService(store, { from }) };
-      }
-      // the infrastructure cost of FinOps Operator: the Spend page, the Canvas's Cost layer, Fleet
+      // the infrastructure cost of FinOps Operator: the Spend page, Fleet
       if (p === '/api/costs') return this.infra();
       if (p === '/api/clusters') return { clusters: this.hub().clusters(), install: { base: this.publicBase(req) } };
       const cg = /^\/api\/clusters\/([a-z0-9-]{1,32})$/.exec(p);
@@ -2240,7 +2512,8 @@ export class ApiServer {
       if (p === '/api/usage') {
         const days = Number(url.searchParams.get('days') ?? '7');
         if (![1, 7, 30].includes(days)) throw new HttpError(400, 'days is 1, 7 or 30');
-        return { days, ...usageView(store, { from: this.now() - days * 86_400_000 }) };
+        // today: what the day's budget (Settings → Spend & budget) is counted against
+        return { days, today: { usd: store.spent().day }, ...usageView(store, { from: this.now() - days * 86_400_000 }) };
       }
       if (p === '/api/pollers' || p.startsWith('/api/pollers/')) {
         const range = (url.searchParams.get('range') ?? '14d') as PollerRange;
@@ -2318,13 +2591,26 @@ export class ApiServer {
         // a job waiting on the requester carries dop's questions (owner 2026-12-22)
         // each task carries its estimate (SPEC §5.10.18): one read of the history for the whole list
         let etas = new Map<string, unknown>();
-        const view = (t: ReturnType<typeof store.listTasks>[number]) => { const asked = t.state === 'Clarifying' ? this.taskAsked(t.key) : null; return { ...t, spent: store.spent(t.key).task, ...(asked ? { asked: asked.questions } : {}), eta: etas.get(t.key) ?? null }; };
+        const view = (t: ReturnType<typeof store.listTasks>[number]) => { const asked = t.state === 'Clarifying' || t.state === 'Waiting' ? this.taskAsked(t.key) : null; return { ...t, spent: store.spent(t.key).task, ...(asked ? { asked: asked.questions } : {}), eta: etas.get(t.key) ?? null }; };
         const tasks = store.listTasks({ workspace: this.o.workspace, ...(state ? { states: [state as TaskState] } : {}) });
         // ?limit=N&cursor=C: { tasks, total, next } (one page); without a limit the full list, as before
         const page = pageOf(url);
         if (page) { const part = tasks.slice(page.from, page.from + page.limit); etas = this.estimates().views(part); return { tasks: part.map(view), total: tasks.length, next: page.from + page.limit < tasks.length ? String(page.from + page.limit) : null }; }
         etas = this.estimates().views(tasks);
         return tasks.map(view);
+      }
+      // an agent's tools as switches (agent-tools.ts): every ToolServer of the profile and the built-in ones, with their level
+      const atl = /^\/api\/agents\/([a-z0-9][a-z0-9-]{0,62})\/tools$/.exec(p);
+      if (atl) return { agent: atl[1], rows: this.agentToolRows(atl[1]!) };
+      // Connect a system (connect-system.ts): the systems with the sign-ins, readers and agents of this profile; the
+      // cards of what is connected already
+      if (p === '/api/connect') return this.connectView(who);
+      if (p === '/api/connect/cards') return { cards: this.connectCards() };
+      // Connections (owner 2026-12-28): one card per system, and the probes of a credential (its Checks tab)
+      if (p === '/api/connect/systems') return this.connectSystems(who);
+      if (p === '/api/connect/checks') {
+        const names = (url.searchParams.get('credential') ?? '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20);
+        return { checks: Object.fromEntries(names.map((n) => [n, credentialHistory(this.o.store, this.o.workspace, n)])) };
       }
       // how an agent does, from the task history (plain code, $0): its runs, per recipe and per version, and its weak spots
       const ast = /^\/api\/agents\/([a-z0-9][a-z0-9-]{0,62})\/stats$/.exec(p);
@@ -2334,12 +2620,30 @@ export class ApiServer {
         try { return agentStats({ store, catalogue: this.catalogue, workspace: this.o.workspace, agent: ast[1]!, now: this.now(), days }); }
         catch (e) { throw new HttpError(404, (e as Error).message); }
       }
+      // why tasks failed, per playbook and per agent (SPEC §5.10.21): counts per category and the most common fixes
+      // Why tasks fail (SPEC §5.10.22): every failed or blocked task with its fix, the open ones counted; and the
+      // autofix log (what dop ran again by itself, its cost, whether the re-run ended Done)
+      if (p === '/api/failures/log') {
+        const days = Number(url.searchParams.get('days') ?? '30');
+        if (![7, 30, 90].includes(days)) throw new HttpError(400, 'days is 7, 30 or 90');
+        return this.autofix().log(days);
+      }
+      if (p === '/api/failures/inbox') {
+        const days = Number(url.searchParams.get('days') ?? '30');
+        if (![7, 30, 90].includes(days)) throw new HttpError(400, 'days is 7, 30 or 90');
+        return this.autofix().list(days);
+      }
+      if (p === '/api/failures') {
+        const days = Number(url.searchParams.get('days') ?? '30');
+        if (![7, 30, 90].includes(days)) throw new HttpError(400, 'days is 7, 30 or 90');
+        return this.failures().summary(days);
+      }
       if (p === '/api/estimates/accuracy') {
         const e = this.estimates();
         const acc = e.accuracy();
         // ?playbook=<name>: that playbook's row only (an agent's page shows its playbooks' numbers)
         const pb = (url.searchParams.get('playbook') ?? '').trim();
-        if (pb) return { playbook: acc.playbooks.find((r) => r.playbook === pb) ?? { playbook: pb, runs: 0, estimated: 0, medianRatio: null, withinP80: null, p50: null }, last: 30 };
+        if (pb) return { playbook: acc.playbooks.find((r) => r.playbook === pb) ?? { playbook: pb, runs: 0, estimated: 0, medianRatio: null, withinP80: null, p50: null, ended: 0, failed: 0 }, last: 30 };
         return { ...acc, last: 30, recent: e.history().slice(0, 20).map((t) => ({ task: t.task, playbook: t.playbook ?? null, ended: t.ended, outcome: t.outcome, estimate: t.estimate ? { p50: t.estimate.p50, p80: t.estimate.p80, basis: t.estimate.basis } : null })) };
       }
       // a key in the path is encoded: owner/repo#12 comes as owner%2Frepo%2312
@@ -2347,7 +2651,10 @@ export class ApiServer {
       const tk = tm ? taskKeyIn(tm[1]!) : undefined;
       if (tk) {
         const v = this.taskView(tk);
-        return v.asked ? { ...v, asked: { ...v.asked, suggest: this.askSuggestState(who) } } : v;
+        // the person's newest answer draft of the chat for this task (chat-answers.ts): the answer box is filled with it
+        const draft = this.o.chatAnswers?.latest(who.name, tk) ?? null;
+        const w = { ...v, answerDraft: draft ? { chat: draft.chat, ...draft.card } : null };
+        return v.asked ? { ...w, asked: { ...v.asked, suggest: this.askSuggestState(who) } } : w;
       }
       // worker sessions (SPEC §5.13): read-only for anyone signed in to the profile; nothing reaches a worker from here
       if (p === '/api/workers') return await this.workersView();
@@ -2393,7 +2700,20 @@ export class ApiServer {
         const cv = this.cardViewer(who);
         const chat = this.o.chat;
         const sshCommands = chat ? ib.sshCommands.map((c) => ({ ...c, ...chat.cardView(c, cv) })) : ib.sshCommands;
-        return { ...ib, sshCommands, ...(this.o.settings ? { config: this.o.settings.proposals({ open: pv.open, viewer: pv }) } : {}), decisions: open.filter((d) => d.you), decisionsOthers: open.filter((d) => !d.you).length, decided: answered, work, knowledgeQuick, knowledgeAuto, questions, questionsAnswered };
+        // the sign-ins found on this person's machine, as cards (docs/cli-credentials.md): only a person connects them
+        let cliCreds: unknown[] = [];
+        try { cliCreds = this.o.cliCreds && !isSeat(who.name) && !who.roles.some(isSeat) ? this.o.cliCreds.inbox({ canConnect: this.directPerson(who) }) : []; } catch { /* left out */ }
+        // the credentials file (locked: enter the password; an item that stopped working: export again) and --whole-home's consent
+        let credsFile: unknown[] = [];
+        try { if (!isSeat(who.name) && !who.roles.some(isSeat)) credsFile = [...(this.o.credsFile?.inbox({ canUnlock: this.directPerson(who), ctx: this.credsCtx() }) ?? []), ...(this.o.native?.wholeHome?.inbox(this.directPerson(who)) ?? [])]; } catch { /* left out */ }
+        // failures (SPEC §5.10.22, owner 2026-12-28): the ones that wait for a person are rows of Needs you; what dop
+        // fixed by itself folds under them; the whole list is Inbox → Jobs → Why tasks fail
+        let failures: unknown[] = [], failuresFixed: unknown[] = [];
+        try {
+          const fn = failureNeeds(this.autofix().list(30).items, new Set(ib.needsPlaybook.map((c) => c.task)));
+          failures = fn.needs; failuresFixed = fn.fixed;
+        } catch { /* left out */ }
+        return { ...ib, failures, failuresFixed, cliCreds, credsFile, sshCommands, ...(this.o.settings ? { config: this.o.settings.proposals({ open: pv.open, viewer: pv }) } : {}), decisions: open.filter((d) => d.you), decisionsOthers: open.filter((d) => !d.you).length, decided: answered, work, knowledgeQuick, knowledgeAuto, questions, questionsAnswered };
       }
       if (p === '/api/work') {
         const group = url.searchParams.get('status') ?? 'active';
@@ -2464,6 +2784,8 @@ export class ApiServer {
       // an issue from the chat: where it may go (and the default), the labels of a repository and who can be assigned there
       // the chat creates when you ask (chat-direct.ts): this person's switch and what the profile allows
       if (p === '/api/chat/direct') return this.directing((d) => ({ ...d.state(who.name), you: this.directPerson(who) }));
+      // rights from the chat (chat-access.ts): this person's switch and what the profile allows
+      if (p === '/api/chat/access') return this.chatAccessing((x) => ({ ...x.state(who.name), you: this.directPerson(who) }));
       if (p === '/api/chat/issue/options') return this.issuing((x) => x.options(who.name, url.searchParams.get('chat') ?? ''));
       if (p === '/api/chat/issue/labels') return this.issuing(async (x) => ({ labels: await x.labels(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
       if (p === '/api/chat/issue/assignees') return this.issuing(async (x) => ({ assignees: await x.assignees(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
@@ -2497,6 +2819,19 @@ export class ApiServer {
       const tl = /^\/api\/templates\/([a-z0-9-]+)$/.exec(p);
       if (tl) return this.templating((t) => t.render(tl[1]!, Object.fromEntries(url.searchParams)));
       if (p === '/api/config/resources') return this.settings().resources();
+      // Settings → Repositories (SPEC §5.20.5): every repository, its roles, owner, access and last read
+      if (p === '/api/repositories') {
+        let polls: { id: string; last: { at: number; ok: boolean; error: string | null } | null }[] = [];
+        try { polls = this.pollers.view('24h').components; } catch { /* no pollers in this install */ }
+        return repositoriesView({ catalogue: this.catalogue, workspace: this.o.workspace, tree: this.o.knowledge?.tree() ?? new KnowledgeTree(this.catalogue, this.o.workspace), docs: this.o.knowledge?.repoStates() ?? [], polls });
+      }
+      // the repositories a gitea-token Credential's token can see, to pick from (names only, one call to the server)
+      if (p === '/api/repositories/available') {
+        const cred = url.searchParams.get('credential') ?? '';
+        if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(cred)) throw new HttpError(400, 'credential is the name of a gitea-token Credential');
+        this.connections().mayChange(who.name, who.roles);
+        try { return await this.connections().giteaAvailable(cred); } catch (e) { throw new HttpError(409, (e as Error).message); }
+      }
       if (p === '/api/config/proposals') { const v = this.proposalViewer(who); return this.settings().proposals({ open: v.open, viewer: v }); }
       if (p === '/api/config/deleted') return this.settings().deleted();
       if (p === '/api/config/drift') return { storeMode: this.settings().storeMode, ...this.settings().drift() };
@@ -2515,6 +2850,13 @@ export class ApiServer {
           // not there, but its first version waits for approval: the proposal instead of 404
           const p = this.settings().proposedResource(rm[1]!, rm[2]!, ws, this.proposalViewer(who));
           if (p) return p;
+          // asked in this profile but kept shared (a Workspace always is, a shared Policy or model): the shared one, as
+          // the catalogue resolves a name (the profile's own first, then the shared); its workspace: null says so
+          if (ws) {
+            try { return this.settings().resource(rm[1]!, rm[2]!, undefined, this.proposalViewer(who)); } catch { /* the first error says what is missing */ }
+            const sp = this.settings().proposedResource(rm[1]!, rm[2]!, undefined, this.proposalViewer(who));
+            if (sp) return sp;
+          }
           throw new HttpError(404, (e as Error).message);
         }
       }
@@ -2525,7 +2867,16 @@ export class ApiServer {
       }
       if (p === '/api/credentials') return this.o.health?.() ?? [];
       // dop's own health: its build and, when it is on, the embedded store written beside SQLite (Settings → Health)
-      if (p === '/api/health') { this.notePlacement(); return { build: buildInfo(), store: this.o.store.storeHealth?.() ?? { mode: 'off' } }; }
+      if (p === '/api/health') {
+        this.notePlacement();
+        const n = this.o.native;
+        return { build: buildInfo(), store: this.o.store.storeHealth?.() ?? { mode: 'off' },
+          // on call (SPEC §5.21): each agent with a schedule, on duty now or not
+          oncall: this.oncall.status().map((x) => ({ agent: x.agent, title: x.title, on: x.duty.on, line: x.line })),
+          // a native dop: whether sandbox agents can run (a container engine of this user), and the whole-home gate
+          ...(n ? { native: { sandbox: n.sandbox, ...(n.wholeHome ? { wholeHome: { waiting: n.wholeHome.gate() ?? null } } : {}) } } : {}),
+          ...(this.o.credsFile ? { credsFile: { locked: this.o.credsFile.isLocked(), name: this.o.credsFile.name } } : {}) };
+      }
       // the KurwaDB page (Fleet → Operators → KurwaDB): the embedded store's metrics, samples of 24 h or 7 d; as Health,
       // any signed-in caller of this profile (a person or a token); nothing secret in it (no record, no key). ?series=0: the
       // numbers without the samples and the hourly chart (the Fleet card)
@@ -2792,7 +3143,16 @@ export class ApiServer {
     // an answer to what dop asked the requester (Clarifying): written on the task as a ticket comment is, the task goes on
     const ta = /^\/api\/tasks\/([^/]+)\/answer$/.exec(p);
     const tak = ta ? taskKeyIn(ta[1]!) : undefined;
-    if (tak) return this.answerTask(who, tak, str('text') ?? '', b.suggestion);
+    if (tak) {
+      // one field per question (the "dop asked" card): the open ones are sent too, as the person chose (dop decides them,
+      // or asks them again later); never refused for being open
+      const r = Array.isArray(b.answers)
+        ? await this.answerQuestions(who, tak, { answers: b.answers.map((x) => (typeof x === 'string' ? x : '')), open: this.openOf(b.open), suggestion: b.suggestion }, 'dashboard', typeof b.asked === 'number' ? { kind: 'clarify', asked: b.asked } : undefined)
+        : this.answerTask(who, tak, str('text') ?? '', b.suggestion);
+      // the box was filled with a draft of the chat: its card says sent (from the task page)
+      if (str('draft')) this.o.chatAnswers?.sentElsewhere(who.name, tak, str('draft')!);
+      return r;
+    }
     if (p === '/api/chat/stop') return this.chatting((c) => { c.stop(str('chat') ?? '', who.name); return { ok: true }; });
     // an SSH command card of a conversation (SPEC §5.10.12): { chat, id, comment?, solo?, confirm? }
     const sshCard = /^\/api\/chat\/ssh\/(approve|reject)$/.exec(p);
@@ -2807,6 +3167,35 @@ export class ApiServer {
       if (typeof b.on !== 'boolean') throw new HttpError(400, 'on is true or false');
       return this.directing((d) => d.set(who.name, b.on as boolean));
     }
+    // rights from the chat (chat-access.ts): a person signed in with a code (or their terminal) applies a card; the click
+    // proposes the change and approves it as this person may (their own as the solo owner, or anyone while the
+    // two-person rule is off); else the proposal waits for a second person in the Inbox. Tokens, MCP, agents: never.
+    if (p === '/api/chat/access/setting') {
+      this.directOnly(who);
+      if (typeof b.on !== 'boolean') throw new HttpError(400, 'on is true or false');
+      return this.chatAccessing((x) => x.set(who.name, b.on as boolean));
+    }
+    if (p === '/api/chat/access/approve') {
+      this.directOnly(who);
+      const scope = (str('scope') ?? 'time') as AccessScope;
+      const solo = this.solo();
+      // the solo owner's own: the dashboard button is the confirmation; a terminal sends a fresh one-time code
+      const self = solo.on && solo.owner === who.name ? this.soloOf(who, { solo: true, ...(typeof b.totp === 'string' ? { totp: b.totp } : {}) }) : undefined;
+      const anyone = this.anyoneOf(who);
+      return this.chatAccessing((x) => x.approve(who.name, roles, str('chat') ?? '', str('id') ?? '', scope, (id) => {
+        this.settings().approve(id, who.name, roles, `approved on the access card in the chat`, anyone ? undefined : self, anyone);
+      }));
+    }
+    if (p === '/api/chat/access/reject') { this.directOnly(who); return this.chatAccessing((x) => x.reject(who.name, roles, str('chat') ?? '', str('id') ?? '', str('comment'))); }
+    // answers from the chat (chat-answers.ts): only a person signed in with a code (or their terminal) sends a draft, through
+    // the one answer path (answerQuestions); tokens, MCP, agents and seats never do
+    if (p === '/api/chat/answer/send') {
+      this.directOnly(who);
+      return this.answering((x) => x.send(who.name, roles, str('chat') ?? '', str('id') ?? '', Array.isArray(b.answers) ? b.answers : undefined, async (card, answers) => {
+        await this.answerQuestions(who, card.task, { answers, open: this.openOf(b.open) }, 'chat', card);
+      }));
+    }
+    if (p === '/api/chat/answer/discard') { this.directOnly(who); return this.answering((x) => x.discard(who.name, roles, str('chat') ?? '', str('id') ?? '')); }
     if (p === '/api/chat/direct/undo') { this.directOnly(who); return this.directing((d) => d.undo(who.name, str('chat') ?? '', str('id') ?? '')); }
     if (p === '/api/chat/direct/confirm') {
       this.directOnly(who);
@@ -2828,6 +3217,85 @@ export class ApiServer {
     // a person's own topic tags of a conversation: { chat, add } / { chat, remove } / { chat, tags: [...] }; also /api/chat/<id>/tags
     const ct = /^\/api\/chat(?:\/([0-9a-f-]{36}))?\/tags$/.exec(p);
     if (ct) return this.chatting((c) => c.setTags(ct[1] ?? str('chat') ?? '', who.name, { ...(b.add !== undefined ? { add: b.add as string } : {}), ...(b.remove !== undefined ? { remove: b.remove as string } : {}), ...(b.tags !== undefined ? { tags: b.tags as string[] } : {}) }));
+    // a new task through the API ({ title, body?, service? }), as `dop task new` and MCP open_task: API-<n>, dop triages
+    // and plans it under the Policy; `service` is the only way a caller names its service (checked against the Services)
+    if (p === '/api/tasks') {
+      if (isSeat(who.name) || who.roles.some(isSeat)) throw new HttpError(403, `${who.name} may not open tasks here`);
+      if (store.isDenied([`workspace:${this.o.workspace}`])) throw new HttpError(409, 'nothing is opened: the kill switch is on');
+      const title = (str('title') ?? '').replace(/\s+/g, ' ');
+      if (!title || title.length > 200) throw new HttpError(400, 'title: what needs doing, 1 to 200 characters');
+      const body = typeof b.body === 'string' ? b.body.trim() : undefined;
+      if (body !== undefined && body.length > 8000) throw new HttpError(400, 'body: at most 8000 characters');
+      if (b.service !== undefined && b.service !== null && typeof b.service !== 'string') throw new HttpError(400, 'service: a service name');
+      const service = str('service');
+      if (service) await this.knowing(() => this.kv().checkService(service));
+      if (!store.takeQuota(`api-open:${who.name}`, 1, 30, 30 / 3600)) throw new HttpError(429, 'at most 30 new tasks an hour for one caller');
+      const red = makeRedactor();
+      const re = /^API-(\d+)$/;
+      const key = `API-${1 + Math.max(0, ...store.listTasks({ workspace: this.o.workspace }).map((t) => Number(re.exec(t.key)?.[1] ?? 0)))}`;
+      const t = op.intake({ key, title: red(title), ...(body ? { body: red(body) } : {}), requester: who.name }, 'api');
+      if (!t) throw new HttpError(409, `${key} was taken already; try again`);
+      if (service) this.kv().setTaskService(who.name, key, service, { via: 'api' });
+      void this.kick(key);
+      res.statusCode = 201;
+      return { task: key, state: t.state, service: service ?? null };
+    }
+    // a fix card (SPEC §5.10.22; Needs you, Why tasks fail, the task page): a person approves a fix (its proposal, then the task runs again), dismisses it,
+    // re-runs a failure with its prepared fix, or proposes a drafted change. Agents, tokens and MCP never do.
+    const fxm = /^\/api\/failures\/(.+)\/fix$/.exec(p);
+    if (fxm) {
+      this.personOnly(who);
+      const key = taskKeyIn(fxm[1]!);
+      if (!key) throw new HttpError(400, 'not a task key');
+      this.task(key);
+      const af = this.autofix();
+      const action = str('action');
+      try {
+        if (action === 'approve') {
+          const fx = af.fixOf(key);
+          if (!fx || fx.status !== 'proposed' || !fx.proposal) throw new HttpError(409, `no fix of ${key} waits for approval`);
+          this.settings().approve(fx.proposal, who.name, roles, str('comment'), this.soloOf(who, b), this.anyoneOf(who));
+          try { this.o.chatAccess?.tick(); } catch { /* the next tick tries again */ }
+          return await af.approved(key, who.name, roles);
+        }
+        if (action === 'dismiss') {
+          const fx = af.fixOf(key);
+          if (fx?.status === 'proposed' && fx.proposal && this.o.settings?.proposalStatus(fx.proposal) === 'proposed') this.settings().reject(fx.proposal, who.name, str('comment') ?? 'dismissed in dop');
+          return af.dismiss(key, who.name, str('comment'));
+        }
+        if (action === 'rerun') { const r = await af.rerunNow(key, who.name, roles); res.statusCode = 202; return r; }
+        if (action === 'propose') { const r = af.propose(key, who.name); res.statusCode = 202; return r; }
+        throw new HttpError(400, 'action is approve, dismiss, rerun or propose');
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        if (e instanceof AutofixError) throw new HttpError(e.status, e.message);
+        throw new HttpError(e instanceof SoloError || /may not/.test((e as Error).message) ? 403 : 409, (e as Error).message);
+      }
+    }
+    // a task that needs a playbook (SPEC §7.3): a person picks one ({ playbook }, default the fallback core would take),
+    // or investigates read-only; a task that ended gets a new read-first follow-up task instead (the old one stays)
+    const pk0 = /^\/api\/tasks\/([^/]+)\/(playbook|investigate)$/.exec(p);
+    const pk = pk0 && taskKeyIn(pk0[1]!) ? pk0 : null;
+    if (pk) {
+      this.personOnly(who);
+      const key = taskKeyIn(pk[1]!)!;
+      const t = this.task(key);
+      const fresh = t.state === 'NeedsPlaybook' || (t.state === 'Blocked' && !store.getPlan(key));
+      if (pk[2] === 'investigate' && !fresh) {
+        let f: ReturnType<Operator['investigateAgain']>;
+        try { f = op.investigateAgain(key, who.name); } catch (e) { throw new HttpError(409, (e as Error).message); }
+        this.runs.track(f.task, f.started);
+        res.statusCode = 202;
+        return { task: key, followUp: f.task, playbook: f.playbook };
+      }
+      if (!fresh) throw new HttpError(409, `${key} is ${t.state}: only a task that needs a playbook (or blocked before its plan) takes one`);
+      const want = pk[2] === 'investigate' ? (op.pickablePlaybooks().some((x) => x.name === 'investigate') ? 'investigate' : undefined) : str('playbook');
+      const started = op.usePlaybook(key, who.name, want);
+      await Promise.race([started, new Promise((r) => setTimeout(r, 50))]).catch((e) => { throw new HttpError(409, (e as Error).message); });
+      this.runs.track(key, started);
+      res.statusCode = 202;
+      return { task: key, accepted: pk[2], playbook: this.task(key).playbook ?? want ?? null };
+    }
     const act0 = /^\/api\/tasks\/([^/]+)\/(approve|reject|retry|replan-step|stop)$/.exec(p);
     const act = act0 && taskKeyIn(act0[1]!) ? act0 : null;
     if (act) {
@@ -3115,6 +3583,28 @@ export class ApiServer {
       if (!str('kind') || !str('name')) throw new HttpError(400, 'kind and name');
       try { return this.settings().remove(str('kind')!, str('name')!, str('workspace'), who.name, str('why')); } catch (e) { throw new HttpError(422, (e as Error).message); }
     }
+    // a switch of an agent's Tools (agent-tools.ts), or Apply on its card in the chat (only the conversation's person,
+    // signed in with a code): the Agent change through the normal config save, more access is a proposal
+    // Connect a system: one save of the Credential, the reader, the ToolServer and the agents' grants (dry: only what it
+    // would make); a part that needs approval makes the whole bundle one proposal
+    if (p === '/api/connect') {
+      const r = await this.connectSave(who, roles, b);
+      if ((r as { status?: string }).status === 'proposed') res.statusCode = 202;
+      return r;
+    }
+    if (p === '/api/connect/remove') return this.connectRemove(who, b);
+    const ats = /^\/api\/agents\/([a-z0-9][a-z0-9-]{0,62})\/tools$/.exec(p);
+    if (ats) {
+      const chat = str('chat');
+      if (chat) { this.directOnly(who); this.chatting((c) => c.get(chat, who.name, false)); }
+      const r = this.setAgentTool(who, ats[1]!, str('server') ?? '', str('level') ?? '', Array.isArray(b.repositories) ? (b.repositories as unknown[]).map(String) : b.repositories === null ? null : undefined, str('why'));
+      if (chat && this.o.chat) {
+        const what = `${r.server} (${r.level === 'off' ? 'off' : r.level === 'read' ? 'read' : 'read + write'}) for ${ats[1]}`;
+        try { this.o.chat.post(chat, r.status === 'proposed' ? `Proposed: ${what} (#${r.id}). It is not in force: it waits for approval in the Inbox.` : `Saved: ${what}, in force now.`, { agentToolsDone: { agent: ats[1], server: r.server, level: r.level, status: r.status, ...(r.id ? { id: r.id } : {}), ...(str('card') ? { card: str('card') } : {}) } }); } catch { /* the save stands; the chat line is a courtesy */ }
+      }
+      if (r.status === 'proposed') res.statusCode = 202;
+      return r;
+    }
     if (p === '/api/config/check' || p === '/api/config/save' || p === '/api/config/revert') {
       const shared = b.shared === true ? { shared: true } : {};
       const input = typeof b.yaml === 'string' ? { yaml: b.yaml, ...shared } : b.doc && typeof b.doc === 'object' ? { doc: b.doc as Record<string, unknown>, ...shared } : undefined;
@@ -3141,7 +3631,12 @@ export class ApiServer {
     const pr = /^\/api\/settings\/proposals\/(\d+)\/(approve|reject)$/.exec(p);
     if (pr) {
       try {
-        if (pr[2] === 'approve') return this.settings().approve(Number(pr[1]), who.name, roles, str('comment'), this.soloOf(who, b), this.anyoneOf(who));
+        if (pr[2] === 'approve') {
+          const r = this.settings().approve(Number(pr[1]), who.name, roles, str('comment'), this.soloOf(who, b), this.anyoneOf(who));
+          // an access card of the chat waiting for this proposal: in force now, and the chat goes on (chat-access.ts)
+          try { this.o.chatAccess?.tick(); } catch { /* the next tick tries again */ }
+          return r;
+        }
         if (!str('comment')) throw new HttpError(400, 'a rejection needs a comment');
         this.settings().reject(Number(pr[1]), who.name, str('comment'));
         return { id: Number(pr[1]), status: 'rejected' };
@@ -3173,9 +3668,9 @@ export class ApiServer {
         const id = Number(qa[1]);
         // an agent's question (ask_person): the answer is kept on the task, and dop lifts its durable facts to the service
         const lift = !!this.o.answerKnowledge && qa[2] === 'answer' && getAsk(store, id)?.kind === 'step';
-        const a = qa[2] === 'answer' ? await op.answer(id, who.name, { answers: b.answers, save: b.save, ...(lift ? { scratch: true } : {}) }) : op.undoAnswerFact(id, Number(b.fact), who.name);
-        if (lift && a.status === 'answered') void this.o.answerKnowledge!.read(who.name, { task: a.task, kind: 'ask', ref: String(a.id), questions: (a.answers ?? []).map((x) => a.questions.find((q) => q.id === x.q)?.text ?? x.q), answers: (a.answers ?? []).map((x) => x.text) });
-        void this.kick(a.task);
+        const a = qa[2] === 'answer' ? await this.answerAskAs(who.name, id, { answers: b.answers, save: b.save }) : op.undoAnswerFact(id, Number(b.fact), who.name);
+        if (qa[2] === 'answer' && str('draft')) this.o.chatAnswers?.sentElsewhere(who.name, a.task, str('draft')!);
+        if (qa[2] !== 'answer') void this.kick(a.task);
         return this.askWithKnowledge(askView(a, op.knowledgeTree(), store.getTask(a.task)?.title));
       } catch (e) { if (e instanceof AskError) throw new HttpError(e.status, e.message); throw e; }
     }
@@ -3248,7 +3743,24 @@ export class ApiServer {
         return askView(a, op.knowledgeTree(), a.task ? store.getTask(a.task)?.title : undefined);
       } catch (e) { if (e instanceof AskError) throw new HttpError(e.status, e.message); throw e; }
     }
-    if (p.startsWith('/api/knowledge/') || /^\/api\/tasks\/[^/]+\/service$/.test(p)) return this.knowing(() => this.knowledgePost(p, b, who.name));
+    // the service of a task (the task page's picker, or dop's suggestion with one click): a person only, as answering;
+    // an API token, MCP or an agent sets it only with the explicit field when it creates the task, never from text
+    const tsv = /^\/api\/tasks\/([^/]+)\/service$/.exec(p);
+    if (tsv) {
+      const key = taskKeyIn(tsv[1]!);
+      if (!key) throw new HttpError(404, 'not found');
+      if (isSeat(who.name) || who.roles.some(isSeat) || (!this.o.noAuth && !this.viewer(who).dashboard) || who.via === 'oauth') throw new HttpError(403, `${who.name} may not change the service of a task: a person signed in to the dashboard does (an API token or MCP gives it only when it creates the task)`);
+      this.task(key);
+      const service = b.service === null || b.service === undefined || b.service === '' ? null : typeof b.service === 'string' ? b.service.trim() : undefined;
+      if (service === undefined) throw new HttpError(400, 'service: a service name, or null for none');
+      const k = this.kv();
+      const sug = b.suggestion === true ? (await this.knowing(() => k.taskService(key))).suggestion : undefined;
+      if (b.suggestion === true && (!sug || sug.service !== service)) throw new HttpError(409, 'dop suggests something else for this task now: look again');
+      const r = await this.knowing(() => k.setTaskService(who.name, key, service, { via: sug ? 'suggestion' : 'dashboard' }));
+      const ran = store.auditOf(['step.context'], { task: key }).length > 0;
+      return { ...r, task: key, note: ran ? 'steps that ran keep what they were given; the next steps get this service\'s knowledge' : 'the steps get this service\'s knowledge' };
+    }
+    if (p.startsWith('/api/knowledge/')) return this.knowing(() => this.knowledgePost(p, b, who.name));
     if (p === '/api/kill') {
       const key = `workspace:${this.o.workspace}`;
       if (b.on === true) {
@@ -3281,23 +3793,90 @@ export class ApiServer {
   }
 
   /** An answer to what dop asked the requester (Clarifying), as the dashboard's form and the voice tool give it. */
-  private answerTask(who: Who, key: string, raw: string, suggestion?: unknown, via = 'dashboard'): { task: string; id: string; note: string } {
+  private answerTask(who: Who, key: string, raw: string, suggestion?: unknown, via = 'dashboard', open?: { choice: OpenChoice; questions: string[]; known: string }): { task: string; id: string; note: string } {
     this.personOnly(who);
     const t = this.task(key);
     const text = raw.trim();
     if (!text) throw new HttpError(400, 'text: the answer');
     if (text.length > 4000) throw new HttpError(400, 'at most 4000 characters');
-    if (t.state !== 'Clarifying') throw new HttpError(409, `${key} is ${t.state}: it asks nothing now`);
+    // Waiting: the question went unanswered past its expiry and the task paused (SPEC §7.4); the answer resumes it
+    if (t.state !== 'Clarifying' && t.state !== 'Waiting') throw new HttpError(409, `${key} is ${t.state}: it asks nothing now`);
     const red = makeRedactor();
     const asked = askedOf(this.o.store, key);
     const id = `dash-${createHash('sha256').update(`${key}\0${text}\0${this.now()}\0${Math.random()}`).digest('hex').slice(0, 12)}`;
     this.o.store.audit({ task: key, actor: who.name, kind: 'ticket.comment', data: { id, author: who.name, at: this.now(), text: red(text).slice(0, 4000), via } });
+    // questions sent open (SPEC §5.6.20): the triage reads what the person chose for them (operator.ts openAnswers)
+    if (open?.questions.length) this.o.store.audit({ task: key, actor: who.name, kind: 'answer.open', data: { comment: id, asked: asked?.at ?? null, open: open.choice, questions: open.questions.map((q) => red(q).slice(0, 500)), via } });
     // the answer came from Suggest answers: unchanged or edited (for learning what helps; never the text)
     this.o.askSuggester?.used(who.name, key, suggestion, text);
-    // durable facts from the answer (knowledge-answers.ts): read in the background, saved as the person's on the service
-    void this.o.answerKnowledge?.read(who.name, { task: key, kind: 'clarify', ref: id, questions: asked?.questions ?? [], answers: [red(text)] });
+    // durable facts from the answer (knowledge-answers.ts): read in the background, saved as the person's on the service;
+    // only what the person wrote, never the line of an open one
+    const known = open ? open.known : text;
+    if (known.trim()) void this.o.answerKnowledge?.read(who.name, { task: key, kind: 'clarify', ref: id, questions: asked?.questions ?? [], answers: [red(known)] });
     void this.kick(key);
-    return { task: key, id, note: 'written on the task; dop reads it and goes on' };
+    const n = open?.questions.length ?? 0;
+    return { task: key, id, note: n ? `written on the task; dop reads it and goes on (${n} open: ${open!.choice === 'decide' ? 'dop decides and states its assumption on the task' : 'asked again later'})` : 'written on the task; dop reads it and goes on' };
+  }
+
+  /**
+   * A person answers an ask of a task's step (or Before I start, Ask a person): facts saved, the waiting step woken. An
+   * agent's question (ask_person): the answer is kept on the task, and dop lifts its durable facts to the service.
+   */
+  private async answerAskAs(by: string, id: number, body: { answers?: unknown; save?: unknown }) {
+    const op = this.o.operator;
+    const lift = !!this.o.answerKnowledge && getAsk(this.o.store, id)?.kind === 'step';
+    const a = await op.answer(id, by, { answers: body.answers, save: body.save, ...(lift ? { scratch: true } : {}) });
+    const given = (a.answers ?? []).filter((x) => !isOpenAnswer(x.text));
+    if (lift && a.status === 'answered' && given.length) void this.o.answerKnowledge!.read(by, { task: a.task, kind: 'ask', ref: String(a.id), questions: given.map((x) => a.questions.find((q) => q.id === x.q)?.text ?? x.q), answers: given.map((x) => x.text) });
+    void this.kick(a.task);
+    return a;
+  }
+
+  /**
+   * The one answer path for whatever dop asks a person on a task now (SPEC §5.6.20, task-questions.ts): a Clarifying
+   * task gets the answer as a ticket comment, a waiting step its ask answered. The task page, the chat's answer card
+   * and MCP answer_question come here. `expect`: the question the answer was made for; another one now is a 409.
+   */
+  async answerQuestions(who: Who, key: string, given: { text?: string; answers?: string[]; open?: OpenChoice; suggestion?: unknown }, via: string, expect?: Pick<AnswerCard, 'kind' | 'ask'> & { asked?: number }): Promise<{ task: string; kind: TaskQuestions['kind']; step?: string; note: string; open: number }> {
+    this.personOnly(who);
+    const t = this.task(key);
+    const q = questionsNow(this.o.store, this.o.workspace, t.key);
+    if (!q) throw new HttpError(409, `${t.key} is ${t.state}: it asks nothing now`);
+    if (expect && !sameQuestion(q, { kind: expect.kind, ...(expect.ask ? { ask: expect.ask } : {}), at: expect.asked ?? q.at })) throw new HttpError(409, `${t.key} asks something else now: draft the answer again`);
+    const n = q.questions.length;
+    // one answer per question (a list, or a text numbered 1. … 3. … with gaps): the empty ones are open. A text that is
+    // not numbered that way answers the questions together, as before (nothing is open then)
+    const listed = given.answers ?? (given.text !== undefined ? partialAnswers(given.text, n) ?? undefined : undefined);
+    if (listed && listed.length > n) throw new HttpError(400, `${listed.length} answers for ${n} question(s): one per question, in their order`);
+    const choice = given.open ?? 'decide';
+    const answers = listed ? Array.from({ length: n }, (_, i) => (isOpenAnswer(listed[i]) ? '' : String(listed[i]).trim())) : splitAnswers(given.text ?? '', n);
+    if (listed && !answers.some(Boolean) && choice === 'later') throw new HttpError(400, 'nothing to send: write an answer, or let dop decide the open ones');
+    if (q.kind === 'clarify') {
+      if (!listed) {
+        const r = this.answerTask(who, t.key, given.text ?? joinAnswers(answers), given.suggestion, via);
+        return { task: t.key, kind: q.kind, note: r.note, open: 0 };
+      }
+      const c = composeAnswers(q.questions.map((x) => x.text), answers, choice);
+      const known = n === 1 ? answers[0]! : answers.map((x, i) => (x ? `${i + 1}. ${x}` : '')).filter(Boolean).join('\n');
+      const r = this.answerTask(who, t.key, c.text, given.suggestion, via, { choice, questions: c.open, known });
+      return { task: t.key, kind: q.kind, note: r.note, open: c.open.length };
+    }
+    // a step's ask: the open ones get the line of the choice as their answer (never saved as a fact), so the step's
+    // agent decides them and says so in its result, or asks them again when it needs them
+    const byId: Record<string, string> = {};
+    const save: Record<string, boolean> = {};
+    let open = 0;
+    q.questions.forEach((x, i) => {
+      if (answers[i]) byId[x.id] = answers[i]!;
+      else if (listed) { byId[x.id] = OPEN_TEXT[choice]; save[x.id] = false; open++; }
+    });
+    try { await this.answerAskAs(who.name, q.ask!, { answers: byId, save }); } catch (e) { if (e instanceof AskError) throw new HttpError(e.status, e.message); throw e; }
+    return { task: t.key, kind: q.kind, ...(q.step ? { step: q.step } : {}), note: `answered; ${q.step ? `step ${q.step}` : 'the task'} goes on${open ? ` (${open} open: ${choice === 'decide' ? 'dop decides and says what it assumed' : 'asked again later'})` : ''}`, open };
+  }
+
+  /** What happens to the open questions of an answer: `decide` (the default) or `later`; anything else is a 400. */
+  private openOf(v: unknown): OpenChoice {
+    try { return openChoiceOf(v); } catch (e) { throw new HttpError(400, (e as Error).message); }
   }
 
   // ---------------------------------------------------------------- decisions (SPEC §5.15)
@@ -3386,6 +3965,112 @@ export class ApiServer {
     throw new HttpError(404, 'not found');
   }
 
+  /**
+   * /api/cli-creds (docs/cli-credentials.md): GET the findings, their cards and decisions; GET /states where each
+   * credential's value comes from; GET /reach?credential= what a git credential reaches (read-only calls). Every
+   * change (connect, not now, never, undo, a copy, write per repository, scan again) is a person signed in with a code
+   * only: never an API token, MCP or an agent (directOnly).
+   */
+  private async cliCredsApi(req: http.IncomingMessage, method: string, p: string, who: Who, roles: string[]): Promise<unknown> {
+    const c = this.o.cliCreds;
+    if (!c) throw new HttpError(404, 'credentials from local CLIs are not in this install');
+    if (isSeat(who.name) || who.roles.some(isSeat)) throw new HttpError(403, `${who.name} may not see the sign-ins of a person's machine: only the profile's own people`);
+    const wrap = async <T>(f: () => T | Promise<T>): Promise<T> => {
+      try { return await f(); } catch (e) {
+        if (e instanceof CliCredsError) throw new HttpError(e.status, e.message);
+        if (e instanceof HttpError) throw e;
+        if (e instanceof SeatError) throw new HttpError(403, e.message);
+        throw new HttpError(409, (e as Error).message);
+      }
+    };
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (method === 'GET') {
+      if (p === '/api/cli-creds') return wrap(async () => { await c.fresh(url.searchParams.get('fresh') === '1'); return c.view({ canConnect: this.directPerson(who) }); });
+      if (p === '/api/cli-creds/states') return wrap(() => c.states());
+      if (p === '/api/cli-creds/reach') {
+        const name = url.searchParams.get('credential') ?? '';
+        this.directOnly(who);
+        return wrap(() => c.reach(who.name, name, url.searchParams.get('fresh') === '1'));
+      }
+      throw new HttpError(404, 'not found');
+    }
+    if (method !== 'POST') throw new HttpError(405, 'GET or POST');
+    this.directOnly(who);
+    const b = await this.body(req, 512 * 1024);
+    const str = (k: string) => (typeof b[k] === 'string' ? (b[k] as string) : '');
+    if (p === '/api/cli-creds/scan') return wrap(async () => { await c.scan(true, who.name); return c.view({ canConnect: true }); });
+    if (p === '/api/cli-creds/connect') return wrap(() => c.connect(who.name, roles, b.ids, b.copy));
+    if (p === '/api/cli-creds/dismiss') return wrap(() => c.dismiss(who.name, roles, b.ids, b.how));
+    if (p === '/api/cli-creds/undo') return wrap(() => c.undo(who.name, roles, b.ids));
+    if (p === '/api/cli-creds/copy') return wrap(() => c.copy(who.name, roles, str('credential')));
+    if (p === '/api/cli-creds/write') return wrap(() => c.setWrite(who.name, roles, str('credential'), b.repos));
+    // dop connect, in the person's own terminal: "Store a copy in dop" (the values they read there, as themselves)
+    if (p === '/api/cli-creds/upload') return wrap(() => c.upload(who.name, roles, b.items, b.values));
+    if (p === '/api/cli-creds/verify') return wrap(async () => ({ stale: await c.verify(true) }));
+    throw new HttpError(404, 'not found');
+  }
+
+  private credsCtx() { return { workspace: this.o.workspace, settings: () => this.o.settings!, store: this.o.store }; }
+
+  /** Is the password of the credentials file coming over loopback or TLS? A plain-HTTP address of the network is refused. */
+  private safeTransport(req: http.IncomingMessage): boolean {
+    if ((req.socket as { encrypted?: boolean }).encrypted) return true;
+    if (String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]!.trim() === 'https') return true;
+    const host = String(req.headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+    return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
+  }
+
+  /**
+   * /api/creds-file (the encrypted credentials file), /api/local-folders and /api/whole-home (a native dop). GET: any
+   * caller of the profile but a seat (names only). Unlock, the idle setting, a folder's read-write tick and the
+   * whole-home confirmation: a person signed in with a one-time code only (never an API token, MCP or an agent);
+   * Lock now: anyone signed in (locking is always safe).
+   */
+  private async nativeApi(req: http.IncomingMessage, method: string, p: string, who: Who, roles: string[]): Promise<unknown> {
+    if (isSeat(who.name) || who.roles.some(isSeat)) throw new HttpError(403, `${who.name} may not see this: only the profile's own people`);
+    const wrap = async <T>(f: () => T | Promise<T>): Promise<T> => {
+      try { return await f(); } catch (e) {
+        if (e instanceof CredsFileLockedError) throw new HttpError(e.status, e.message, e.retryAfter ? { 'retry-after': String(e.retryAfter) } : {});
+        if (e instanceof LocalFoldersError || e instanceof WholeHomeError) throw new HttpError(e.status, e.message);
+        if (e instanceof SeatError) throw new HttpError(403, e.message);
+        throw e;
+      }
+    };
+    if (p.startsWith('/api/creds-file')) {
+      const c = this.o.credsFile;
+      if (!c) throw new HttpError(404, 'no credentials file in this install (dop local up --creds-file <file>)');
+      if (method === 'GET' && p === '/api/creds-file') return c.view(this.credsCtx());
+      if (method !== 'POST') throw new HttpError(405, 'GET or POST');
+      if (p === '/api/creds-file/lock') return c.lock(who.name, 'Lock now', this.credsCtx());
+      this.directOnly(who);
+      const b = await this.body(req, 8 * 1024);
+      if (p === '/api/creds-file/unlock') {
+        if (!this.safeTransport(req)) throw new HttpError(403, 'the password of the credentials file is only taken over https or on this machine (127.0.0.1): put dop behind TLS');
+        return wrap(() => c.unlock(who.name, roles, b.password, this.credsCtx()));
+      }
+      if (p === '/api/creds-file/settings') return wrap(() => c.setIdle(who.name, roles, b.idleMinutes, this.credsCtx()));
+      throw new HttpError(404, 'not found');
+    }
+    const n = this.o.native;
+    if (!n) throw new HttpError(404, 'this dop is not native (dop local up --native)');
+    if (p === '/api/local-folders') {
+      if (method === 'GET') return n.folders.view();
+      if (method !== 'POST') throw new HttpError(405, 'GET or POST');
+      this.directOnly(who);
+      const b = await this.body(req, 8 * 1024);
+      return wrap(() => n.folders.setRw(who.name, b.path, b.rw, (kind, data) => this.o.store.audit({ actor: who.name, kind, data: { workspace: this.o.workspace, ...data } })));
+    }
+    const g = n.wholeHome;
+    if (!g) throw new HttpError(404, 'the whole home is not on (dop local up --native --whole-home)');
+    if (method === 'GET' && p === '/api/whole-home') return g.view();
+    if (method !== 'POST') throw new HttpError(405, 'GET or POST');
+    this.directOnly(who);
+    const b = await this.body(req, 8 * 1024);
+    if (p === '/api/whole-home/scan') return wrap(async () => { await g.refresh(); return g.view(); });
+    if (p === '/api/whole-home/confirm') return wrap(() => g.confirm(who.name, roles, b.typed, b.hash, this.o.store, this.o.workspace));
+    throw new HttpError(404, 'not found');
+  }
+
   // ---------------------------------------------------------------- a person's own: preferences, profile export and import
   private mayPrefs(who: Who): boolean { try { this.person(who, 'keep preferences'); return true; } catch { return false; } }
 
@@ -3451,7 +4136,13 @@ export class ApiServer {
       const map = b.map && typeof b.map === 'object' && !Array.isArray(b.map) ? Object.fromEntries(Object.entries(b.map as Record<string, unknown>).filter(([, v]) => typeof v === 'string').slice(0, 2000)) as Record<string, string> : undefined;
       const include = Array.isArray(b.include) ? b.include.filter((x): x is string => typeof x === 'string').slice(0, 20_000) : undefined;
       const o = { keepStatus: b.keepStatus === true, ...(map ? { map } : {}), ...(include ? { include } : {}) };
-      const read = await tr(() => kt.read(b));
+      const read = await tr(() => kt.readAny(b));
+      if (read.kind === 'documents') {
+        // a person's own Markdown or text (knowledge-doc-import.ts): folders as nodes or one node, read by the model on asking
+        const d = { layout: b.layout === 'one' ? 'one' as const : 'folders' as const, ...(str('root') ? { root: str('root')! } : {}), ...(map ? { map } : {}), ...(include ? { include } : {}), extract: b.extract === true };
+        if (p === '/api/knowledge/import/plan') return tr(() => kt.planDocs(read, d));
+        return tr(async () => { const r = await kt.applyDocs(read, who.name, { ...d, mode: b.mode === 'facts' ? 'facts' : 'documents' }); return { batch: r.batch, counts: r.plan.counts, failed: r.failed }; });
+      }
       if (p === '/api/knowledge/import/plan') return tr(() => kt.plan(read, who.name, o));
       return tr(() => { const r = kt.apply(read, who.name, o); return { batch: r.batch, counts: r.plan.counts, failed: r.failed }; });
     }
@@ -3892,10 +4583,15 @@ export class ApiServer {
       const ib = this.inbox();
       const items: { kind: string; ref: string; say: string; link?: string }[] = [];
       if (ib.killed) items.push({ kind: 'kill', ref: 'kill switch', say: `the kill switch is on (${ib.killed.reason})` });
+      // on call (SPEC §5.21): a page nobody acknowledged comes first; then what the watch left for a person
+      for (const pg of this.oncall.pages().filter((x) => x.severity !== 'test' && !x.notice)) items.push({ kind: 'page', ref: pg.id, say: `${pg.severity} page from ${pg.agent}, not acknowledged: ${pg.title}${pg.task ? ` (${spokenTask(pg.task)})` : ''}`, link: linkOf(actor, pg.task ? `task/${encodeURIComponent(pg.task)}` : 'inbox') });
+      for (const r of this.oncall.reports().filter((x) => x.waiting.length && x.to >= now() - 86_400_000)) items.push({ kind: 'night-report', ref: `night report ${r.agent}`, say: `the night report of ${r.title}: ${r.waiting.map((w) => `${spokenTask(w.task)} ${w.state === 'AwaitingApproval' ? 'waits for approval' : `is ${w.state}`}`).join(', ')}` });
       for (const a of ib.approvals) items.push({ kind: 'approval', ref: a.task, say: `${spokenTask(a.task)} waits for approval of step ${a.step ?? '?'}${a.tier ? ` (${a.tier})` : ''}${a.env ? ` in ${a.env}` : ''}: ${a.title}`, link: taskLink(actor, a.task) });
-      for (const t of store.listTasks({ workspace: ws, states: ['Clarifying'] })) {
-        const q = this.taskAsked(t.key)?.questions[0];
-        items.push({ kind: 'question', ref: t.key, say: `${spokenTask(t.key)} asks${q ? `: ${q}` : ' you something'}`, link: taskLink(actor, t.key) });
+      // what dop asks a person: a Clarifying task, or a plan step that waits for its requester's answer
+      for (const t of store.listTasks({ workspace: ws, states: ['Clarifying', 'Executing'] })) {
+        const q = questionsNow(store, ws, t.key);
+        if (!q && t.state !== 'Clarifying') continue;
+        items.push({ kind: 'question', ref: t.key, say: `${spokenTask(t.key)}${q?.step ? `, step ${q.step},` : ''} asks${q ? `: ${q.questions[0]!.text}` : ' you something'}`, link: taskLink(actor, t.key) });
       }
       const other = ib.sshCommands.length + ib.sql.length + ib.issues.length + ib.config.length + ib.outbox.length + ib.profiles;
       if (other) items.push({ kind: 'other', ref: 'needs you', say: `${other} more item${other === 1 ? '' : 's'} (commands, SQL, settings, messages) wait in dop`, link: linkOf(actor, 'inbox/needs') });
@@ -3906,6 +4602,15 @@ export class ApiServer {
         items.push({ kind: 'decision', ref: `decision ${d.id}`, say: `decision ${d.id} waits for your answer: ${d.title}`, link: linkOf(actor, 'inbox/decisions') });
       }
       if (this.o.knowledge) for (const f of this.o.knowledge.proposals().slice(0, 3)) items.push({ kind: 'fact', ref: `fact ${f.id}`, say: `fact ${f.id} waits for confirmation: ${String(f.text).slice(0, 120)}`, link: linkOf(actor, 'knowledge') });
+      // failures (SPEC §5.10.22): the open ones and the fixes that wait for approval (Needs you; the list: Why tasks fail)
+      const fl = this.autofix().list(30);
+      // the blocked ones are said above: here the failed ones and the fixes that wait for approval
+      const said = fl.items.filter((x) => x.open && (x.state === 'Failed' || x.fix?.status === 'proposed'));
+      const first = said[0];
+      if (first) {
+        const what = (first.fix ? fixLine(first.fix) : first.failure?.title ?? '').replace(/[.\s]+$/, '');
+        items.push({ kind: 'failures', ref: 'failures', say: `${said.length} failure${said.length === 1 ? '' : 's'} to look at${fl.proposals ? `, ${fl.proposals} fix${fl.proposals === 1 ? '' : 'es'} wait${fl.proposals === 1 ? 's' : ''} for approval` : ''}; first: ${spokenTask(first.task)}: ${what}`, link: linkOf(actor, 'tasks/failures') });
+      }
       const fresh = store.listFindings({ workspace: ws, status: 'open' }).filter((f) => f.first >= now() - 86_400_000 && !this.mutes.active(f));
       if (fresh.length) items.push({ kind: 'findings', ref: 'findings', say: `${fresh.length} new finding${fresh.length === 1 ? '' : 's'} today, first: finding ${fresh[0]!.id}, ${fresh[0]!.title}`, link: linkOf(actor, 'inbox/findings') });
       const n = items.length;
@@ -3926,11 +4631,23 @@ export class ApiServer {
       const fresh = store.listFindings({ workspace: ws, status: 'open' }).filter((f) => f.first >= day).length;
       const killed = store.isDenied([`workspace:${ws}`]);
       const usd = store.spent().day;
+      const fl = this.autofix().list(30);
+      const fixedN = fl.items.filter((x) => x.resolved && x.fix?.status === 'applied' && x.fix.actor === 'dop-autofix').length;
+      const weekly = this.weeklyFailures();
+      let kb: ReturnType<AfterTask['digest']> = null;
+      try { kb = this.o.afterTask ? this.o.afterTask.digest() : null; } catch { /* the line is left out */ }
+      const kbLine = kb && (kb.outdated || kb.new || kb.verified) ? `After ${kb.runs} task${kb.runs === 1 ? '' : 's'} dop re-checked the knowledge: ${[kb.outdated ? `${kb.outdated} outdated` : '', kb.new ? `${kb.new} new` : '', kb.verified ? `${kb.verified} verified` : ''].filter(Boolean).join(', ')}${kb.waiting ? `; ${kb.waiting} wait${kb.waiting === 1 ? 's' : ''} in Knowledge → To review` : ''}.` : '';
       const say = [`In the last 24 hours ${done} task${done === 1 ? '' : 's'} finished and ${failed} failed; ${waitingN} wait for a person, ${blocked} ${blocked === 1 ? 'is' : 'are'} blocked and ${running} ${running === 1 ? 'is' : 'are'} in progress.`,
         fresh ? `${fresh} new finding${fresh === 1 ? '' : 's'}.` : 'No new findings.',
         killed ? `The kill switch is on (${killed.reason}).` : '',
+        kbLine,
+        fl.open ? `${fl.open} failure${fl.open === 1 ? '' : 's'} open${fl.proposals ? `, ${fl.proposals} fix${fl.proposals === 1 ? '' : 'es'} to approve in Needs you` : ''}${fixedN ? `; dop fixed ${fixedN} by itself this week` : ''}.` : '',
+        weekly ? weekly.say : '',
         `Model spend today: $${usd.toFixed(2)}.`].filter(Boolean).join(' ');
-      return { say, done, failed, waiting: waitingN, blocked, running, newFindings: fresh, killSwitch: !!killed, spentUsdToday: usd };
+      // the night report (SPEC §5.21.4): the last watch of each on-call agent that ended within the day, or runs now
+      const nights = this.oncall.reports().filter((r) => r.running || r.to >= now() - 86_400_000);
+      const nightSay = nights.map((r) => `Night report: ${r.say}`).join(' ');
+      return { say: [say, nightSay].filter(Boolean).join(' '), nightReport: nights.map((r) => ({ agent: r.agent, title: r.title, from: r.from, to: r.to, running: r.running, rounds: r.rounds, incidents: r.incidents.length, pages: r.pages.length, actions: r.actions.length, notes: r.notes.length, waiting: r.waiting, say: r.say })), done, failed, waiting: waitingN, blocked, running, newFindings: fresh, killSwitch: !!killed, spentUsdToday: usd, failuresOpen: fl.open, fixProposals: fl.proposals, ...(weekly ? { weeklyFailures: weekly } : {}), ...(kb ? { knowledgeAfter: kb } : {}) };
     };
 
     const status = (_actor: McpActor, said: string): VoiceAnswer => {
@@ -3947,24 +4664,37 @@ export class ApiServer {
         say = `${sp} waits for an answer${q.length ? `: ${q[0]}` : ''}.`;
       } else if (t.state === 'Blocked') {
         say = `${sp} is blocked: ${blockedWhy(this.inbox().blocked.find((x) => x.task === t.key))}.`;
+      } else if (t.state === 'Executing' && questionsNow(store, ws, t.key)?.kind === 'ask') {
+        const q = questionsNow(store, ws, t.key)!;
+        say = `${sp} waits for an answer${q.step ? ` in step ${q.step}` : ''}: ${q.questions[0]!.text}${q.questions.length > 1 ? ` (and ${q.questions.length - 1} more)` : ''}.`;
       } else if (t.state === 'Executing' || t.state === 'Verifying') {
         const run = (v.steps as { step: string; state: string }[]).find((s) => s.state === 'running');
         say = `${sp} is ${t.state === 'Verifying' ? 'being checked' : 'running'}${run ? `, step ${run.step}` : ''}${eta ? `; ${eta}` : ''}.`;
       } else if (t.state === 'Done' || t.state === 'Failed') {
-        say = `${sp} ${t.state === 'Done' ? 'finished' : 'failed'} ${spokenAgo(t.updated, now())} ago.`;
+        const f = t.state === 'Failed' ? this.failures().of(t.key) : undefined;
+        say = `${sp} ${t.state === 'Done' ? 'finished' : 'failed'} ${spokenAgo(t.updated, now())} ago.${f ? ` Why: ${failureLine(f)}` : ''}`;
+        if (f) return { say, task: t.key, state: t.state, failure: { category: f.category, label: CATEGORY_LABEL[f.category], code: f.code, why: f.why, fix: f.fix.text, by: f.by } };
       } else say = `${sp} is ${t.state}${eta ? `; ${eta}` : ''}.`;
-      return { say, task: t.key, state: t.state };
+      const bf = t.state === 'Blocked' ? this.failures().of(t.key) : undefined;
+      return { say, task: t.key, state: t.state, ...(bf ? { failure: { category: bf.category, label: CATEGORY_LABEL[bf.category], code: bf.code, why: bf.why, fix: bf.fix.text, by: bf.by } } : {}) };
     };
 
     const explain = (actor: McpActor, said: string): VoiceAnswer => {
       const t = this.voiceTask(said);
       const sp = spokenTask(t.key);
+      if (t.state === 'Failed') {
+        const f = this.failures().of(t.key);
+        if (!f) return { say: `${sp} failed; dop found no cause in its record.`, task: t.key };
+        const link = taskLink(actor, t.key);
+        return { say: `${sp} failed. ${failureLine(f)} To fix: ${f.fix.text}`, task: t.key, open: link, failure: { category: f.category, label: CATEGORY_LABEL[f.category], code: f.code, why: f.why, fix: f.fix.text, where: f.fix.where, by: f.by, evidence: f.evidence } };
+      }
       if (t.state === 'Blocked') {
         const b = this.inbox().blocked.find((x) => x.task === t.key);
         if (b && 'source' in b && b.source) return { say: `${sp} waits for the source ${b.source}, which is off; it goes on when the source is on again.`, task: t.key };
         if (b && 'replan' in b && b.replan) { const link = taskLink(actor, t.key); return { say: `${sp} must plan again before it can go on, with a new approval; that is done in dop: ${link}`, open: link, task: t.key }; }
-        const fix = b && 'fix' in b && b.fix ? ` To fix: ${b.fix}.` : '';
-        return { say: `${sp} is blocked: ${blockedWhy(b)}.${fix}${b?.retry ? ` When it is fixed, say retry ${sp}.` : ''}`, task: t.key };
+        const bf = this.failures().of(t.key);
+        const fix = b && 'fix' in b && b.fix ? ` To fix: ${b.fix}.` : bf ? ` To fix: ${bf.fix.text}` : '';
+        return { say: `${sp} is blocked${bf ? ` (${CATEGORY_LABEL[bf.category]})` : ''}: ${blockedWhy(b)}.${fix}${b?.retry ? ` When it is fixed, say retry ${sp}.` : ''}`, task: t.key, ...(bf ? { failure: { category: bf.category, label: CATEGORY_LABEL[bf.category], code: bf.code, why: bf.why, fix: bf.fix.text, by: bf.by } } : {}) };
       }
       if (t.state === 'AwaitingApproval') {
         let who: Who | undefined;
@@ -3983,6 +4713,8 @@ export class ApiServer {
         const q = this.taskAsked(t.key)?.questions ?? [];
         return { say: `${sp} waits for an answer from its requester: ${q.join(' ') || 'dop asked a question'}. Say answer ${sp} with your answer.`, task: t.key };
       }
+      const wq = questionsNow(store, ws, t.key);
+      if (wq) return { say: `${sp}${wq.step ? `, step ${wq.step},` : ''} waits for an answer from its requester: ${wq.questions.map((x) => x.text).join(' ')} Say answer ${sp} with your answer.`, task: t.key };
       return { say: `${sp} is not blocked: it is ${t.state}.`, task: t.key };
     };
 
@@ -4008,12 +4740,25 @@ export class ApiServer {
           return { say: `The kill switch is on: running steps stopped and nothing new runs. Turning it off is done in dop: ${linkOf(actor, 'inbox')}`, killSwitch: true };
         }
         case 'answer_question': {
+          // the one answer path (answerQuestions): a Clarifying task, or a plan step that waits for its requester's answer
           const t = this.voiceTask(str('task', 200, true));
           const text = str('text', 4000, true);
-          if (t.state !== 'Clarifying') throw new McpToolError(`${spokenTask(t.key)} is ${t.state}: it asks nothing now.`);
-          const q = this.taskAsked(t.key)?.questions[0];
-          return prepare(actor, who, tool, `Answer ${spokenTask(t.key)}, ${t.title}${q ? `, which asked "${q.slice(0, 200)}"` : ''}, with: "${text.slice(0, 300)}".`,
-            () => plain(() => { this.answerTask(who, t.key, text, undefined, 'claude'); return { say: `Answered ${spokenTask(t.key)}; dop goes on.`, task: t.key }; }), t.key);
+          let choice: OpenChoice;
+          try { choice = openChoiceOf(a.open); } catch (e) { throw new McpToolError((e as Error).message); }
+          const q = questionsNow(store, ws, t.key);
+          if (!q) throw new McpToolError(`${spokenTask(t.key)} is ${t.state}: it asks nothing now.`);
+          const asked = q.questions.map((x, i) => `${q.questions.length > 1 ? `${i + 1}. ` : ''}${x.text.slice(0, 160)}`).join(' ');
+          const where = q.step ? `step ${q.step} of ${spokenTask(t.key)}, ${t.title}, which waits for ${q.questions.length > 1 ? `${q.questions.length} answers` : 'an answer'}` : `${spokenTask(t.key)}, ${t.title}`;
+          // numbered with gaps: the missing ones are open (dop decides them, or asks them again later)
+          const parts = partialAnswers(text, q.questions.length);
+          const open = parts ? parts.map((x, i) => (x ? 0 : i + 1)).filter(Boolean) : [];
+          if (parts && open.length === parts.length && choice === 'later') throw new McpToolError('Nothing to send: give at least one answer, or let dop decide the open ones (open: decide).');
+          const openSaid = open.length ? ` ${open.length === 1 ? `Question ${open[0]} is` : `Questions ${open.join(', ')} are`} left open: ${choice === 'decide' ? 'dop decides and states its assumption on the task' : 'dop asks again later'}.` : '';
+          return prepare(actor, who, tool, `Answer ${where}${asked ? `; it asked "${asked.slice(0, 400)}"` : ''}; with: "${text.slice(0, 300)}".${openSaid}`,
+            () => plain(async () => {
+              const r = await this.answerQuestions(who, t.key, { text, open: choice }, 'claude', { kind: q.kind, ...(q.ask ? { ask: q.ask } : {}), asked: q.at });
+              return { say: `Answered ${r.step ? `step ${r.step} of ` : ''}${spokenTask(t.key)}; dop goes on.${r.open ? ` ${r.open} left open: ${choice === 'decide' ? 'dop decides and says what it assumed' : 'asked again later'}.` : ''}`, task: t.key, ...(r.step ? { step: r.step } : {}), ...(r.open ? { open: r.open, choice } : {}) };
+            }), t.key);
         }
         case 'remember': {
           const mem = this.o.memory;
@@ -4146,15 +4891,22 @@ export class ApiServer {
           if (take === undefined) throw new McpToolError('take is true or false.');
           const unread = take ? unreadReason(target) : undefined;
           if (unread) throw new McpToolError(`${unread} Create it without take, or in a repository an intake of this profile reads.`);
+          // the service of the task dop takes: the caller's explicit field (checked), else the conversation's own page
+          const asked = str('service', 63) || undefined;
+          if (asked && !take) throw new McpToolError('service goes with take: true (it is the service of the task dop takes).');
+          const kv = this.o.knowledge;
+          if (asked) { if (!kv) throw new McpToolError('this install keeps no knowledge: leave service out'); try { kv.checkService(asked); } catch (e) { throw new McpToolError((e as Error).message); } }
+          const svc = take && kv ? asked ?? kv.serviceOfContext(last.context)?.service : undefined;
           let title = str('title', 255), body = str('body', 20_000), once: string = randomUUID();
           if (!title) { const d = await plain(() => issues.draft(who.name, last.id)); title = d.title; body = body || d.body; once = d.once; }
-          const takes = take ? `, and dop takes it now (label “${target.dopLabel}”, intake ${target.intake})` : '';
+          const takes = take ? `, and dop takes it now (label “${target.dopLabel}”, intake ${target.intake}${svc ? `, service ${svc}` : ''})` : '';
           return prepare(actor, who, tool, `Create an issue in ${target.label} from your conversation "${last.title.slice(0, 80)}": "${title.slice(0, 200)}"${takes}.${opts.tier === 'W1' ? ` It then waits for an approver (W1)${take ? '; dop takes it once it is filed' : ''}.` : ''}`, () => plain(async () => {
             const r = await issues.create(who.name, roles, { chat: last.id, once, target: target.id, title, body, labels: [], dop: take });
+            if (r.state === 'created' && svc && kv) kv.setTaskService(who.name, r.key, svc, { via: asked ? 'mcp' : 'chat', preset: true, ...(asked ? {} : { why: `from the conversation, created by ${who.name}` }) });
             return r.state === 'created'
-              ? { say: `Created ${r.key}${take ? '; dop takes it now' : ''}.`, ...r, take }
+              ? { say: `Created ${r.key}${take ? '; dop takes it now' : ''}${svc ? `, service ${svc}` : ''}.`, ...r, take, ...(svc ? { service: svc } : {}) }
               : { say: `The issue waits for an approver in dop${take ? '; dop takes it once it is filed' : ''}.`, state: 'waiting', take, open: linkOf(actor, 'inbox/needs') };
-          }), undefined, { take, target: target.id, ...(take ? { label: target.dopLabel, intake: target.intake } : {}) });
+          }), undefined, { take, target: target.id, ...(take ? { label: target.dopLabel, intake: target.intake } : {}), ...(svc ? { service: svc } : {}) });
         }
         default: throw new McpToolError(`unknown control tool ${tool}`);
       }
@@ -4247,10 +4999,14 @@ export class ApiServer {
         const id = `${actor.name}-${createHash('sha256').update(`${key}\0${text}\0${this.now()}\0${Math.random()}`).digest('hex').slice(0, 12)}`;
         store.audit({ task: key, actor: actor.name, kind: 'ticket.comment', data: { id, author: actor.name, at: this.now(), text: red(text).slice(0, 4000), via: actor.person ? 'claude' : actor.name.split(':')[0], ...(kind === 'plan' ? { proposal: 'plan' } : {}) } });
         // a question dop asked waits for this answer: the task goes on
-        if (t.state === 'Clarifying') void this.kick(key);
+        if (t.state === 'Clarifying' || t.state === 'Waiting') void this.kick(key);
         return { task: key, id, note: kind === 'plan' ? 'written on the task; the planner considers it, the tiers decide what waits for approval' : 'written on the task' };
       },
       openTask: (actor, i) => {
+        // the caller's explicit service, checked before anything is opened; never read from the ticket's text
+        const kv = i.service ? this.o.knowledge : undefined;
+        if (i.service && !kv) throw new Error('this install keeps no knowledge: open it without service');
+        if (i.service) { try { kv!.checkService(i.service); } catch (e) { throw new Error((e as Error).message); } }
         if (!store.takeQuota(`mcp-write:${actor.name}`, 1, 30, 30 / 3600)) throw new Error('at most 30 messages and new tasks an hour for one caller');
         const prefix = actor.name.startsWith('hyperhands:') ? 'HH' : 'MCP';
         const re = new RegExp(`^${prefix}-(\\d+)$`);
@@ -4258,8 +5014,9 @@ export class ApiServer {
         const key = `${prefix}-${n}`;
         const t = this.o.operator.intake({ key, title: i.title, ...(i.body ? { body: i.body } : {}), requester: actor.name }, actor.name);
         if (!t) throw new Error(`${key} was taken already; try again`);
+        if (i.service) kv!.setTaskService(actor.name, key, i.service, { via: 'mcp' });
         void this.kick(key);
-        return { task: key, state: t.state };
+        return { task: key, state: t.state, ...(i.service ? { service: i.service, say: `Opened ${key} for the service ${i.service}.` } : {}) };
       },
       writesBlocked: () => {
         const ro = this.o.licence ? readOnlyReason(this.o.licence()) : undefined;
@@ -4290,7 +5047,7 @@ export class ApiServer {
 
   private async monitoringQuery(b: Record<string, unknown>, by: string): Promise<unknown> {
     const m = this.o.monitoring;
-    if (!m || !m.enabled) throw new HttpError(409, 'no monitoring connection here: add one in Sources → Systems → List');
+    if (!m || !m.enabled) throw new HttpError(409, 'no monitoring connection here: add one in Connections → All sign-ins');
     const v = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).trim() : '');
     const ctx = { by, ...(v('task') ? { task: v('task') } : {}) };
     const conn = v('connection') || undefined;
@@ -4366,6 +5123,227 @@ export class ApiServer {
     try { return await f(this.o.chatIssues); } catch (e) { throw e instanceof ChatIssueError || e instanceof ChatError ? new HttpError(e.status, e.message) : e; }
   }
 
+  /** The inputs of an agent's Tools rows (agent-tools.ts): its servers, credentials and their state, repositories, proposals. */
+  private toolInputs(agent: string): { entry: NonNullable<ReturnType<Catalogue['find']>>; input: Parameters<typeof agentToolRows>[0] } {
+    const entry = this.catalogue.find('Agent', agent, this.o.workspace);
+    if (!entry || !entry.resource) throw new HttpError(404, `no agent ${agent} in this profile`);
+    const servers = new Map([...this.mine<ToolServer>('ToolServer')].map(([n, t]) => [n, t.spec]));
+    const creds = new Map([...this.mine<Credential>('Credential')].map(([n, c]) => [n, c.spec]));
+    let items: { kind: string; name: string; state: string; reason: string }[] = [];
+    try {
+      items = servicesView({ workspace: this.o.workspace, catalogue: this.catalogue, connections: this.o.connections ? this.o.connections.list() : [], intakes: this.o.connections ? this.o.connections.intakes() : [], health: this.o.health?.() ?? [] }).services.flatMap((x) => x.items);
+    } catch { /* no state: the rows say nothing about sign-ins being ok */ }
+    let repos: { repo: string; host: string }[] = [];
+    try { repos = repositoriesView({ catalogue: this.catalogue, workspace: this.o.workspace, tree: this.o.knowledge?.tree() ?? new KnowledgeTree(this.catalogue, this.o.workspace) }).repos.map((r) => ({ repo: r.repo, host: r.host })); } catch { /* none */ }
+    const pend = this.o.settings?.pendingFor('Agent', agent, entry.workspace || undefined);
+    const pendingServers = new Map<string, number>();
+    for (const b of builtinServers()) { const x = this.o.settings?.pendingFor('ToolServer', b.name, this.o.workspace); if (x) pendingServers.set(b.name, x.id); }
+    return {
+      entry,
+      input: {
+        agent: (entry.resource as Agent).spec, servers, creds, repos, pendingServers,
+        credState: (n) => { const i = items.find((x) => x.kind === 'Credential' && x.name === n); return i ? { state: i.state, reason: i.reason } : undefined; },
+        ...(pend ? { pending: { id: pend.id, tools: ((pend.doc as { spec?: Agent['spec'] }).spec ?? {}).tools } } : {}),
+      },
+    };
+  }
+
+  private agentToolRows(agent: string): AgentToolRow[] { return agentToolRows(this.toolInputs(agent).input); }
+
+  // ---------------------------------------------------------------- Connect a system (connect-system.ts)
+  private credStates(): (n: string) => { state: string; reason: string } | undefined {
+    let items: { kind: string; name: string; state: string; reason: string }[] = [];
+    try {
+      items = servicesView({ workspace: this.o.workspace, catalogue: this.catalogue, connections: this.o.connections ? this.o.connections.list() : [], intakes: this.o.connections ? this.o.connections.intakes() : [], health: this.o.health?.() ?? [] }).services.flatMap((x) => x.items);
+    } catch { /* no state */ }
+    return (n) => { const i = items.find((x) => x.kind === 'Credential' && x.name === n); return i ? { state: i.state, reason: i.reason } : undefined; };
+  }
+
+  private connectCtx(): BundleContext {
+    const spec = <T extends { spec: unknown }>(kind: string) => new Map([...this.mine<T>(kind)].map(([n, r]) => [n, r.spec as T['spec']]));
+    const agents = new Map<string, { spec: Agent['spec'] } & Record<string, unknown>>();
+    for (const [n] of this.mine<Agent>('Agent')) {
+      const e = this.catalogue.find('Agent', n, this.o.workspace);
+      const cur = e ? this.settings().resource('Agent', n, e.workspace || undefined) : undefined;
+      if (cur?.doc) agents.set(n, structuredClone(cur.doc) as { spec: Agent['spec'] } & Record<string, unknown>);
+    }
+    return {
+      workspace: this.o.workspace, templates: this.templating((t) => t.catalogue),
+      creds: spec<Credential>('Credential'), servers: spec<ToolServer>('ToolServer'), intakes: spec<Intake>('Intake'), sources: spec<Source>('Source'), agents,
+      exists: (kind, name) => this.settings().has(kind, name),
+    };
+  }
+
+  private connectCards(): ConnectionCard[] {
+    const ctx = this.connectCtx();
+    const agents = new Map([...ctx.agents].map(([n, d]) => [n, d.spec]));
+    const refs = (c: string) => [...this.mine<{ spec: Record<string, unknown> }>('Playbook')].filter(([, r]) => JSON.stringify(r.spec).includes(`"${c}"`)).map(([n]) => `Playbook ${n}`);
+    return connectionCards({ creds: ctx.creds, servers: ctx.servers, intakes: ctx.intakes, sources: ctx.sources, agents, credState: this.credStates(), refs });
+  }
+
+  /** Connections: one card per system, the sign-ins only models use (Models) and the ones nothing uses. */
+  private connectSystems(who: Who): SystemsView {
+    const ctx = this.connectCtx();
+    const agents = new Map([...ctx.agents].map(([n, d]) => [n, d.spec]));
+    const refs = (c: string) => [...this.mine<{ spec: Record<string, unknown> }>('Playbook')].filter(([, r]) => JSON.stringify(r.spec).includes(`"${c}"`)).map(([n]) => `Playbook ${n}`);
+    let found: { via: string; state?: string; exists?: boolean }[] = [];
+    if (this.o.cliCreds && !isSeat(who.name)) { try { found = (this.o.cliCreds.view({ canConnect: this.directPerson(who) }) as { items: typeof found }).items; } catch { /* none */ } }
+    const connections = this.o.connections ? this.o.connections.list().map((c) => ({ name: c.name, provider: c.provider, title: c.title, usedBy: c.usedBy, ...(typeof c.public?.route === 'string' ? { route: c.public.route } : {}) })) : [];
+    // how each reader does: a Source by its last read or push, an Intake by whether its sign-in is there
+    let intakes: { name: string; connected: boolean; note: string }[] = [];
+    try { intakes = this.o.connections?.intakes() ?? []; } catch { /* no state */ }
+    const readState = (kind: 'Intake' | 'Source', name: string): ReadState | undefined => {
+      if (kind === 'Source') {
+        const st = this.o.sources?.state(name);
+        return st ? { state: st.ok ? 'ok' : 'failing', at: st.at, ...(st.note ? { reason: st.note } : {}), ...(st.pushedAt ? { pushedAt: st.pushedAt } : {}) } : undefined;
+      }
+      const it = intakes.find((x) => x.name === name);
+      return it ? { state: it.connected ? 'ok' : 'unset', reason: it.note } : undefined;
+    };
+    const modelConfigs = new Map([...this.mine<ModelConfig>('ModelConfig')].map(([n, r]) => [n, { model: r.spec.model, route: r.spec.route, ...(r.spec.credential ? { credential: r.spec.credential } : {}) }]));
+    const modelProviders = new Map([...this.mine<ModelProvider>('ModelProvider')].map(([n, r]) => [n, r.spec.credential ? { credential: r.spec.credential } : {}]));
+    return systemsView({ creds: ctx.creds, servers: ctx.servers, intakes: ctx.intakes, sources: ctx.sources, agents, credState: this.credStates(), refs, connections, found, readState, modelConfigs, modelProviders, now: this.now() });
+  }
+
+  private async connectView(who: Who) {
+    const ctx = this.connectCtx();
+    const st = this.credStates();
+    let found: { id: string; via: string; title: string; credentialName?: string; state: string; exists?: boolean; cannot?: string }[] = [];
+    let helper = false;
+    if (this.o.cliCreds && !isSeat(who.name)) {
+      try { const v = this.o.cliCreds.view({ canConnect: this.directPerson(who) }) as { helper: boolean; items: typeof found }; helper = v.helper; found = v.items; } catch { /* none */ }
+    }
+    const conns = this.o.connections ? this.o.connections.list() : [];
+    const tc = ctx.templates;
+    const asks = (id: string | undefined, names: string[] = []) => {
+      const t = id ? tc.templates.find((x) => x.id === id) : undefined;
+      return t ? t.inputs.filter((i) => names.includes(i.name)) : [];
+    };
+    return {
+      canConnect: this.directPerson(who), helper,
+      agents: [...ctx.agents].map(([n, d]) => ({ name: n, title: String((d.metadata as { title?: string } | undefined)?.title ?? (d.spec as { title?: string }).title ?? n), role: d.spec.role })),
+      systems: SYSTEMS.map((sys) => ({
+        id: sys.id, title: sys.title, line: sys.line, provider: sys.provider ?? null, noSignIn: !!sys.noSignIn,
+        credentials: [...ctx.creds].filter(([, c]) => systemOf(c)?.id === sys.id).map(([n, c]) => ({ name: n, type: c.type, how: signInHow(c), store: typeof c.source?.store === 'string' ? c.source.store : null, ...(st(n) ?? { state: 'unknown', reason: 'not checked yet' }) })),
+        found: found.filter((x) => (sys.via ?? []).includes(x.via)).map((x) => ({ id: x.id, title: x.title, credential: x.credentialName ?? null, state: x.state, exists: !!x.exists, ...(x.cannot ? { cannot: x.cannot } : {}) })),
+        canStore: !!sys.credential,
+        connections: sys.provider ? conns.filter((c) => c.provider === sys.provider || (sys.id === 'github' && c.provider === 'github-app')).map((c) => c.name) : [],
+        credentialAsks: asks(sys.credential?.template, sys.credential?.asks),
+        reads: sys.reads ? { what: sys.reads.what, kind: sys.reads.kind, asks: asks(sys.reads.template, sys.reads.asks) } : null,
+        tools: sys.tools ? { asks: asks(sys.tools.template, sys.tools.asks) } : null,
+      })),
+    };
+  }
+
+  private async connectSave(who: Who, roles: string[], b: Record<string, unknown>) {
+    const dry = b.dry === true;
+    const req: BundleRequest = {
+      system: String(b.system ?? ''),
+      ...(typeof b.credential === 'string' && b.credential ? { credential: b.credential } : {}),
+      ...(b.newCredential && typeof b.newCredential === 'object' ? { newCredential: b.newCredential as BundleRequest['newCredential'] } : {}),
+      reads: b.reads && typeof b.reads === 'object' ? b.reads as BundleRequest['reads'] : null,
+      tools: b.tools && typeof b.tools === 'object' ? { ...(b.tools as NonNullable<BundleRequest['tools']>), agents: Array.isArray((b.tools as { agents?: unknown }).agents) ? ((b.tools as { agents: unknown[] }).agents).map(String) : [] } : null,
+    };
+    const cli = typeof b.cli === 'string' ? b.cli : '';
+    let ctx = this.connectCtx();
+    let connected: { credential: string; status: string; proposal?: number } | undefined;
+    if (cli) {
+      if (!this.o.cliCreds) throw new HttpError(404, 'credentials from local CLIs are not in this install');
+      const v = this.o.cliCreds.view({ canConnect: this.directPerson(who) }) as { items: { id: string; credentialName?: string; credentialType?: string; state: string; exists?: boolean }[] };
+      const x = v.items.find((i) => i.id === cli);
+      if (!x || !x.credentialName) throw new HttpError(404, `no sign-in ${cli} found on this machine`);
+      if (x.state === 'connected' && x.exists) req.credential = x.credentialName;
+      else if (dry) { req.credential = x.credentialName; ctx = { ...ctx, creds: new Map(ctx.creds).set(x.credentialName, { type: (x.credentialType ?? 'github-token') as Credential['spec']['type'], source: { cli: cli.split(':')[0] } } as unknown as Credential['spec']) }; }
+      else {
+        this.directOnly(who);
+        let r: Awaited<ReturnType<NonNullable<ApiOptions['cliCreds']>['connect']>>;
+        try { r = await this.o.cliCreds.connect(who.name, roles, [cli]); } catch (e) { throw new HttpError(409, (e as Error).message); }
+        if (r.failed.length) throw new HttpError(409, r.failed[0]!);
+        connected = r.connected[0];
+        if (!connected) throw new HttpError(409, 'nothing was connected');
+        if (connected.status === 'proposed') return { status: 'proposed', id: connected.proposal, items: [{ kind: 'Credential', name: connected.credential, status: 'proposed' }], note: 'the sign-in waits for approval: connect the rest once it is approved' };
+        req.credential = connected.credential;
+        ctx = this.connectCtx();
+      }
+    }
+    let plan;
+    try { plan = planBundle(req, ctx); } catch (e) { throw new HttpError(400, (e as Error).message); }
+    if (Object.keys(plan.problems).length) throw new HttpError(422, Object.values(plan.problems).join('; '), {}, { problems: plan.problems });
+    const parts = plan.parts.map((x) => ({ kind: x.kind, name: x.name, isNew: x.isNew, what: x.what }));
+    const why = (typeof b.why === 'string' && b.why.trim()) || `connect ${plan.system.title}${plan.credential ? ` (${plan.credential})` : ''}`;
+    if (dry) {
+      if (!plan.parts.length) return { dry: true, parts, credential: plan.credential, server: plan.server ?? null, reads: plan.reads ?? null, approval: false };
+      const docs = plan.parts.map((x) => x.doc);
+      const checks = docs.map((d, i) => this.settings().check({ doc: d }, docs.filter((_, j) => j !== i)));
+      return { dry: true, credential: plan.credential, server: plan.server ?? null, reads: plan.reads ?? null, approval: checks.some((c) => c.ok && !c.unchanged && c.tier === 'W1'),
+        parts: parts.map((x, i) => ({ ...x, tier: checks[i]!.tier, unchanged: checks[i]!.unchanged, errors: [...checks[i]!.errors, ...checks[i]!.breaks] })) };
+    }
+    if (!plan.parts.length) return { status: connected ? 'running' : 'unchanged', credential: plan.credential, items: connected ? [{ kind: 'Credential', name: connected.credential, status: 'saved' }] : [] };
+    try {
+      const r = this.settings().saveBundle(plan.parts.map((x) => x.doc), who.name, why);
+      return { ...r, credential: plan.credential, server: plan.server ?? null, reads: plan.reads ?? null, items: [...(connected ? [{ kind: 'Credential', name: connected.credential, status: 'saved', isNew: true, tier: 'now', changes: [] }] : []), ...r.items] };
+    } catch (e) { throw this.pendingConflict(e, who) ?? new HttpError(422, (e as Error).message); }
+  }
+
+  /** Remove a connection: all of it or the parts named; a Credential something else still names is kept. */
+  private connectRemove(who: Who, b: Record<string, unknown>) {
+    const cred = typeof b.credential === 'string' ? b.credential : null;
+    const card = this.connectCards().find((c) => c.credential === cred && (cred || c.tools.some((t) => t.server === b.server)));
+    if (!card) throw new HttpError(404, cred ? `no connection of ${cred}` : 'no such connection');
+    const parts = b.parts === 'all' ? 'all' : Array.isArray(b.parts) ? (b.parts as { kind?: unknown; name?: unknown }[]).map((x) => ({ kind: String(x.kind), name: String(x.name) })) : [];
+    if (parts !== 'all' && !parts.length) throw new HttpError(400, 'parts: "all" or the parts to remove');
+    const plan = removalPlan(card, parts);
+    const why = (typeof b.why === 'string' && b.why.trim()) || `removed from the connection${cred ? ` ${cred}` : ''}`;
+    const done: { kind: string; name: string; status: string }[] = [];
+    const ctx = this.connectCtx();
+    for (const a of [...new Set(plan.grants.map((g) => g.agent))]) {
+      const doc = ctx.agents.get(a);
+      if (!doc) continue;
+      for (const g of plan.grants.filter((x) => x.agent === a)) { const sp = ctx.servers.get(g.server); if (sp) withLevel(doc, g.server, 'off', sp, ctx.creds, ctx.servers); }
+      if (cred && plan.remove.some((r) => r.kind === 'Credential') && (doc.spec.credentials ?? []).includes(cred)) { doc.spec.credentials = doc.spec.credentials!.filter((c) => c !== cred); if (!doc.spec.credentials.length) delete doc.spec.credentials; }
+      try { const r = this.settings().save({ doc }, who.name, why); done.push({ kind: 'Agent', name: a, status: r.status === 'proposed' ? 'proposed' : 'saved' }); } catch (e) { throw new HttpError(422, `Agent ${a}: ${(e as Error).message}`); }
+    }
+    for (const r of plan.remove) {
+      const e = this.catalogue.find(r.kind as 'Credential', r.name, this.o.workspace);
+      try { this.settings().remove(r.kind, r.name, e?.workspace || undefined, who.name, why); done.push({ ...r, status: 'removed' }); } catch (x) {
+        if (r.kind === 'Credential') { done.push({ ...r, status: 'kept' }); return { done, keep: `kept: ${(x as Error).message}` }; }
+        throw new HttpError(422, `${r.kind} ${r.name}: ${(x as Error).message}`);
+      }
+    }
+    return { done, ...(plan.keep ? { keep: plan.keep } : {}) };
+  }
+
+  /**
+   * One switch: the server at off, read or write (its scope with it). A built-in server the profile lacks is added
+   * first (a proposal when it gives more: then the agent waits for it). Everything through Settings' save.
+   */
+  private setAgentTool(who: Who, agent: string, server: string, level: string, repositories: string[] | null | undefined, why?: string): { status: string; id?: number; version?: number; server: string; level: string; step?: 'server' } {
+    if (!['off', 'read', 'write'].includes(level)) throw new HttpError(400, 'level is off, read or write');
+    if (!server) throw new HttpError(400, 'server: the ToolServer');
+    const { entry, input } = this.toolInputs(agent);
+    if (input.pending && level !== 'off') throw new HttpError(409, `proposal #${input.pending.id} of ${agent} waits for approval: approve or reject it first`);
+    let spec = input.servers.get(server);
+    const servers = new Map(input.servers);
+    const save = (doc: Record<string, unknown>, reason: string) => {
+      try { return this.settings().save({ doc }, who.name, reason); } catch (e) { throw this.pendingConflict(e, who) ?? new HttpError(422, (e as Error).message); }
+    };
+    if (!spec) {
+      const b = level === 'off' ? undefined : builtinSpec(server, input);
+      if (!b) throw new HttpError(404, `no ToolServer ${server} in this profile`);
+      const r = save({ apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'ToolServer', metadata: { name: server, workspace: this.o.workspace }, spec: b }, `added for ${agent} from the Tools switch`);
+      if (r.status === 'proposed') return { status: 'proposed', id: r.id, server, level, step: 'server' };
+      spec = b;
+      servers.set(server, b);
+    }
+    const cur = this.settings().resource('Agent', agent, entry.workspace || undefined);
+    if (!cur.doc) throw new HttpError(409, `Agent ${agent} does not read: open it in YAML`);
+    const doc = structuredClone(cur.doc) as { spec: Agent['spec'] };
+    try { withLevel(doc, server, level as 'off' | 'read' | 'write', spec, input.creds, servers, repositories); } catch (e) { throw new HttpError(422, (e as Error).message); }
+    const words = level === 'off' ? `${server} taken away from ${agent}` : `${server} at ${level === 'read' ? 'read' : 'read + write'} for ${agent}${repositories?.length ? ` (only ${repositories.join(', ')})` : ''}`;
+    const r = save(doc as unknown as Record<string, unknown>, why?.trim() || words);
+    return { status: r.status, ...(r.status === 'proposed' ? { id: r.id } : { version: (r as { version?: number }).version }), server, level };
+  }
+
   /**
    * A person who may ask the chat to create directly: signed in to the dashboard with a one-time code, or a terminal a
    * person signed in. Never an API token (nor a dashboard opened with one), MCP, the Claude connector or a seat.
@@ -4382,6 +5360,16 @@ export class ApiServer {
   private async directing<T>(f: (d: ChatDirect) => T | Promise<T>): Promise<T> {
     if (!this.o.chatDirect) throw new HttpError(404, 'the chat does not create directly in this install');
     try { return await f(this.o.chatDirect); } catch (e) { throw e instanceof ChatDirectError || e instanceof ChatIssueError ? new HttpError(e.status, e.message) : e; }
+  }
+
+  private async answering<T>(f: (x: ChatAnswers) => T | Promise<T>): Promise<T> {
+    if (!this.o.chatAnswers) throw new HttpError(404, 'the chat does not draft answers in this install');
+    try { return await f(this.o.chatAnswers); } catch (e) { if (e instanceof HttpError) throw e; throw e instanceof ChatAnswersError ? new HttpError(e.status, e.message) : e; }
+  }
+
+  private async chatAccessing<T>(f: (x: ChatAccess) => T | Promise<T>): Promise<T> {
+    if (!this.o.chatAccess) throw new HttpError(404, 'the chat does not ask for rights in this install');
+    try { return await f(this.o.chatAccess); } catch (e) { if (e instanceof HttpError) throw e; throw e instanceof ChatAccessError ? new HttpError(e.status, e.message) : e; }
   }
 
   private chatting<T>(f: (c: ChatService) => T): T {
@@ -4461,12 +5449,36 @@ export class ApiServer {
         res.write(`event: session\ndata: ${JSON.stringify(this.sessionView(x))}\n\n`);
       }
     };
-    const t = setInterval(tick, this.o.pollMs ?? 500);
-    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
-    tick();
     const end = () => { clearInterval(t); clearInterval(ping); this.streams.delete(res); };
+    const safe = this.streamTick(`session stream ${task}`, tick, res, end);
+    const t = setInterval(safe, this.o.pollMs ?? 500);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    safe();
     req.on('close', end);
     res.on('error', end);
+  }
+
+  /**
+   * A stream's tick that never throws out of its timer (an exception there would end core): the store away for now
+   * (the cluster busy or electing) skips turns, waiting longer each time (1 s up to 30 s), and the stream stays open
+   * and goes on where it was; any other failure ends that stream (the page opens it again), never the process.
+   */
+  private streamTick(what: string, tick: () => void, res: http.ServerResponse, end: () => void): () => void {
+    let wait = 0, until = 0;
+    return () => {
+      if (Date.now() < until) return;
+      try { tick(); wait = 0; } catch (e) {
+        if (storeAway(e)) {
+          if (!wait) console.error(`${what}: the store is away, the stream waits (${String((e as Error).message).split('\n')[0]!.slice(0, 200)})`);
+          wait = Math.min(Math.max(wait * 2, 1000), 30_000);
+          until = Date.now() + wait;
+          return;
+        }
+        console.error(`${what} ended: ${String((e as Error)?.message ?? e).split('\n')[0]!.slice(0, 200)}`);
+        end();
+        try { res.end(); } catch { /* the socket is gone */ }
+      }
+    };
   }
 
   private sse(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -4503,10 +5515,11 @@ export class ApiServer {
         res.write(`event: worklog\ndata: ${JSON.stringify({ item: x.item, seq: x.seq, ...(l ? { last: { at: l.at, stream: l.stream, text: l.text.split('\n')[0]!.slice(0, 240) } } : {}) })}\n\n`);
       }
     };
-    const t = setInterval(tick, this.o.pollMs ?? 500);
-    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
-    tick();
     const end = () => { clearInterval(t); clearInterval(ping); this.streams.delete(res); };
+    const safe = this.streamTick('event stream', tick, res, end);
+    const t = setInterval(safe, this.o.pollMs ?? 500);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    safe();
     req.on('close', end);
     res.on('error', end);
   }

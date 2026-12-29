@@ -96,7 +96,7 @@ describe.runIf(!!PW)('People: add with an invite link, change, remove', () => {
       await page.check('[data-person-edit=boris] input[value=platform-lead]');
       await page.click('[data-person-save=boris]');
       await page.waitForSelector('[data-person=boris] [data-role-link=platform-lead]');
-      expect(await page.getAttribute('[data-person=boris] [data-role-link=platform-lead]', 'href')).toBe('#settings/access/permissions');
+      expect(await page.getAttribute('[data-person=boris] [data-role-link=platform-lead]', 'href')).toBe('#settings/access/rules/permissions');
       await page.click('[data-person-remove=boris]');
       await page.waitForSelector('[data-person=boris]', { state: 'detached' });
       expect((await bctx.request.get(`${w.url}/api/me`)).status()).toBe(401);

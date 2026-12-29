@@ -2,16 +2,88 @@
 
 Everything the operator does is set by resources: `Workspace`, `ModelConfig`, `ToolServer`, `Credential`, `Agent`,
 `Playbook`, `Policy`, `Intake` (and `Source` for the operators it reads). They start as YAML files in a folder
-(`examples/agents` is the reference); on the first start they are imported into `config.db`, and from then on
-`config.db` is the source of truth. Every save is a version with who, when and why.
+(a fresh install has only the base one, `images/core/agents`: a profile `main` and its strictest rules;
+`examples/agents` is the reference catalogue, never loaded by itself); on the first start they are imported into
+`config.db`, and from then on `config.db` is the source of truth. Every save is a version with who, when and why.
 
 The dashboard's **Settings** page and the `config`, `connection` and `operators` commands do the same things. From
 source, add the folder flags (`--agents <dir> --data <dir> --ws <name>`); in Docker, prefix with
 `docker compose run -T --rm core`.
 
+## Connect a system: one form, one save
+
+Connecting something used to mean four editors: a Credential, a Source or Intake, a ToolServer and each Agent's
+grants. **Connect a system** (`#connect`; the one **+ Connect a system** button of Connections, every other add in
+dop, an agent's Tools, or the chat: "connect GitHub", «подключи github») is one form:
+
+1. **The system**: GitHub, GitLab, Bitbucket, Gitea, Kubernetes, servers over SSH, AWS, Jira, Linear, Slack,
+   Prometheus Alertmanager, Prometheus.
+2. **Its sign-in**: what the system has already comes first ("You already have a GitHub sign-in: github (token). Use
+   it?"), then a Credential of the profile, a sign-in **found on this machine** (gh, glab, kubeconfig, AWS
+   profiles; connected by reference, nothing copied: [cli-credentials.md](cli-credentials.md)), or a stored connection
+   (**Add a token** stores one on the secret form first; the value never goes into a resource).
+3. **What dop does with it**: **Read tickets** or **Read alerts** (an Intake or a Source that signs in with it) and
+   **Tools for agents** (a ToolServer from the template catalogue, at **Read** or **Read + write**, for the agents
+   ticked; writes still go through their tier when they run).
+
+The form shows what one save makes before it is made (`POST /api/connect` with `dry: true`). What exists is reused:
+the server or the reader that signs in with that credential is not made twice. The save makes or changes every part
+together (`POST /api/connect`). When none of the parts gives more access, all of it is in force at once; when one
+does (an agent gets tools or a credential), the whole bundle is **one proposal**: the last part that needs approval
+is its head, the others wait with it (in the Inbox: "One approval makes all of it: new ToolServer/…"); Approve makes
+every part in order, Reject drops every part.
+
+## Connections: one card per system
+
+**Connections** is an item of the menu (`#connections`): one card per external system dop works with (GitHub,
+Gitea, a cluster, servers over SSH, Jira, Slack, an Alertmanager…), grouped automatically (`GET /api/connect/systems`):
+every sign-in of that system, the readers and the tool servers, and what was found on this machine. Its title row has
+the one add, **+ Connect a system**.
+
+A card's state:
+
+- **works**: every sign-in of it works.
+- **connected, no sign-in needed**: its parts need none and are on: an Alertmanager that pushes to dop's webhook (a
+  Source with `alertmanager.receive: true`), a polled Alertmanager without a credential, tools that reach a system
+  inside your network without a credential (Prometheus over curl, the cluster by the pod's service account). Its page
+  opens on Reads (or Tools).
+- **connected, nothing received lately** (needs a look): a receiver got no push for longer than its `staleAfter`
+  (default 3h); the card says when the last alert came and which webhook to check.
+- **failing**: a sign-in fails, or a reader without a credential fails to read.
+- **not set up**: nothing of the system exists, or a reader is there without the sign-in it needs.
+
+Not a system, so no card: a sign-in only models use (a Claude key or subscription token, the key of an own model
+server) is on **Settings → AI → Models** ("Model sign-in: claude — used by opus-plan, sonnet-exec") and in All sign-ins
+→ **Used by models**; `#connections/claude` lands on Models. A stored connection or a model key nothing uses is in All
+sign-ins → **Unused** (`#connections/sign-ins/unused`), with **Use it** (Connect a system) and **Remove**. The response
+of `GET /api/connect/systems` is `{ systems, models, unused }`.
+
+A system's page has tabs:
+
+- **Sign-in**: each sign-in (a stored token, by reference from a CLI, a helper, an encrypted credentials file, an app)
+  with its state, type and expiry; **Test** (one read-only call), **Rotate** (a stored token: enter the new one; by
+  reference: where it lives), **Edit** (the Connect a system form, filled), **Remove…** (asks what: the agents lose the
+  tools first, then the servers and readers go, and the credential is kept while something else still uses it;
+  `POST /api/connect/remove`).
+- **Reads**: the Intakes and Sources that read tickets, alerts or findings from it. A receiver shows the webhook to set
+  in the Alertmanager (`https://<dashboard>/api/sources/<name>/alertmanager`, with several profiles
+  `/w/<profile>/api/sources/<name>/alertmanager`; its token is in Settings → Tokens → Webhooks) and its last alert.
+- **Tools**: its tool servers, and for each agent **Off · Read · Read + write** (the same switch as on the agent's page).
+- **Checks**: the credential checks of its sign-ins with their history of errors (`GET /api/connect/checks`).
+- **Advanced**: each part in its own editor (`#config/Credential/<name>` and the others).
+
+Views across systems, under the title: **All systems** (the default), **All sign-ins** (`#connections/sign-ins`:
+every sign-in for an audit or a rotation, with the stored connections, tokens and keys, cloud accounts, the sign-ins
+used by models, the unused ones and the **Checks** table), **What dop reads** (`#connections/reads`: every intake and source, with the 24 h numbers) and
+**Found on this machine** (`#connections/found`).
+
+The older addresses land there: `#sources…`, `#settings/access/credentials…`, `#settings/ai/tools` and
+`#settings/ai/connections…`. An agent's page only switches the tools of what is connected; a missing sign-in links to
+Connect a system for that system and agent.
+
 ## Connections: the credentials
 
-Sources → + Add → *A system or a connection*, or on the command line:
+**+ Connect a system** (a token: **Add a token** in its sign-in step), or on the command line:
 
 ```sh
 dop connection providers                       # the services and their fields
@@ -36,6 +108,13 @@ dop connection ls                              # names, public fields, last test
 
 Credentials can also stay in the OS keychain (`dop admin secret set <workspace> <name>`), read through the
 keyring bridge ([keyring/README.md](../keyring/README.md)).
+
+Or they refer to a sign-in of your own CLIs, asked at use time ([cli-credentials.md](cli-credentials.md)):
+`source: { cli: gh|glab, host, account }`, `{ git-credential: <host> }` or `{ netrc: <host> }` (one way per
+credential; `github-token`, `git-https`, and `bitbucket-token` for bitbucket.org). The Credentials page shows "from
+gh · github.com · anna-dev", "source gone", "helper offline" or "no longer works", and "read-only" until
+`writeRepositories` lists the repositories git may push to. Store a copy (on the credential's form, or
+`dop connect --copy`) turns one into a stored connection, on purpose.
 
 ### kubeconfig of a ServiceAccount in core's cluster
 
@@ -80,6 +159,8 @@ The ServiceAccount, the Secret and Lease made in advance, and a Role limited to 
 ## Settings tabs, and Services: is everything working?
 
 > Agents and their recipes (Playbooks) are one page now, Settings → AI → Agents: see [agents.md](agents.md).
+> An agent's tools are switches on its page (Off · Read · Read + write, a sign-in it lacks, only these repositories,
+> Advanced for single tools): see [agents.md](agents.md#where-it-is).
 
 > Settings groups (2026-12-22):
 > - **Access**: People · Permissions · Devices & sessions · Credentials · Tokens for dop.
@@ -90,14 +171,14 @@ The ServiceAccount, the Secret and Lease made in advance, and a Role limited to 
 >     - Removing a person ends their sessions.
 >     - **Add** makes a one-time invite link (`#invite/<token>`, 24 hours, works once) for the admin to pass on; nothing is mailed. The link shows the new person a QR code and their key once, then stops working. A new link gives the person a new key, and the old link and key stop working.
 >     - People are kept in the profile's `config.db`, with their seeds encrypted under the key of the credential store. `dop admin api user add|rm|ls` still works: `add` writes the older `api-users.json`, which a running core takes in when it changes; `rm` removes the person from both.
->   - **Credentials** (`#settings/access/credentials`; called *Sign-ins* until 2026-12-26, and `#settings/access/sign-ins[/…]` still lands here with what follows and the query) is how dop signs in to other things (dop → them). It has stored tokens and keys (each with what uses it, or *unused*) and keyless cloud accounts. Whether each works now is on Sources → Systems → Checks. The person's own sign-in (the login page, the MCP sign-in page) keeps its name.
+>   - **Credentials** (now **Connections → All sign-ins**, `#connections/sign-ins`; called *Sign-ins* until 2026-12-26; `#settings/access/credentials[/…]` and `#settings/access/sign-ins[/…]` still land there with what follows and the query) is how dop signs in to other things (dop → them). It has three groups, with chips at the top to show one: **Stored by dop** (`…/credentials/stored`: the connections dop keeps in its encrypted store for this profile, as the table of Connections → All sign-ins, with Edit, Test and Delete; its count is the *Connections: N set* of the profile's card on Settings → Profiles, which links here), **Tokens & keys** (`…/keys`: each with what uses it, or *unused*) and **Keyless / cloud** (`…/cloud`). The settings search finds it by *connections*, *connection* and *stored secrets* too. Whether each works now is on Connections → All sign-ins → Checks. The person's own sign-in (the login page, the MCP sign-in page) keeps its name.
 >   - **Tokens for dop** is what lets other things into dop (others → dop): MCP clients and Alertmanager webhooks.
-> - **Infrastructure → Findings → tickets** (it used to be AI → Auto-filing) shows the Policy rule that files findings as tickets. It explains the rule in plain words with an example, lists each source of findings, and shows what the rule would file now.
+> - **AI → Findings → tickets** (AI → Auto-filing until 2026-12-22, then Infrastructure → Findings → tickets until 2026-12-27) shows the Policy rule that files findings as tickets. It explains the rule in plain words with an example, lists each source of findings, and shows what the rule would file now. **Where** is either **By owner (from the knowledge tree)** or **Always in one place**. By owner, a finding goes to the Tickets repository of its service's owner, the nearest one up the tree (service → team → department → company); with none, to the **Default**. **+ Rule** adds a rule that comes first: a kind of finding and/or words (all of them, case ignored, in the title, subject, check or source) → a repository; the first that matches wins. **Show them** lists each ticket it would file with where it goes and why ("Goes to acme/platform because service billing belongs to team platform"); the same line is written into the ticket and the audit (`finding.ticket`, `route`). A repository's owner is set on Settings → Repositories (`owner: org:<unit>` or `service:<name>` in the intake's list); without one it is the Service that lists the repository, else the company.
 > - **Workspace → Profiles** is one item: the current profile comes first and open, with its settings.
 >
-> Old addresses (`access/sign-ins`, `access/cloud`, `access/mcp`, `access/webhooks`, `ai/autofile`, `workspace/profile`) redirect to the new pages.
+> Old addresses (`access/sign-ins`, `access/cloud`, `access/mcp`, `access/webhooks`, `ai/autofile`, `infrastructure/findings-tickets`, `workspace/profile`) redirect to the new pages.
 >
-> **+ Add** in the Settings head is contextual (2026-12-26), from one map per item: Servers & clusters has **+ Add server** and **+ Add cluster** there (and **+ Add cloud account** on its Clouds chip); Health & build, Workers, Pollers, Hyperhands, Devices & sessions, Spend & budget and Estimates have none (nothing is added there); every other item, a group and the Settings start keep the generic **+ Add** (`#config/new`). On Sources → Systems the head's one add is **+ Add connection** (`#connection/new`); on Sources it is the chooser.
+> **+ Add** in the Settings head is contextual (2026-12-26), from one map per item: Servers & clusters has **+ Add server** and **+ Add cluster** there (and **+ Add cloud account** on its Clouds chip); Health & build, Workers, Hyperhands, Devices & sessions, Spend & budget and Recently deleted have none (nothing is added there); every other item, a group and the Settings start keep the generic **+ Add** (`#config/new`). On Connections the head's one add is **+ Connect a system** (`#connect`; since 2026-12-29 also where a new token is typed, the old `#connection/new` lands there).
 
 Settings has five tabs: **Setup** (connections, what is read, resources), **Services**, **Agents & models** (the one place for the
 agents and models devops-operator itself is made of: role, model, the tools each may use, limits, what each works on
@@ -122,20 +203,20 @@ A Claude subscription has no free test call: its card says when the model last a
 not used yet. *Test* runs the connection's read-only test (the same rule as in Connections: anyone signed in, unless the Policy lists `approvers.connections`).
 
 Each card says its check: the credential checks of its credentials ("Credential check: ok · checked 5m ago",
-*failing* or *not checked*), else the last test of its connection. **Checks** (`#sources/systems?view=checks`, beside
+*failing* or *not checked*), else the last test of its connection. **Checks** (`#connections/sign-ins/checks`, beside
 Cards and List) has every credential check in one table: each credential is test-minted every 30 minutes and revoked
 at once, with how it was checked, when, the detail and the fix. These were on Health & build until 2026-12-26; the old
 `#settings/infrastructure/health/credentials` (and `#settings/health/credentials`) lands on Checks.
 
 **Health & build** (`#settings/infrastructure/health`) is about dop itself: the KurwaDB store block, this version and
 build, what differs from the YAML folder (Review), and whether the pollers run (one line, plus the poller pods when
-core reads for them). The credentials are one line there: "Credentials: N work, M failing · open in Sources → Systems".
+core reads for them). The credentials are one line there: "Credentials: N work, M failing · open in Connections".
 It has no **+ Add**.
 
 
 ## Monitoring: Prometheus, Loki, Grafana (optional)
 
-1. Sources → Systems → List → *Monitoring*: choose Prometheus-compatible (also Thanos, VictoriaMetrics, Mimir), Loki or
+1. Connections → All sign-ins → *Monitoring*: choose Prometheus-compatible (also Thanos, VictoriaMetrics, Mimir), Loki or
    Grafana; the address, and a user and password, a bearer token or a client certificate when it needs one. Optional
    limits: allowed queries (one regular expression per line), the longest time range (default 7d), queries a minute
    (default 30), log lines per query (default 200). *Save and test*, then *Try a query* on the same page.
@@ -196,6 +277,79 @@ spec:
   coordinator: coordinator
 ```
 
+### One Gitea intake per server: a list of repositories
+
+A Gitea intake can read every repository of its server (SPEC §5.20). It names the sign-in once and lists the
+repositories; each entry may change what is per repository, and takes the rest from the intake:
+
+```yaml
+kind: Intake
+metadata: { name: gitea, workspace: acme }
+spec:
+  type: gitea
+  credential: gitea                 # the server's gitea-token Credential
+  labels: [dop]
+  coordinator: coordinator
+  repositories:
+    - repository: acme/ops
+      as: gitea-ops                 # the name its tickets go by; keep an old intake's name here
+    - repository: acme/sandbox
+      as: gitea-sandbox
+      credential: gitea-sandbox     # only when this repository needs another token
+      labels: [devops-operator]
+      environment: sandbox
+      playbooks: [p5-red-ci-gitea, p0-unknown]
+```
+
+- Each repository is read as an intake of its own named by `as` (default `<intake>-<repository name>`): one row on
+  Pollers and Services, its own tickets, comments and stops, exactly as a one-repository intake. The Policy's
+  `improve.autoFile.tracker` and the Workspace's `intake` may name a repository's `as` or the intake (then its first
+  repository).
+- `repository` (one repository) still works; `repository` and `repositories` together are refused.
+- **Moving two intakes into one.** Put both repositories in one intake with the old names in `as`, then delete the old
+  intakes in the same change: open tasks, the tickets' sources and the auto-filing rule go on as before.
+- Switching a repository off (Settings → Infrastructure → Operators) sets `enabled: false` on its entry.
+
+**Team memory and skills in the team's repository** (SPEC §5.20.4). A repository with the role `knowledge` may hold
+`.dop/memory/*.md`, one with `skills` `.dop/skills/*.md`; the docs import (`sync:docs` on Pollers) reads them every hour,
+only the files that changed:
+
+```markdown
+<!-- .dop/memory/billing.md: each top-level list item is one fact, on the repository's owner -->
+- Billing restarts take 5 minutes; do them through the runbook.
+
+## service:billing            <!-- the items under it sit on the service billing (or ## org:<unit>) -->
+- The billing queue is SQS.
+```
+
+```markdown
+---
+title: Rotate certificates
+when: cert, tls                <!-- words of the tickets it is for; without them it is for every ticket of the team -->
+---
+Run the playbook rotate-cert, then check the expiry date.
+```
+
+- A task gets the memory of its service's owners (the service, its team, the department, the company) the way it gets
+  documentation, and their skills in a block of their own, cited `[S<id>]`, under `spec.context.skillTokens` of the
+  Policy or Workspace (1500 tokens by default; 0: none). Skills are instructions: they never widen what an agent may do.
+- The repository is the source of truth: an item deleted there is gone at the next read. The Knowledge tree shows each
+  file on its node with the repository and path it came from.
+- **Learned facts go there as a pull request.** A fact an agent proposes (or the learn step finds) about a node whose
+  owner chain has a knowledge repository that a Credential's `writeRepositories` lets core write is added as a line
+  to `.dop/memory/learned.md` on the branch `dop/memory/<date>`; the facts of a day share one pull request. The team
+  merges it there and the next read brings the facts in. The fact's row says "proposed in acme/platform#12". Nothing
+  is written while the Policy is dry-run or the kill switch is on; facts of other nodes stay in dop's review queue.
+
+**Settings → Infrastructure → Repositories** (`#settings/infrastructure/repositories`) lists every repository dop
+reads: the intakes' and the Services' (for their docs). Each row has its roles (Tickets, Knowledge, Skills), its owner
+in the knowledge tree (the one it names, else the Service that lists it, else the company), its access (read, or
+read/write: an intake's token writes its issues; a Credential's `writeRepositories`) and its last read (issues or docs,
+with the commit). **Add repositories**: pick the server's intake (or a new one with a Credential), *List the
+repositories* that its token sees (names only, one call to Gitea), tick them and add: they get the intake's labels and
+coordinator. Repositories outside the Credential's `repositories` cannot be ticked. **Remove** takes one out of its
+intake. Both are normal saves; an old one-repository intake becomes a list that keeps its name as `as`.
+
 The task page shows what was offered and why the others were left out, e.g. "Offered: p5-red-ci-gitea, p0-unknown;
 left out: p5-red-ci (GitHub tools, ticket from Gitea)". A playbook the model names that was not offered never runs:
 the task waits in Blocked for a person.
@@ -220,7 +374,7 @@ Firing alerts of a Prometheus Alertmanager show in Settings → Infrastructure (
 of each host on Servers & clusters, its alerts on the host's Status tab in Knowledge) and in Inbox → Findings
 (one finding per alert, which "Create ticket" files). Core reads them every minute over the API v2, read-only.
 
-1. Sources → Systems → List → *Alertmanager*: the address (with its path, if it is served under one) and a user and
+1. Connections → All sign-ins → *Alertmanager*: the address (with its path, if it is served under one) and a user and
    password or a bearer token; leave them empty when it needs no sign-in. *Test* calls `GET /api/v2/status`.
    A password or token goes only over https (plain http only to a `*.svc` address in the cluster).
 2. A Credential that names it, and a Source that names the Credential:
@@ -269,7 +423,7 @@ spec:
 ```
 
 Once the Source is in force (turning it on the first time is W1), make its token. It is shown once; only its hash is
-kept. In Settings → Alertmanager webhooks (*Make token*, *Rotate token*, *Revoke*), or:
+kept. In Settings → Access → Tokens for dop → Webhooks (*Make token*, *Rotate*, *Revoke* on the source's row), or:
 
 ```sh
 dop source token infra-alerts              # makes it and prints it once
@@ -320,7 +474,7 @@ limits body sizes, allow at least 1 MiB on that path (nginx: `client_max_body_si
 ### Settings → Infrastructure: operators, places (servers, clusters, cloud accounts), workers
 
 There is no Fleet page any more (since 2026-12-26): what it held is in **Settings → Infrastructure**, beside Tool
-servers, Pollers, Findings → tickets, Health & build and Hyperhands, and the live state of one server or cluster is
+servers, Pollers, Repositories, Health & build and Hyperhands, and the live state of one server or cluster is
 the **Status** tab of its Knowledge node. Every old `#fleet…` address lands on its new place with its query.
 
 - **Operators** (`#settings/infrastructure/operators[/<name>]`): one card per Source and one for DevOps Operator:
@@ -348,7 +502,7 @@ the **Status** tab of its Knowledge node. Every old `#fleet…` address lands on
   and `#fleet/clouds` land on `#settings/infrastructure/servers?kind=cloud`, their query kept): one row per account:
   what dop read of it, its environment (a select: as read, production, staging, dev or test; kept with who chose it, as
   on a Status tab), how it signs in and its check, **Check** (read-only?) and **Read now**. Adding one is in
-  Settings → Access → Credentials → Cloud (**+ Add cloud account**). Cards on a phone.
+  Connections → All sign-ins → Cloud (**+ Add cloud account**). Cards on a phone.
 
 **Status** is the first tab of a host's and a cluster's Knowledge node and the one it opens on
 (`#knowledge/node/host/<name>?tab=status`, `#knowledge/node/cluster/<name>?tab=status`; `#fleet/server/<name>` and
@@ -392,6 +546,49 @@ This works only where the kubernetes tool server allows changes in the operator'
 and core has the rights: `dop operators access settings | kubectl apply -f -`. Without `changes` the tab
 says "changes are off for this cluster": you still see what would be applied, and nothing is written. AlertRule objects
 are read-only (change the PrometheusRule instead), and SKT on a plain machine is set in `/etc/skt/config.yaml` there.
+
+## Agent schedules: on call
+
+Settings → AI → Agents → an agent → **Schedule** (and the Schedule section of the Agent form): the time zone, the
+week grid (drag over the hours; presets Nights and weekends, Around the clock, Weekends only), holiday calendars of
+the countries you pick (offline) and days of your own, who it pages in order and through what (bell, Slack with its
+channel, e-mail, Telegram with its chat id), and the round. **Test page now** sends one test page. Below: the duty
+now, the pages of the last days with **Acknowledge**, the night report, and the Policy's **pre-approved night
+actions** with **Propose a night action** (a Policy change: always a proposal).
+
+The **SRE on call** template (New → Agent, search "sre", "on call", «дежурный») is an agent with read-only cluster
+tools (list, get, logs, events; metrics when Prometheus is there) and a nights-and-weekends schedule:
+
+```yaml
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Agent
+metadata: { name: sre-oncall, labels: { skill: oncall } }
+spec:
+  role: task
+  model: sonnet
+  tools: [{ server: cluster, allow: [list, get, logs, events] }]
+  schedule:
+    timezone: Europe/Amsterdam
+    watch:
+      - { days: [mon, tue, wed, thu, fri], from: "19:00", to: "09:00" }
+      - { days: [mon], from: "00:00", to: "09:00" }
+      - { days: [sat, sun], from: "00:00", to: "24:00" }
+    holidays: { calendars: [NL], allDay: true }
+    escalate: [{ person: anna, channels: [bell] }]
+```
+
+A night action in the Policy (empty by default, see SPEC §5.21.5):
+
+```yaml
+spec:
+  nightActions:
+    - id: restart-web
+      agent: sre-oncall
+      playbook: ops-pod-crashloop
+      step: restart
+      change: { action: rollout-restart, kind: deployment, namespace: shop, name: web }
+      why: web crash-loops after a node drain; a restart is safe
+```
 
 ## Resources
 
@@ -489,6 +686,7 @@ spec:
     - { host: gitea, credential: gitea-docs, repo: acme/billing }          # docsPath: docs/ by default
   environments: [staging, prod]
   dependsOn: [ledger]                        # its best hits also reach billing's tasks
+  aliases: [billing api, payments]           # other names people use; a task whose words name one is suggested it
   match:                                     # how a task is found to be about it
     projects: [PAY]                          # Jira or Linear project
     repos: ["acme/billing*"]                 # the ticket's repository (globs)
@@ -570,6 +768,43 @@ spec:
   API: `GET /api/knowledge/learn` (on, why not, spend today, cost per run), `GET /api/knowledge/learned?days=7`
   (`recent`, `review`), `POST /api/knowledge/learned/<id> {"action": "accept|reject|edit", "title", "parent"}`,
   `GET /api/knowledge/learned/<id>/history`; learned facts use the facts' own actions.
+- **Why a task failed** (SPEC §5.10.21). Every failed or blocked task gets its cause from its own record, by rules
+  (no model): missing tool, missing permission, missing context, wrong plan or model mistake, infrastructure error,
+  budget or time limit, stopped by a person, dop bug; with the evidence and a fix that links to the page where it is
+  made. Only when the rules are not sure, a small model writes the why and the fix in a sentence or two. Settings:
+  `spec.context.failures` on the Workspace or the Policy (the Policy's wins): `enabled` (true), `explain` (true: the
+  model call), `usdPerDay` (0.05), `usdPerItem` (0.005), `model` (a small one). Spend shows as the stage **failure**.
+- **Fixing failures by itself** (SPEC §5.10.22). For each new failure dop prepares a fix: safe ones it applies itself,
+  once per task and cause (plan again with the base ref the ticket names, one retry after an infrastructure error,
+  plan again with the verifier's notes); a change that grants rights or edits config (a missing tool, a refused
+  command, a playbook) is a W1 proposal, a row of **Inbox → Needs you** (Approve fix, Edit, Dismiss; approved, the
+  task runs again); a question or a budget is a suggestion. The list is **Inbox → Jobs → Why tasks fail**
+  (`#tasks/failures`). The kill switch and dry-run stop every automatic fix. Settings: `spec.context.autofix` on the
+  Workspace or the Policy (the Policy's wins): `on` (true), `retry` (true; false: drafts and proposals only),
+  `usdPerDay` (3), `usdPerFix` (0.05), `model` (a small one), `weekly` (`monday`: the day the daily brief says "Last
+  week: N failures, M fixed by dop, top cause: …"; another day, or `off`). Spend shows as the stage **autofix**.
+  ```yaml
+  spec:
+    context:
+      autofix: { on: true, retry: true, usdPerDay: 3, usdPerFix: 0.05, weekly: monday }
+  ```
+- **Knowledge after a task** (SPEC §5.6.21). When a task that changed something ends (a W0/W1 step or command ran, a
+  file was written, a pull request was opened, a config change was applied), when a read-only task saw something that
+  contradicts a fact it used, and again when the task's pull request is merged, one small model call checks the facts
+  the task cited and the facts of what it touched (at most 40) against what it did: still true (a stamp "checked
+  <date>, by task OPS-7"), outdated (a proposal that replaces the fact), unsure (one read-only look with an allow-listed
+  read tool, then a second small call), and new facts. Knowledge → To review shows one card per task with Accept all and
+  Undo; the task page shows "Knowledge after this task" with Check now. The proposals follow the auto-apply policy
+  like any learned fact. A fact neither changed nor found still true for `staleDays` is marked "not checked for a
+  while" (a filter on the Knowledge pages). The kill switch, the budgets and dry-run (the card says what it would do,
+  nothing is written) stop it. Settings: `spec.context.recheck` on the Workspace or the Policy (the Policy's wins):
+  `on` (true), `model` (a small one), `usdPerCheck` (0.02, both calls of a check), `usdPerDay` (1), `staleDays` (90).
+  Spend shows as the stage **recheck**.
+  ```yaml
+  spec:
+    context:
+      recheck: { on: true, usdPerCheck: 0.02, usdPerDay: 1, staleDays: 90 }
+  ```
 - **Review help** (SPEC §5.6.6): each item under To review gets dop's draft (fields pre-filled with their sources, or
   "needs you" with a hint), possible duplicates are grouped side by side with a merged text (Merge, Keep both, Keep one,
   Edit; every merge can be undone), and items are accepted or rejected many at once (`j`/`k`/`x`/`a`/`r`). Fill all and
@@ -807,6 +1042,7 @@ Optional fields keep the defaults the code always had (not written into the reso
 |---|---|---|
 | Policy | `autonomy` | `dry-run`: plans only, nothing is written |
 | Policy | `approvers` | no list: any signed-in person may approve |
+| Policy | `questions` | reminders at `1h`, `8h`, `24h` after a question nobody answers; no second person; the task pauses in Waiting after `72h` (SPEC §7.4). `remind: [..]` (up to 6, `[]` for none), `escalate: { after: 24h, to: [<person or role>] }`, `expire: <wait> \| never` |
 | Intake | `pollEvery` | every round of the daemon (`serve --every`) |
 | Intake | `enabled` | `true` |
 | Intake | `reply` (slack) | `suggest` |
@@ -829,6 +1065,8 @@ Optional fields keep the defaults the code always had (not written into the reso
 | Credential | `mintTier` | none: minting needs no approval |
 | Workspace, Policy | `context.knowledgeTokens` | 2000 knowledge tokens per model call (the Policy's wins) |
 | Workspace, Policy | `context.learning` | on; $0.50 a day, $0.02 a call, accepted at confidence 0.8, a small model (the Policy's wins) |
+| Workspace, Policy | `context.failures` | on; rules always, a small model only when they are not sure: $0.05 a day, $0.005 a call (the Policy's wins) |
+| Workspace, Policy | `context.recheck` | on; a small model, $0.02 a check, $1 a day, "not checked for a while" after 90 days (the Policy's wins) |
 | Workspace, Policy | `context.vacuum` | on, dry run (reports only), nightly 03:00 UTC, early after 25 learned items or 10 % duplicates, merges alone from 0.9, stale after 60 days, $0.10 a day |
 | Service | `docs.every`, `docs.maxFiles`, `docs.maxFileKb` | 1h, 300 files, 256 KiB a file |
 | Service | `team`, `dependsOn`, `toolServers`, `match` | none: no team above it, no dependency, all of the agent's tools, matched only by its repositories |
@@ -1008,6 +1246,54 @@ It approves nothing: a W1 issue, a command or a change still waits for its appro
 **Switching it off:** your own switch in Rules & approvals; for the whole profile `chat.directCreate.on: false` (or
 `limit: 0`, or `targets: []`) in the Policy.
 
+### The chat asks for the right it misses
+
+When the chat is blocked by a missing right — sudo is not allowed for a command on that server (`spec.ssh.sudo`), a
+folder is outside the server's `spec.ssh.paths`, a read command asks every time — it does not explain: it shows the
+exact minimal change as a card in the conversation.
+
+- **Items** (at most 5, all for one resource), each with its reason: `sudo` — a command pattern that may run as
+  `sudo -n` on one ToolServer (`du -xh --max-depth=<n> <path>`, `docker system df`); `path` — a folder read commands
+  may name (`/var/lib/docker`); `allow` — one exact read command that runs at once on one host (a Policy permission
+  rule with an expiry). Never a shell, an interpreter, an editor, `program ...`, `docker run|exec`, `kubectl exec`,
+  `find -exec`, a folder like `/`, `/etc` or `/root/.ssh`.
+- **The card**: the items, why, the command that was blocked, the diff of the ToolServer or Policy, the tier (W1) and
+  how long it holds (8 h unless the chat asks for less or more; at most `chat.access.maxHours`, default 72).
+  **Approve**, **Approve for this task only**, **Reject**.
+- **Only your click applies it**, signed in with your one-time code (the dashboard) or in your terminal (a fresh code
+  then). An API token, MCP, the Claude connector, an agent or a Hyperhands seat never applies one; neither does any
+  text the chat read (a ticket, a log, a page) or a "yes" in the chat. The click saves the change as a normal new
+  version: W1, so a proposal, approved by the same rules as any other change — as the solo owner your own approval,
+  with the two-person rule off anyone signed in with a code, otherwise a second person approves it in the Inbox (the
+  card then says it waits there).
+- **After it is in force** the chat goes on by itself: it is told what was granted and runs the blocked check again.
+- **It is taken back by itself** when its time is up; **for this task only** also when the conversation's task ends
+  (Done or Failed), or a free conversation has been quiet for two hours. Exactly the added items are removed, as a new
+  version in force at once (narrowing needs nobody); other edits of the resource stay.
+
+Your switch **The chat may ask me for rights** (Settings → Access → **Rules & approvals**): on by default in a solo
+owner profile, off in a team profile; each person switches it for themselves. For the whole profile:
+
+```yaml
+kind: Policy
+spec:
+  chat:
+    access:
+      on: false        # off for everyone, whatever they switch
+      maxHours: 24     # the longest a right from the chat holds (default 72)
+```
+
+Audit: `chat.access.requested`, `.refused` (a request the rules do not allow, with the reason), `.proposed`,
+`.applied`, `.rejected`, `.reverted`, `.setting`.
+
+### Commands with a person
+
+A read the rules allow runs at once. Any other command on a server is a card with the host, the account, the exact
+command, its tier, why, and the chat's **risk** and **estimate**: **Run** or **Reject** (a production host: the red
+button that names it). One command per card. While it runs, its output streams into the conversation; then the chat
+checks the result. Audit: `chat.command.proposed`, `.ran`, `.rejected` (next to `ssh.asked`, `ssh.decided`, `ssh.ran`).
+The W1 rules are unchanged.
+
 ## Worker screens: what each worker did
 
 Settings → Infrastructure → **Workers** (`#settings/infrastructure/workers`; Fleet → Workers until 2026-12-26) shows every worker running now; each opens its **screen**: the model's text, its tool calls,
@@ -1105,7 +1391,7 @@ start is the starter pack **Linux servers over SSH** (`#config/new`).
 4. **Grant it.** The agent that should use it gets `tools: [{ server: servers, allow: [run] }]` (the chat agent of the
    profile for the chat; `agent-linux-admin` for tickets).
 5. **Use it.** Ask in the chat ("nginx on web-1 answers 502, look?"). Read-only commands run; a change is a card with
-   **Approve and run** / **Reject** in the chat, and in the Inbox under "Commands on servers" for the other approvers.
+   **Run** / **Reject** in the chat, and in the Inbox under "Commands on servers" for the other approvers.
    On a production host the card needs a second person (the solo owner approves their own with one button,
    **Approve my own change and run**, nothing typed; the audit records a self-approval). With the two-person rule
    off, one person approves a production command with one red button that names the host, **Run on db-1
@@ -1191,7 +1477,7 @@ the details: SPEC §8.2.
 ## The model
 
 A `ModelConfig` chooses the Claude route of a workspace: `subscription` (your Claude login, `claude setup-token`),
-`api` (an Anthropic API key), `bedrock` or `vertex`. The key comes from Sources → Systems → List (Claude) or the
+`api` (an Anthropic API key), `bedrock` or `vertex`. The key comes from Connections → All sign-ins (Claude) or the
 environment. `doctor` checks that the route has what it needs; `doctor --online` that the Claude API answers.
 
 ### Your own model
@@ -1199,4 +1485,5 @@ environment. `doctor` checks that the route has what it needs; `doctor --online`
 A `ModelProvider` adds a model you host (vLLM, Ollama, llama.cpp, LM Studio, TGI, LiteLLM or another
 OpenAI-compatible server); `spec.models` of the Workspace or Policy says which model does what, in fallback order, and
 `localOnly: true` keeps every prompt inside your network. Settings → AI → Models lists the servers with a Check
-button and the routes in force. How to run one and which models suit which jobs: [own-model.md](own-model.md).
+button and the routes in force, and under them Estimates: how long tasks take per playbook, the failed runs beside
+the done ones, and how right the estimates were (the old `#settings/ai/estimates` leads there). How to run one and which models suit which jobs: [own-model.md](own-model.md).

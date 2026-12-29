@@ -33,6 +33,7 @@ import type { AgentTool } from './model.js';
 import { makeRedactor } from './redact.js';
 import { isSeat } from './seats.js';
 import { sameWorkspace } from './profile-rename.js';
+import type { KnowledgeView } from './knowledge-view.js';
 
 export type DirectKind = 'issue' | 'task' | 'chat';
 /** Direct creates per conversation by default; then cards again. */
@@ -84,6 +85,11 @@ export interface ChatDirectOptions {
   solo: () => boolean;
   /** dop tasks: as `dop task new` (Operator.intake, then the loop picks it up); Undo stops it. */
   tasks?: { open(by: string, i: { title: string; body: string }): { key: string }; stop(key: string, by: string, reason: string): Promise<unknown>; state(key: string): string | undefined };
+  /**
+   * The Services (knowledge-view.ts): a task the chat creates carries the service of the conversation (the page it was
+   * opened from), or one the person's own words name; recorded as theirs, so the steps get its knowledge.
+   */
+  services?: () => Pick<KnowledgeView, 'serviceOfContext' | 'namedIn' | 'checkService' | 'setTaskService'> | undefined;
   log?: (s: string) => void;
 }
 
@@ -292,14 +298,14 @@ export class ChatDirect {
       out.push({
         name: 'create_issue',
         description: `Create an issue now because the person's latest message explicitly asks for it ("create it", "open a ticket", «создай задачу»). Core checks the ask: it is created at once with a link and Undo, or the person gets a card to create it with one click; the answer says which. Places: ${places}. Name the place the person named; leave it out when there is one or the conversation's task names it. Never call it when the person did not ask; then use suggest_issue.`,
-        schema: { type: 'object', properties: { message: s(ask), explicit: s(explicit), title: s('what should be done, at most 80 characters'), body: s('Markdown: ## What, ## Why (evidence from the conversation), ## Acceptance (- [ ] …); no secrets'), target: s('optional: the place id from the list'), repo: s('optional, for owner/*: owner/name'), take: s('optional "yes": dop takes it as a task at once (only when the person asked dop to work on it)') }, required: ['message', 'explicit', 'title'], additionalProperties: false },
+        schema: { type: 'object', properties: { message: s(ask), explicit: s(explicit), title: s('what should be done, at most 80 characters'), body: s('Markdown: ## What, ## Why (evidence from the conversation), ## Acceptance (- [ ] …); no secrets'), target: s('optional: the place id from the list'), repo: s('optional, for owner/*: owner/name'), take: s('optional "yes": dop takes it as a task at once (only when the person asked dop to work on it)'), service: s('optional, with take: the dop Service the person talks about; kept only when the conversation\'s page or the person\'s words name it') }, required: ['message', 'explicit', 'title'], additionalProperties: false },
         run: async (i) => this.issue(a, i),
       });
     }
     if (this.o.tasks) out.push({
       name: 'create_task',
       description: 'Create a dop task now (as `dop task new`: dop plans it, every step keeps its tier and approvals) because the person\'s latest message explicitly asks for a dop task. Core checks the ask: created at once with a link and Undo, or a card with Create. Never when the person did not ask.',
-      schema: { type: 'object', properties: { message: s(ask), explicit: s(explicit), title: s('the task, at most 120 characters'), body: s('what to do and why, from the conversation; no secrets') }, required: ['message', 'explicit', 'title'], additionalProperties: false },
+      schema: { type: 'object', properties: { message: s(ask), explicit: s(explicit), title: s('the task, at most 120 characters'), body: s('what to do and why, from the conversation; no secrets'), service: s('optional: the dop Service the person talks about, by its name; the conversation\'s own page wins, and core keeps it only when the person named it') }, required: ['message', 'explicit', 'title'], additionalProperties: false },
       run: async (i) => this.task(a, i),
     });
     out.push({
@@ -312,8 +318,8 @@ export class ChatDirect {
   }
 
   /** A card instead: the person creates it with one click. */
-  private card(a: DirectAsker, kind: 'task' | 'chat', why: string, title: string, body = ''): { text: string } {
-    this.o.store.addChatMessage({ workspace: this.o.workspace, chat: a.chat, by: a.by, role: 'agent', text: `${kind === 'task' ? 'Create a dop task?' : 'Open a separate chat?'} ${title}`, data: { looks: [], directSuggest: { kind, title, ...(body ? { body } : {}), why } } });
+  private card(a: DirectAsker, kind: 'task' | 'chat', why: string, title: string, body = '', service?: string): { text: string } {
+    this.o.store.addChatMessage({ workspace: this.o.workspace, chat: a.chat, by: a.by, role: 'agent', text: `${kind === 'task' ? 'Create a dop task?' : 'Open a separate chat?'} ${title}`, data: { looks: [], directSuggest: { kind, title, ...(body ? { body } : {}), why, ...(service ? { service } : {}) } } });
     this.carded(a, kind, why, { title });
     return { text: `Not created directly: ${why}. Shown to the person as a card with Create: one click creates it. Say so in one sentence; do not say you cannot create it.` };
   }
@@ -342,17 +348,43 @@ export class ChatDirect {
       const r = await issues.create(a.by, a.roles, { chat: a.chat, once: id, target: p.t.id, ...(p.t.repo ? { repo: p.t.repo } : {}), title, body: issues.withLinks(a.chat, a.context, this.redact(String(i.body ?? ''))), labels: [], dop: take && !!p.t.intake, direct: { id, message: a.asked! } });
       if (r.state !== 'created') return { text: 'It waits for an approver (W1): say so.' };
       this.record(a.by, a.chat, a.asked, 'issue', { id, target: p.t.id, key: r.key, ...(r.url ? { url: r.url } : {}), title, via: 'ask' });
+      if (take && p.t.intake) this.carry(a.by, r.key, this.serviceFor(a.chat, a.context, i.service), true);
       return { text: `Created ${r.key}${r.url ? ` (${r.url})` : ''} in ${p.t.label}, at the person's request; the conversation shows it with a link and Undo.${take && !p.t.intake ? ` dop does not take it: no intake of this profile reads ${p.t.label}.` : ''} Say it in one sentence with the key.` };
     } catch (e) {
       return { text: `Not created: ${this.redact((e as Error).message)}`, isError: true };
     }
   }
 
-  private makeTask(by: string, chat: string, context: string, message: number | undefined, title: string, body: string, card?: number): { key: string } {
+  /**
+   * The service a task made here carries: the conversation's own page (a task, a finding, a node of the tree), else the
+   * one the chat agent names, kept only when the person's own words in this conversation name it. Never a guess.
+   */
+  serviceFor(chat: string, context: string, asked?: string): { service?: string; why?: string; note?: string } {
+    const kv = this.o.services?.();
+    if (!kv) return {};
+    const own = kv.serviceOfContext(context);
+    if (own) return { service: own.service, why: own.why };
+    const want = String(asked ?? '').trim();
+    if (!want) return {};
+    try { kv.checkService(want); } catch { return { note: `${clip(want, 60)} is not a service of this profile, so the task has none yet (dop suggests one on its page)` }; }
+    const said = ownWords(this.o.store.chatMessages(this.o.workspace, chat).filter((m) => m.role === 'person').map((m) => m.text).join('\n'));
+    if (!kv.namedIn(want, said)) return { note: `the person did not name ${want}, so it is not set (dop suggests one on the task page)` };
+    return { service: want, why: `the person named it in chat ${chat}` };
+  }
+
+  /** Record the service on a task (or the issue dop takes) as the person's, from this conversation. */
+  private carry(by: string, key: string, svc: { service?: string; why?: string }, preset = false): void {
+    const kv = this.o.services?.();
+    if (!kv || !svc.service) return;
+    try { kv.setTaskService(by, key, svc.service, { via: 'chat', why: `from the conversation: ${svc.why ?? 'its page'}`, preset }); } catch (e) { this.o.log?.(`chat direct: service of ${key} not kept: ${(e as Error).message}`); }
+  }
+
+  private makeTask(by: string, chat: string, context: string, message: number | undefined, title: string, body: string, card?: number, svc: { service?: string; why?: string } = {}): { key: string } {
     const id = randomUUID();
     const links = `\n\nFrom the dop chat ${chat}${message !== undefined ? `, message ${message}` : ''}.`;
     const { key } = this.o.tasks!.open(by, { title, body: `${body}${links}`.trim() });
     this.o.store.audit({ task: key, actor: by, kind: 'chat.from', data: { workspace: this.o.workspace, chat, context } });
+    this.carry(by, key, svc);
     this.record(by, chat, message, 'task', { id, target: 'dop:task', key, title, via: card === undefined ? 'ask' : 'card', ...(card !== undefined ? { card } : {}) });
     this.o.store.addChatMessage({ workspace: this.o.workspace, chat, by, role: 'agent', text: `Created the dop task ${key}: ${title}`, data: { looks: [], direct: { id, kind: 'task', key, href: `#task/${encodeURIComponent(key)}`, title, where: 'dop', ...(message !== undefined ? { message } : {}) } } });
     return { key };
@@ -374,10 +406,11 @@ export class ChatDirect {
     if (!title) return { text: 'refused: a title is needed', isError: true };
     const body = this.redact(String(i.body ?? '').trim()).slice(0, 8000);
     if (this.o.store.isDenied([`workspace:${this.o.workspace}`])) return { text: 'Not created: the kill switch is on.', isError: true };
+    const svc = this.serviceFor(a.chat, a.context, i.service);
     const why = this.provenance(a, 'task', i.message!, i.explicit!) ?? this.gate(a, 'dop:task') ?? this.mayCreate(a.by, a.roles);
-    if (why) return this.card(a, 'task', why, title, body);
-    const { key } = this.makeTask(a.by, a.chat, a.context, a.asked, title, body);
-    return { text: `Created the dop task ${key} at the person's request; the conversation shows a link and Undo. dop plans it; each step keeps its tier and approvals. Say it in one sentence with the key.` };
+    if (why) return this.card(a, 'task', why, title, body, svc.service);
+    const { key } = this.makeTask(a.by, a.chat, a.context, a.asked, title, body, undefined, svc);
+    return { text: `Created the dop task ${key} at the person's request${svc.service ? `, service ${svc.service}` : ''}; the conversation shows a link and Undo. dop plans it; each step keeps its tier and approvals.${svc.note ? ` No service: ${svc.note}.` : ''} Say it in one sentence with the key.` };
   }
 
   private async chat(a: DirectAsker, i: Record<string, string>): Promise<{ text: string; isError?: boolean }> {
@@ -395,7 +428,7 @@ export class ChatDirect {
     const msgs = this.o.store.chatMessages(this.o.workspace, chat);
     if (!msgs.length || msgs[0]!.by !== by) throw new ChatDirectError(404, 'no such chat');
     const m = msgs.find((x) => x.id === message);
-    const sg = (m?.data as { directSuggest?: { kind: 'task' | 'chat'; title: string; body?: string } } | undefined)?.directSuggest;
+    const sg = (m?.data as { directSuggest?: { kind: 'task' | 'chat'; title: string; body?: string; service?: string } } | undefined)?.directSuggest;
     if (!m || !sg) throw new ChatDirectError(404, 'no such card');
     if (this.used(chat).some((r) => (r.data as { card?: number }).card === message)) throw new ChatDirectError(409, 'it was created from this card already');
     if (this.o.store.isDenied([`workspace:${this.o.workspace}`])) throw new ChatDirectError(409, 'nothing is created: the kill switch is on');
@@ -405,7 +438,9 @@ export class ChatDirect {
       if (no) throw new ChatDirectError(403, no);
     }
     const context = this.o.store.chatContext(this.o.workspace, chat) ?? 'question';
-    const r = sg.kind === 'task' ? this.makeTask(by, chat, context, undefined, sg.title, sg.body ?? '', message) : this.makeChat(by, chat, undefined, sg.title, message);
+    // the card's service was checked when it was made; the conversation's page is asked again (it may have one now)
+    const svc = sg.kind === 'task' ? this.serviceFor(chat, context, sg.service) : {};
+    const r = sg.kind === 'task' ? this.makeTask(by, chat, context, undefined, sg.title, sg.body ?? '', message, svc) : this.makeChat(by, chat, undefined, sg.title, message);
     return { kind: sg.kind, key: r.key };
   }
 

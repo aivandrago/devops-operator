@@ -28,13 +28,16 @@ WORKDIR /app
 COPY --from=build /src/package.json /src/build.json ./
 COPY --from=build /src/node_modules ./node_modules
 COPY --from=build /src/packages ./packages
+# the base install's resource folder: one profile (main) and its strictest rules, no agent or tool server
+# (images/core/agents). The examples are a catalogue in /app/examples, never loaded unless --agents points there.
+COPY images/core/agents /app/starter/agents
 COPY examples/agents /app/examples/agents
 # `dop` is the command; `devops-operator` is its old name, kept for two releases with a note on stderr (docs/cli.md)
 RUN ln -s /app/packages/cli/dist/main.js /usr/local/bin/dop \
  && ln -s /app/packages/cli/dist/devops-operator.js /usr/local/bin/devops-operator \
  && chmod +x /app/packages/cli/dist/main.js /app/packages/cli/dist/devops-operator.js \
  && mkdir -p /op/data /op/agents && mkdir -p -m 700 /op/key /op/pollers \
- && cp -r /app/examples/agents/. /op/agents/ \
+ && cp -r /app/starter/agents/. /op/agents/ \
  && mkdir -p /run/dop-docker /run/dop-keyring \
  && chown -R node:node /op /run/dop-docker
 USER node

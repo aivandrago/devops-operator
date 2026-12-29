@@ -86,6 +86,13 @@ export function templateText(kind: OutboxKind, f: Record<string, unknown>, lang:
   switch (kind) {
     case 'question': {
       const qs = ((f.questions as string[] | undefined) ?? []).map((q, i) => `${i + 1}. ${plain(q)}`).join('\n');
+      // a reminder (SPEC §7.4): the same questions, said again; a second person asked is named
+      if (f.reminder !== undefined) {
+        const also = list(((f.alsoAsked as string[] | undefined) ?? []), lang);
+        return ru
+          ? `Напоминаем: мы всё ещё ждём ответа${also ? ` (спросили также ${also})` : ''}:\n\n${qs}\n\nОтветьте, пожалуйста, здесь, и мы продолжим.`
+          : `A friendly reminder: we're still waiting for an answer${also ? ` (we've asked ${also} too)` : ''}:\n\n${qs}\n\nPlease reply here and we'll take it from there.`;
+      }
       return ru
         ? `Здравствуйте! Прежде чем начать, хотим уточнить:\n\n${qs}\n\nОтветьте, пожалуйста, здесь, и мы продолжим.`
         : `Hi! Before we start, we'd like to check a few things:\n\n${qs}\n\nPlease reply here and we'll take it from there.`;

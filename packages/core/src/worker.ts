@@ -32,6 +32,15 @@ export interface WorkerOptions {
   now?: () => number;
   /** The egress proxy: grants per task, and its URL as workers see it (e.g. http://dop-egress:3128). */
   egress?: { proxy: EgressPort; url: string };
+  /**
+   * A native dop (local-mounts.ts): the person's local folders (and with --whole-home the home) for each new worker,
+   * its user and options; read at each start, so a folder ticked read-write counts from the next task.
+   */
+  mounts?: () => { binds: string[]; user?: string; userns?: string; securityOpt?: string[]; env?: string[]; make?: string[] };
+  /** Why no worker may start now (--whole-home before a person confirmed what agents get), or undefined. */
+  gate?: () => string | undefined;
+  /** Made before a worker with these mounts starts (the protected folders that are missing). */
+  prepare?: (paths: string[]) => void;
 }
 
 /** What the worker pool needs from the egress proxy (EgressProxy in-process, or a client of it). */
@@ -89,16 +98,21 @@ export class WorkerPool {
     if (!p) {
       p = (async () => {
         const d = this.o.docker;
+        const why = this.o.gate?.();
+        if (why) throw new Error(why);
+        const m = this.o.mounts?.();
+        if (m?.make?.length) this.o.prepare?.(m.make);
         // a container left from before a crash is not reused: it may hold an old grant
         for (const c of await d.list(this.labels(task))) await d.remove(c.id);
         const id = await d.create({
           name: containerName(this.o.workspace, task),
           image: this.o.image,
           cmd: this.o.cmd ?? ['tail', '-f', '/dev/null'],
-          user: this.o.user ?? '10001:10001',
+          user: m?.user ?? this.o.user ?? '10001:10001',
           workdir: HOME,
           labels: this.labels(task),
-          env: [`HOME=${HOME}`, 'LANG=C.UTF-8'],
+          env: [`HOME=${HOME}`, 'LANG=C.UTF-8', ...(m?.env ?? [])],
+          ...(m?.binds.length ? { binds: m.binds } : {}), ...(m?.userns ? { userns: m.userns } : {}), ...(m?.securityOpt?.length ? { securityOpt: m.securityOpt } : {}),
           tmpfs: { [HOME]: 'rw,nosuid,nodev,size=512m,mode=1777', '/tmp': 'rw,nosuid,nodev,size=256m,mode=1777' },
           network: this.o.network ?? 'none',
           memoryBytes: (this.o.memoryMb ?? 1024) * 1024 * 1024,

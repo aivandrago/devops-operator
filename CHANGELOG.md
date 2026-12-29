@@ -5,6 +5,353 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
+- **A fresh install starts empty.** The image used to copy the example resources into `/op/agents`, so a new install
+  (compose, `dop local up`, Kubernetes without your own folder) showed sample agents, tool servers (`kagent-prod-k8s`,
+  `github-mcp`, …), playbooks and sources under Settings as if they were yours. Now the image's folder is the base
+  install (`images/core/agents`): one profile, `main`, with the strictest rules (dry-run, every write approved by two
+  people) and nothing else. Add agents and tools in Settings with **Add from template**, or mount your own folder. The
+  examples stay in `examples/agents` (and read-only in the image at `/app/examples/agents`) as a catalogue to copy
+  from; nothing loads them unless `--agents` points there. `compose.yaml` no longer mounts `./examples/agents`, and
+  `compose.workers.yaml` defaults `DOP_WS` to `main`. The kagent example (`tools/kagent-cluster.yaml`) is gone; A2A
+  tool servers still work as before. The built-in fallback playbooks (`answer`, `investigate`, `ops-*`) are part of dop,
+  not resources, and are unchanged. **Needs a step from you** if your install ran on the image's example folder
+  (profiles `acme`, `globex`, e.g. `dop local up`): before the upgrade, mount your own folder or point `--agents` at
+  `/app/examples/agents`, see [docs/upgrade.md](docs/upgrade.md#the-image-starts-empty). Installs with their own
+  folder at `/op/agents` need nothing.
+- **From 1.6.0 or older: the installer once, then `dop local update`.** `dop local update` is new in this release,
+  so a 1.6.0 binary does not have it. **Needs a step from you:** install the 1.7.0 binary once with the installer
+  (`curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh`, it checks the binary against `SHA256SUMS`),
+  then run `dop local update`: it brings dop on this machine (its images and compose files) to 1.7.0, with a backup
+  first and a health check after. Later releases need only `dop local update`.
+- **Menus: one connect flow, Pollers in What dop reads, Recently deleted in Workspace.** Connect a system is the only
+  connect form: GitHub, GitLab, Bitbucket, Gitea, SSH, Jira, Linear, Slack and Alertmanager take a new token right in
+  their step 1 (**A new sign-in**), and **Something else** (`#connect/other`) stores the sign-in of AWS, Azure, Google
+  Cloud, a GitHub App, a database, Claude, an own model, Jenkins, Prometheus, Loki or Grafana. The old **Connect a
+  service** form is gone; its addresses (`#connection/new…`) and every link to it land on Connect a system, with the
+  provider picked. Settings → Infrastructure → Pollers is now the **Pollers** tab of Connections → What dop reads,
+  whose rows also show the next look and today's errors; `#pollers` and the old Settings address land there.
+  **Recently deleted** is an item of Settings → Workspace (no link at the foot of the Settings start any more;
+  `#settings/deleted` lands there). Inbox → Findings says "Proposals" once: Scan now heads the Proposals tab, the open
+  findings are **Every open finding** (folded at first, as before) and the tile is **Open**. Knowledge → Overview
+  without a tree is one line, **No tree yet → start one in Tree**; the start templates are on the Tree tab.
+- **Menus: each page in one place.** Settings → Access no longer lists Connections (it is in the top bar) and
+  Settings → Workspace no longer lists Appearance (it is in your menu); the Settings search still finds both and leads
+  there, and `#settings/access/connections` and `#settings/workspace/appearance` keep working. Settings → AI →
+  Knowledge is now **Knowledge settings** (the top bar's Knowledge is the knowledge itself). People, Knowledge settings,
+  Findings → tickets and Recently deleted lose the generic **+ Add** (it added nothing they are about). What dop reads
+  loses its Cards · List · Checks switch: List and Checks are filters of All sign-ins, one chip away. Your menu says
+  **Devices & sessions**, as the page does. A new test checks that every address the dashboard takes is in a menu, a
+  link from one or an old address that lands on one, that no two menu items lead to the same page, and that every
+  menu screen draws with its title, one add at most and nothing wider than the window at 1440 and 390 px.
+- **Removed: Canvas.** The Canvas view (one map of the whole profile) and its switch (Profile / On / Off in
+  Appearance) are gone; the Inbox is the start page for everyone. An old `#canvas` link opens the Inbox. `DOP_CANVAS`
+  is no longer read, `/api/me` has no `ui` field, and `GET /api/usage/services` (the Canvas's Cost layer) is gone.
+  Kept `canvas`, `canvasLayer` and `canvasCostDays` preferences are ignored, and an older page that still sends them
+  is not refused. SPEC §11.4.
+- **Connections: a system that needs no sign-in is connected; model keys are under Models.** An Alertmanager that
+  pushes to dop's webhook, tools without a credential (Prometheus over curl) and the cluster by its service account
+  read **connected, no sign-in needed** instead of *not set up*, and the page opens on Reads or Tools. A receiver's
+  Reads row shows the webhook address to set in the Alertmanager and "last alert received 2 h ago"; with no push for
+  longer than `staleAfter` the card needs a look: "nothing received for 3h or more … check the Alertmanager's webhook
+  to …". A reader whose sign-in is missing is *not set up* with why; one without a credential that fails is failing.
+  A sign-in only models use (the stored connection `claude`) is no system card: it is on Settings → AI → Models
+  ("Model sign-in: claude — used by opus-plan, sonnet-exec") and in All sign-ins → **Used by models**, and
+  `#connections/claude` lands on Models. A stored connection or model key nothing uses is in All sign-ins → **Unused**
+  with Use it and Remove. `GET /api/connect/systems` answers `{ systems, models, unused }`.
+- **Failures: what needs you in Needs you, the rest in Jobs → Why tasks fail.** The Inbox's Failures tab is gone
+  (its purpose was unclear there). A failure that waits for a person is now an ordinary row of **Needs you**, counted
+  on the menu, with the buttons on the row: "OPS-3: fix ready" (**Approve fix**, **Edit**, **Dismiss**), "FIX-2: same
+  cause again" (**Re-run with fix**, **Investigate**, **Dismiss**), a failed task with a prepared fix (**Re-run with
+  fix**, **Dismiss**) and one nothing fitted (**Investigate**, **Draft a playbook**). What dop fixed by itself folds
+  under **Fixed automatically** with what it did. The analysis is a third view of Jobs, **Why tasks fail**
+  (`#tasks/failures`): the causes over 7, 30 or 90 days, the playbooks and agents that fail most, **Fixed by dop**
+  (what dop ran again, what its model calls cost, whether it helped: the re-run ended done; `GET
+  /api/failures/log?days=`), then every task by cause with its fix card, older and resolved folded. `#inbox/failures`,
+  `#inbox/failures/<key>` and `#settings/ai/models/failures` land there; the Models line, agent tiles, Estimates,
+  `whats_waiting`, the chat's `fix_failure` and the task page link there. On Mondays the daily brief adds "Last week:
+  N failures, M fixed by dop, top cause: … → Why tasks fail" (`spec.context.autofix.weekly`: another day, or `off`).
+  SPEC §5.10.22.
+- **An SRE on call agent, and schedules for any agent.** New → Agent has **SRE on call** (`agent-sre-oncall`, tags
+  incident, kubernetes, read-only, on-call; search "sre", "on call", «дежурный»): read-only cluster tools and a
+  Schedule section right in its form. Any agent may have `spec.schedule`: a time zone, weekly windows (a night ends
+  the next morning; local time across clock changes), holiday calendars of 23 countries bundled offline plus days of
+  your own, escalation in order through bell, Slack, e-mail or Telegram where set up, and the round. While on duty a
+  code-only round every 15 min reads alerts, Health, failed tasks, backups and certificates: a serious signal opens or
+  joins an incident task (the built-in runbooks and investigate, read first), critical pages at once and every 10 min
+  until **Acknowledge**, then the next person; high after 30 min; the rest goes into the **night report** in
+  `daily_brief`, and unacknowledged pages lead `whats_waiting`. Every fix still waits for a person at night, except
+  **pre-approved night actions** in the Policy (`spec.nightActions`, empty by default; adding one is always a
+  proposal), each audited and reported at once. The agent page has a **Schedule** tab (week grid to drag, holidays,
+  escalation, **Test page now**, pages, night report, night actions), the tile an **On duty** badge, Health a line
+  "SRE watch: on duty until 09:00", the chat answers «кто сегодня дежурит». `GET /api/oncall`,
+  `GET`/`POST /api/agents/<name>/schedule`, `…/schedule/test`, `POST /api/oncall/pages/<id>/ack`,
+  `POST /api/policy/night-actions`. SPEC §5.21, docs/settings.md.
+- **Send the answers you know; dop decides the rest.** "Answer myself" (Suggest answers) put one numbered text with
+  `[open: your answer]` lines into the answer box, and Send refused it with a toast until each placeholder was found
+  and written or deleted. Now the "dop asked" card has one field per question: a suggested answer is marked
+  "suggested" with its sources (F…, the task, a file), an open one stays empty and highlighted, and the button counts
+  them: **Send 3 answers · 2 open**. Beside it: **Let dop decide the open ones** (the default: dop picks the safest
+  choice and states its assumption on the task, under "dop assumed"; a step that changes anything still waits for
+  approval) or **Ask again later** (dop goes on with what it has and asks them again with its next round). Nothing
+  is blocked with a toast. The chat's answer card works the same, and MCP `answer_question` takes "1. … 3. …" with a
+  number left out and `open: decide|later`. A step's question left open goes to its agent as such, never saved as a
+  fact.
+- **dop asks one thing once.** A task asked "Which repository holds the alert rule?" and, from its playbook's required
+  input, "What is the repo?" too. Core now collapses near-duplicate questions before it asks (the one that says more
+  stays), the triage is told to ask each thing once, and questions already stored are shown once.
+- **Knowledge after a task.** A task that changed something (a W0/W1 step or command ran, a file was written, a pull
+  request was opened, a config change was applied) may have made facts false. Now dop checks, once the task ends Done
+  or Failed and again when its pull request is merged, the facts the task cited and the facts of what it touched (at
+  most 40) against what it did, in one small model call: **still true** gets a stamp "checked <date>, by task OPS-7";
+  **outdated** becomes a proposal that replaces the fact (the old one is retired when it is accepted, its history
+  kept); **unsure** gets one read-only look (Kubernetes list/get/describe/events or the docs search, never a write) and
+  a second small call; **new** facts are proposals. A read-only task is checked only when what it saw contradicts a
+  fact it used. Knowledge → To review shows one card per task, "Knowledge after OPS-7: 2 outdated, 1 new, 5 verified",
+  with **Accept all** and **Undo**; the task page has **Knowledge after this task** with **Check now**; the daily brief
+  says it. The proposals follow the auto-apply policy like other learned facts. A fact neither changed nor found still
+  true for 90 days is now **not checked for a while** (the filter of that name replaces "Stale (90 d+)"). Everything
+  passes the redactor; the kill switch, the budgets and dry-run (the card says what it would do, nothing is written)
+  stop it. `spec.context.recheck { on, model, usdPerCheck: 0.02, usdPerDay: 1, staleDays: 90 }`, stage **recheck** in
+  Spend, `GET /api/knowledge/after`, `POST /api/knowledge/after/check`, `…/after/<run>/accept|undo`. SPEC §5.6.21,
+  docs/settings.md.
+- **Import your own Markdown into the knowledge.** Knowledge → Export / Import took only dop's own exports: a
+  hand-written Markdown showed an empty plan "From ? into …, exported by ?, the file was edited after export", and a zip
+  of plain files did nothing. Now any `.md`, `.markdown` or `.txt` file, or a zip of them (folders, one top folder,
+  UTF-16 / Windows code pages, Windows line ends), plans as **Your own Markdown (not a dop export)**: folders become
+  nodes (an existing one by its name, else a new one) or everything goes on one node; the cost of reading it is shown
+  first; **Extract facts** reads it with the learn step's model inside its budget and a cap of $0.50 / 25 parts an
+  import, and previews each fact as new, the same or a duplicate, with `file#heading` as its source. One batch: the
+  facts to review, every file kept as a document on its node (searchable, in the node's Docs), new nodes; Undo takes
+  it all back. Without a model or budget: **Store as documents only**. Secrets are masked everywhere. A file that
+  yields nothing says why, and an export with nothing new says so with Import off. `dop knowledge import` takes them
+  too (`--extract`, `--one --node`). docs/knowledge-export.md.
+- **Connect a system: one form, one save.** Connecting GitHub, GitLab, Bitbucket, Gitea, Kubernetes, servers over SSH,
+  AWS, Jira, Linear, Slack, Alertmanager or Prometheus took a Credential, a Source, a ToolServer and Agent grants in
+  four editors. **Connect a system** (`#connect`, from Settings → AI → Connections, Sources → + Add, an agent's
+  Tools, or the chat: "connect GitHub" / «подключи github») asks for the system, its sign-in (found on this machine
+  by reference, a stored token, an app) and what dop does with it (read its tickets or alerts; its tools at Read or
+  Read + write for the agents ticked), shows what one save makes, and saves it all together: when a part gives more
+  access, the whole bundle is ONE proposal, approved or rejected as one. **Settings → AI → Connections** groups what
+  exists into one card per sign-in (sign-in ✓/✗, reads, tools with the agents and their level; Edit, Test, Remove…
+  that asks what and keeps a credential still used elsewhere; the raw editors under Advanced). **Tools** moved to
+  Settings → AI (the old address leads there); each credential links to its card. `GET/POST /api/connect`,
+  `GET /api/connect/cards`, `POST /api/connect/remove`. docs/settings.md.
+- **dop as yourself, and your sign-ins as a locked file.** `dop local up --native` runs core and the dashboard as a
+  process of your own user, with no core container: your gh, glab, git and netrc sign-ins are read straight from your
+  home folder, so a rotated token is followed. Agents' commands still run only in toolbox containers of your own
+  engine (rootless Podman first, else Docker; never on the machine itself; with no engine sandbox agents are off and
+  Health says why). `status`, `logs`, `down`, `update` (back by itself to the copy of before) and `--install` (a
+  systemd `--user` unit or a launchd agent) work for it; it needs the full dop. `--workspace-dir <path>[:rw]` puts
+  folders of yours into the workers, read-only unless ticked; `--whole-home` gives a dedicated dop user's whole home
+  to the workers, read-only, after a person confirms in the Inbox what agents get (sign-ins, profiles, contexts, ssh
+  key fingerprints), again when it changes; startup files stay read-only. `dop connect --export <file>` writes the
+  sign-ins you pick into a file encrypted with your password (scrypt, AES-256-GCM; only the count and the date are
+  readable without it); `dop local up --creds-file <file>` mounts it read-only into core, which starts locked until a
+  person signed in with a code enters the password in the Inbox (5 tries, then 15 minutes locked). The values stay in
+  memory only: **Lock now**, an optional idle lock and a restart forget them. A sign-in that returns 401/403 or passes
+  its end date asks to export again (`--update` keeps the ids). A plain `dop local up` prints the one way that suits
+  the machine. docs/laptop.md, docs/cli-credentials.md.
+- **An agent's tools are one click.** On an agent's page, "+ Connect" opened a form with a free-text target and tool
+  names to type. Now **Tools and access** lists every tool server of the profile, and dop's built-in GitHub CLI and
+  cluster reads while the profile has none, each as a row with one plain line of what it gives and a switch
+  **Off · Read · Read + write**: Read is the server's R tools, Read + write adds its W0/W1 tools, which still wait for
+  approval when they run. The switch is a normal Agent save (more access is a proposal: "Proposed — waits for
+  approval" in the row), brings the worker's credential along, asks for a missing sign-in (**Use the gh sign-in on
+  this machine**, **Add a token**), and has **Only these repositories** chips when the credential lists repositories
+  (`spec.tools[].repositories`: core narrows the gitea tools and the GitHub App token to them). **Advanced** keeps the
+  old form. The Agents tiles say `Tools: github-cli (read), …`. In a chat, "give ci-fixer GitHub access" /
+  «дай агенту ci-fixer доступ к github» is a card whose **Apply** (the conversation's person only) makes the same
+  change. `GET`/`POST /api/agents/<name>/tools`. docs/agents.md.
+- **Credentials from your local CLIs, with consent, by reference.** At start on your machine dop asks gh, glab, git's
+  credential helper (bitbucket.org and your checkouts' hosts) and `~/.netrc` who you are signed in as: metadata only,
+  10 s limits, never a prompt, a keychain that said no is not asked again. One card in Inbox → Needs you and on
+  Sources → Found on this machine: **Connect selected**, **Not now**, **Never for this one**; a later finding makes a
+  new card, never a connection; only a person signed in with a code connects. A connected credential refers to the
+  sign-in (`source: { cli: gh, host, account }`, `{ git-credential: host }`, `{ netrc: host }`) and is asked at use
+  time, so a rotated token is followed; signed out shows "source gone" on the credential and in Credential checks.
+  **Store a copy** is explicit, per credential. The form lists what the sign-in reaches (GET calls only); git is
+  read-only until you tick the repositories it may push to (`writeRepositories`). dop under another user than you (a
+  service account, rootless Podman): dop never reads another user's home folder, even as root, and says so on the
+  card; `dop connect` in your own terminal shares your sign-ins by reference through your own `dop helper` (a unix
+  socket in a shared folder, `dop local up --helper-socket`, each request audited; "helper offline" on Health), or as
+  a stored copy that dop checks (401 → "sign-in no longer works: run dop connect again"). `dop discover --cli`.
+  docs/cli-credentials.md, SPEC §5.19.6.
+- **Update with one command: `dop local update`.** dop on your machine goes to the newest release in one step: what
+  changes (the release notes of every version in between, what needs a step from you first), a question (`--yes` for
+  scripts), then the release's `SHA256SUMS` with the new binary and `images.digests` checked against it (and their
+  signatures with cosign when it is installed), the images pulled by digest, dop stopped and its data backed up, the
+  new binary and compose files in place, a start and a health check (it answers, runs the new build, doctor passes if
+  it did before). If the check fails it goes back by itself to the old binary, images and data: the backup is
+  restored with the old version, since the new one migrated the data. `--check` only says what would change;
+  `--version`, `--channel stable|edge`. `dop update` updates the binary alone. The dashboard shows one quiet line when
+  a newer dop is out, with What's new and the command (the guide for Kubernetes): the server asks at most once a day,
+  **Dismiss** hides it until the next version, your menu → Appearance → **New versions** turns it off,
+  `DOP_UPDATE_CHECK=off` for the server, `DOP_AIR_GAPPED=1` never calls out. Releases now list `images.digests` and
+  `CHANGELOG.md` in `SHA256SUMS` and sign it (`SHA256SUMS.sigstore.json`). `GET /api/release`. docs/upgrade.md.
+- **Where the connections of a profile are.** Settings → Profiles said "Connections: 3 set" as plain text. Now the
+  count is a link to that profile's **Settings → Access → Credentials → Stored by dop** (another profile opens at its
+  own address), and each name "to enter again" opens its connection form (provider known from the copy) or the
+  Credential that names it. Credentials has chips **All · Stored by dop (N) · Tokens & keys (N) · Keyless / cloud (N)**
+  and a new first group, **Stored by dop**, whose "N set" matches the card. The settings search finds it by
+  "connections", "connection" and "stored secrets".
+- **No task dies on "no playbook fits"; no question fails a task.** A read-only question, a failed systemd unit and
+  a disk alert all ended Failed or Blocked with "no playbook fits", and a disk alert whose question nobody answered was
+  stopped as failed. Now triage has built-in fallback playbooks after the profile's own: `investigate` (read-only:
+  diagnose, findings, the proposed fix), `answer` (read-only, cites its sources) and the ops runbooks `ops-disk-space`,
+  `ops-unit-failed`, `ops-pod-crashloop` (read first; the fix is a W1 step a person approves). When the model picks
+  none, code picks the fallback. Only when none can run the task goes to the new state **Needs a playbook** (not
+  Failed), with a card: Investigate read-only, Pick a playbook, Draft a new playbook. Questions nobody answers get
+  reminders at 1 h, 8 h, 24 h (ticket, Slack thread, the bell for production), optionally a second person, and after
+  72 h the task pauses in the new state **Waiting**; an answer resumes it (`Policy.spec.questions`). Needs you shows the
+  question's age and reminders. Inbox → Failures and "Why it failed" have **Investigate** for old failures: a
+  read-first follow-up task, the old task stays as it ended. `POST /api/tasks/:key/investigate`, `POST
+  /api/tasks/:key/playbook`. SPEC §7.3, §7.4.
+- **Failures in the Inbox, fixed by dop where it is safe.** The Failures block left Settings → AI → Models for its
+  own tab, **Inbox → Failures**: every failed or blocked task by cause, with the fix dop prepared and where it stands;
+  the tab counts the open ones, the older and resolved ones fold. Models keeps one line; the old address lands on the
+  tab. dop applies a safe fix itself, once per task and cause: a checkout of the wrong branch is planned again with the
+  base ref the ticket names (rules, else one small model call), an infrastructure error gets one retry with a fresh
+  checkout, a wrong plan is planned again with the verifier's notes; the same cause again stops and asks. A fix that
+  grants rights or changes config (a missing tool, a refused command, a playbook) is drafted as an exact change and
+  proposed as W1: **Approve fix** runs the task again, **Edit**, **Dismiss**. Failures from before get a draft and
+  **Re-run with fix** (a failed task runs again as `<key>-r1`). The kill switch and dry-run stop every automatic fix;
+  `spec.context.autofix` (`on`, `retry`, `usdPerDay` 3, `usdPerFix` 0.05). The task page's Why it failed card shows the
+  fix; `GET /api/failures/inbox`, `POST /api/failures/<key>/fix`; `whats_waiting` and `daily_brief` count the open
+  failures and fixes to approve; the chat's `fix_failure` ("fix MCP-8") shows the fix card.
+- **Inbox: what is done folds away.** Needs you → **Answered questions** and **Answered automatically**, and Findings →
+  **Proposals**, start folded: one row with a chevron and the newest item ("Raise the billing worker memory · 2h ago").
+  A click, Enter or Space opens it; the choice is kept per section (with the other folds, per profile). A link to a
+  proposal, a filter that narrows them, or an answer just sent on the page opens it for that address only. What waits
+  for you (the rows of Needs you) never folds.
+- **Why a task failed.** A failed task said only "failed" (a playbook that ran 13 times showed "1 +12 failed" and no
+  reason). Now every task that fails or blocks gets its cause from its own record: missing tool, missing permission,
+  missing context, wrong plan or model mistake, infrastructure error, budget or time limit, stopped by a person, or a
+  dop bug, with a finer code, the evidence (steps, refused tool calls, audit rows) and a fix that links to the page where
+  it is made. A task stopped after it blocked failed for why it blocked; the stop is said beside it. Rules first, no
+  model; only when they are not sure, one short call of a small model writes the why and the fix (`spec.context.failures`,
+  $0.05 a day at most by default). The task page shows **Why it failed** above the plan; Settings → AI → Models has a
+  **Failures** block (per playbook and agent, the causes, the top fixes; "+N failed" of Estimates leads there); a
+  failing agent's tile says "fails: mostly <cause>". `GET /api/failures`, `failure` on `GET /api/tasks/:key`; MCP
+  `explain` and `task_status` and the chat's new `why_failed` answer "why did MCP-14 fail". Tasks that failed before
+  are classified once at start, by the rules only.
+- **Pick, suggest and pass the service of a task.** A task from the chat or MCP has no repository, project or labels,
+  so no rule found its service and its steps got no service knowledge. The task page's **Service** line is now a picker
+  (the Services by team, searchable, and **no service**); a pick says "set by <person> <when>" and is audited with how
+  and the one before. When no rule matches, dop suggests one from the task's title, description and comments (names,
+  `aliases`, repositories, rare words of the Services, and the knowledge index), with why ("mentions mcp, server, dop")
+  and how sure, and **Use dop** / **Pick another**; it is never applied by itself. After a step ran, a change applies
+  to the next steps. A task the chat creates carries its conversation's service (the page it was opened from, or the
+  service the person named); MCP `open_task` and `create_issue` (with `take`) and the new `POST /api/tasks` take an
+  optional `service`, checked against the Services and read back. A token or MCP never changes it afterwards, and the
+  ticket's text never sets it. New in a Service: `aliases`.
+- **Team memory and skills come from the team's repository.** A repository with the role Knowledge may hold
+  `.dop/memory/*.md` (each top-level list item one fact, `## service:<name>` / `## org:<unit>` put items on that node),
+  one with Skills `.dop/skills/*.md` (front matter `title`, `when`, then the instructions). The docs import reads them
+  with the docs; a task gets its owners' memory like documentation and their skills in their own block, cited `[S<id>]`,
+  under `spec.context.skillTokens` (default 1500). The Knowledge tree shows the files on their nodes with their origin.
+  Learned facts about a team whose knowledge repository core may write become one pull request a day there
+  (`.dop/memory/learned.md` on `dop/memory/<date>`), shown on the fact as "proposed in <repo>#<n>".
+- **"Answer yourself": the chat drafts the answers a task waits for, you send them with one click.** When a task
+  waits for an answer — it is Clarifying, or a plan step waits for its requester — and you tell the chat "answer
+  yourself" («ответь сам»), it no longer says it has no tool and asks you to paste the text on the task page:
+  `answer_task_question` drafts one answer per question as a card in the conversation, with the task, the questions,
+  the answers (editable), **Send answer**, **Edit**, **Discard** and **Open in task**. Only your click sends it (signed
+  in with a code, or your own terminal; never a token, MCP, an agent or a seat; words in the chat and text in tickets or
+  logs never send it), through the same answer path as the task page; the chat then says when the step moved. The task
+  page fills its answer box with the chat's newest draft for that question, marked "drafted by the chat — check before
+  sending", shows the questions a waiting step asks under "Waiting for your answer", and its chat offers **✦ Draft
+  answers**. MCP `answer_question` now answers a waiting step too (it was refused: "it asks nothing now"), with the read-
+  back and the confirmation as before; `task_status`, `explain` and `whats_waiting` say when a step waits for an answer.
+- **The budget has a form, and a shared resource opens from any address.** Settings → Finance → Spend & budget starts
+  with a Budget card: the budget per day and per task of the Policy the profile follows, two fields and Save. A Policy
+  change waits for approval, so the card then names the proposal that waits (with the way to the Inbox) and holds the
+  fields until it is decided. The Settings search finds it by "budget", "limit" and "spend"; Rules & approvals shows the
+  budget with a link to it. `#config/Workspace/<name>` used to say `no Workspace "<name>" in workspace <name>` because the
+  Workspace is kept shared: a resource asked in the profile but kept shared now opens as the shared one, and its address
+  says `/shared`.
+- **Findings become tickets in the owner's repository.** Settings → AI → Findings → tickets has a new **Where**: **By
+  owner (from the knowledge tree)** sends each finding to the Tickets repository of its service's owner, the nearest
+  one up the tree, else to the default; rules (a kind of finding and/or words → a repository) come first. Each ticket
+  it would file shows where it goes and why; the ticket and the audit carry the same line. In the Policy:
+  `improve.autoFile.route: owner` and `rules`; a repository's `owner` in a Gitea intake's list is checked against the
+  tree. Without `route` nothing changes.
+- **One Gitea intake reads every repository of its server.** A Gitea intake can list its repositories
+  (`repositories`, each with its own labels, credential, playbooks, environment or coordinator when it needs them)
+  instead of one intake per repository; each is still read as an intake of its own, named by `as`, so tickets, Pollers
+  rows, comments and the auto-filing rule keep working. Old one-repository intakes are read as before. New page
+  **Settings → Infrastructure → Repositories**: every repository dop reads with its roles, owner, access and last
+  read; add repositories ticked from the list the server's token sees, or remove one.
+- **Findings → tickets moved to Settings → AI.** The old addresses lead there. Its *Where* now shows each repository
+  (the intake and its `owner/name`); it showed only the intake's name for a Gitea intake. The auto-filing line on the
+  findings page links to it.
+- **The store cluster's backup is daily: its gate follows.** In record mode on the store cluster the newest backup is
+  fresh up to 26 h, late (a warning in Health, on the store's card and in the bell) up to 50 h, and too old after
+  that or when there is none (high in the bell; a writer does not start), instead of a warning after 2 h. Health and
+  the store's card and page say "daily backup" and when the next one is expected. The thresholds are
+  `DOP_STORE_BACKUP_WARN_HOURS` (26) and `DOP_STORE_BACKUP_BAD_HOURS` (50); `DOP_STORE_BACKUP_PERIOD_MS` (now a day)
+  moves both when they are not set.
+- **A store cluster that stalls no longer ends core.** In record mode one slow answer of the store cluster (every
+  replica busy at once, as while each packs its snapshot) used to mark it away, and the next tick of an open page's
+  event stream threw that out of its timer: core exited and, starting again into the same slow reads, went on
+  restarting. Now the loop skips its turn, the event and session streams wait (1 s, growing to 30 s) and go on where
+  they were, requests answer 500, and whatever slips out of a timer or a promise is logged (`store away: a background
+  step skipped`) by the serving process's last guard instead of ending it. While away, a read asks the cluster again
+  by itself (at most every 3 s, only while a replica answers), so a core that only reads comes back without a write.
+  A call may now hold core 15 s by default (`DOP_STORE_CLUSTER_TIMEOUT_MS`, was 3 s), and one attempt may take all of
+  it: the client no longer sends a slow read again every two seconds on top of the first.
+- **Every list is the dashboard's own, none is the browser's.** The selects that had come back since the first
+  dropdown (agents, routes, stats window, knowledge policy, repositories, environments, review, permissions, SSH jump
+  host, intake, findings to tickets) are the page's dropdown again, and any select a view makes now becomes one by
+  itself. Suggestions of a field (model, starter-fact blanks, map search, references) are a list under the field
+  instead of the browser's datalist; the tool servers of a resource are chips with several values. The list opens with
+  a short scale and fade (none with reduced motion), the chevron turns, hover, pressed and picked (✓) states, a search
+  box over 8 options, groups, opens upwards near the bottom and is a sheet on a phone; inside a dialog it stays on top.
+  Ticks, rounds, numbers, dates and colours are drawn by the page in Haze, Dusk and Day, the OAuth consent page too.
+  WAI-ARIA combobox and listbox, arrows, Home/End, typeahead, Enter, Escape, Tab; text 4.5:1 or more in every state.
+- **The chat asks for the right it misses, and you run commands from the chat.** Blocked by a missing right (sudo for
+  one command on a server, a folder outside its paths, a read that asks every time), the Inbox chat no longer explains
+  that it cannot: `request_access` drafts the exact minimal change as a card — each item with its reason, the diff of
+  the ToolServer or Policy, the tier and an expiry (8 h by default) — with **Approve**, **Approve for this task only**
+  and **Reject**. Only a click of the person signed in with a code applies it, through the normal W1 approval (the
+  solo owner's own, anyone while the two-person rule is off, else a second person in the Inbox); tokens, MCP, agents
+  and text the chat read never do. In force, the chat goes on and runs the blocked check again; expiry or the end of
+  the task takes back exactly what was added. A command card shows its risk and estimate, says **Run**, and streams
+  the output into the conversation. Switch: **The chat may ask me for rights** in Rules & approvals; `chat.access.on:
+  false` in the Policy turns it off. Audited as `chat.access.*` and `chat.command.*`.
+- **A redaction placeholder never reaches a file or a pull request.** The agent reads files redacted, so a code line
+  that looks like a secret (`{ token: tok.value.trim() }`) reaches it as `[REDACTED:assignment]`; copied back, or
+  taken by `stage_file`, which redacted the whole checkout file, the placeholder replaced the real line. Now
+  `edit_file` and `write_file` refuse a text holding a placeholder the file does not have and say how to change a
+  smaller passage; `stage_file` takes the checkout file as it is; `open_pull_request` (Gitea) and core's write (Gitea,
+  GitHub) check every file against its text on base before anything is written, and refuse a placeholder or a new
+  secret-looking text that base does not have. Lines base already has go as they are.
+- **Six dashboard skins.** Settings → Appearance adds **Slate**, **Night**, **Neon**, **Forest** and **Plum** (over
+  Dusk) and **Paper** (over Haze), set as `data-skin` on top of the base theme; the `theme` preference accepts the six
+  ids. Map colours stay the base's; status colours change only where a skin would put them under 4.5:1 (Slate, Forest
+  and Plum get a lighter grey for waiting, Plum a lighter red), checked by a test on every skin. Haze stays the default.
+- **A retried step finds its checkout.** The worker goes when a task blocks, so the step a person retried started in an
+  empty worker without `repo/` (while its prompt said the checkout was still there). Core now checks out again what
+  earlier steps checked out, at the same commit, and tells the step that earlier changes there are gone; if that fails
+  the step blocks with the reason.
+- **Default branch, not a guess.** A checkout ref in words ("the default branch, not master") is the default branch, and
+  `main` or `master` that the repository does not have falls back to its default branch instead of blocking the step.
+  The code-change playbook's `ref` input now says it is a ref the ticket names, not the pull request's base.
+- **A retry uses today's rules, not the stored plan's error.** A plan saved before that rule kept its checkout error, so
+  retrying the step blocked again on the old reason. Before a step runs, core plans a checkout or output that carries an
+  error again from the playbook (no model); a cleared error is audited as `step.planned.again`.
+- **The record mode is shown as the record.** With `DOP_STORE=kurwa` (or `kurwa-embedded`) the store's card on
+  Settings → Operators and its page no longer say Off: they show Healthy, Degraded (no recent backup, a replica away,
+  reads only) or Down, the cluster's replicas, leader and lag, the writer lease, the newest backup and the tables
+  (`GET /api/store/metrics` answers `mode: record`).
+- **The bell warns on a stale store backup.** In the record mode on the store cluster, a newest backup older than two
+  periods (2 h by default, the same gate as Health) is a warning in the bell; it clears once a fresh backup is reported.
+- **Pollers counted honestly.** Health's pollers line counts the ones that never ran and the stale ones (the last good
+  run older than three periods) apart from those that read fine, and says how many of them have nothing to read now
+  (a watch with nothing waiting, ticket comments with no open ticket: the Pollers page shows the reason too).
+- **Help → Where data lives** describes both layouts: SQLite (`state.db`, `config.db`) and the record mode.
+
 ## [1.6.0] - 2026-12-27
 
 - **The chat creates when you ask.** "create it", "open a ticket in acme/infra", «создай задачу», "open a separate chat

@@ -43,7 +43,7 @@ describe('access asked for in the chat', () => {
     expect(c.blocked).toContain('store the secret first');
     expect(c.proposal).toMatchObject({ isNew: true, kind: 'Credential', doc: { spec: { type: 'github-token', source: { store: 'github' }, repositories: ['acme/api'] } } });
     expect(c.options.map((o) => o.how)).toEqual(['app', 'app', 'deploy-key', 'token']);
-    expect(c.options.find((o) => o.how === 'token')!.href).toBe('#connection/new/github/github');
+    expect(c.options.find((o) => o.how === 'token')!.href).toBe('#connect/other/github/github');
     expect(c.options.find((o) => o.how === 'token')!.text).toContain('never into the chat');
   });
 

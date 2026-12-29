@@ -267,6 +267,16 @@ describe('the resource editor', () => {
       expect(page.body).toMatchObject({ kind: 'Source', name: 'skt-new', proposedOnly: true, status: 'Proposed', pending: { id, by: 'anna' }, proposal: { id, isNew: true, mayApprove: true } });
       expect(String(page.body.yaml)).toContain('skt-new');
       expect((await call(boris, 'GET', '/api/config/resources/Source/nothing-here?workspace=acme')).status).toBe(404);
+      // kept shared (a Workspace always is, the shared Policy default) but asked in this profile: the shared one, workspace null
+      const wsPage = await call(boris, 'GET', '/api/config/resources/Workspace/acme?workspace=acme');
+      expect(wsPage.status).toBe(200);
+      expect(wsPage.body).toMatchObject({ kind: 'Workspace', name: 'acme', workspace: null });
+      expect((await call(boris, 'GET', '/api/config/resources/Policy/default?workspace=acme')).body).toMatchObject({ kind: 'Policy', name: 'default', workspace: null });
+      // another profile's resource is still not there, with the message for this profile
+      const other2 = await call(boris, 'GET', '/api/config/resources/Policy/globex-strict?workspace=acme');
+      expect(other2.status).toBe(404);
+      expect(other2.body.error).toBe('no Policy "globex-strict" in workspace acme');
+      expect((await call(boris, 'GET', '/api/usage?days=1')).body.today).toEqual({ usd: 0 });
       // the Inbox and the proposals list say per person whether they may approve it
       const ib = await call(anna, 'GET', '/api/inbox');
       expect((ib.body.config as { id: number; mayApprove: boolean }[]).find((x) => x.id === id)).toMatchObject({ mayApprove: false });

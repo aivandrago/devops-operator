@@ -1,5 +1,5 @@
 /**
- * Sources → Systems (owner 2026-12-22) in a
+ * Connections → What dop reads (owner 2026-12-22; 2026-12-28: a view of Connections) in a
  * real browser: one section, one card per outside system with how dop signs in and whether that works (Test
  * connection), and under it what dop uses it for: tickets from (the intake's feed row with its switch, 24 h of volume
  * and the hour of the last one), code access (the agents and playbooks a credential is given to), tools, operators
@@ -78,14 +78,14 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
       await page.route('**/api/services', (r) => r.fulfill({ json: SERVICES }));
       await page.route('**/api/connections', (r) => r.fulfill({ json: CONNS }));
       await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.removeItem('dop-conns-open'); });
-      await page.goto(`${w.url}/#sources`);
+      await page.goto(`${w.url}/#connections/reads`);
       await page.reload();
       await page.waitForSelector('[data-blk=services] [data-service="conn:jira-acme"]');
 
       // ---- one section: no Connections block and no Tickets and chats block beside it
       expect(await page.locator('[data-blk=feeds]').count()).toBe(0);
       expect(await page.locator('section.blk[data-blk=services]').count()).toBe(1);
-      expect(await page.textContent('#systems')).toMatch(/^Systems \(8\) · 2 ticket intakes$/);
+      expect(await page.textContent('#systems')).toMatch(/^By connection \(8\) · 2 ticket intakes$/);
       expect(await page.locator('h2:has-text("Connections ("), h3:has-text("Tickets and chats")').count()).toBe(0);
 
       // ---- folded: the cards with tickets or trouble stay, the rest wait behind Show all
@@ -139,55 +139,48 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
       expect(await page.getAttribute(lin, 'data-system-unused')).toBe('');
       expect((await page.textContent(`${lin} [data-not-used]`))!.replace(/\s+/g, ' ').trim()).toBe('Unused · Remove · + Add a use');
       expect(await page.getAttribute(`${lin} [data-remove-conn]`, 'href')).toBe('#connection/old-linear');
-      await page.click(`${lin} [data-add-use]`);
-      await page.waitForSelector(`${lin} [data-sys-add][open]`);
+      // another use of a stored connection is the Connect a system flow on its system (owner 2026-12-28: one add)
+      expect(await page.getAttribute(`${lin} [data-add-use]`, 'href')).toBe('#connect/linear');
       expect(await page.locator('[data-system-unused]').count()).toBe(1);
-
-      // ---- + Add on a card: another use through the same connection, straight into the editor with a draft
       const gt = '[data-service="conn:gitea-main"]';
-      await page.click(`${gt} [data-sys-add] > summary`);
-      expect(await page.$$eval(`${gt} [data-sys-use]`, (xs) => xs.map((x) => x.getAttribute('data-sys-use')))).toEqual(['tickets', 'code', 'tools']);
-      expect(await page.textContent(`${gt} [data-sys-use=tickets] small`)).toBe('through gitea-main, nothing to enter again');
-      expect(await page.$$eval(`${lin} [data-sys-use]`, (xs) => xs.map((x) => x.getAttribute('data-sys-use')))).toEqual(['tickets']);
-      expect(await page.getAttribute('[data-add-system]', 'href')).toBe('#connection/new');
+      expect(await page.getAttribute(`${gt} [data-sys-add]`, 'href')).toBe('#connect/gitea');
+      expect(await page.locator('[data-sys-use], [data-add-system]').count()).toBe(0);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'new-1440-dusk-add.png'), fullPage: false });
-      await page.click(`${gt} [data-sys-use=tickets]`);
-      await page.waitForSelector('#edyaml');
-      const y = await page.inputValue('#edyaml');
-      expect(y).toContain('kind: Intake');
-      expect(y).toContain('type: gitea');
-      expect(y).toContain('credential: gitea-bot');
 
-      // ---- the old addresses land on the systems, opened
-      await page.goto(`${w.url}/#sources/connections`);
-      await page.waitForSelector('[data-conns=open]');
-      expect(await page.evaluate(() => Math.round(document.getElementById('systems')!.getBoundingClientRect().top))).toBeLessThan(200);
+      // ---- the old addresses land in Connections: tickets on What dop reads, the systems on All systems
       await page.goto(`${w.url}/#sources/tickets`);
-      await page.waitForSelector('[data-service="conn:jira-acme"]');
+      await page.waitForFunction(() => location.hash === '#connections/reads');
+      await page.waitForSelector('[data-conns=open] [data-service="conn:jira-acme"]');
+      await page.goto(`${w.url}/#sources/connections`);
+      await page.waitForFunction(() => location.hash === '#connections');
       await page.goto(`${w.url}/#settings/services`);
-      await page.waitForFunction(() => location.hash === '#sources/systems');
-      await page.waitForSelector('[data-conns=open]');
+      await page.waitForFunction(() => location.hash === '#connections');
 
       // ---- the raw lists, both ways
-      expect(await page.getAttribute('[data-raw-conns]', 'href')).toBe('#sources/systems?view=list');
-      expect(await page.getAttribute('[data-raw-creds]', 'href')).toBe('#settings/access/credentials');
+      await page.goto(`${w.url}/#connections/reads`);
+      await page.waitForSelector('[data-raw-conns]');
+      expect(await page.getAttribute('[data-raw-conns]', 'href')).toBe('#connections/sign-ins/stored');
+      expect(await page.getAttribute('[data-raw-creds]', 'href')).toBe('#connections/sign-ins');
+      // Pollers is a tab of this page now (owner 2026-12-29), not a link at its foot
+      expect(await page.textContent('[data-sources-more]')).toBe('Agents · Credential checks · Hyperhands service · MCP access');
+      expect(await page.getAttribute('[data-reads-tab=pollers]', 'href')).toBe('#connections/reads/pollers');
       await page.goto(`${w.url}/#settings/access/credentials`);
       await page.waitForSelector('[data-systems-link]');
-      expect(await page.getAttribute('[data-systems-link]', 'href')).toBe('#sources/systems');
+      expect(await page.getAttribute('[data-systems-link]', 'href')).toBe('#connections');
 
-      // ---- Cards | List (owner 2026-12-22): Settings → Connections lives here; its old addresses land on the List
-      await page.goto(`${w.url}/#sources/systems`);
+      // ---- the stored connections (owner 2026-12-22: Settings → Connections; now All sign-ins → Stored by dop)
+      await page.goto(`${w.url}/#connections/reads`);
       await page.waitForSelector('[data-service="conn:gh-app-key"] [data-sys-signin=gh-app]', { state: 'attached' });
       expect(await page.getAttribute('[data-service="conn:gh-app-key"] [data-sys-signin=gh-app]', 'href')).toBe('#config/Credential/gh-app');
       for (const old of ['#settings/infrastructure/connections', '#settings/connections']) {
         await page.goto(`${w.url}/${old}`);
-        await page.waitForFunction(() => location.hash === '#sources/systems?view=list');
+        await page.waitForFunction(() => location.hash === '#connections/sign-ins/stored');
       }
       // the List of the last address: a draw of the address before it (on its way when the address moved on) may show
       // the list under the old menu item for a moment, then the page is drawn again
-      await expect.poll(() => page.getAttribute('nav a.on', 'href')).toBe('#sources');
+      await expect.poll(() => page.getAttribute('nav a.on', 'href')).toBe('#connections');
       await page.waitForSelector('[data-conn-table] tr[data-conn]');
-      expect(await page.getAttribute('[data-sys-view=list]', 'aria-pressed')).toBe('true');
+      expect(await page.getAttribute('[data-cred-filter=stored]', 'aria-pressed')).toBe('true');
       expect(await page.locator('[data-service]').count()).toBe(0);
       expect(await page.$$eval('[data-conn-table] thead th', (xs) => xs.map((x) => x.textContent))).toEqual(['Name', 'Kind', 'Address', 'Credential', 'Status', 'Last check', 'Used by', '']);
       expect(await page.$$eval('[data-conn-table] tr[data-conn]', (xs) => xs.map((x) => x.getAttribute('data-conn')))).toEqual(CONNS.connections.map((c) => c.name));
@@ -202,22 +195,16 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
         const want = sv.items.length ? String(sv.items.length) : '0';
         expect([sv.id, await page.getAttribute(`[data-conn="${sv.connection!.name}"] [data-conn-used]`, 'data-conn-used')]).toEqual([sv.id, want]);
       }
-      // one add button, top right: on Sources → Systems it is "+ Add connection" (owner 2026-12-26: contextual); the page's links are one line
+      // one add button, top right: + Connect a system (owner 2026-12-28: one add for all of Connections)
       expect(await page.locator('[data-add-source]').count()).toBe(0);
-      expect(await page.textContent('.phd [data-add="#connection/new"]')).toBe('+ Add connection');
-      expect(await page.locator('main .btn:has-text("+ Add a system"), main .btn:has-text("+ Connect a service")').count()).toBe(0);
-      expect(await page.textContent('[data-sources-more]')).toBe('Agents · Pollers · Credential checks · Hyperhands service · MCP access');
+      expect(await page.textContent('.phd [data-add="#connect"]')).toBe('+ Connect a system');
+      expect(await page.locator('main .btn:has-text("+ Add a system"), main .btn:has-text("+ Connect a service"), main .btn:has-text("+ Add connection")').count()).toBe(0);
       for (const c of CONNS.connections) {
         expect(await page.getAttribute(`[data-conn="${c.name}"] [data-conn-edit]`, 'href')).toBe(`#connection/${c.name}`);
         expect(await page.locator(`[data-conn="${c.name}"] [data-conn-test]`).count()).toBe(1);
         expect(await page.locator(`[data-conn="${c.name}"] [data-conn-del]`).count()).toBe(1);
       }
-      expect(await page.getAttribute('#connnew', 'href')).toBe('#connection/new');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'new-list-1440-dusk.png'), fullPage: true });
-      await page.click('[data-sys-view=cards]');
-      await page.waitForFunction(() => location.hash === '#sources/systems?view=cards');
-      await page.waitForSelector('[data-service="conn:gitea-main"]');
-      expect(await page.locator('[data-conn-table]').count()).toBe(0);
       // Settings → Infrastructure has no Connections item
       await page.goto(`${w.url}/#settings/infrastructure`);
       await page.waitForSelector('[data-set-intro=infrastructure]');
@@ -227,7 +214,7 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
       // ---- contrast, both themes: body text 7:1, the small labels AA
       for (const theme of ['dark', 'light']) {
         await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
-        await page.goto(`${w.url}/#sources/systems`);
+        await page.goto(`${w.url}/#connections/reads`);
         await page.reload();
         await page.waitForSelector('[data-conns=open] [data-service="conn:gitea-main"]');
         const body = await page.evaluate(contrastOf('.sys .ti, .sys .reason, .sys .unused, .sys li .key, .sys .tixhd .key')) as { r: number; t: string }[];
@@ -241,7 +228,7 @@ describe.runIf(!!PW)('Sources: Systems, the connections and the tickets as one c
       // ---- a 390 px phone: one column, nothing wider than the screen
       await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${w.url}/#sources/systems`);
+      await page.goto(`${w.url}/#connections/reads`);
       await page.reload();
       await page.waitForSelector('[data-conns=open] [data-service="conn:gitea-main"]');
       const xs = await page.$$eval('[data-service]:not([hidden])', (els) => els.map((x) => Math.round(x.getBoundingClientRect().x)));

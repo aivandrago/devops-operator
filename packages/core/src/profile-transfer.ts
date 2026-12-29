@@ -12,7 +12,7 @@
  *   tier and diff), then every changed resource becomes a config proposal of the usual approval path, facts become
  *   proposed facts of the review list, and connections with secrets wait, encrypted under this install's store key,
  *   in one import request that needs W1 (a second person, the solo owner who types the profile name, or any person
- *   when the two-person rule is off). A placeholder still `<fill in>` is only listed to enter in Sources → Systems → List.
+ *   when the two-person rule is off). A placeholder still `<fill in>` is only listed to enter in Connections → All sign-ins.
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -323,7 +323,7 @@ function isStrings(v: unknown): v is Record<string, string> {
 function yamlOf(b: ProfileBundle): string {
   const head = b.metadata.secrets
     ? '# dop profile export WITH SECRETS. Keep this text only inside its encrypted file.\n'
-    : `# dop profile export of ${b.metadata.profile}. No secrets: every "${PLACEHOLDER}" is entered on import or in Sources → Systems → List.\n`;
+    : `# dop profile export of ${b.metadata.profile}. No secrets: every "${PLACEHOLDER}" is entered on import or in Connections → All sign-ins.\n`;
   return head + toYaml(b);
 }
 

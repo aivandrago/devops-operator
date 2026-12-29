@@ -74,6 +74,8 @@ function scriptFrom(file: string) {
     askSuggestCalls?: { tool: string; input: Record<string, string> }[];
     /** Knowledge from answers (knowledge-answers.ts): the facts it splits an answer into. */
     answerFacts?: unknown[];
+    /** A source or an imported document read for facts (knowledge-sources.ts, knowledge-doc-import.ts): the facts it states. */
+    sourceFacts?: unknown[];
   };
   return {
     structured: {
@@ -82,7 +84,8 @@ function scriptFrom(file: string) {
         steps: (req.schema as { properties: { steps: { items: { properties: { id: { enum: string[] } } } } } }).properties.steps.items.properties.id.enum.map((id) => ({ id, detail: '' })),
         risks: [], rollback: 'revert the change',
       }),
-      report: (req: { system?: string }) => (j.answerFacts && /A person answered questions/.test(req.system ?? '') ? { facts: j.answerFacts } : j.report ?? { outcome: 'done', summary: 'finished', links: [] }),
+      report: (req: { system?: string }) => (j.answerFacts && /A person answered questions/.test(req.system ?? '') ? { facts: j.answerFacts }
+        : j.sourceFacts && /one DOCUMENT a person gave as a source/.test(req.system ?? '') ? { facts: j.sourceFacts } : j.report ?? { outcome: 'done', summary: 'finished', links: [] }),
     },
     agent: (req: { prompt: string; role?: string; use?: string; tools?: { name: string }[] }) => {
       // Suggest answers (ask-suggest.ts): the scripted answers through its answer_questions tool
@@ -229,13 +232,16 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
   }
   // workers are configured for this install (compose.workers.yaml, or pods: DOP_WORKERS=kubernetes) but this command
   // is not serve: never run on this host
-  const { workersConfigured } = await import('./execution.js');
+  const { workersConfigured, isNative } = await import('./execution.js');
   // a profile made while serve runs with workers shares none of them: it plans, and runs nothing on this host
-  const hostless = (!x && workersConfigured()) || !!opts.noHost;
+  // a native dop (dop local up --native) never runs a command on this host: with no container engine, sandbox agents are off
+  const nativeOff = isNative() && !x?.workers;
+  const hostless = (!x && workersConfigured()) || !!opts.noHost || nativeOff;
   const refused = (stderr: string) => ({ code: 126, signal: null, stdout: '', stderr, truncated: false, timedOut: false, ms: 0 });
   const refuse: import('@devops-operator/core').Runner = async () => refused(opts.noHost
     ? `profile ${ws} shares no workers with the other profiles of this serve: run it in a serve of its own (--ws ${ws}) with its own workers`
-    : 'commands run only in workers: let serve run this ticket');
+    : nativeOff ? `sandbox agents are off: ${core.nativeRuntime()?.sandbox.why ?? 'no container engine for this user'}; a native dop never runs commands on this host`
+      : 'commands run only in workers: let serve run this ticket');
   // without workers a command runs as core's own user, who can read the store's key and core's environment
   const signInToken = !!process.env.DOP_TOKEN?.trim();
   const guarded: import('@devops-operator/core').Runner = async (argv, opts) => (signInToken || stored.list().length

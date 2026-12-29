@@ -3,6 +3,7 @@ import type { Decision } from '@devops-operator/policy';
 import { globMatch, type Agent, type ToolServer } from '@devops-operator/resources';
 import { GITEA_WRITE_TOOLS, giteaTools, type GiteaFetch, type GiteaLogin } from './gitea.js';
 import type { KubeApi } from './k8s.js';
+import { narrowRepositories } from './agent-tools.js';
 import { kubeTools, type KubeTarget } from './k8s-tools.js';
 import type { AgentTool, Gate } from './model.js';
 import type { DbContext, DbService } from './db-service.js';
@@ -44,7 +45,7 @@ export function readTools(agent: Agent['spec'], servers: Record<string, ToolServ
       server: gitea, redact, ...(deps.giteaFetch ? { fetch: deps.giteaFetch } : {}),
       writes: giteaWrites(agent, gitea, servers[gitea]!),
       ...(writes ? { gate: writes.gate, ask: (tool: string, d: Decision, argv: string[], input: Record<string, string>) => writes.ask(gitea, tool, d, argv, input) } : {}),
-      login: () => { if (!deps.gitea) throw new Error('this install has no stored connections'); return deps.gitea(servers[gitea]!.credential!, `ToolServer ${gitea}`); },
+      login: () => { if (!deps.gitea) throw new Error('this install has no stored connections'); return narrowLogin(deps.gitea(servers[gitea]!.credential!, `ToolServer ${gitea}`), (agent.tools ?? []).find((t) => t.server === gitea)?.repositories); },
     }) : []),
     ...(deps.db && ctx ? deps.db.tools(agent, ctx) : []),
     ...(deps.monitoring ? deps.monitoring.tools(agent, ctx) : []),
@@ -55,4 +56,10 @@ export function readTools(agent: Agent['spec'], servers: Record<string, ToolServ
 export function giteaWrites(agent: Agent['spec'], server: string, spec: ToolServer['spec']): string[] {
   const allow = (agent.tools ?? []).find((t) => t.server === server)?.allow ?? [];
   return GITEA_WRITE_TOOLS.filter((n) => spec.tools.some((t) => t.name === n || globMatch(t.name, n)) && allow.some((a) => globMatch(a, n)));
+}
+
+/** A gitea login narrowed to a grant's repositories (Agent spec.tools[].repositories): reads and writes only there. */
+export function narrowLogin(l: GiteaLogin, only: string[] | undefined): GiteaLogin {
+  if (!only?.length) return l;
+  return { ...l, repositories: narrowRepositories(l.repositories, only)!, writeRepositories: narrowRepositories(l.writeRepositories ?? [], only)! };
 }

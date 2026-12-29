@@ -18,6 +18,8 @@ export interface TriageAnswer {
   questions: string[];
   /** 1–3 theme tags for recurring work (SPEC §5.11), from the workspace's vocabulary. */
   tags: string[];
+  /** What it chose for the questions a person left to dop ("dop decides", SPEC §5.6.20): "<question>: <choice, why>". */
+  assumptions?: string[];
 }
 
 export function triageSchema(playbooks: string[], environments: string[], themes?: readonly string[]): object {
@@ -41,6 +43,7 @@ export function triageSchema(playbooks: string[], environments: string[], themes
         },
       },
       questions: strs('questions for the requester when something needed is missing or unclear; empty when nothing is', 5),
+      assumptions: strs('only for questions the person left to you (dop decides): one line each, "<the question>: <what you chose and why>"; otherwise leave it out', 10),
       tags: themes?.length
         ? { type: 'array', items: { type: 'string', enum: [...themes] }, maxItems: 3, description: '1 to 3 themes of the ticket, from the list; "other" when none fits' }
         : strs('1 to 3 theme tags, lower case', 3),

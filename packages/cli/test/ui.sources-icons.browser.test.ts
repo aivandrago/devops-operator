@@ -80,8 +80,8 @@ describe.runIf(!!PW)('Sources: the system icons', () => {
       await page.waitForSelector('[data-profile-switcher] .psw-btn');
       await page.route('**/api/services', (r) => r.fulfill({ json: SERVICES }));
       await page.route('**/api/connections', (r) => r.fulfill({ json: CONNS }));
-      await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
-      await page.goto(`${w.url}/#sources/systems`);
+      await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.setItem('dop-conns-open', '1'); });
+      await page.goto(`${w.url}/#connections/reads`);
       await page.reload();
       await page.waitForSelector('[data-conns=open] [data-service="conn:gitea-main"]');
 
@@ -148,7 +148,7 @@ describe.runIf(!!PW)('Sources: the system icons', () => {
 
       // ---- reduced motion: nothing moves, the ring still brightens and the tip still shows
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      await page.goto(`${w.url}/#sources/systems`);
+      await page.goto(`${w.url}/#connections/reads`);
       await page.reload();
       await page.waitForSelector(`[data-conns=open] ${sel('conn:gitea-main')}`);
       await page.mouse.move(5, 5);
@@ -163,7 +163,7 @@ describe.runIf(!!PW)('Sources: the system icons', () => {
       // ---- contrast in dusk and day: the glyph on its accent 3:1 (a graphic), the tip text AA; previews
       for (const theme of ['dark', 'light']) {
         await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
-        await page.goto(`${w.url}/#sources/systems`);
+        await page.goto(`${w.url}/#connections/reads`);
         await page.reload();
         await page.waitForSelector('[data-conns=open] [data-service="conn:gitea-main"]');
         const cs = await page.evaluate(iconContrast) as { p: string; glyph: number; tip: number }[];
@@ -175,7 +175,7 @@ describe.runIf(!!PW)('Sources: the system icons', () => {
       }
       // dusk with the night sky behind (the darkest look)
       await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.setItem('dop-bg', 'space'); });
-      await page.goto(`${w.url}/#sources/systems`);
+      await page.goto(`${w.url}/#connections/reads`);
       await page.reload();
       await page.waitForSelector('[data-conns=open] [data-service="conn:gitea-main"]');
       await page.hover(sel('conn:slack-bot'));
@@ -184,7 +184,7 @@ describe.runIf(!!PW)('Sources: the system icons', () => {
       await page.evaluate(() => localStorage.removeItem('dop-bg'));
 
       // ---- List: the Kind column has the same icons, its ring from the last test, the tip to the right
-      await page.goto(`${w.url}/#sources/systems?view=list`);
+      await page.goto(`${w.url}/#connections/sign-ins/stored`);
       await page.waitForSelector('[data-conn-table] [data-conn-row="jira-acme"]');
       const row = await page.$$eval('[data-conn-row] .sico', (xs) => xs.map((x) => [x.closest('tr')!.getAttribute('data-conn-row'), x.getAttribute('data-glyph'), x.getAttribute('data-ring'), x.getAttribute('href'), x.getAttribute('aria-label')]));
       const rb = Object.fromEntries(row.map((r) => [r[0], r.slice(1)]));
@@ -198,7 +198,7 @@ describe.runIf(!!PW)('Sources: the system icons', () => {
 
       // ---- a 390 px phone: the tips never widen the page
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${w.url}/#sources/systems`);
+      await page.goto(`${w.url}/#connections/reads`);
       await page.reload();
       await page.waitForSelector('[data-conns=open] [data-service="conn:gitea-main"]');
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

@@ -51,6 +51,10 @@ describe('an agent asks kagent', () => {
     const run = async (grant: boolean) => {
       const dir = mkdtempSync(join(tmpdir(), 'dop-a2a-'));
       cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
+      // the examples carry no A2A tool server any more: the test brings its own
+      writeFileSync(join(dir, 'tools/kagent-prod-k8s.yaml'), [
+        'apiVersion: dop.hypersurgery.dev/v1alpha1', 'kind: ToolServer', 'metadata: { name: kagent-prod-k8s }', 'spec:', '  type: a2a',
+        '  agentCard: https://kagent.prod.example.internal/api/a2a/kagent/k8s-agent/.well-known/agent-card.json', '  tools:', '    - { name: ask, tier: R }', ''].join('\n'));
       const p = join(dir, 'agents/terraform-specialist.yaml');
       if (grant) writeFileSync(p, readFileSync(p, 'utf8').replace('  tools:\n', '  tools:\n    - server: kagent-prod-k8s\n      allow: [ask]\n'));
       const cat = loadCatalogue(dir);

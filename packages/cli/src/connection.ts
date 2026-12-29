@@ -1,6 +1,6 @@
 /**
  * `dop connection ls|set|test|rm`: the stored credentials of a work profile from the terminal, the same
- * as Sources → Systems → List. Secret fields are typed at a hidden prompt (or piped); nothing prints them.
+ * as Connections → All sign-ins. Secret fields are typed at a hidden prompt (or piped); nothing prints them.
  */
 import { createInterface } from 'node:readline/promises';
 import type { Io } from './commands.js';
@@ -75,7 +75,7 @@ export async function connection(args: string[], io: Io, deps: { stdin?: NodeJS.
       input = { ...fields, ...(j as Record<string, unknown>) };
     } else for (const f of p.fields) {
       if (fields[f.name] !== undefined) continue;
-      if (f.multiline) { io.err(`${f.label} has several lines: pass the fields as JSON with --stdin, or use Sources → Systems → List`); return 2; }
+      if (f.multiline) { io.err(`${f.label} has several lines: pass the fields as JSON with --stdin, or use Connections → All sign-ins`); return 2; }
       if (f.secret) fields[f.name] = await readHidden(`${f.label} (not shown): `, io, stdin);
       else {
         if (f.optional && !stdin.isTTY) continue;

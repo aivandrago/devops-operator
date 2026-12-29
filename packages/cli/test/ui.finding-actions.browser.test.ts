@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
+import { ddPick, ddValue } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -140,10 +141,10 @@ describe.runIf(!!PW)('finding actions in the browser', () => {
       await page.waitForSelector('[data-fa-ticket="11"]');
       await page.click('[data-fa-ticket="11"]');
       await page.waitForSelector('[data-secitem="11"] [data-ticket-form]');
-      expect(await page.inputValue('[data-ticket-repo]')).toBe('acme/skt-operator');
+      expect(await ddValue(page, '[data-ticket-repo]')).toBe('acme/skt-operator');
       expect(await page.textContent('[data-ticket-why]')).toContain('About skt (the finding names skt).');
       if (SHOTS) await shots(page, 'inbox-security-ticket');
-      await page.selectOption('[data-ticket-repo]', 'acme/infra');
+      await ddPick(page, '[data-ticket-repo]', 'acme/infra');
       await page.click('[data-ticket-go]');
       await expect.poll(() => posted.length).toBe(2);
       expect(posted[1]).toEqual({ action: 'ticket', ids: [11], repo: 'acme/infra' });
@@ -163,6 +164,8 @@ describe.runIf(!!PW)('finding actions in the browser', () => {
 
       // ---- Inbox → Findings: the same actions on every proposal; the Muted fold with who, why, until; Unmute
       await page.goto(`${w.url}/#inbox/findings`);
+      // Proposals start folded (owner 2026-12-28)
+      await page.click('[data-blk=proposals][data-open="0"] [data-fold-toggle=proposals]');
       await page.waitForSelector('[data-findings] [data-finding="theme:certs"] [data-fact]').catch(async (e) => { throw new Error(`${e.message}\nURL ${page.url()}\nPAGE ${(await page.textContent('main'))?.slice(0, 300)}`); });
       // read again until it holds: a live redraw may replace the card between the wait and the read
       await expect.poll(() => page.$$eval('[data-findings] [data-finding="theme:certs"] [data-fact] .btn', (xs) => xs.map((x) => x.textContent)), { timeout: 10_000 }).toEqual(['Mute', 'Ticket', 'Fix']);
@@ -314,6 +317,7 @@ describe.runIf(!!PW)('Fix on an infra finding in the browser', () => {
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector('[data-profile-switcher] .psw-btn');
       await page.goto(`${w.url}/#inbox/findings`);
+      await page.click('[data-fold-toggle=proposals]');
       await page.waitForSelector('[data-fa-fix="51"]');
       expect(await page.getAttribute('[data-fa-fix="51"]', 'data-fix-kind')).toBe('ops');
       expect(await page.getAttribute('[data-fa-fix="51"]', 'title')).toMatch(/^An ops task in dop now/);

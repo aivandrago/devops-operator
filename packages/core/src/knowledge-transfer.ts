@@ -20,7 +20,9 @@ import { KNOWLEDGE_NODE, KnowledgeError, canonicalJson, factHash, searchWords, t
 import { AgeError, decryptAsync, encryptAsync, isAge, parseRecipient, type AgeFrom } from './age.js';
 import type { KnowledgeTree, NodeKind, TreeNode } from './knowledge.js';
 import { makeRedactor, secretKinds } from './redact.js';
-import { isZip, unzip, zip, ZipError, type ZipFile } from './zip.js';
+import { isZip, unzipEntries, zip, ZipError, type ZipFile } from './zip.js';
+import { DOCS_SERVICE, DOC_EXT, docFiles, docParts, docSections, docTitle, docsAi, extractDocs, placeDocs, planDocFacts, type DocFile, type DocSkip, type DocsDeps, type DocsOptions, type DocsPlan, type Extraction } from './knowledge-doc-import.js';
+import type { ModelPort } from './model.js';
 
 export const KNOWLEDGE_SCHEMA = 'dop.knowledge/v1';
 export const MAX_EXPORT_FACTS = 20_000;
@@ -68,6 +70,7 @@ export interface PlanFact {
 }
 export interface PlanLearned { ref: string; kind: 'node' | 'edge'; title: string; node: string; target?: string; rel?: string; plan: 'new' | 'same' | 'skipped' | 'invalid'; becomes?: LearnedStatus; why?: string }
 export interface KnowledgePlan {
+  kind?: 'export';
   name: string; from: string; exportedAt: string; exportedBy: string; scope: KnowledgeBundle['scope'];
   format: 'json' | 'md'; encrypted: boolean; digest: 'ok' | 'edited';
   keepStatus: { asked: boolean; allowed: boolean; why?: string };
@@ -76,9 +79,11 @@ export interface KnowledgePlan {
   masked: Masked[];
 }
 export interface ImportBatch {
-  id: string; at: number; by: string; from: string; format: 'json' | 'md'; keepStatus: boolean; sha256: string;
+  id: string; at: number; by: string; from: string; format: 'json' | 'md' | 'docs'; keepStatus: boolean; sha256: string;
+  /** A document import: the files stored as documents (service DOCS_SERVICE, repo import:<id>). */
+  docs?: { repo: string; path: string; node: string }[];
   facts: { id: number; hash: string }[]; learned: number[]; nodes: number[]; replaced: ItemSnap[];
-  counts: { facts: number; confirmed: number; learned: number; nodes: number; masked: number; failed: number };
+  counts: { facts: number; confirmed: number; learned: number; nodes: number; masked: number; failed: number; docs?: number };
   undone?: { at: number; by: string; left: string[] };
 }
 export interface ImportOptions { keepStatus?: boolean; map?: Record<string, string>; include?: string[] }
@@ -279,6 +284,15 @@ export function fromMarkdown(files: ZipFile[]): KnowledgeBundle {
   return b;
 }
 
+/** Is this a dop Markdown export (its README, or a node file with dop's front-matter), or a person's own Markdown? */
+export function isDopMarkdown(files: ZipFile[]): boolean {
+  return files.some((f) => {
+    if (!/\.md$/i.test(f.path)) return false;
+    const h = parseFm(f.text.replace(/^\uFEFF/, '')).head;
+    return h.schema === KNOWLEDGE_SCHEMA || (typeof h.node === 'string' && KNOWLEDGE_NODE.test(h.node));
+  });
+}
+
 // ---------------------------------------------------------------- the service
 export interface KnowledgeTransferOptions {
   store: StateStore;
@@ -286,7 +300,15 @@ export interface KnowledgeTransferOptions {
   workspace: string;
   tree: () => KnowledgeTree;
   now?: () => number;
+  /** Plain documents are read with the learn step's model, inside its budget (knowledge-doc-import.ts). */
+  model?: ModelPort;
+  learn?: DocsDeps['learn'];
 }
+/** An upload that is a dop export. */
+export type ExportRead = { kind?: 'export'; bundle: KnowledgeBundle; format: 'json' | 'md'; encrypted: boolean; sha256: string; digest: 'ok' | 'edited' };
+/** An upload of a person's own documents (not a dop export). */
+export interface DocsRead { kind: 'documents'; file: string; format: 'md' | 'txt' | 'zip'; encrypted: boolean; sha256: string; docs: DocFile[]; skipped: DocSkip[] }
+export type DocsApplyOptions = DocsOptions & { mode?: 'facts' | 'documents' };
 
 export class KnowledgeTransfer {
   private readonly redact = makeRedactor();
@@ -391,17 +413,29 @@ export class KnowledgeTransfer {
   }
 
   // ---------------------------------------------------------------- import
-  /** The bundle of an upload: JSON text, a zip or Markdown files, any of them in an age file. */
-  async read(input: { text?: unknown; file?: unknown; files?: unknown; passphrase?: unknown; identity?: unknown }): Promise<{ bundle: KnowledgeBundle; format: 'json' | 'md'; encrypted: boolean; sha256: string; digest: 'ok' | 'edited' }> {
+  /** The bundle of an upload: JSON text, a zip or Markdown files, any of them in an age file. A person's own notes are refused here (readAny takes them). */
+  async read(input: { text?: unknown; file?: unknown; files?: unknown; passphrase?: unknown; identity?: unknown; name?: unknown }): Promise<ExportRead> {
+    const r = await this.readAny(input);
+    if (r.kind === 'documents') throw new KnowledgeTransferError(400, `not a knowledge export: ${r.file || 'the file'} is your own Markdown or text; import it as documents`);
+    return r;
+  }
+
+  /**
+   * An upload as a dop export (JSON, its Markdown zip, one of its node files) or as a person's own documents: any
+   * .md, .markdown or .txt file, or a zip of them, without dop's front-matter. Either may be in an age file.
+   */
+  async readAny(input: { text?: unknown; file?: unknown; files?: unknown; passphrase?: unknown; identity?: unknown; name?: unknown }): Promise<ExportRead | DocsRead> {
     let raw: Buffer | undefined;
     let files: ZipFile[] | undefined;
     let encrypted = false;
+    const name = typeof input.name === 'string' ? input.name.replace(/\\/g, '/').split('/').pop()!.trim().slice(0, 200) : '';
     if (Array.isArray(input.files)) {
       if (input.files.length > 5000 || !input.files.every((f) => f && typeof (f as ZipFile).path === 'string' && typeof (f as ZipFile).text === 'string')) throw new KnowledgeTransferError(400, 'files: up to 5000, each { path, text }');
       files = input.files as ZipFile[];
     } else if (typeof input.file === 'string') raw = Buffer.from(input.file, 'base64');
     else if (typeof input.text === 'string') raw = Buffer.from(input.text, 'utf8');
-    else throw new KnowledgeTransferError(400, 'text (the JSON), file (base64: JSON, zip or an age file) or files ([{ path, text }]) is needed');
+    else throw new KnowledgeTransferError(400, 'text (the JSON), file (base64: JSON, zip, Markdown, text or an age file) or files ([{ path, text }]) is needed');
+    if (raw && !raw.length) throw new KnowledgeTransferError(400, `${name || 'the file'} is empty`);
     if (raw && isAge(raw)) {
       const from: AgeFrom | undefined = typeof input.passphrase === 'string' && input.passphrase ? { passphrase: input.passphrase } : typeof input.identity === 'string' && input.identity ? { identities: input.identity } : undefined;
       if (!from) throw new KnowledgeTransferError(400, 'the file is encrypted: give its passphrase or the identity (AGE-SECRET-KEY-1…) it was made for');
@@ -409,28 +443,51 @@ export class KnowledgeTransfer {
       encrypted = true;
     }
     const sha256 = raw ? sha(raw) : sha(canonicalJson(files));
-    let bundle: KnowledgeBundle;
-    let format: 'json' | 'md';
-    try {
-      if (raw && isZip(raw)) files = unzip(raw);
-      if (files) { bundle = fromMarkdown(files); format = 'md'; } else {
-        const text = raw!.toString('utf8');
-        if (/^\s*---/.test(text)) { bundle = fromMarkdown([{ path: 'node.md', text }]); format = 'md'; } else {
-          let j: unknown;
-          try { j = JSON.parse(text); } catch { throw new KnowledgeTransferError(400, 'not a knowledge export: neither JSON, a zip nor Markdown'); }
-          bundle = j as KnowledgeBundle;
-          if (!bundle || typeof bundle !== 'object' || bundle.schema !== KNOWLEDGE_SCHEMA) throw new KnowledgeTransferError(400, `not a knowledge export (schema ${KNOWLEDGE_SCHEMA})`);
-          format = 'json';
-        }
+    const plain = name.replace(/\.age$/i, '');
+    const docs = (entries: { path: string; data: Buffer }[], format: DocsRead['format']): DocsRead => {
+      const d = docFiles(entries);
+      if (!d.files.length) {
+        const why = d.skipped.length ? `: ${d.skipped.slice(0, 5).map((x) => `${x.path} (${x.why})`).join(', ')}${d.skipped.length > 5 ? ', …' : ''}` : '';
+        throw new KnowledgeTransferError(400, format === 'zip' ? `the zip has no dop export and no Markdown or text file (.md, .markdown, .txt) to import${why}` : `nothing to import in ${plain || 'the file'}${why}`);
       }
+      return { kind: 'documents', file: plain || (format === 'zip' ? 'upload.zip' : 'upload.md'), format, encrypted, sha256, docs: d.files, skipped: d.skipped };
+    };
+    try {
+      if (raw && isZip(raw)) {
+        const entries = unzipEntries(raw);
+        const asText = entries.filter((e) => /\.md$/i.test(e.path)).map((e) => ({ path: e.path, text: e.data.toString('utf8') }));
+        if (isDopMarkdown(asText)) files = asText;
+        else return docs(entries, 'zip');
+      }
+      if (files) {
+        if (!isDopMarkdown(files)) return docs(files.map((f) => ({ path: f.path, data: Buffer.from(f.text, 'utf8') })), 'zip');
+        return this.exportRead(fromMarkdown(files), 'md', encrypted, sha256);
+      }
+      if (raw!.subarray(0, 8000).includes(0) && !/^\xff\xfe|^\xfe\xff/.test(raw!.subarray(0, 2).toString('latin1'))) throw new KnowledgeTransferError(400, `${plain || 'the file'} is not a text file: import a dop export (JSON or its Markdown zip), Markdown or text (.md, .markdown, .txt), or a zip of them`);
+      const text = raw!.toString('utf8').replace(/^\uFEFF/, '');
+      // a name says what it is; without one, Markdown by its look (front-matter or a heading first)
+      const docName = DOC_EXT.test(plain) || (!plain && /^\s*(---|#{1,6}\s)/.test(text));
+      if (/^\s*---/.test(text) && isDopMarkdown([{ path: 'node.md', text }])) return this.exportRead(fromMarkdown([{ path: 'node.md', text }]), 'md', encrypted, sha256);
+      if (/^\s*[{[]/.test(text) && !docName) {
+        let j: unknown;
+        try { j = JSON.parse(text); } catch { throw new KnowledgeTransferError(400, 'not a knowledge export: the JSON does not parse'); }
+        const bundle = j as KnowledgeBundle;
+        if (!bundle || typeof bundle !== 'object' || bundle.schema !== KNOWLEDGE_SCHEMA) throw new KnowledgeTransferError(400, `not a knowledge export (schema ${KNOWLEDGE_SCHEMA})`);
+        return this.exportRead(bundle, 'json', encrypted, sha256);
+      }
+      if (docName) return docs([{ path: plain || 'upload.md', data: raw! }], /\.txt$/i.test(plain) ? 'txt' : 'md');
+      throw new KnowledgeTransferError(400, 'not a knowledge export: neither JSON, a zip nor Markdown (your own notes: give a .md, .markdown or .txt file name)');
     } catch (e) { if (e instanceof ZipError) throw new KnowledgeTransferError(400, e.message); throw e; }
+  }
+
+  private exportRead(bundle: KnowledgeBundle, format: 'json' | 'md', encrypted: boolean, sha256: string): ExportRead {
     if (!Array.isArray(bundle.facts) || !Array.isArray(bundle.nodes ?? []) || !Array.isArray(bundle.learned ?? [])) throw new KnowledgeTransferError(400, 'facts, nodes and learned are lists');
     bundle.nodes ??= []; bundle.learned ??= []; bundle.masked ??= [];
     if (bundle.facts.length > MAX_EXPORT_FACTS) throw new KnowledgeTransferError(413, `at most ${MAX_EXPORT_FACTS} facts in one import`);
     for (const f of bundle.facts) if (!f || typeof f.node !== 'string' || typeof f.text !== 'string') throw new KnowledgeTransferError(400, 'every fact has a node and a text');
     for (const l of bundle.learned) if (!l || (l.kind !== 'node' && l.kind !== 'edge') || typeof l.node !== 'string') throw new KnowledgeTransferError(400, 'every learned item is a node or an edge, on a node');
     const digest = bundle.digest && bundle.digest === digestOf(bundle) ? 'ok' : 'edited';
-    return { bundle, format, encrypted, sha256, digest };
+    return { kind: 'export', bundle, format, encrypted, sha256, digest };
   }
 
   /** May this person keep the statuses of the file? Only their own export of this same profile. */
@@ -440,7 +497,7 @@ export class KnowledgeTransfer {
     return { allowed: true };
   }
 
-  plan(r: Awaited<ReturnType<KnowledgeTransfer['read']>>, by: string, o: ImportOptions = {}): KnowledgePlan {
+  plan(r: ExportRead, by: string, o: ImportOptions = {}): KnowledgePlan {
     const b = r.bundle;
     const tree = this.o.tree();
     const keep = this.keepAllowed(b, by);
@@ -539,9 +596,115 @@ export class KnowledgeTransfer {
     const counts = { new: 0, changed: 0, same: 0, duplicate: 0, conflict: 0, invalid: 0, skipped: 0, masked: masked.length, create: [...plan.values()].filter((n) => n.action === 'create').length, learned: learned.filter((l) => l.plan === 'new').length };
     for (const f of facts) counts[f.plan]++;
     return {
-      name: this.o.workspace, from: b.profile, exportedAt: b.exportedAt, exportedBy: b.exportedBy, scope: b.scope ?? null, format: r.format, encrypted: r.encrypted, digest: r.digest,
+      kind: 'export', name: this.o.workspace, from: b.profile, exportedAt: b.exportedAt, exportedBy: b.exportedBy, scope: b.scope ?? null, format: r.format, encrypted: r.encrypted, digest: r.digest,
       keepStatus: { asked: !!o.keepStatus, ...keep }, nodes: [...plan.values()], facts, learned, counts, masked,
     };
+  }
+
+  // ---------------------------------------------------------------- a person's own documents (knowledge-doc-import.ts)
+  /** What the knowledge model read of an upload, by its sha256: a plan shown again (or the import) does not pay twice. */
+  private extracted = new Map<string, Extraction>();
+  private docsDeps(): DocsDeps {
+    return { know: this.o.know, store: this.o.store, tree: this.o.tree(), workspace: this.o.workspace, guard: (t, ref, field, m) => this.guard(t, ref, field, m), redact: this.redact,
+      alike, duplicateScore: DUPLICATE_SCORE, ...(this.o.model ? { model: this.o.model } : {}), ...(this.o.learn ? { learn: this.o.learn } : {}) };
+  }
+  private placed(r: DocsRead, o: DocsOptions) {
+    try { return placeDocs({ tree: this.o.tree() }, r.docs, o); } catch (e) { const st = (e as { status?: number }).status; if (st === 400) throw new KnowledgeTransferError(400, (e as Error).message); throw e; }
+  }
+
+  /**
+   * The plan of a document import: where each file goes, its sections, what reading it costs; with `extract`, the facts
+   * the model found (read once an upload, inside the learn budget and the cap of one import), each checked against the
+   * facts here. Nothing is stored.
+   */
+  async planDocs(r: DocsRead, o: DocsOptions = {}): Promise<DocsPlan> {
+    const d = this.docsDeps();
+    const pl = this.placed(r, o);
+    const nodeOf = new Map(pl.files.filter((f) => f.node).map((f) => [f.f.path, f.node!]));
+    const kept = r.docs.filter((f) => nodeOf.has(f.path));
+    const parts = docParts(kept);
+    let ai = docsAi(d, parts.length);
+    let ex = this.extracted.get(r.sha256);
+    if (o.extract && !ex) {
+      const tree = d.tree;
+      try { ex = await extractDocs(d, kept, (file) => { const n = nodeOf.get(file); return n ? { node: n, title: tree.nodes.get(n)?.title ?? pl.nodes.find((x) => x.to === n)?.title ?? n } : undefined; }); } catch (e) {
+        const st = (e as { status?: number }).status;
+        if (st === 409) throw new KnowledgeTransferError(409, (e as Error).message);
+        throw e;
+      }
+      this.extracted.set(r.sha256, ex);
+      for (const k of [...this.extracted.keys()].slice(0, Math.max(0, this.extracted.size - 20))) this.extracted.delete(k);
+    }
+    const masked: Masked[] = [];
+    const facts = planDocFacts(d, ex, (file) => nodeOf.get(file), new Set(o.include ?? []), masked);
+    if (ex) ai = { ...ai, extracted: true, costUsd: ex.costUsd, dropped: ex.dropped.slice(0, 50), unread: ex.unread + Math.max(0, parts.length - ex.read - ex.unread) };
+    const tree = d.tree;
+    const files = pl.files.map(({ f, node, why }) => ({ path: f.path, title: docTitle(f), bytes: f.bytes, encoding: f.encoding, sections: docSections(f).length, chars: f.text.length, action: node ? 'use' as const : 'skip' as const, ...(node ? { node } : {}), ...(why ? { why } : {}) }));
+    const counts = { files: files.filter((f) => f.action === 'use').length, sections: files.reduce((a, f) => a + (f.action === 'use' ? f.sections : 0), 0), new: 0, same: 0, duplicate: 0, invalid: 0, masked: masked.length, create: pl.nodes.filter((n) => n.action === 'create').length };
+    for (const f of facts) counts[f.plan]++;
+    return {
+      kind: 'documents', name: this.o.workspace, file: r.file, format: r.format, encrypted: r.encrypted, layout: o.layout === 'one' ? 'one' : 'folders', root: pl.root, rootTitle: tree.nodes.get(pl.root)?.title ?? pl.root,
+      nodes: pl.nodes, files, skipped: r.skipped, facts, ai, counts,
+      ...(!counts.files ? { empty: pl.root ? 'every file is left out: pick a node for at least one' : 'this profile has no knowledge tree yet: add a company or a service first' } : {}),
+    };
+  }
+
+  /**
+   * Store a document import as one batch: the new nodes of its folders, every file as a document on its node (cut by its
+   * headings, secrets masked), and (mode facts) the facts the model found as proposed, with the file and heading they
+   * rest on. Mode documents stores the files only (no model, no cost).
+   */
+  async applyDocs(r: DocsRead, by: string, o: DocsApplyOptions = {}): Promise<{ batch: ImportBatch; plan: DocsPlan; failed: string[] }> {
+    const mode = o.mode ?? (o.extract ? 'facts' : 'documents');
+    const pl = await this.planDocs(r, { ...o, extract: mode === 'facts' });
+    if (!pl.counts.files) throw new KnowledgeTransferError(409, `nothing to import: ${pl.empty ?? 'no file goes on a node'}`);
+    const n = Math.max(0, ...this.batches().map((x) => Number(x.id.slice(1))), Number(this.o.know.getDraft<number>(`${DRAFT}next`)?.draft ?? 0)) + 1;
+    const id = `I${n}`;
+    this.o.know.setDraft(`${DRAFT}next`, n);
+    const at = this.now;
+    const from = `file ${r.file}`;
+    const origin: LearnedOrigin = { kind: 'import', ref: id, title: `knowledge import of ${r.file}`, at };
+    const failed: string[] = [];
+    const masked: Masked[] = [];
+    const batch: ImportBatch = { id, at, by, from, format: 'docs', keepStatus: false, sha256: r.sha256, facts: [], learned: [], nodes: [], replaced: [], docs: [], counts: { facts: 0, confirmed: 0, learned: 0, nodes: 0, masked: 0, failed: 0, docs: 0 } };
+    // the folders' nodes, the higher ones first
+    for (const nd of pl.nodes.filter((x) => x.action === 'create').sort((a, b) => a.folder.split('/').length - b.folder.split('/').length)) {
+      try {
+        const it = this.o.know.upsertLearned({ kind: 'node', type: 'team', name: nd.to!.replace(/^[a-z]+:/, ''), title: this.guard(nd.title, nd.folder, 'title', masked).slice(0, 200), node: nd.to!, status: 'accepted', confidence: 1,
+          ...(nd.parent ? { parent: nd.parent } : {}), evidence: [`folder ${nd.folder} of ${r.file}`], source: origin, by });
+        if (it.created) batch.nodes.push(it.item.id);
+      } catch (e) { failed.push(`node ${nd.to}: ${(e as Error).message}`); }
+    }
+    // every file as a document on its node: searchable, and what a fact of it is quoted from
+    const repo = `import:${id}`;
+    for (const f of pl.files.filter((x) => x.action === 'use')) {
+      const doc = r.docs.find((x) => x.path === f.path)!;
+      try {
+        const chunks = docSections(doc).map((c, i) => ({ heading: this.guard(c.heading, `${f.path}#${i + 1}`, 'heading', masked).slice(0, 500), text: this.guard(c.text, `${f.path}#${i + 1}`, 'text', masked), node: f.node! }));
+        this.o.know.putFile({ service: DOCS_SERVICE, repo, path: f.path, sha: sha(doc.text), commit: id, bytes: doc.bytes, chunks });
+        batch.docs!.push({ repo, path: f.path, node: f.node! });
+      } catch (e) { failed.push(`${f.path}: ${(e as Error).message}`); }
+    }
+    if (mode === 'facts') {
+      for (const p of pl.facts.filter((x) => x.plan === 'new')) {
+        const where = `${p.file}${p.heading ? `#${p.heading}` : ''}`;
+        try {
+          const x = this.o.know.addFact({ node: p.node, text: p.text, status: 'proposed',
+            source: { kind: 'import', by, note: `knowledge import ${id} from ${r.file}`, evidence: [where, p.quote], why: `from ${where}`, origin,
+              imported: { batch: id, from, ref: p.ref, kind: 'import', by, status: 'proposed', note: where } } });
+          batch.facts.push({ id: x.id, hash: x.hash });
+          batch.counts.facts++;
+        } catch (e) { failed.push(`${p.ref} on ${p.node}: ${(e as Error).message}`); }
+      }
+    }
+    batch.counts.nodes = batch.nodes.length;
+    batch.counts.docs = batch.docs!.length;
+    batch.counts.masked = masked.length + pl.counts.masked;
+    batch.counts.failed = failed.length;
+    this.o.know.setDraft(`${DRAFT}${id}`, batch);
+    this.o.store.audit({ actor: by, kind: 'knowledge.import.applied', data: { workspace: this.o.workspace, batch: id, from, format: 'docs', mode, encrypted: r.encrypted, sha256: r.sha256,
+      docs: batch.counts.docs, facts: batch.counts.facts, nodes: batch.counts.nodes, masked: batch.counts.masked, failed: failed.length, ...(pl.ai.costUsd ? { costUsd: pl.ai.costUsd } : {}) } });
+    return { batch, plan: pl, failed };
   }
 
   private batches(): ImportBatch[] {
@@ -550,7 +713,7 @@ export class KnowledgeTransfer {
   list(): ImportBatch[] { return this.batches(); }
 
   /** Store what the plan says, as one batch. Keep-status only for a person's own export of this profile, audited. */
-  apply(r: Awaited<ReturnType<KnowledgeTransfer['read']>>, by: string, o: ImportOptions = {}): { batch: ImportBatch; plan: KnowledgePlan; failed: string[] } {
+  apply(r: ExportRead, by: string, o: ImportOptions = {}): { batch: ImportBatch; plan: KnowledgePlan; failed: string[] } {
     const pl = this.plan(r, by, o);
     if (o.keepStatus && !pl.keepStatus.allowed) throw new KnowledgeTransferError(403, pl.keepStatus.why ?? 'keep-status is for your own export of this profile');
     const keepOn = !!o.keepStatus;
@@ -669,9 +832,11 @@ export class KnowledgeTransfer {
       if (e instanceof KnowledgeError) throw new KnowledgeTransferError(409, e.message);
       throw e;
     }
+    // the documents it stored go
+    for (const d of rec.docs ?? []) this.o.know.removeFile(DOCS_SERVICE, d.repo, d.path);
     rec.undone = { at: this.now, by, left };
     this.o.know.setDraft(`${DRAFT}${id}`, rec);
-    this.o.store.audit({ actor: by, kind: 'knowledge.import.undone', data: { workspace: this.o.workspace, batch: id, from: rec.from, restored: after.length, left } });
+    this.o.store.audit({ actor: by, kind: 'knowledge.import.undone', data: { workspace: this.o.workspace, batch: id, from: rec.from, restored: after.length, left, ...(rec.docs ? { docs: rec.docs.length } : {}) } });
     return rec;
   }
 }

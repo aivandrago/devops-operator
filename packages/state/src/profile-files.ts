@@ -19,7 +19,7 @@ import { RecordProfile, recordMode } from './record-profile.js';
 /** The files of a profile directory that the record mode keeps in the store. */
 export const PROFILE_FILES = new Set([
   'api-tokens.json', 'api-users.json', 'machine-tokens.json', 'source-tokens.json', 'poller-tokens.json', 'mcp-tokens.json',
-  'device-sessions.json', 'hyperhands.json', 'imports.json', 'discover.json', 'prod.json',
+  'device-sessions.json', 'hyperhands.json', 'imports.json', 'discover.json', 'prod.json', 'cli-creds.json',
 ]);
 
 export interface ProfileFile {

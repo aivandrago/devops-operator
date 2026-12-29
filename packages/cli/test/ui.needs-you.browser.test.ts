@@ -163,25 +163,12 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       await goFirst(page);
       await focusOn(page, 'decisions');
-      // the Canvas as the start page: every kind is a pin there, so its pins are the same count; the Inbox opened from it works the same
-      await page.evaluate(() => (window as unknown as { dopCanvas: { setPersonal(v: string): void } }).dopCanvas.setPersonal('on'));
+      // the start page (an empty hash) is the Inbox: the same count
       await page.goto(`${w.url}/#settings/infrastructure/servers`);
       await page.goto(`${w.url}/`);
-      await page.waitForSelector('[data-canvas] [data-cv-need]');
-      const onMap = Number(await page.getAttribute('[data-cv-need]', 'data-cv-need'));
-      expect(onMap).toBe(11);
-      expect(await page.locator('.cv-pin').count()).toBe(11);
-      expect(await page.locator('[data-cv-elsewhere]').count()).toBe(0);
-      expect((await page.locator('.cv-pin').evaluateAll((ps) => ps.map((p) => p.getAttribute('data-kind')))).sort()).toEqual(['approval', 'ask', 'blocked', 'config', 'decision', 'issue', 'knowledge', 'outbox', 'profile', 'sql', 'ssh']);
-      expect(await page.textContent('[data-cv-page=inbox] .n')).toBe('11');
-      await page.click('[data-cv-pages] summary');
-      await page.click('[data-cv-page=inbox]');
       await page.waitForSelector('[data-istrip] [data-need-go]');
       expect(await need(page)).toBe(11);
-      await goFirst(page);
-      await focusOn(page, 'decisions');
-      expect(await page.evaluate(() => location.hash)).toMatch(/^#inbox(\/needs)?$/);
-      await page.evaluate(() => (window as unknown as { dopCanvas: { setPersonal(v: string): void } }).dopCanvas.setPersonal('off'));
+      expect(await page.evaluate(() => location.hash)).toMatch(/^(#inbox(\/needs)?)?$/);
       // without the decision the oldest of the most urgent is first: the approval
       cur = { ...Object.assign({}, ...Object.values(KINDS)), decisions: [] };
       await page.goto(`${w.url}/#inbox/decisions`);

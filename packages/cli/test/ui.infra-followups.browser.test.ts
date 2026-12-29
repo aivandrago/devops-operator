@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { ddPick } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -77,7 +78,7 @@ async function stub(page: Page) {
     if (r.request().method() === 'POST') { posted.push({ path: new URL(r.request().url()).pathname, body: null }); checked.add(n); return r.fulfill({ json: { check: { ...RESULT, at: Date.now() } } }); }
     if (n === 'web-1') return r.fulfill({ json: { can: true, server: 'ops-ssh', host: 'web-1', commands: plan(n, true), person: true, last: checked.has(n) ? { ...RESULT, at: Date.now() - 2000 } : null, wait: checked.has(n) ? 58_000 : 0 } });
     if (n === 'stage-db') return r.fulfill({ json: { can: false, reason: 'no-rules', why: "the rules don't let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host (Settings → Rules)", server: 'ops-ssh', host: 'stage-db', commands: plan(n, false), person: true, last: null, wait: 0 } });
-    return r.fulfill({ json: { can: false, reason: 'no-ssh', why: 'no SSH access to this server: no ssh tool server lists it (Settings → Tools)', commands: [], person: true, last: null, wait: 0 } });
+    return r.fulfill({ json: { can: false, reason: 'no-ssh', why: 'no SSH access to this server: no ssh tool server lists it (Connections → SSH)', commands: [], person: true, last: null, wait: 0 } });
   });
   await page.route('**/api/fleet/clusters', (r) => r.fulfill({ json: { clusters: CLUSTERS } }));
   await page.route('**/api/cloud', (r) => r.fulfill({ json: CLOUD }));
@@ -159,12 +160,12 @@ describe.runIf(!!PW)('Infrastructure follow-ups: Run check, environment pickers,
     await page.waitForSelector('[data-server-page=stage-db] [data-check-box=stage-db]');
     expect(await page.locator('[data-server-check=stage-db]:disabled').count()).toBe(1);
     expect(await page.textContent('[data-check-why=no-rules]')).toBe("the rules don't let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host. Settings → Rules");
-    expect(await page.getAttribute('[data-check-rules]', 'href')).toBe('#settings/access/rules');
+    expect(await page.getAttribute('[data-check-rules]', 'href')).toBe('#settings/access/rules/permissions');
     await shot(page, 'status-check-no-rules-1440');
     await page.goto(`${w.url}/#knowledge/node/host/cache-3?tab=status`);
     await page.waitForSelector('[data-server-page=cache-3] [data-check-box=cache-3]');
     expect(await page.getAttribute('[data-server-check=cache-3]', 'data-check-state')).toBe('no-ssh');
-    expect(await page.textContent('[data-check-why=no-ssh]')).toBe('no SSH access to this server: no ssh tool server lists it. Settings → Tools');
+    expect(await page.textContent('[data-check-why=no-ssh]')).toBe('no SSH access to this server: no ssh tool server lists it. Connections → Servers over SSH');
     await shot(page, 'status-check-no-ssh-1440');
     await page.goto(`${w.url}/#knowledge/node/cluster/eu-1?tab=status`);
     await page.waitForSelector('[data-cluster-page=eu-1] [data-cluster-read=eu-1]');
@@ -194,18 +195,18 @@ describe.runIf(!!PW)('Infrastructure follow-ups: Run check, environment pickers,
       await page.waitForSelector('tr[data-cloud="aws-prod"] [data-env-pick="cloud:aws-prod"]');
       expect(await page.$$eval('[data-infra-table=clouds] thead th', (xs) => xs.map((x) => x.textContent))).toEqual(['Account', 'Cloud', 'Access', 'Environment', 'What it read', 'Signs as', '']);
       const sel = '[data-env-pick="cloud:aws-prod"]';
-      expect(await page.getAttribute(sel, 'class')).toBe('envsel production');
-      expect(await page.$eval(sel, (x) => (x as HTMLSelectElement).selectedOptions[0]!.textContent)).toBe('as read: production');
+      expect(await page.getAttribute(sel, 'class')).toBe('dd envsel production');
+      expect(await page.$eval(sel, (x) => x.querySelector('.dd-v')!.textContent)).toBe('as read: production');
       await shot(page, `clouds-env-1440-${dark ? 'dark' : 'light'}`);
-      await page.selectOption(sel, 'staging');
+      await ddPick(page, sel, 'staging');
       await page.waitForFunction(() => document.querySelector('[data-toast], .toast')?.textContent?.includes('aws-prod: staging') ?? false, null, { timeout: 5000 }).catch(() => undefined);
       expect(posted.filter((x) => x.path === '/api/prod/env')).toEqual([{ path: '/api/prod/env', body: { subject: 'cloud:aws-prod', env: 'staging' } }]);
       await page.goto(`${w.url}/#settings/infrastructure/workers`);
       await page.waitForSelector('[data-pool=burst] [data-env-pick="pool:burst"]');
-      expect(await page.getAttribute('[data-env-pick="pool:burst"]', 'class')).toBe('envsel staging');
-      expect(await page.$eval('[data-env-pick="pool:burst"]', (x) => (x as HTMLSelectElement).value)).toBe('staging');
+      expect(await page.getAttribute('[data-env-pick="pool:burst"]', 'class')).toBe('dd envsel staging');
+      expect(await page.$eval('[data-env-pick="pool:burst"]', (x) => (x as HTMLElement & { value: string }).value)).toBe('staging');
       await shot(page, `workers-env-1440-${dark ? 'dark' : 'light'}`);
-      await page.selectOption('[data-env-pick="pool:burst"]', '');
+      await ddPick(page, '[data-env-pick="pool:burst"]', '');
       await page.waitForTimeout(300);
       expect(posted.filter((x) => x.path === '/api/prod/env').at(-1)).toEqual({ path: '/api/prod/env', body: { subject: 'pool:burst', env: null } });
       expect(errors).toEqual([]);

@@ -8,10 +8,13 @@
  *
  * The mirror calls its store synchronously (as the embedded module answers), the cluster client answers with promises.
  * This module bridges the two: the client runs in a worker thread, and a call waits for its answer on a shared word
- * (Atomics.wait), at most DOP_STORE_CLUSTER_TIMEOUT_MS (default 3 s). What that costs the process is bounded:
+ * (Atomics.wait), at most DOP_STORE_CLUSTER_TIMEOUT_MS (default 15 s). What that costs the process is bounded:
  *   - a call that has no answer in time marks the cluster unavailable; every call after it fails at once (no wait)
  *     until a probe finds the cluster again. The worker looks at every replica in the background (status, leader, lag),
- *     so a probe while the cluster is away costs nothing either;
+ *     so a probe while the cluster is away costs nothing either; a read while it is away asks again by itself (at most
+ *     every few seconds, and only while the worker sees a replica), so a process that only reads comes back too;
+ *   - one attempt of a call may take the whole budget: a slow answer (a bulk read while a replica packs a snapshot) is
+ *     waited for, not sent again every two seconds on top of the first one;
  *   - the mirror takes such a failure as a pause, not as a broken store (store-mirror.ts): SQLite answers, the parts'
  *     reads fall back to SQLite (counted), and every 30 s it tries again and applies what the outbox holds since.
  *
@@ -40,6 +43,7 @@ import { basename, dirname, join } from 'node:path';
 import * as nodeCrypto from 'node:crypto';
 import { createHash, randomBytes } from 'node:crypto';
 import { MessageChannel, Worker, receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
+import { StateError } from './store.js';
 import { loadKurwa, type KurwaChainRow, type KurwaCheckpoint, type KurwaStore, type KurwaTxnCond, type KurwaTxnOp } from './kurwa.js';
 
 /** DOP_STORE=kurwa-cluster-dual: the double write with the cluster as the mirror. */
@@ -66,6 +70,9 @@ export interface ClusterConfig {
   /** The key id of the replicas' checkpoint keys that signs the sessions chain's checkpoints (the key stays there). */
   ckptKeyId?: string;
 }
+
+/** The longest one call may hold the process by default (DOP_STORE_CLUSTER_TIMEOUT_MS). */
+export const CLUSTER_TIMEOUT_MS = 15_000;
 
 const ADDR = /^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+):\d{1,5}$/;
 
@@ -110,7 +117,7 @@ export function clusterConfig(env: NodeJS.ProcessEnv = process.env): ClusterConf
   const tls = dir || ca ? { ...(dir ? { dir } : {}), ...(ca ? { ca } : {}), ...(cert ? { cert } : {}), ...(key ? { key } : {}), ...(servername ? { servername } : {}) } : undefined;
   return {
     addrs, ...(read ? { read } : {}), ns: ns as ClusterConfig['ns'], ...(tls ? { tls } : {}), ...(token ? { token, tokenFile } : {}), ...(ckptKeyId ? { ckptKeyId } : {}),
-    timeoutMs: num('DOP_STORE_CLUSTER_TIMEOUT_MS', 3000, 200, 60_000), statusMs: num('DOP_STORE_CLUSTER_STATUS_MS', 5000, 500, 600_000), leaseMs: num('DOP_STORE_CLUSTER_LEASE_MS', 30_000, 3000, 600_000),
+    timeoutMs: num('DOP_STORE_CLUSTER_TIMEOUT_MS', CLUSTER_TIMEOUT_MS, 200, 60_000), statusMs: num('DOP_STORE_CLUSTER_STATUS_MS', 5000, 500, 600_000), leaseMs: num('DOP_STORE_CLUSTER_LEASE_MS', 30_000, 3000, 600_000),
   };
 }
 
@@ -131,6 +138,12 @@ export function clusterClientPath(env: NodeJS.ProcessEnv = process.env): string 
 // file again at the next try, instead of breaking until a restart (or a process that restarts again and again)
 const AWAY = new Set(['KURWA_CONN', 'KURWA_UNAVAILABLE', 'KURWA_NOT_LEADER', 'KURWA_UNKNOWN', 'KURWA_STOPPED', 'KURWA_TIMEOUT', 'KURWA_DOWN', 'KURWA_FENCED', 'KURWA_CLOSED', 'KURWA_LEASE', 'KURWA_DENIED']);
 export const isUnavailable = (e: unknown): boolean => AWAY.has(String((e as { code?: unknown })?.code ?? ''));
+/**
+ * The store away for now, not broken: a cluster call that failed for that (isUnavailable), or the store's own error
+ * that wraps one (a write refused while the cluster is away). Background work skips its turn on these and tries again.
+ */
+export const storeAway = (e: unknown): boolean =>
+  isUnavailable(e) || (e instanceof StateError && e.code === 'io' && (/the store cluster cannot be written/.test(e.message) || [...AWAY].some((c) => new RegExp(`\\b${c}\\b`).test(e.message))));
 
 /** A failure of the cluster with its code (the codes of the client, and ours: KURWA_TIMEOUT, KURWA_DOWN, KURWA_LEASE). */
 export class ClusterError extends Error { constructor(readonly code: string, message: string) { super(`${code}: ${message}`); } }
@@ -205,7 +218,10 @@ let want = null;  // { key, owner } the lease asked for
 let token = cfg.token;
 let denied = 0;
 const freshToken = () => { if (cfg.tokenFile) { try { token = readFileSync(cfg.tokenFile, 'utf8').trim() || token; } catch {} } };
-const opts = (addrs, retry) => ({ cluster: addrs, ...(cfg.read ? { read: cfg.read } : {}), timeoutMs: Math.max(100, Math.min(cfg.timeoutMs, 2000)), retryMs: retry, ...(cfg.tls ? { tls: cfg.tls } : {}), ...(token ? { token } : {}) });
+// attemptMs: how long one attempt waits. The store client's calls wait their whole budget (an attempt that times out is
+// sent again on the same connection, so a short one only piles copies of a slow read on the replica); the looks at
+// single replicas keep two seconds
+const opts = (addrs, retry, attemptMs) => ({ cluster: addrs, ...(cfg.read ? { read: cfg.read } : {}), timeoutMs: Math.max(100, attemptMs), retryMs: retry, ...(cfg.tls ? { tls: cfg.tls } : {}), ...(token ? { token } : {}) });
 const deniedErr = (e) => e && e.code === 'KURWA_DENIED';
 function onDenied() {
   denied++;
@@ -241,7 +257,7 @@ function open() {
   if (store) return Promise.resolve(store);
   // the calls retry inside the client a little less long than a call may hold the process
   if (!opening) freshToken();
-  opening = opening || mod.open(opts(cfg.addrs, Math.max(0, cfg.timeoutMs - 300))).then((s) => { store = s; return s; }, (e) => { opening = null; throw e; });
+  opening = opening || mod.open(opts(cfg.addrs, Math.max(0, cfg.timeoutMs - 300), Math.max(cfg.timeoutMs - 300, Math.min(cfg.timeoutMs, 2000)))).then((s) => { store = s; return s; }, (e) => { opening = null; throw e; });
   return opening;
 }
 async function acquire(key, owner) {
@@ -293,7 +309,7 @@ async function look() {
   const out = [];
   await Promise.all(cfg.addrs.map(async (addr) => {
     let c = per.get(addr);
-    if (!c) { if (!store) freshToken(); c = ClusterStore ? new ClusterStore([addr], opts([addr], 0)) : null; per.set(addr, c); }
+    if (!c) { if (!store) freshToken(); c = ClusterStore ? new ClusterStore([addr], opts([addr], 0, Math.min(cfg.timeoutMs, 2000))) : null; per.set(addr, c); }
     const at = Date.now();
     try {
       if (!c) throw new Error('this cluster client cannot address one replica');
@@ -311,6 +327,9 @@ setInterval(look, cfg.statusMs).unref();
 `;
 
 type Reply = { id: number; ok?: unknown; err?: { code: string; message: string } };
+
+/** How often a read while the cluster is away asks again by itself (ClusterKv.call). */
+const READ_PROBE_MS = 3000;
 
 /** What the mirror needs of a cluster besides the store's calls (ClusterKv; a fake in tests). */
 export interface MirrorCluster extends KurwaStore {
@@ -437,11 +456,23 @@ export class ClusterKv implements MirrorCluster {
   }
   private away(): ClusterError { return new ClusterError('KURWA_DOWN', `the cluster is away since ${new Date(this.down!.since).toISOString().slice(11, 19)} UTC (${this.down!.why})`); }
 
-  /** A call: refused at once while the cluster is found away (probe() clears that). */
+  /** A call: refused at once while the cluster is found away (probe() clears that; a read asks again by itself). */
   private call<T>(m: string, ...a: unknown[]): T {
-    if (this.down) throw this.away();
+    if (this.down && !this.retryAway()) throw this.away();
     return this.send('call', m, a) as T;
   }
+  /**
+   * Away: a read asks again on its own, READ_PROBE_MS after the cluster was found away and at most that often, only
+   * while the worker's look found a replica (none found: no wait at all), so a process that only reads (a stream, a
+   * page) is back without a write's help.
+   */
+  private retryAway(): boolean {
+    const now = Date.now();
+    if (!this.down || now - Math.max(this.lastReadProbe, this.down.since) < READ_PROBE_MS || Atomics.load(this.flag, 2) === 2 || this.down.why.startsWith('KURWA_DENIED')) return false;
+    this.lastReadProbe = now;
+    return this.probe();
+  }
+  private lastReadProbe = 0;
   private write<T>(m: string, ...a: unknown[]): T {
     if (this.down) throw this.away();
     return this.send('write', m, a) as T;

@@ -94,10 +94,11 @@ describe('operator loop (dry-run, the M2 acceptance)', () => {
     expect(store.getTask('PLAT-8')!.state).toBe('Clarifying');
   });
 
-  it('a ticket no playbook fits is blocked for a person', async () => {
-    const { op } = setup({ script: script({ structured: { ...script().structured, triage: () => triage({ playbook: 'none', inputs: [] }) } }) });
+  it('a ticket no playbook fits takes the built-in fallback investigate: read-only, it ends with a report (SPEC §7.3)', async () => {
+    const { op, store } = setup({ script: script({ structured: { ...script().structured, triage: () => triage({ playbook: 'none', inputs: [] }) } }) });
     op.intake({ key: 'OPS-1', title: 'something is weird with the VPN' });
-    expect(await op.run('OPS-1')).toMatchObject({ state: 'Blocked' });
+    expect(await op.run('OPS-1')).toMatchObject({ state: 'Done' });
+    expect(store.getTask('OPS-1')).toMatchObject({ playbook: 'investigate', tier: 'R' });
   });
 
   it('a rejected step blocks the task', async () => {

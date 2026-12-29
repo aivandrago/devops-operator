@@ -69,16 +69,24 @@ names), `DOP_IMAGE` / `DOP_HOST_HELPER_IMAGE` at single images, `DOP_IMAGE_TAG` 
 2. The four binaries (`hack/build-dop-binary.sh`), `install.sh`, `SHA256SUMS`, `VERSION`.
 3. A smoke run: the Linux binary alone, in an empty folder, `local up --discover` from the pushed images, the API
    answers, a user is added, `discover` scans in the image, `local down -v`.
-4. The GitHub release with the binaries, `SHA256SUMS`, `install.sh` and `images.digests`; the notes are this
-   version's part of `CHANGELOG.md`.
+4. The GitHub release with the binaries, `SHA256SUMS`, `install.sh`, `images.digests` and `CHANGELOG.md`; the notes
+   are this version's part of `CHANGELOG.md`. `SHA256SUMS` lists `images.digests` and `CHANGELOG.md` too, and is
+   signed keyless (`SHA256SUMS.sigstore.json`):
+   ```sh
+   cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+     --certificate-identity-regexp '^https://github.com/aivandrago/devops-operator/.github/workflows/release.yml@refs/tags/v' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+   ```
 
 The same files are also served from https://registry.hypersurgery.dev/dop/releases/download/v<version>/ (and
-`latest/VERSION`), where `install.sh` looks by default.
+`latest/VERSION`, and `edge/VERSION` for the newest build before a release), where `install.sh`, `dop update` and
+`dop local update` look by default ([upgrade.md](upgrade.md)).
 
 ## How we make a release
 
 1. Move the `Unreleased` part of `CHANGELOG.md` under `## [<version>] - <date>`, set the version in the
-   `package.json` files, merge to `main` with the tests green.
+   `package.json` files, merge to `main` with the tests green. An item a person must act on when updating starts
+   with **Needs a step from you:** (the dashboard and `dop local update` show those first).
 2. Build and push the three images from `main` (on a machine with Docker; the token on stdin is used for this run
    only):
    ```sh

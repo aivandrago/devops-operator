@@ -110,8 +110,16 @@ fails if it is).
 ### 2.5 Backups (P3) are a condition of the record mode
 
 The record mode refuses to start (Health red, the reason named) unless the cluster reports a successful backup
-younger than two periods (`clusterStatus().lastBackup`; the period is `DOP_STORE_BACKUP_PERIOD_MS`, one hour by
-default), or `DOP_STORE_RECORD_NO_BACKUP=accept` is set on purpose. Either kind of backup counts: the cluster's own
+younger than the bad threshold (`clusterStatus().lastBackup`), or `DOP_STORE_RECORD_NO_BACKUP=accept` is set on
+purpose. The cluster is backed up once a day; the thresholds follow its period (`DOP_STORE_BACKUP_PERIOD_MS`, a day by
+default; it was an hour before the backup became daily):
+
+| Age of the newest good backup | Health, the store's card and page | The bell | A writer starting |
+|---|---|---|---|
+| up to warn (`DOP_STORE_BACKUP_WARN_HOURS`, default one period + 2 h = 26 h) | fresh, with the next one expected (last good + one period) | nothing | starts |
+| up to bad (`DOP_STORE_BACKUP_BAD_HOURS`, default two periods + 2 h = 50 h, never below warn) | late (amber, degraded) | a warning | starts, says so in the log |
+| older, or none | too old (red, degraded) | high | refuses |
+ Either kind of backup counts: the cluster's own
 schedule (`--backup-every`, to S3 or a directory), or one taken outside it — an operator's job that runs
 `kurwa-server backup` on a replica and copies the result elsewhere — and records it with
 `kurwa-server backup-mark --ok --at <unix s> --target <where> [--bytes N]` (command version 3). A failed attempt

@@ -512,6 +512,33 @@ templates:
     needs:
       - { kind: ToolServer, name: "${{ cluster }}", template: tools-cluster-read }
       - { kind: ToolServer, name: "${{ metrics }}", template: tools-prometheus }
+  - id: agent-sre-oncall
+    kind: Agent
+    file: agents/sre-oncall.yaml
+    title: SRE on call
+    description: "Watches production on a schedule (nights, weekends, holidays): a read-only round every 15 min, an incident task for what is serious, pages people by severity. Fixes wait for a person."
+    tags: [incident, kubernetes, read-only, on-call]
+    keywords: [sre, on call, oncall, on-call, pager, paging, night, weekend, holiday, watch, schedule, duty, дежурный, дежурство, дежурить, ночь, праздники, выходные]
+    inputs:
+      - { <<: *name, default: sre-oncall }
+      - *model
+      - { name: cluster, label: Cluster tools, type: ref, ref: ToolServer, default: cluster, hint: "Read-only: list, get, logs and events." }
+      - { name: metrics, label: Metrics tools, type: ref, ref: ToolServer, optional: true, default: "", hint: "A Prometheus tool server, if you have one." }
+      - name: schedule
+        label: Schedule
+        type: schedule
+        hint: "When it is on duty (local time), the holidays it covers, and who it pages first."
+        default:
+          timezone: UTC
+          watch:
+            - { days: [mon, tue, wed, thu, fri], from: "19:00", to: "09:00" }
+            - { days: [mon], from: "00:00", to: "09:00" }
+            - { days: [sat, sun], from: "00:00", to: "24:00" }
+          holidays: { calendars: [], allDay: true }
+          round: { every: 15m }
+    needs:
+      - { kind: ToolServer, name: "${{ cluster }}", template: tools-cluster-read }
+      - { kind: ToolServer, name: "${{ metrics }}", template: tools-prometheus }
   - id: agent-cost-reviewer
     kind: Agent
     file: agents/cost-reviewer.yaml

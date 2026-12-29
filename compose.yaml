@@ -6,7 +6,8 @@
 #
 # Model: Claude through your subscription (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`), or an Anthropic API key,
 # Bedrock or Vertex stored in Sources (docs/settings.md).
-# The example resources are in dry-run: nothing outside changes. Put your own folder in place of ./examples/agents.
+# It starts empty: one profile (main) in dry-run, no agent and no tool server. Add them in Settings ("Add from
+# template"), or mount your own resource folder at /op/agents (the commented line below; examples/agents to copy from).
 services:
   core:
     image: registry.example.com/dop/dop:latest
@@ -27,7 +28,7 @@ services:
     volumes:
       - data:/op/data                       # state.db, config.db, sign-in files
       - key:/op/key                         # the key of the stored connections: never in one backup with data
-      - ./examples/agents:/op/agents:ro     # resources (imported into config.db on the first start)
+      # - ./my-agents:/op/agents:ro         # your resources (imported into config.db on the first start)
     read_only: true
     tmpfs:
       - /tmp

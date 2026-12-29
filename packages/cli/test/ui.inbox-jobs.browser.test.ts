@@ -275,7 +275,8 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     await page.click('[data-asked-send="PLAT-7"]');
     await page.waitForSelector('.toast:has-text("answer sent")');
     const c = w.audit(['ticket.comment']).filter((x) => x.task === 'PLAT-7');
-    expect(c.at(-1)!.data).toMatchObject({ via: 'dashboard', text: 'green, the blue one is being drained' });
+    // one field per question: the first answered, core's own (the environment, the change) sent open for dop to decide
+    expect(c.at(-1)!.data).toMatchObject({ via: 'dashboard', text: expect.stringMatching(/^1\. green, the blue one is being drained\n2\. \(open: dop decides\./) });
     // General chat brings the list of conversations back
     await page.click('[data-general-chat]');
     await page.waitForSelector('[data-chatpanel] [data-chat-notes]:empty, [data-chatpanel]:not(:has([data-asked]))', { state: 'attached' });

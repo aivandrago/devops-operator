@@ -104,7 +104,7 @@ describe.runIf(!!PW)('profile switcher', () => {
     const b = await chromium.launch();
     try {
       const page = await b.newPage({ viewport: { width: 1440, height: 860 } });
-      await open(page, w.url, w.token, FOUR, '#sources');
+      await open(page, w.url, w.token, FOUR, '#connections/reads');
       const btn = page.locator('[data-profile-switcher] .psw-btn');
       await btn.focus();
       await page.keyboard.press('Enter');
@@ -125,7 +125,7 @@ describe.runIf(!!PW)('profile switcher', () => {
       await page.keyboard.press('ArrowDown');
       expect(await active()).toBe('acme-x');
       await page.keyboard.press('Enter');
-      await page.waitForURL(/\/w\/acme-x\/#sources$/);
+      await page.waitForURL(/\/w\/acme-x\/#connections\/reads$/);
     } finally { await b.close(); await w.stop(); }
   }, 90_000);
 

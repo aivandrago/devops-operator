@@ -53,14 +53,12 @@ const follow = (page: Page, hash: string) => page.evaluate((x) => {
   a.click();
 }, hash);
 
-/** What reads as a way back on the page: "← …" links and buttons (the panels' own too: a chat, the map, the Canvas card), "Back to". */
+/** What reads as a way back on the page: "← …" links and buttons (the panels' own too: a chat, the map), "Back to". */
 const backs = (page: Page) => page.$$eval('main a, main button', (xs) => xs.filter((x) => (x as HTMLElement).offsetParent !== null
   && (/^\s*←/.test(x.textContent || '') || /Back to/.test(x.textContent || ''))).map((x) => x.textContent!.trim()));
 /** Any "←" a person sees in what `sel` matches (visible elements only). */
 const arrows = (page: Page, sel: string) => page.$$eval(sel, (xs) => xs.filter((x) => (x as HTMLElement).offsetParent !== null || getComputedStyle(x).position === 'fixed')
   .flatMap((x) => [...x.querySelectorAll('a, button, span, b, p, h2, h3')].filter((y) => (y as HTMLElement).offsetParent !== null && /←/.test(y.textContent || '')).map((y) => y.textContent!.trim())));
-/** The text of the breadcrumb a person sees in `sel`. */
-const crumbOf = (page: Page, sel: string) => page.$$eval(`${sel} [data-panel-crumb]`, (xs) => xs.filter((x) => (x as HTMLElement).offsetParent !== null).map((x) => x.textContent));
 /** SAMPLE: 70 places on the map (past 60 its groups fold into a list in the side panel). */
 const now = Date.now();
 const MAP_OP = { kind: 'Source', name: 'tuning', type: 'skt', enabled: true, waiting: [], read: { ok: true, at: now, objects: 70, findings: 0,
@@ -89,8 +87,8 @@ describe.runIf(!!PW)('back links', () => {
         await page.waitForTimeout(800);
         tabs.push(...await page.$$eval('main [role=tablist] a[href^="#"], main .tabs a[href^="#"], main [data-itab][href^="#"]', (xs) => xs.map((x) => x.getAttribute('href')!)));
       }
-      const deep = ['#inbox/jobs/PLAT-7', '#task/PLAT-7', '#config/Credential/gh-app', '#config/Agent/ci-fixer/shared/edit', '#config/new', '#config/new/pack', '#connection/new', '#knowledge/tree',
-        '#settings/deleted', '#settings/access/credentials/cloud', '#settings/access/tokens/mcp', '#settings/ai/agents/ci-fixer'];
+      const deep = ['#inbox/jobs/PLAT-7', '#task/PLAT-7', '#config/Credential/gh-app', '#config/Agent/ci-fixer/shared/edit', '#config/new', '#config/new/pack', '#connect/other', '#connect/other/jenkins', '#knowledge/tree',
+        '#settings/workspace/deleted', '#settings/access/credentials/cloud', '#settings/access/tokens/mcp', '#settings/ai/agents/ci-fixer'];
       const all = [...new Set([...top, ...tabs, ...settings, ...deep])];
       expect(all.length).toBeGreaterThan(30);
       for (const at of all) {
@@ -110,12 +108,16 @@ describe.runIf(!!PW)('back links', () => {
       expect(await page.textContent('[data-crumbs]')).toBe('Inbox›Jobs›PLAT-7');
       await page.goto(`${w.url}/#config/Credential/gh-app`);
       await page.waitForSelector('[data-crumbs] [data-kind-home]');
-      expect(await page.textContent('[data-crumbs]')).toBe('Settings›Credentials›gh-app');
-      expect(await page.getAttribute('[data-kind-home]', 'href')).toBe('#settings/access/credentials');
+      expect(await page.textContent('[data-crumbs]')).toBe('Connections›All sign-ins›gh-app');
+      expect(await page.getAttribute('[data-kind-home]', 'href')).toBe('#connections/sign-ins');
       await shot(page, 'resource-page-1440-dusk');
+      // the old "Connect a service" address lands on Connect a system; Something else and its forms say where they sit
       await page.goto(`${w.url}/#connection/new`);
+      await page.waitForFunction(() => location.hash === '#connect');
+      await page.goto(`${w.url}/#connection/new/jenkins`);
       await page.waitForSelector('[data-conn-back]');
-      expect(await page.textContent('[data-crumbs]')).toBe('Sources›Systems›Connect a service');
+      expect(page.url()).toMatch(/#connect\/other\/jenkins$/);
+      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Connect a system›Something else›Jenkins');
       // the browser's Back is the way back
       await page.goto(`${w.url}/#settings/access/tokens`);
       await page.waitForSelector('[data-settings-side]');
@@ -130,7 +132,7 @@ describe.runIf(!!PW)('back links', () => {
     }
   }, 300_000);
 
-  it('the panels say where they sit: a conversation, a place on the map, a Canvas card; their step up (and Esc) goes back; no "←" at 1440 or 390', async () => {
+  it('the panels say where they sit: a conversation; their step up (and Esc) goes back; no "←" at 1440 or 390', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -160,24 +162,6 @@ describe.runIf(!!PW)('back links', () => {
         await page.waitForSelector('[data-chatcrumb]', { state: 'hidden' });
         expect(await page.textContent('[data-chattitle]')).toBe('Conversations');
         // (the Fleet map of 70 places is gone with Fleet, owner 2026-12-26: the map is Knowledge's alone)
-        // ---- the Canvas: a card in the rail's (on a phone the sheet's) place is "Needs you › <what it is>"; the step up or Esc goes back
-        await page.goto(`${w.url}/#settings/appearance`);
-        await page.click('[data-canvas-choice=on]');
-        await page.goto(`${w.url}/#canvas`);
-        await page.waitForSelector('[data-canvas] .cv-core', { state: 'attached' });
-        await page.$eval('[data-canvas] .cv-core', (x) => (x as HTMLElement).click());
-        await expect.poll(() => crumbOf(page, '[data-canvas]')).toEqual(['Needs you›dop core']);
-        expect(await arrows(page, '[data-canvas] .cv-rail, [data-canvas] .cv-sheet'), `${width} canvas`).toEqual([]);
-        await page.$$eval('[data-canvas] [data-cv-back]', (xs) => { const x = xs.find((y) => (y as HTMLElement).offsetParent !== null) as HTMLElement; x.click(); });
-        await expect.poll(() => page.locator('[data-cv-inspector]').count()).toBe(0);
-        expect(await crumbOf(page, '[data-canvas]')).toEqual([]);
-        await page.$eval('[data-canvas] .cv-core', (x) => (x as HTMLElement).click());
-        await expect.poll(() => crumbOf(page, '[data-canvas]')).toEqual(['Needs you›dop core']);
-        // Esc on the map (the stage; the live page may move the focus while it redraws, so the key is sent to the stage itself)
-        await page.$eval('[data-canvas] .cv-stage', (x) => x.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-        await expect.poll(() => crumbOf(page, '[data-canvas]')).toEqual([]);
-        await page.goto(`${w.url}/#settings/appearance`);
-        await page.click('[data-canvas-choice=default]');
         await ctx.close();
       }
       expect(errors).toEqual([]);

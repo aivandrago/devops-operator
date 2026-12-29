@@ -11,12 +11,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { KINDS } from './kinds.js';
+import { KINDS, type Agent } from './kinds.js';
+import { scheduleRefs } from './refs.js';
 
 export const TEMPLATES_DIR = fileURLToPath(new URL('../templates/', import.meta.url));
 
-export type InputType = 'text' | 'name' | 'list' | 'number' | 'select' | 'ref' | 'bool';
-export type InputValue = string | number | boolean | string[];
+export type InputType = 'text' | 'name' | 'list' | 'number' | 'select' | 'ref' | 'bool' | 'schedule';
+/** schedule: an agent's schedule (SPEC §5.21) as one value, the form's Schedule section. */
+export type InputValue = string | number | boolean | string[] | Record<string, unknown>;
 
 export interface TemplateInput {
   name: string;
@@ -52,6 +54,8 @@ export interface Template {
   title: string;
   description: string;
   tags: string[];
+  /** More words the search finds it by (other languages, synonyms); not shown. */
+  keywords: string[];
   inputs: TemplateInput[];
   needs: TemplateNeed[];
   /** The parsed file, with its `${{ }}` places. */
@@ -173,7 +177,7 @@ export function loadTemplates(dir: string = TEMPLATES_DIR): TemplateCatalogue {
     if (!body || body.kind !== t.kind) errors.push(`${at}: ${t.file} is not a ${t.kind}`);
     const inputs = asInputs(t.inputs, at, errors);
     if (!inputs.some((n) => n.name === 'name')) errors.push(`${at}: every template asks for its name`);
-    templates.push({ id: t.id, kind: t.kind, file: t.file, title: t.title, description: t.description ?? '', tags: t.tags ?? [], inputs, needs: (t.needs ?? []) as TemplateNeed[], body });
+    templates.push({ id: t.id, kind: t.kind, file: t.file, title: t.title, description: t.description ?? '', tags: t.tags ?? [], keywords: (t.keywords ?? []).map(String), inputs, needs: (t.needs ?? []) as TemplateNeed[], body });
   }
   const packs: Pack[] = [];
   for (const [i, x] of (index.packs ?? []).entries()) {
@@ -232,6 +236,8 @@ export function withDefaults(inputs: TemplateInput[], given: Record<string, unkn
     if (typeof v === 'string' && i.type === 'list') v = v.split(',').map((x) => x.trim()).filter(Boolean);
     if (typeof v === 'string' && i.type === 'number' && v.trim() !== '') v = Number(v);
     if (typeof v === 'string' && i.type === 'bool') v = v === 'true';
+    if (typeof v === 'string' && i.type === 'schedule') { try { v = JSON.parse(v) as unknown; } catch { /* left as text: inputProblems says so */ } }
+    if (i.type === 'schedule' && v && typeof v === 'object') v = structuredClone(v);
     if (typeof v === 'string' && i.type !== 'text') v = v.trim();
     out[i.name] = v as InputValue | undefined;
   }
@@ -251,6 +257,11 @@ export function inputProblems(inputs: TemplateInput[], values: Record<string, In
     else if (t === 'number' && (typeof v !== 'number' || Number.isNaN(v))) out[i.name] = 'A number.';
     else if (t === 'select' && !(i.options ?? []).some(([o]) => o === v)) out[i.name] = `One of ${(i.options ?? []).map(([o]) => o).join(', ')}.`;
     else if (t === 'list' && (!Array.isArray(v) || v.some((x) => typeof x !== 'string' || !x.trim()))) out[i.name] = 'Comma separated values.';
+    else if (t === 'schedule') {
+      const sv = v as { timezone?: unknown; watch?: unknown };
+      if (!sv || typeof sv !== 'object' || Array.isArray(sv) || typeof sv.timezone !== 'string' || !Array.isArray(sv.watch)) out[i.name] = 'A schedule: a time zone and its watch windows.';
+      else { const p = scheduleRefs(sv as NonNullable<Agent['spec']['schedule']>); if (p.length) out[i.name] = p[0]!.replace(/^spec\.schedule\./, ''); }
+    }
     else if (i.pattern && (Array.isArray(v) ? v : [String(v)]).some((x) => !new RegExp(`^(?:${i.pattern})$`).test(x))) out[i.name] = i.patternHint ?? `It must match ${i.pattern}.`;
   }
   return out;
@@ -264,7 +275,7 @@ function fill(node: unknown, values: Record<string, InputValue | undefined>, unk
     if (w) {
       if (!(w[1]! in values)) { unknown.add(w[1]!); return node; }
       const v = values[w[1]!];
-      return empty(v) ? DROP : Array.isArray(v) ? [...v] : v;
+      return empty(v) ? DROP : Array.isArray(v) ? [...v] : v && typeof v === 'object' ? structuredClone(v) : v;
     }
     return node.replace(PLACE, (m, n: string) => {
       if (!(n in values)) { unknown.add(n); return m; }
@@ -367,7 +378,7 @@ export function knowledgeItems(k: KnowledgeTemplate, given: Record<string, unkno
 export function templateSummary(t: Template) {
   const steps = t.kind === 'Playbook' ? ((t.body.spec as { steps?: { id: string; tier?: string }[] } | undefined)?.steps ?? []).map((s) => ({ id: s.id, tier: s.tier ?? 'R' })) : undefined;
   return {
-    id: t.id, kind: t.kind, title: t.title, description: t.description, tags: t.tags, inputs: t.inputs,
+    id: t.id, kind: t.kind, title: t.title, description: t.description, tags: t.tags, keywords: t.keywords, inputs: t.inputs,
     needs: t.needs.map((n) => ({ kind: n.kind, name: n.name, template: n.template, ...(n.when ? { when: n.when } : {}) })), ...(steps ? { steps } : {}),
   };
 }

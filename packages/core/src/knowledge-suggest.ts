@@ -486,7 +486,7 @@ export function profileResources(cat: Catalogue, ws: string, opt: { ssh?: boolea
   }
   const listed = wsr?.spec.intake;
   for (const e of cat.operatorsOf(ws)) {
-    if (e.kind !== 'Intake' || cat.isOff(e) || (listed && !listed.includes(e.name))) continue;
+    if (e.kind !== 'Intake' || cat.isOff(e) || (listed && !listed.includes(e.name) && !(e.via && listed.includes(e.via)))) continue;
     const s = (e.resource as Intake).spec;
     const parts = [`type ${s.type}`];
     if (Array.isArray(s.channels) && s.channels.length) parts.push(`channels: ${s.channels.map((c) => (c.startsWith('#') ? c : `#${c}`)).join(', ')}`);

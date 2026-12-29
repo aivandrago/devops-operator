@@ -120,6 +120,24 @@ describe('signals', () => {
 });
 
 describe("dop's own embedded store", () => {
+  it('the record mode on the store cluster: a late daily backup warns, a bad one is high; a fresh one clears it; an error says the error alone', () => {
+    const own = { clusters: [{ name: 'dop', nodes: [] }], inventories: [{ cluster: 'dop', clusterEnv: 'production' }] };
+    const why = 'the last successful backup of the store cluster is 30 h old (a daily backup is expected; a warning after 26 h)';
+    const old = prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop', backup: { why, level: 'late', lastOkAt: T0 - 30 * 3_600_000 } } }), resolveEnvs(inputs(own)), T0);
+    expect(old).toMatchObject([{ id: 'store:backup', kind: 'store', env: 'production', severity: 'warning', where: 'dop itself', link: '#settings/health', since: T0 - 30 * 3_600_000, fp: String(T0 - 30 * 3_600_000) }]);
+    expect(old[0]!.title).toBe(`dop's store cluster: ${why}`);
+    expect(old[0]!.title).not.toMatch(/kurwa/i);
+    // past the bad threshold: high, a new fingerprint (the bell tells again)
+    expect(prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop', backup: { why: '52 h old', level: 'bad', lastOkAt: T0 - 52 * 3_600_000 } } }), resolveEnvs(inputs(own)), T0))
+      .toMatchObject([{ id: 'store:backup', severity: 'high', fp: `${T0 - 52 * 3_600_000}:bad` }]);
+    // none at all
+    expect(prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop', backup: { why: 'no backup' } } }), resolveEnvs(inputs(own)), T0)).toMatchObject([{ id: 'store:backup', severity: 'high', fp: 'none:bad' }]);
+    // fresh: no backup field, nothing
+    expect(prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop' } }), resolveEnvs(inputs(own)), T0)).toEqual([]);
+    // the store failing: the error is the one signal
+    expect(prodSignals(inputs({ ...own, store: { error: 'x', diffs: 0, cluster: 'dop', backup: { why } } }), resolveEnvs(inputs(own)), T0).map((x) => x.id)).toEqual(['store:error']);
+  });
+
   it('a failure of the store, or a side-by-side read that differed in the last day, is a signal at the environment of its cluster', () => {
     const own = { clusters: [{ name: 'dop', nodes: [] }], inventories: [{ cluster: 'dop', clusterEnv: 'production' }] };
     const err = prodSignals(inputs({ ...own, store: { error: 'the embedded store failed: disk full', diffs: 0, cluster: 'dop' } }), resolveEnvs(inputs(own)), T0);
@@ -293,5 +311,40 @@ describe('the API: /api/prod', () => {
     const after = (await call('GET', '/api/prod?subjects=1', { token: ann })).json;
     expect(after.subjects.find((s: { key: string }) => s.key === 'source:am')).toMatchObject({ env: 'staging', from: 'set by ann' });
     expect((await call('PUT', '/api/prod/env', { cookie, body: {} })).status).toBe(405);
+  });
+});
+
+describe('the API: the bell in the record mode', () => {
+  it('the store cluster as the record: a stale backup is a warning in /api/prod, gone once a fresh one is reported', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dop-prod-rec-'));
+    cpSync(EXAMPLES, dir, { recursive: true });
+    const cat = loadCatalogue(dir);
+    let now = T0;
+    const store = new SqliteStateStore(':memory:', { now: () => now });
+    let backup: Record<string, unknown> = { ok: true, stale: true, lastOkAt: T0 - 30 * 3_600_000, why: 'the last successful backup of the store cluster is 30 h old (a daily backup is expected; a warning after 26 h)' };
+    (store as unknown as { storeHealth: () => unknown }).storeHealth = () => ({ mode: 'record', backend: 'kurwa', open: true, backup });
+    const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 });
+    const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }), costUsd: 0 }), workspace: 'acme', runner, owner: 'prod-test' });
+    const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
+    const ann = tokens.add('ann', []);
+    api = new ApiServer({ store, operator: op, catalogue: cat, workspace: 'acme', tokens, now: () => now, pollMs: 20, prod: { path: join(dir, 'prod.json') } });
+    const { port } = await api.listen(0);
+    const get = async () => (await (await fetch(`http://127.0.0.1:${port}/api/prod`, { headers: { Authorization: `Bearer ${ann}` } })).json()) as { count: number; problems: { id: string; severity: string; title: string }[] };
+    await get();
+    now += 31_000;
+    const v = await get();
+    expect(v.problems.filter((p) => p.id === 'store:backup')).toMatchObject([{ severity: 'warning', title: expect.stringMatching(/^dop's store cluster: the last successful backup of the store cluster is 30 h old/) }]);
+    // a fresh backup: cleared after two checks without it (the bell's usual hold against flapping)
+    backup = { ok: true, lastOkAt: now - 60_000 };
+    now += 31_000;
+    await get();
+    now += 31_000;
+    expect((await get()).problems.filter((p) => p.id === 'store:backup')).toEqual([]);
+    // started without one on purpose (DOP_STORE_RECORD_NO_BACKUP=accept) and still none: high
+    backup = { ok: true, accepted: true, why: 'the store cluster reports no successful backup (clusterStatus().lastBackup)' };
+    now += 31_000;
+    await get();
+    now += 31_000;
+    expect((await get()).problems.filter((p) => p.id === 'store:backup')).toMatchObject([{ severity: 'high' }]);
   });
 });

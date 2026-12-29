@@ -33,7 +33,7 @@ describe('services: one place for every outside service', () => {
     const v = servicesView({ ...base, connections: [] });
     const g = v.services.find((s) => s.id === 'conn:gitea')!;
     expect(g.state).toBe('unset');
-    expect(g.setup).toBe('#connection/new/gitea');
+    expect(g.setup).toBe('#connect/gitea?token=gitea');
     expect(g.reason).toContain('never set up');
     expect(g.items.map((x) => `${x.kind}/${x.name}:${x.state}`)).toEqual(['Credential/gitea:unset', 'ToolServer/gitea-read:unset']);
     expect(g.items[1]!.tools!.every((t) => t.tier === 'R')).toBe(true);

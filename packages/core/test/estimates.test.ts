@@ -141,6 +141,15 @@ describe('the estimator', () => {
     expect(a.all.runs).toBe(6);
   });
 
+  it('accuracy lists the failed and stopped runs too: a playbook whose runs fail says so instead of looking unused (the live page showed 1 run of 13)', () => {
+    const h = [run({ playbook: 'code-change', minutes: 4 }), ...many(11, () => ({ playbook: 'code-change', minutes: 3, outcome: 'Failed' })), run({ playbook: 'code-change', minutes: 2, outcome: 'Done', stopped: true }),
+      run({ playbook: 'p5', minutes: 1, outcome: 'Failed' }), run({ minutes: 1, outcome: 'Failed' })];
+    const a = estimateAccuracy(h);
+    expect(a.playbooks.map((r) => [r.playbook, r.runs, r.ended, r.failed, r.estimated])).toEqual([['code-change', 1, 13, 12, 0], ['(no playbook)', 0, 1, 1, 0], ['p5', 0, 1, 1, 0]]);
+    expect(a.playbooks[1]).toMatchObject({ p50: null, medianRatio: null, withinP80: null });
+    expect(a.all).toMatchObject({ runs: 1, ended: 15, failed: 14, estimated: 0 });
+  });
+
   it('durations read as ~N min / ~N h', () => {
     expect(durText(20_000)).toBe('<1 min');
     expect(durText(12 * MIN)).toBe('~12 min');
@@ -249,10 +258,11 @@ describe('estimates on tasks and in the API', () => {
     expect(ended.actual.machine).toBe(45 * MIN);
     expect(ended.accuracy).toBe(1.8);
     const acc = await get('/api/estimates/accuracy');
-    expect(acc.playbooks).toEqual([expect.objectContaining({ playbook: 'p1-access', runs: 1, estimated: 1, medianRatio: 1.8, withinP80: 0 })]);
+    expect(acc.playbooks).toEqual([expect.objectContaining({ playbook: 'p1-access', runs: 1, estimated: 1, medianRatio: 1.8, withinP80: 0, ended: 1, failed: 0 }),
+      expect.objectContaining({ playbook: 'p6-terraform-change', runs: 0, ended: 3, failed: 3, p50: null })]);
     expect(acc.last).toBe(30);
     expect(await get('/api/estimates/accuracy?playbook=p1-access')).toEqual({ playbook: expect.objectContaining({ playbook: 'p1-access', runs: 1, medianRatio: 1.8 }), last: 30 });
-    expect((await get('/api/estimates/accuracy?playbook=none-such')).playbook).toMatchObject({ runs: 0, medianRatio: null });
+    expect((await get('/api/estimates/accuracy?playbook=none-such')).playbook).toMatchObject({ runs: 0, medianRatio: null, ended: 0, failed: 0 });
   });
 
   it('a ticket at intake gets an estimate from every task, replaced by its playbook\'s once triage chose one', () => {

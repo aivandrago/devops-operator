@@ -19,6 +19,7 @@ export const PEOPLE_STAGES: EtaStage[] = ['approval', 'waiting'];
 /** Which stage the time in a state counts for. */
 export const STATE_STAGE: Partial<Record<TaskState, EtaStage>> = {
   New: 'triage', Triaged: 'plan', Planned: 'plan', Clarifying: 'waiting', AwaitingApproval: 'approval', Executing: 'executing', Verifying: 'verifying', Blocked: 'waiting',
+  NeedsPlaybook: 'waiting', Waiting: 'waiting',
 };
 
 /** Finished runs looked at per estimate. */
@@ -224,21 +225,29 @@ export function remainingOf(est: Estimate, spent: Record<EtaStage, number>, stag
   return { p50: Math.round(left.p50), p80: Math.round(left.p80) };
 }
 
-/** Accuracy per playbook: of the finished tasks with a recorded estimate. */
-export interface AccuracyRow { playbook: string; runs: number; estimated: number; medianRatio: number | null; withinP80: number | null; p50: number | null }
+/**
+ * Accuracy per playbook: of the finished tasks with a recorded estimate. `runs` are the Done ones (what estimates are
+ * made from); `ended` counts every finished run of the newest `last` (failed and stopped too) and `failed` those of them
+ * that did not end Done, so a playbook whose runs keep failing is listed and says why it has no estimate.
+ */
+export interface AccuracyRow { playbook: string; runs: number; estimated: number; medianRatio: number | null; withinP80: number | null; p50: number | null; ended: number; failed: number }
 
 export function accuracy(history: TaskTimes[], o: { last?: number } = {}): { playbooks: AccuracyRow[]; all: AccuracyRow } {
   const last = o.last ?? ETA_LAST;
-  const xs = history.map(sampleOf).filter((x): x is Sample => !!x).sort((a, b) => b.ended - a.ended);
-  const row = (name: string, ys: Sample[]): AccuracyRow => {
+  const finished = history.filter((t) => t.ended !== undefined).sort((a, b) => b.ended! - a.ended!);
+  const xs = finished.map(sampleOf).filter((x): x is Sample => !!x);
+  const nameOf = (x: { playbook?: string }) => x.playbook ?? '(no playbook)';
+  const row = (name: string, ys: Sample[], fin: TaskTimes[]): AccuracyRow => {
     const e = ys.filter((y) => y.estimate && y.estimate.p50 > 0);
     const ratios = e.map((y) => y.machine / y.estimate!.p50);
     return { playbook: name, runs: ys.length, estimated: e.length, medianRatio: ratios.length ? Math.round(median(ratios) * 100) / 100 : null,
-      withinP80: e.length ? Math.round((e.filter((y) => y.machine <= y.estimate!.p80).length / e.length) * 100) : null, p50: ys.length ? Math.round(median(ys.map((y) => y.machine))) : null };
+      withinP80: e.length ? Math.round((e.filter((y) => y.machine <= y.estimate!.p80).length / e.length) * 100) : null, p50: ys.length ? Math.round(median(ys.map((y) => y.machine))) : null,
+      ended: fin.length, failed: fin.filter((t) => !sampleOf(t)).length };
   };
-  const names = [...new Set(xs.map((x) => x.playbook ?? '(no playbook)'))].sort();
-  const playbooks = names.map((n) => row(n, xs.filter((x) => (x.playbook ?? '(no playbook)') === n).slice(0, last))).sort((a, b) => b.runs - a.runs || a.playbook.localeCompare(b.playbook));
-  return { playbooks, all: row('all', xs.slice(0, last * 10)) };
+  const names = [...new Set(finished.map(nameOf))].sort();
+  const playbooks = names.map((n) => row(n, xs.filter((x) => nameOf(x) === n).slice(0, last), finished.filter((t) => nameOf(t) === n).slice(0, last)))
+    .sort((a, b) => b.runs - a.runs || b.ended - a.ended || a.playbook.localeCompare(b.playbook));
+  return { playbooks, all: row('all', xs.slice(0, last * 10), finished.slice(0, last * 10)) };
 }
 
 /** The estimates of one profile, read from its store. */

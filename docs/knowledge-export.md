@@ -13,6 +13,9 @@ with its resources, use [profile export](profile-export.md).
 
 Task scratchpads (`task:<key>`) stay with their tasks and are never exported.
 
+The same **Import** also takes **your own notes**: any Markdown or text file (`.md`, `.markdown`, `.txt`), or a zip of
+them, that is not a dop export. See [Your own Markdown](#your-own-markdown) below.
+
 ## Use it
 
 Dashboard: **Knowledge → Export / Import** (the menu next to **+ Add**). A node's page has the same menu for its branch:
@@ -31,6 +34,9 @@ dop knowledge import hs ./kb                                        # a file or 
 dop knowledge import hs hs.knowledge.json --keep-status             # your own export of this profile
 dop knowledge imports hs                                            # the imports, newest first
 dop knowledge undo hs I3                                            # take one back
+dop knowledge import hs "DevOps KB.md"                              # your own notes: stored as documents
+dop knowledge import hs ./notes --extract                          # a folder of them, facts read by the model
+dop knowledge import hs notes.zip --one --node payments             # every file on one node
 ```
 
 `--node` takes a node id (`org:payments`, `service:billing`), a path of names (`acme/platform/payments`) or a name only
@@ -112,6 +118,45 @@ and the plan says so.
 
 The history in a file is for reading and archiving: an import does not rewrite this profile's history.
 
+## Your own Markdown
+
+A file that is not a dop export (no `dop.knowledge/v1` README, no node front-matter) is taken as **your own
+documents**: one `.md`, `.markdown` or `.txt` file, or a zip (or folder, in the terminal) of them. The plan says
+"Your own Markdown (not a dop export)" and shows:
+
+- **Where they go.** By default **folders become nodes**: a folder named like a node under the one above it (or a node
+  of that name) is that node; any other folder becomes a new node (an accepted learned node) under its parent folder's
+  node, the top folders under the company node, or under the node you picked (**Import into this branch**, or the
+  **Under** choice). Files outside any folder go on that node too. One top folder of a zip (a zipped folder) is left
+  out of the paths. **All on one node** puts every file on the node you pick. Each folder can be put on another node
+  or left out.
+- **The files.** Each with its title (its first heading), sections (cut by headings), size and, when it was not UTF-8,
+  what it was read as (UTF-16, Windows-1251 or -1252; Windows line ends are fine). System files (`__MACOSX`, dot files)
+  are ignored; other kinds, empty files and files over 2 MB are listed under **Not taken**. At most 2000 files and
+  8 MB of text in one import (the dashboard takes files up to 8 MB).
+- **The knowledge model.** What reading them would cost, before anything is read: the parts (about 20 000 characters
+  each), the most one part may cost (the learn step's `usdPerItem`), and the cap of **one import: at most 25 parts and
+  $0.50**, never more than the learning budget left today. **Extract facts** reads them with the learn step's model
+  (counted as `learn`), the way a source upload is read: the facts the text states, each with the exact words it rests
+  on; code drops a fact whose quote is not in the file, that looks like a log, or that the quote does not say. The
+  preview lists each fact as *new*, *the same* or a *duplicate* of a fact on its node (as in an export's plan, with
+  **bring it in anyway**), with the file and heading it came from. Shown again, the plan does not read the file again.
+
+Then **Import N facts and M documents** or **Store as documents only**, one batch either way:
+
+- every file is kept as a **document** on its node (cut by its headings): searchable, and a task on that node is given
+  the parts that fit its ticket; the node's **Docs** tab lists it as "(import I3)";
+- the facts come in as **proposed** (Knowledge → To review), with the source `file#heading` and the quote;
+- the folders' new nodes are made.
+
+Without a model, with learning off or today's learning budget spent, the plan says why and offers **Store as
+documents only**: an import never silently does nothing. Secrets are masked everywhere (the text sent to the model,
+the facts, the documents). **Undo** retires the facts, removes the documents and rejects the new nodes.
+
+A file that yields nothing says why: an empty file, a binary file ("not a text file"), a zip with no Markdown or text in
+it; a dop export with nothing new says "Nothing new in this file" (or "No dop facts or nodes in this file") and Import
+stays off.
+
 ## Who may
 
 Export and import are for **a person of the profile**: signed in to the dashboard with their one-time code, or a
@@ -130,10 +175,11 @@ All under the profile's base (`/` or `/w/<profile>`), for a person:
 | | |
 |---|---|
 | `POST /api/knowledge/export` | `{ node?, format?: json\|md, history?, passphrase? \| recipient?, layout?: files }` → `{ filename, file (base64), bytes, sha256, counts, masked, files? }` |
-| `POST /api/knowledge/import/plan` | `{ text \| file (base64) \| files: [{ path, text }], passphrase? \| identity?, keepStatus?, map?, include? }` → the plan |
-| `POST /api/knowledge/import` | the same body → `{ batch, counts, failed }` |
+| `POST /api/knowledge/import/plan` | `{ text \| file (base64) \| files: [{ path, text }], name?, passphrase? \| identity?, keepStatus?, map?, include? }` → the plan; your own documents: `{ …, name, layout?: folders\|one, root?, extract? }` → `{ kind: documents, files, nodes, skipped, ai, facts, counts, empty? }` |
+| `POST /api/knowledge/import` | the same body → `{ batch, counts, failed }`; your own documents: `mode: documents\|facts` |
 | `GET /api/knowledge/imports` | `{ imports }`, newest first |
 | `POST /api/knowledge/imports/<id>/undo` | the batch, with `undone` |
 
 `map` is `{ "<node id in the file>": "create" \| "skip" \| "<node id here>" }`; `include` lists the refs (`F12`,
-`new-3`) of duplicates and conflicts to bring in anyway.
+`new-3`) of duplicates and conflicts to bring in anyway. For your own documents `map` is keyed by folder (or file)
+path, `include` by the preview's refs (`D3`); `name` is the file name (it tells a `.md` or `.txt` from JSON).

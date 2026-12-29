@@ -86,7 +86,7 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true });
 }
 
-/** WCAG 2 text contrast by computed style inside `root` (as the Canvas test): 4.5:1, large text 3:1; hidden and faded text skipped. */
+/** WCAG 2 text contrast by computed style inside `root`: 4.5:1, large text 3:1; hidden and faded text skipped. */
 async function contrastIssues(page: Page, root: string): Promise<string[]> {
   return page.evaluate((sel) => {
     type C = [number, number, number, number];
@@ -138,7 +138,7 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
     page.on('pageerror', (e) => errors.push(e.message));
     await stub(page);
     await signIn(page, w);
-    expect(await page.$$eval('.top nav a', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#inbox', '#sources', '#knowledge', '#settings']);
+    expect(await page.$$eval('.top nav a', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#inbox', '#connections', '#knowledge', '#settings']);
     await shot(page, 'nav-1440');
     for (const [from, to, ready] of [
       ['#fleet', '#settings/infrastructure/servers', '[data-infra-table=places]'],
@@ -176,13 +176,16 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
     await page.goto(`${w.url}/#settings/infrastructure`);
     await page.waitForSelector('[data-set-intro=infrastructure]');
     expect(await page.$$eval('[data-settings-side] [data-set-item^="infrastructure/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item'))))
-      .toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/tools', 'infrastructure/pollers', 'infrastructure/findings-tickets', 'infrastructure/health', 'infrastructure/hyperhands']);
+      .toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/pollers', 'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands']);
     // Operators: the tiles as before, their details, + Connect an operator
     await page.click('[data-set-item="infrastructure/operators"]');
     await page.waitForSelector('[data-op-tile="skt-staging"]');
     expect(await hash(page)).toBe('#settings/infrastructure/operators');
     expect(await page.textContent('[data-set-title]')).toBe('Operators');
     expect(await page.getAttribute('[data-infra-add=operator]', 'href')).toBe('#config/new/for/connect');
+    // one add, right of the page's title (owner 2026-12-27): no generic + Add next to it
+    expect(await page.locator('.sg-trow [data-infra-add=operator]').count()).toBe(1);
+    expect(await page.locator('[data-add], [data-infra-add]').count()).toBe(1);
     await shot(page, 'settings-operators-1440');
     await page.click('[data-op-open="skt-staging"]');
     await page.waitForSelector('[data-op-drawer].open');
@@ -202,7 +205,7 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
     expect(await page.getAttribute('[data-place="server:web-1"] [data-place-findings]', 'href')).toBe('#inbox/findings?q=web-1');
     expect(await page.getAttribute('[data-place="server:web-1"] [data-place-link]', 'href')).toBe('#knowledge/node/host/web-1?tab=status');
     expect(await page.getAttribute('[data-place="cluster:eu-1"] [data-place-link]', 'href')).toBe('#knowledge/node/cluster/eu-1?tab=status');
-    expect(await page.getAttribute('[data-infra-add=server]', 'href')).toBe('#config/new/ToolServer');
+    expect(await page.getAttribute('[data-infra-add=server]', 'href')).toBe('#connect/ssh');
     await shot(page, 'settings-servers-1440');
     await page.click('[data-infra-kind=cluster]');
     expect(await places()).toEqual(['cluster:eu-1']);
@@ -218,6 +221,10 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
     await page.click('[data-set-item="infrastructure/workers"]');
     await page.waitForSelector('[data-infra-pools]');
     expect(await page.textContent('[data-set-title]')).toBe('Workers');
+    // Worker pool settings: in the head, right of the title; it opens its panel under the line
+    await page.click('.sg-trow [data-infra-add=pool]');
+    await page.waitForSelector('[data-infra-panel]:not([hidden]) [data-pool-help]');
+    expect(await page.getAttribute('[data-infra-add=pool]', 'aria-expanded')).toBe('true');
     await shot(page, 'settings-workers-1440');
     // Cloud accounts: the Clouds chip of Servers & clusters (owner 2026-12-26), one row each, Check and Read now
     await page.click('[data-set-item="infrastructure/servers"]');
@@ -228,7 +235,7 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
     expect(await page.textContent('[data-set-title]')).toBe('Servers & clusters');
     expect(await page.textContent('tr[data-cloud="aws-prod"]')).toContain('17 EC2 instances');
     expect(await page.locator('tr[data-cloud="aws-prod"] [data-cloud-check]').count()).toBe(1);
-    expect(await page.getAttribute('[data-infra-signins]', 'href')).toBe('#settings/access/credentials/cloud');
+    expect(await page.getAttribute('[data-infra-signins]', 'href')).toBe('#connections/sign-ins/cloud');
     expect(await page.isVisible('.phd [data-infra-add=cloud]')).toBe(true);
     await shot(page, 'settings-clouds-1440');
     expect(errors).toEqual([]);
@@ -285,7 +292,7 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
       await stub(page);
       await signIn(page, w, width < 500);
       if (width < 500) {
-        expect(await page.$$eval('.top nav a', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#inbox', '#sources', '#knowledge', '#settings']);
+        expect(await page.$$eval('.top nav a', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#inbox', '#connections', '#knowledge', '#settings']);
         await shot(page, 'nav-390');
       }
       for (const [at, ready] of [['#settings/infrastructure/operators', '[data-op-tile]'], ['#settings/infrastructure/servers', '[data-infra-table=places] tr[data-place]'],

@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
 import { Daemon, Operator, ScriptedModel, WorkerPool, expiryFollowUps, type OperatorOptions, type Runner, type ScriptedCall, type Tracker, type TriageAnswer, autoOutbox } from '../src/index.js';
@@ -318,7 +318,8 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
   };
 
   function setup(o: { repositories?: string[]; maxBytes?: number; versions?: string } = {}) {
-    const archive = repoArchive('dop-sandbox', { 'versions.tf': o.versions ?? VERSIONS, 'main.tf': MAIN, 'terraform.tfvars': 'pet_length = 2\n', '.env': 'AWS_SECRET_ACCESS_KEY=never\n' });
+    const base: Record<string, string> = { 'versions.tf': o.versions ?? VERSIONS, 'main.tf': MAIN, 'terraform.tfvars': 'pet_length = 2\n', '.env': 'AWS_SECRET_ACCESS_KEY=never\n' };
+    const archive = repoArchive('dop-sandbox', base);
     const branchArchive = repoArchive('dop-sandbox', { 'versions.tf': BUMPED, 'main.tf': MAIN, 'CHANGELOG.md': 'from the PR branch\n' });
     const ran: { argv: string[]; workdir: string }[] = [];
     const docker: ShellDocker = new ShellDocker((argv, workdir) => {
@@ -335,6 +336,7 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
       [`GET ${at}`]: () => [200, { default_branch: 'main' }],
       [`GET ${at}/commits${q('main')}`]: () => [200, [{ sha: SHA }]],
       [`GET ${at}/commits${q(BRANCH)}`]: () => [200, [{ sha: BRANCH_SHA }]],
+      [`GET ${at}/commits${q(SHA)}`]: () => [200, [{ sha: SHA }]],
       [`POST ${at}/branches`]: () => [201, {}],
       [`POST ${at}/contents/versions.tf`]: () => [201, {}],
       [`GET ${at}/pulls`]: () => [200, []],
@@ -342,7 +344,14 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     });
     const archives: Record<string, Buffer> = { [`${at}/archive/${SHA}.tar.gz`]: archive, [`${at}/archive/${BRANCH_SHA}.tar.gz`]: branchArchive };
     const fetch = async (url: string, init: RequestInit = {}) => {
-      const hit = archives[new URL(url).pathname];
+      const u = new URL(url);
+      // a file of main as Gitea has it (raw): what core checks the pull request's files against
+      if (u.pathname.startsWith(`${at}/raw/`) && u.searchParams.get('ref') === 'main') {
+        host.calls.push({ method: 'GET', path: u.pathname + u.search, auth: (init.headers as Record<string, string>).Authorization });
+        const f = base[decodeURIComponent(u.pathname.slice(`${at}/raw/`.length))];
+        return f === undefined ? new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 }) : new Response(f);
+      }
+      const hit = archives[u.pathname];
       if (!hit) return host.fetch(url, init);
       host.calls.push({ method: 'GET', path: new URL(url).pathname, auth: (init.headers as Record<string, string>).Authorization });
       return new Response(new Uint8Array(hit));
@@ -422,6 +431,74 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     expect(w.docker.sent()).not.toContain(TOKEN);
   });
 
+  it('a step retried after the task blocked runs in a new worker: core checks the earlier folder out again, at the same commit', async () => {
+    const w = setup();
+    let tries = 0;
+    const steps: Drive['steps'] = {
+      ...STEPS,
+      change: () => (++tries === 1
+        ? [{ tool: 'write_file', input: { path: 'repo/versions.tf', content: BUMPED } }, { tool: 'step_result', input: { outcome: 'blocked', reason: 'which version?' } }]
+        : [{ tool: 'read_file', input: { path: 'repo/main.tf' } }, { tool: 'write_file', input: { path: 'repo/versions.tf', content: BUMPED } }]),
+    };
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump random to 3.6.3', inputs: INPUTS(), steps, cat: catalogue({ autonomy: 'auto', files: files() }), extra: w.extra });
+    expect(r.first).toMatchObject({ state: 'Blocked' });
+    expect(r.steps()).toMatchObject({ checkout: 'done', change: 'failed' });
+    const before = w.docker.dir();
+
+    // the blocked task's worker is gone; the retried step gets a new one with the checkout back in it
+    const again = await r.op.retry('PLAT-1', 'dana', 'change');
+    expect(again).toMatchObject({ state: 'AwaitingApproval', step: 'apply' });
+    expect(w.docker.dir()).not.toBe(before);
+    expect(r.audit('repo.checkout').map((c) => [c.step, c.commit, c.again ?? false])).toEqual([['checkout', SHA, false], ['checkout', SHA, true], ['plan-pr', BRANCH_SHA, false]]);
+    expect(r.prompts.change).toContain(`Core checked out acme/dop-sandbox again at commit ${SHA.slice(0, 12)} into repo/`);
+    expect(r.prompts.change).toContain('What earlier steps changed there is not in it');
+    expect(r.prompts.change).not.toContain('still has the checkout');
+    expect(r.results.change).toContain('random_pet');
+    expect(w.docker.sent()).not.toContain(TOKEN);
+  });
+
+  it('a ref in words is the default branch; "master" that the repository does not have is its default branch', async () => {
+    const words = setup();
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: [...INPUTS(), { name: 'ref', value: "the repository's default branch (not master)" }], steps: STEPS, cat: catalogue({ autonomy: 'auto', files: files() }), extra: words.extra });
+    expect(r.steps()).toMatchObject({ checkout: 'done' });
+    expect(r.audit('repo.checkout')[0]).toMatchObject({ step: 'checkout', ref: 'main', commit: SHA });
+
+    const master = setup();
+    const m = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: [...INPUTS(), { name: 'ref', value: 'master' }], steps: STEPS, cat: catalogue({ autonomy: 'auto', files: files() }), extra: master.extra });
+    expect(m.steps()).toMatchObject({ checkout: 'done' });
+    expect(m.audit('repo.checkout')[0]).toMatchObject({ step: 'checkout', ref: 'main', commit: SHA, missing: 'master' });
+    expect(m.prompts.checkout).toContain('acme/dop-sandbox has no branch master, so core took its default branch main.');
+
+    // any other branch that is not there still blocks the step
+    const other = setup();
+    const o = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: [...INPUTS(), { name: 'ref', value: 'release-9' }], steps: STEPS, cat: catalogue({ autonomy: 'auto', files: files() }), extra: other.extra });
+    expect(o.first).toMatchObject({ state: 'Blocked' });
+    expect(o.audit('repo.checkout.failed')[0]!.reason).toContain('release-9 of acme/dop-sandbox: not found');
+  });
+
+  it('a retried step whose stored plan still says a ref in words is no branch is planned again: the default branch', async () => {
+    // the plan was saved by a core before the words rule: the checkout carries the error, as a live plan v1 did
+    const WORDS = "the repository's default branch (not master)";
+    const old = vi.spyOn(Operator.prototype as unknown as { planStepCheckout: (...a: unknown[]) => unknown }, 'planStepCheckout').mockImplementationOnce(() => ({
+      host: 'gitea', credential: 'gitea-sandbox', dir: 'repo', repo: 'acme/dop-sandbox', error: `"${WORDS}" is not a branch, tag or commit`,
+    }));
+    // and that core ran the step on the stored reason
+    const oldRun = vi.spyOn(Operator.prototype as unknown as { planAgainUnplanned: (...a: unknown[]) => void }, 'planAgainUnplanned').mockImplementation(() => undefined);
+    const w = setup();
+    try {
+      const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: [...INPUTS(), { name: 'ref', value: WORDS }], steps: STEPS, cat: catalogue({ autonomy: 'auto', files: files() }), extra: w.extra });
+      expect(r.first).toMatchObject({ state: 'Blocked', reason: `step checkout: "${WORDS}" is not a branch, tag or commit` });
+      expect(r.store.getPlan('PLAT-1')!.steps.find((s) => s.id === 'checkout')!.checkout).toMatchObject({ error: expect.stringContaining('is not a branch') });
+      old.mockRestore(); oldRun.mockRestore();
+
+      const again = await r.op.retry('PLAT-1', 'dana', 'checkout');
+      expect(again).toMatchObject({ state: 'AwaitingApproval', step: 'apply' });
+      expect(r.steps()).toMatchObject({ checkout: 'done' });
+      expect(r.audit('repo.checkout')[0]).toMatchObject({ step: 'checkout', ref: 'main', commit: SHA });
+      expect(r.audit('step.planned.again')).toMatchObject([{ step: 'checkout', cleared: [{ part: 'checkout', was: `"${WORDS}" is not a branch, tag or commit` }] }]);
+    } finally { old.mockRestore(); oldRun.mockRestore(); }
+  });
+
   it('a repository outside the credential is refused before anything is fetched; an archive over the limit blocks the step', async () => {
     const out = setup();
     const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS('acme/other'), steps: STEPS, cat: catalogue({ autonomy: 'auto', files: files() }), extra: out.extra });
@@ -458,7 +535,7 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     change: [{ tool: 'edit_file', input: { path: 'repo/versions.tf', old_text: 'version = "3.5.1"', new_text: 'version = "3.6.3"' } }],
   });
 
-  it('a text file of ~2 MiB: read in a bounded part, one passage edited, staged without content, the PR holds the whole file redacted', async () => {
+  it('a text file of ~2 MiB: read in a bounded part, one passage edited, staged without content, the PR holds the whole file as it is', async () => {
     const big = large(2 * 1024 * 1024);
     const lines = big.split('\n').length - 1;
     const w = setup({ versions: big });
@@ -471,12 +548,12 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     expect(r.results.checkout!.length).toBeLessThan(70_000);
     expect(r.results.change).toContain('edited repo/versions.tf: one passage replaced');
     const changed = big.replace('3.5.1', '3.6.3');
-    // the pull request carries the whole changed file, not a cut one, with the key redacted at its end
+    // the pull request carries the whole changed file, not a cut one; the key line is main's, so it stays as it is:
+    // redaction is for what the model reads, never for the file core writes (MCP-13)
     const put = w.host.writes().find((c) => c.path.endsWith('/contents/versions.tf'))!;
     const sent = Buffer.from(put.body.content, 'base64').toString('utf8');
-    expect(sent.startsWith(changed.slice(0, changed.length - 100))).toBe(true);
-    expect(sent).not.toContain(AWS_KEY);
-    expect(sent.split('\n')).toHaveLength(changed.split('\n').length);
+    expect(sent).toBe(changed);
+    expect(sent).not.toContain('[REDACTED');
     expect(r.audit('pr.opened')[0]).toMatchObject({ files: [{ path: 'versions.tf', bytes: Buffer.byteLength(sent) }] });
   }, 60_000);
 
@@ -497,6 +574,67 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     expect(r2.results.pr).toContain('refused: versions.tf is larger than 4 MiB');
     expect(r2.steps().pr).not.toBe('done');
     expect([...w.host.writes(), ...s.host.writes()].filter((c) => c.path.includes('/contents/'))).toEqual([]);
+  }, 60_000);
+
+  // MCP-13: code lines that look like a secret are shown redacted to the model; copied back, the placeholder replaced the
+  // real code in the pull request (the page script no longer parsed). Core refuses such writes and never redacts the file it commits.
+  const CODE = 'provider "gitea" {\n  token = var.gitea_token\n}\n';
+  const WITH_CODE = VERSIONS + CODE;
+  const SHOWN = WITH_CODE.replace('var.gitea_token', '[REDACTED:assignment]');
+  const MCP13_PR = [
+    { tool: 'stage_file', input: { path: 'versions.tf' } },
+    { tool: 'open_pull_request', input: { base: 'main', branch: BRANCH, title: 'Bump the random provider to 3.6.3', body: 'PLAT-1' } },
+  ];
+
+  it('MCP-13: a write or edit carrying a placeholder from a redacted read is refused; the PR holds the real code line', async () => {
+    const w = setup({ versions: WITH_CODE });
+    const steps: Drive['steps'] = {
+      ...STEPS,
+      checkout: [{ tool: 'read_file', input: { path: 'repo/versions.tf' } }],
+      change: [
+        // the whole file again from what the model read
+        { tool: 'write_file', input: { path: 'repo/versions.tf', content: SHOWN.replace('3.5.1', '3.6.3') } },
+        // a passage copied with the placeholder in it, as old_text and as new_text
+        { tool: 'edit_file', input: { path: 'repo/versions.tf', old_text: '}\nprovider "gitea" {\n  token = [REDACTED:assignment]', new_text: '}\nprovider "gitea" {\n  token = var.other' } },
+        { tool: 'edit_file', input: { path: 'repo/versions.tf', old_text: 'version = "3.5.1" }', new_text: 'version = "3.6.3" }\n  # token = [REDACTED:assignment]' } },
+        // the passage it means to change, without the line that shows the placeholder
+        { tool: 'edit_file', input: { path: 'repo/versions.tf', old_text: 'version = "3.5.1"', new_text: 'version = "3.6.3"' } },
+      ],
+      pr: MCP13_PR,
+    };
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump random to 3.6.3', inputs: INPUTS(), steps, cat: catalogue({ autonomy: 'auto', files: files() }), extra: w.extra });
+    expect(r.results.checkout).toContain('token = [REDACTED:assignment]');
+    expect(r.results.checkout).not.toContain('var.gitea_token');
+    const change = r.results.change!;
+    expect(change).toContain('refused: content holds "[REDACTED…]" (line 7 of the file after the change)');
+    expect(change).toContain('Do not write the whole file again from what you read');
+    expect(change).toContain('refused: old_text holds "[REDACTED…]", which is not in the file');
+    expect(change).toContain('refused: new_text holds "[REDACTED…]" (line 4 of the file after the change)');
+    expect(change).toContain('edited repo/versions.tf: one passage replaced');
+    const bumped = WITH_CODE.replace('3.5.1', '3.6.3');
+    expect(r.steps()).toMatchObject({ checkout: 'done', change: 'done', pr: 'done' });
+    // the pull request: the file as it is in the checkout after the one good edit, the code line as main has it
+    const put = w.host.writes().find((c) => c.path.endsWith('/contents/versions.tf'))!;
+    expect(Buffer.from(put.body.content, 'base64').toString('utf8')).toBe(bumped);
+    expect(w.host.calls.some((c) => c.path === '/api/v1/repos/acme/dop-sandbox/raw/versions.tf?ref=main')).toBe(true);
+  }, 60_000);
+
+  it('MCP-13: a staged file holding a placeholder main does not have is refused, by stage_file, open_pull_request and core; nothing is written', async () => {
+    // given as content: refused at once
+    const a = setup({ versions: WITH_CODE });
+    const r1 = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS(), cat: catalogue({ autonomy: 'auto', files: files() }), extra: a.extra,
+      steps: { ...STEPS, change: [], pr: [{ tool: 'stage_file', input: { path: 'versions.tf', content: SHOWN } }, ...MCP13_PR.slice(1)] } });
+    expect(r1.results.pr).toContain('refused: versions.tf holds the placeholder "[REDACTED…]" on line 7, where its base has other text');
+    expect(r1.steps().pr).toBe('failed');
+    // the checkout's file was changed another way (a command): taken without content, open_pull_request refuses it
+    const b = setup({ versions: WITH_CODE });
+    const r2 = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS(), cat: catalogue({ autonomy: 'auto', files: files() }), extra: b.extra,
+      steps: { ...STEPS, change: [], pr: () => { writeFileSync(join(b.docker.dir(), 'repo/versions.tf'), SHOWN); return MCP13_PR; } } });
+    expect(r2.results.pr).toContain('staged versions.tf');
+    expect(r2.results.pr).toContain('refused: versions.tf holds the placeholder "[REDACTED…]" on line 7, where its base has other text');
+    expect(r2.results.pr).toContain('Nothing was drafted');
+    expect(r2.steps().pr).toBe('failed');
+    expect([...a.host.writes(), ...b.host.writes()]).toEqual([]);
   }, 60_000);
 });
 

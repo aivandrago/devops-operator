@@ -60,9 +60,9 @@ What is read, and only that:
 Never mounted: `~/.ssh` keys, `~/.claude/.credentials.json`, Claude transcripts (`*.jsonl`), browser profiles, the
 Azure token cache, anything else of your home folder.
 
-## 3. Sources → Discover: "Found on this machine"
+## 3. Connections → Found on this machine: "Found on this machine"
 
-Open **Sources → + Add → Found on this machine** (`#sources/discover`). The findings are grouped (clouds,
+Open **Connections → Found on this machine** (`#connections/found`). The findings are grouped (clouds,
 Kubernetes, code hosting, trackers, SSH, registries, Claude Code), names only, each with what it would propose.
 
 Warnings:
@@ -73,7 +73,7 @@ Warnings:
   every use needs an approved step. Nothing asks the cloud: the warning is by name only.
 - **⚠ Secret in a file**: a token in plain text, e.g. in the `env` of an MCP server in `~/.claude.json`. Default:
   **reference this file and key** (read at use time, never into dop's state). Or **move it to dop's secret store**: you
-  paste it into Sources → Systems → List, then remove it from the file. dop never reads the value into its state itself.
+  paste it into Connections → All sign-ins, then remove it from the file. dop never reads the value into its state itself.
 - **⚠ Keychain only**: `gh` (or Docker, jira-cli…) keeps the token in the system keychain, which a container cannot
   reach. Action: **sign in inside dop once** (a connection), or switch the CLI to its own file
   (`gh auth login --insecure-storage`).
@@ -158,7 +158,7 @@ dop discover --send                               # to the last signed-in dop (o
 ```
 
 `--send` runs the same scan as `dop discover` (in dop's image with the client build, with only the known config files,
-read-only, no network) and makes one POST to that dop as you. Sources → **Found on this machine** there shows the
+read-only, no network) and makes one POST to that dop as you. Connections → **Found on this machine** there shows the
 findings with the same Propose; the page offers the command with a Copy button when no scan is there yet. Without the
 `dop` CLI signed in: `dop discover --json > scan.json`, then drop the file on that page (the browser reads only the
 file you drop).

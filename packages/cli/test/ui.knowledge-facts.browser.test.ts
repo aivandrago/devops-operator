@@ -52,10 +52,14 @@ describe.runIf(!!PW)('easier facts in the browser', () => {
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector('[data-profile-switcher] .psw-btn');
 
-      // no tree yet: the Overview offers the templates
+      // no tree yet: the Overview says so in one line (owner 2026-12-29); the Tree tab offers the templates
       await page.goto(`${w.url}/#knowledge`);
-      await page.waitForSelector('[data-tree-empty] [data-knowledge-template]');
+      await page.waitForSelector('[data-tree-none] [data-tree-start]');
       expect(await page.getAttribute('[data-knowledge-tab=map]', 'aria-selected')).toBe('true');
+      expect(await page.locator('[data-tree-empty], [data-knowledge-template]').count()).toBe(0);
+      await page.click('[data-tree-start]');
+      await page.waitForSelector('[data-tree-empty] [data-knowledge-template]');
+      expect(await page.getAttribute('[data-knowledge-tab=tree]', 'aria-selected')).toBe('true');
       const made = await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } });
       expect(made.facts.filter((f: { status: string }) => f.status === 'proposed').length).toBe(6);
 

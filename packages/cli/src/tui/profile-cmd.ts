@@ -192,7 +192,7 @@ export function planLines(p: Plan): string[] {
   if (!p.items.length) out.push('  no resources');
   if (p.connections.length) {
     out.push('', 'Connections:');
-    for (const c of p.connections) out.push(`  ${c.name} (${c.provider}): ${c.secret === 'filled' ? `secret given (${c.fields.join(', ') || 'fields'}); waits for a W1 approval` : c.secret === 'placeholder' ? 'a placeholder: enter the secret in Sources → Systems → List' : 'no secret'}`);
+    for (const c of p.connections) out.push(`  ${c.name} (${c.provider}): ${c.secret === 'filled' ? `secret given (${c.fields.join(', ') || 'fields'}); waits for a W1 approval` : c.secret === 'placeholder' ? 'a placeholder: enter the secret in Connections → All sign-ins' : 'no secret'}`);
   }
   if (p.facts) out.push('', `Knowledge: ${p.facts} fact${p.facts === 1 ? '' : 's'}, proposed for review`);
   return out;
@@ -235,7 +235,7 @@ async function importCmd(args: string[], io: ProfileIo, context?: string): Promi
   if (res.proposals.length) io.out(`proposed: ${res.proposals.map((x) => `#${x}`).join(', ')} (Inbox → proposals; nothing counts until approved)`);
   if (res.request !== null) io.out(`secrets: import request #${res.request}, waits for a W1 approval in the dashboard (Settings → Profiles → Imports)`);
   if (res.facts) io.out(`knowledge: ${res.facts} fact${res.facts === 1 ? '' : 's'} proposed for review`);
-  if (res.placeholders.length) io.out(`to enter in Sources → Systems → List: ${res.placeholders.join(', ')}`);
+  if (res.placeholders.length) io.out(`to enter in Connections → All sign-ins: ${res.placeholders.join(', ')}`);
   return 0;
 }
 

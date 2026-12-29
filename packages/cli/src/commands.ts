@@ -19,7 +19,7 @@ function table(rows: string[][]): string {
 }
 
 function folder(dir: string | undefined, io: Io): string | undefined {
-  if (!dir) { io.err('missing the resource folder, e.g. examples/agents'); return undefined; }
+  if (!dir) { io.err('missing the resource folder, e.g. images/core/agents'); return undefined; }
   if (!existsSync(dir) || !statSync(dir).isDirectory()) { io.err(`not a folder: ${dir}`); return undefined; }
   return dir;
 }
@@ -307,9 +307,15 @@ the terminal client of a remote dop (also in the small dop binary, docs/tui.md):
                                            aws, kubectl, ssh, docker, Claude Code MCP, permissions, memory;
                                            --print: the read-only mounts of dop local up --discover;
                                            --send [<context>]: the names to the dop you signed in to (dop login)
+  dop connect [<context>] [--copy] [--yes]  share your CLI sign-ins (gh, glab, git, ~/.netrc) with a dop that runs
+                                           as another user: by reference through your helper, or a stored copy
+  dop helper [--socket <p>] [--group <g>] [--install]   your own helper for dop connect (a unix socket dop's
+                                           user may use; answers only for what you shared, each request audited)
   dop watch claude|file|run|token|install  your own coding agents, live in a work item's Terminal (metadata only,
                                            redacted; docs/watch.md)
   dop version [--json]                     version, commit and build date
+  dop update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge]   the single binary to the newest release
+                                           (checked as install.sh does); the npm package and the image say how instead
 
 resources and work:
   dop get <dir> [kind] [name] [-o json]    list resources of a folder
@@ -353,7 +359,12 @@ dop on this machine:
   dop local up [--discover] [--solo-owner <name>] [--no-auth] [--dry-run]   dop with Docker Compose: outside a checkout
                                            the released images, pulled (docs/laptop.md); inside one, built from it;
                                            --discover: your config files read-only for the host helper (docs/discover.md);
-                                           --engine docker|podman (DOP_CONTAINER_ENGINE), else the one that works
+                                           --engine docker|podman (DOP_CONTAINER_ENGINE), else the one that works;
+                                           --creds-file <file>: an encrypted credentials file (dop connect --export)
+  dop local up --native [--install] [--workspace-dir <path>[:rw]]… [--whole-home]   core as a process of yours,
+                                           your sign-ins from your home; agents' commands still only in containers of
+                                           your own engine (docs/laptop.md#native)
+  dop local status                         does it run (native: its process; else its containers)
   dop local down [-v]                      stop it; -v also deletes its data
   dop local ps                             its containers
   dop local logs [-f] [<service>]          their logs
@@ -361,6 +372,9 @@ dop on this machine:
   dop local run <command>…                 any other dop command in a core container (task new, …)
   dop local compose <args>…                compose itself (Docker's or the one for Podman), with dop's files
   dop local dir                            the folder of the release way's compose files
+  dop local update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge]   dop on this machine to the newest
+                                           release: what changes, a backup, the binary and the images (by digest,
+                                           signatures checked), a health check, back by itself if it fails (docs/upgrade.md)
 
 The old flat forms (dop serve, dop doctor, …) and the old name (devops-operator) still work for two releases,
 with a one-line note on stderr.`;

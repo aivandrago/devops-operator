@@ -104,7 +104,7 @@ export interface WorkOptions {
 }
 
 /** Task states in which the task waits for a person. */
-const TASK_WAITS = ['AwaitingApproval', 'Clarifying'];
+const TASK_WAITS = ['AwaitingApproval', 'Clarifying', 'Waiting', 'NeedsPlaybook'];
 /** What a text names: proposals ("proposals #67/#68", "proposal 12"), task keys, issues and PRs. */
 export function namedIn(text: string): { proposals: number[]; keys: string[]; issues: { n: number; repo?: string; pr: boolean }[] } {
   const proposals = new Set<number>();

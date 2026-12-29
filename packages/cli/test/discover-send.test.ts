@@ -54,7 +54,7 @@ describe('dop discover --send', () => {
     const wire = JSON.stringify(s.sent[0]!.body);
     for (const v of SECRET_VALUES) expect(wire.includes(v), `a secret on the wire (${v.slice(0, 8)}…)`).toBe(false);
     expect(s.out[0]).toBe(`Sent ${got!.scan.findings.length} findings (names only, no token, key or password) to https://dop.example.com as anna.`);
-    expect(s.out.at(-1)).toBe('Open https://dop.example.com/#sources/discover to tick what to propose; nothing is in force until a person approves it.');
+    expect(s.out.at(-1)).toBe('Open https://dop.example.com/#connections/found to tick what to propose; nothing is in force until a person approves it.');
     // --send with --print or --json: refused, nothing sent
     expect(await discover(['--send', '--json', '--root', root, '--home', HOME], s.io)).toBe(2);
     expect(s.sent).toHaveLength(1);

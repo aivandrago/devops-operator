@@ -7,6 +7,7 @@
  *   dop knowledge export hs --format md --out ./kb              the same files in a folder, to edit
  *   dop knowledge export hs --encrypt [--recipient age1…] > hs.knowledge.json.age
  *   dop knowledge import hs <file|folder> [--keep-status] [--identity key.txt] [--yes]
+ *   dop knowledge import hs notes.md|notes.zip|./notes [--extract] [--one --node <id>]   your own Markdown as documents
  *   dop knowledge imports hs · dop knowledge undo hs I3
  *
  * An import shows its plan first and stores nothing until it is confirmed; facts come in as proposed, or with their
@@ -19,7 +20,7 @@ import { HttpErr, SignInNeeded } from './remote.js';
 import { Refused, identityIn, isAge, opts, passphrase, remoteFor, type ProfileIo } from './profile-cmd.js';
 
 export const KNOWLEDGE_USAGE = `usage: dop knowledge export <profile> [--node <path or id>] [--format json|md] [--history] [--encrypt [--recipient age1…]] [--out <folder>]
-       dop knowledge import <profile> <file or folder> [--keep-status] [--identity <file>] [--yes]
+       dop knowledge import <profile> <file or folder> [--keep-status] [--identity <file>] [--extract] [--one] [--node <id>] [--yes]
        dop knowledge imports <profile>
        dop knowledge undo <profile> <import id, e.g. I3>`;
 
@@ -72,7 +73,7 @@ function folderFiles(dir: string, read: (p: string) => Buffer): { path: string; 
       if (e.startsWith('.')) continue;
       const p = join(d, e);
       if (statSync(p).isDirectory()) walk(p);
-      else if (/\.md$/i.test(e)) out.push({ path: relative(dir, p).split(sep).join('/'), text: read(p).toString('utf8') });
+      else if (/\.(md|markdown|txt)$/i.test(e)) out.push({ path: relative(dir, p).split(sep).join('/'), text: read(p).toString('utf8') });
       if (out.length > 5000) throw new Refused('more than 5000 files in that folder');
     }
   };
@@ -117,14 +118,41 @@ async function exportCmd(args: string[], io: ProfileIo, context?: string): Promi
   return 0;
 }
 
+/** The plan of a person's own documents (not a dop export): files, where they go, the cost of reading them, the facts found. */
+export interface DocsPlanView {
+  kind: 'documents'; name: string; file: string; format: string; layout: string; root: string; rootTitle: string; empty?: string;
+  nodes: { folder: string; title: string; action: string; to?: string; why?: string }[];
+  files: { path: string; node?: string; action: string; sections: number; encoding: string; why?: string }[];
+  skipped: { path: string; why: string }[];
+  facts: { ref: string; node: string; file: string; heading: string; text: string; plan: string; existing?: { id: number; text: string }; why?: string; masked?: string[] }[];
+  ai: { on: boolean; why?: string; model?: string; calls: number; estimateUsd: number; capUsd: number; extracted: boolean; costUsd?: number; unread: number };
+  counts: Record<string, number>;
+}
+export function docsPlanLines(p: DocsPlanView): string[] {
+  const c = p.counts;
+  const out = [`Your own ${p.format === 'zip' ? 'documents' : p.format === 'txt' ? 'text' : 'Markdown'} (not a dop export): ${p.file}, into ${p.name}`, '', `${c.files} document${c.files === 1 ? '' : 's'}, ${c.sections} section${c.sections === 1 ? '' : 's'}, ${p.layout === 'one' ? 'all on' : 'under'} ${p.rootTitle}`];
+  if (p.empty) out.push(`  ! nothing to import: ${p.empty}`);
+  for (const n of p.nodes) out.push(`  ${n.action === 'create' ? '+' : n.action === 'skip' ? '-' : '→'} ${n.folder}/  ${n.action === 'create' ? `new node ${n.to}` : n.action === 'skip' ? 'left out' : `on ${n.to}`}`);
+  for (const f of p.files.slice(0, 200)) out.push(`    ${f.path}${f.node ? ` → ${f.node}` : ` (${f.why ?? 'left out'})`}${f.encoding !== 'utf-8' ? ` · read as ${f.encoding}` : ''}`);
+  for (const s of p.skipped.slice(0, 20)) out.push(`  - ${s.path}: ${s.why}`);
+  out.push('', p.ai.extracted ? `Read by ${p.ai.model ?? 'the knowledge model'}: ${p.facts.length} facts found, spent $${p.ai.costUsd ?? 0}${p.ai.unread ? `; ${p.ai.unread} parts not read` : ''}` : p.ai.on ? `--extract reads ${p.ai.calls} part${p.ai.calls === 1 ? '' : 's'} with ${p.ai.model}: at most $${p.ai.estimateUsd} (cap $${p.ai.capUsd})` : `The knowledge model cannot read them now: ${p.ai.why ?? 'no model'}; they come in as documents only.`);
+  for (const f of p.facts.filter((x) => x.plan !== 'same').slice(0, 200)) {
+    out.push(`${{ new: '+', duplicate: '=', invalid: '!' }[f.plan] ?? ' '} ${f.ref} ${f.plan} on ${f.node}: ${cut(f.text)}`, `    ${f.file}${f.heading ? ` › ${f.heading}` : ''}`);
+    if (f.existing && f.plan !== 'new') out.push(`    here F${f.existing.id}: ${cut(f.existing.text)}`);
+  }
+  out.push('', 'The files are kept as documents on their nodes; facts come in as proposed (Knowledge → To review).');
+  return out;
+}
+
 async function importCmd(args: string[], io: ProfileIo, context?: string): Promise<number> {
-  const { pos, flags } = opts(args);
+  const { pos, flags } = opts(args, new Set(['--recipient', '--identity', '--why', '--node']));
   const [name, path, ...more] = pos;
-  const known = new Set(['--identity', '--yes', '--keep-status']);
+  const known = new Set(['--identity', '--yes', '--keep-status', '--extract', '--one', '--node']);
   const bad = [...flags.keys()].find((k) => !known.has(k));
   if (!name || !path || more.length || bad) throw new Refused(`${bad ? `unknown argument ${bad}\n` : ''}${KNOWLEDGE_USAGE}`);
   const read = io.readFile ?? readFileSync;
-  const body: Record<string, unknown> = { keepStatus: flags.has('--keep-status') };
+  const node = flags.get('--node');
+  const body: Record<string, unknown> = { keepStatus: flags.has('--keep-status'), name: path === '-' ? '' : path.split(/[\\/]/).filter(Boolean).pop() ?? '', extract: flags.has('--extract'), ...(flags.has('--one') ? { layout: 'one' } : {}), ...(typeof node === 'string' ? { root: node } : {}) };
   let isDir = false;
   try { isDir = path !== '-' && !io.readFile && statSync(path).isDirectory(); } catch { /* read below says so */ }
   if (isDir) body.files = folderFiles(path, read);
@@ -141,7 +169,24 @@ async function importCmd(args: string[], io: ProfileIo, context?: string): Promi
     } else if (flags.has('--identity')) throw new Refused('--identity is for an encrypted file');
   }
   const r = await remoteFor(name, context, io);
-  const plan = await r.call<KnowledgePlanView>('POST', '/api/knowledge/import/plan', body);
+  const any = await r.call<KnowledgePlanView | DocsPlanView>('POST', '/api/knowledge/import/plan', body);
+  if ('kind' in any && any.kind === 'documents') {
+    for (const l of docsPlanLines(any)) io.out(l);
+    if (any.empty) return 2;
+    const facts = any.ai.extracted ? any.counts.new ?? 0 : 0;
+    if (!flags.has('--yes')) {
+      const a = await (io.ask ?? (async () => { throw new Error('no terminal'); }))(`\nImport ${facts ? `${facts} facts and ` : ''}${any.counts.files} documents? [y/N] `, false).catch(() => '');
+      if (!/^y(es)?$/i.test(a.trim())) { io.out('nothing was imported'); return 1; }
+    }
+    const res = await r.call<{ batch: { id: string; counts: { facts: number; nodes: number; docs?: number } }; failed: string[] }>('POST', '/api/knowledge/import', { ...body, mode: facts ? 'facts' : 'documents' });
+    const c = res.batch.counts;
+    io.out('');
+    io.out(`import ${res.batch.id}: ${c.docs ?? 0} document${c.docs === 1 ? '' : 's'}, ${c.facts} fact${c.facts === 1 ? '' : 's'} to review, ${c.nodes} node${c.nodes === 1 ? '' : 's'} created`);
+    if (res.failed.length) io.out(`not imported: ${res.failed.slice(0, 10).join('; ')}`);
+    io.out(`undo it all: dop knowledge undo ${name} ${res.batch.id}`);
+    return 0;
+  }
+  const plan = any as KnowledgePlanView;
   for (const l of knowledgePlanLines(plan)) io.out(l);
   if (plan.keepStatus.asked && !plan.keepStatus.allowed) { io.err('\nnothing was imported: leave out --keep-status to bring the facts in as proposed'); return 2; }
   const n = (plan.counts.new ?? 0) + (plan.counts.changed ?? 0) + (plan.counts.create ?? 0) + (plan.counts.learned ?? 0);

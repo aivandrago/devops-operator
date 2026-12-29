@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
-import { ApiServer, ApiTokens, ApiUsers, CLAUDE_REDIRECTS, ChatIssues, ChatService, Confirmations, GiteaIssues, OAuthStore, Operator, Outbox, ScriptedModel, matchStep, matchTask, redirectAllowed, redirectMatches, refuseSeat, stepAt, totp, unreadReason, type GiteaHttp, type Runner, type Script } from '../src/index.js';
+import { ApiServer, ApiTokens, ApiUsers, CLAUDE_REDIRECTS, ChatIssues, ChatService, Confirmations, GiteaIssues, OAuthStore, OPEN_TEXT, Operator, Outbox, ScriptedModel, addAsk, getAsk, makeRedactor, matchStep, move, matchTask, redirectAllowed, redirectMatches, refuseSeat, stepAt, totp, unreadReason, type GiteaHttp, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const CB = CLAUDE_REDIRECTS[0]!;
@@ -350,6 +350,57 @@ describe('voice control through the connector', () => {
     await api!.idle();
   });
 
+  it('answer_question: a plan step that waits for its requester is answered too, with the read-back and the confirmation', async () => {
+    const w = await world();
+    await w.waiting('PLAT-33', 'anna');
+    const anna = await w.connect('anna');
+    // nothing asked: refused as before
+    expect((await w.tool(anna.access, 'answer_question', { task: '33', text: 'x' })).text).toMatch(/task 33 is AwaitingApproval: it asks nothing now/);
+    // the task runs and its first step waits for two answers (ask_person)
+    const plan = w.store.getPlan('PLAT-33')!;
+    const step = plan.steps[0]!;
+    move(w.store, 'PLAT-33', 'Executing', 'core', 'approved');
+    const ask = addAsk(w.store, { task: 'PLAT-33', kind: 'step', step: step.id, by: 'task-agent', questions: [{ id: 'q1', text: 'Which node group?', node: 'task:PLAT-33' }, { id: 'q2', text: 'May it drain now?', node: 'task:PLAT-33' }] }, makeRedactor());
+    w.store.setStep({ task: 'PLAT-33', step: step.id, planVersion: plan.version, tier: step.tier, state: 'waiting', result: { text: 'asked' } });
+    expect(String((await w.tool(anna.access, 'task_status', { task: '33' })).data.say)).toContain(`waits for an answer in step ${step.id}: Which node group? (and 1 more)`);
+    const p = await w.tool(anna.access, 'answer_question', { task: '33', text: '1. ng-blue\n2. yes, now' });
+    expect(p.error).toBe(false);
+    expect(String(p.data.say)).toContain(`Answer step ${step.id} of task 33, Resize staging node group, which waits for 2 answers; it asked "1. Which node group? 2. May it drain now?"`);
+    expect(getAsk(w.store, ask.id)!.status).toBe('open');
+    const done = await w.tool(anna.access, 'confirm', { id: String(p.data.confirm) });
+    expect(done.error).toBe(false);
+    expect(String(done.data.say)).toBe(`Answered step ${step.id} of task 33; dop goes on.`);
+    const a = getAsk(w.store, ask.id)!;
+    expect(a).toMatchObject({ status: 'answered', answeredBy: 'anna' });
+    expect(a.answers!.map((x) => [x.q, x.text])).toEqual([['q1', 'ng-blue'], ['q2', 'yes, now']]);
+    // answered: it asks nothing now
+    expect((await w.tool(anna.access, 'answer_question', { task: '33', text: 'again' })).text).toMatch(/it asks nothing now/);
+    await api!.idle();
+  });
+
+  it('answer_question with an open question: sent, dop decides it (never saved as a fact); all of them later sends nothing', async () => {
+    const w = await world();
+    await w.waiting('PLAT-34', 'anna');
+    const anna = await w.connect('anna');
+    const plan = w.store.getPlan('PLAT-34')!;
+    const step = plan.steps[0]!;
+    move(w.store, 'PLAT-34', 'Executing', 'core', 'approved');
+    const ask = addAsk(w.store, { task: 'PLAT-34', kind: 'step', step: step.id, by: 'task-agent', questions: [{ id: 'q1', text: 'Which node group?', node: 'task:PLAT-34' }, { id: 'q2', text: 'May it drain now?', node: 'task:PLAT-34' }] }, makeRedactor());
+    w.store.setStep({ task: 'PLAT-34', step: step.id, planVersion: plan.version, tier: step.tier, state: 'waiting', result: { text: 'asked' } });
+    // all of them asked again later: nothing to send, said at once (no confirmation id)
+    expect((await w.tool(anna.access, 'answer_question', { task: '34', text: '1. ?\n2. ?', open: 'later' })).text).toMatch(/Nothing to send/);
+    const p = await w.tool(anna.access, 'answer_question', { task: '34', text: '1. ng-blue' });
+    expect(p.error).toBe(false);
+    expect(String(p.data.say)).toContain('Question 2 is left open: dop decides and states its assumption on the task.');
+    const done = await w.tool(anna.access, 'confirm', { id: String(p.data.confirm) });
+    expect(String(done.data.say)).toBe(`Answered step ${step.id} of task 34; dop goes on. 1 left open: dop decides and says what it assumed.`);
+    const a = getAsk(w.store, ask.id)!;
+    expect(a.status).toBe('answered');
+    expect(a.answers!.map((x) => [x.q, x.text])).toEqual([['q1', 'ng-blue'], ['q2', OPEN_TEXT.decide]]);
+    expect(a.answers!.find((x) => x.q === 'q2')!.fact).toBeUndefined();
+    await api!.idle();
+  });
+
   it('production: never approved by voice, only the link to finish it in dop', async () => {
     const w = await world({ env: 'prod' });
     await w.waiting('PLAT-40', 'anna');
@@ -442,6 +493,23 @@ describe('voice control through the connector', () => {
     w.op.intake({ key: 'PLAT-71', title: 'Resize staging node group', requester: 'anna' });
     expect((await w.tool(carl.access, 'task_status', { task: 'resize staging node group' })).text).toMatch(/^Which one: task 7[01], Resize staging node group/);
     expect((await w.tool(carl.access, 'task_status', { task: 'nothing like it' })).text).toContain('I find no task');
+  });
+});
+
+describe('failures by voice (SPEC §5.10.22)', () => {
+  it('whats_waiting and daily_brief name the open failures and what dop prepared', async () => {
+    const w = await world();
+    w.op.intake({ key: 'PLAT-80', title: 'Clean the disk', requester: 'anna' });
+    const mv = (from: string, to: string, reason: string, actor = 'core') => { w.store.setTaskState('PLAT-80', to as never); w.store.audit({ task: 'PLAT-80', actor, kind: 'task.state', data: { from, to, reason } }); };
+    mv('New', 'Blocked', 'step read: checkout of acme/shop: connect ECONNREFUSED 10.0.0.1:443');
+    mv('Blocked', 'Failed', 'stopped by anna: later', 'anna');
+    const bob = await w.connect('bob');
+    expect(String((await w.tool(bob.access, 'daily_brief')).data.say)).toContain('1 failure open.');
+    const ww = await w.tool(bob.access, 'whats_waiting');
+    const it = (ww.data.items as { kind: string; say: string; link: string }[]).find((x) => x.kind === 'failures')!;
+    expect(it.say).toMatch(/^1 failure to look at; first: task 80: /);
+    // the list is Inbox → Jobs → Why tasks fail now (owner 2026-12-28: the Failures tab is gone)
+    expect(it.link).toMatch(/\/#tasks\/failures$/);
   });
 });
 

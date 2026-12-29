@@ -59,6 +59,11 @@ export const isZip = (b: Buffer): boolean => b.length >= 4 && b.readUInt32LE(0) 
 
 /** The text files of a zip; folders are skipped. */
 export function unzip(b: Buffer, o: { maxFiles?: number; maxBytes?: number } = {}): ZipFile[] {
+  return unzipEntries(b, o).map((e) => ({ path: e.path, text: e.data.toString('utf8') }));
+}
+
+/** The files of a zip as bytes (their text may be in another encoding); folders are skipped. */
+export function unzipEntries(b: Buffer, o: { maxFiles?: number; maxBytes?: number } = {}): { path: string; data: Buffer }[] {
   const maxFiles = o.maxFiles ?? 5000;
   const maxBytes = o.maxBytes ?? 64 * 1024 * 1024;
   let e = -1;
@@ -67,7 +72,7 @@ export function unzip(b: Buffer, o: { maxFiles?: number; maxBytes?: number } = {
   const count = b.readUInt16LE(e + 10);
   const cdAt = b.readUInt32LE(e + 16);
   if (count > maxFiles) throw new ZipError(`the zip has ${count} entries: at most ${maxFiles}`);
-  const out: ZipFile[] = [];
+  const out: { path: string; data: Buffer }[] = [];
   let total = 0;
   let p = cdAt;
   for (let n = 0; n < count; n++) {
@@ -78,7 +83,11 @@ export function unzip(b: Buffer, o: { maxFiles?: number; maxBytes?: number } = {
     const usize = b.readUInt32LE(p + 24);
     const nl = b.readUInt16LE(p + 28), xl = b.readUInt16LE(p + 30), cl = b.readUInt16LE(p + 32);
     const lh = b.readUInt32LE(p + 42);
-    const path = b.subarray(p + 46, p + 46 + nl).toString('utf8');
+    const flags = b.readUInt16LE(p + 8);
+    const rawName = b.subarray(p + 46, p + 46 + nl);
+    // without the UTF-8 flag, older Windows tools write names in the DOS code page: keep them readable
+    let path = rawName.toString('utf8');
+    if (!(flags & 0x800) && path.includes('\uFFFD')) { try { path = new TextDecoder('ibm866').decode(rawName); } catch { /* no such code page here: as it is */ } }
     p += 46 + nl + xl + cl;
     if (path.endsWith('/')) continue;
     if (lh + 30 > b.length || b.readUInt32LE(lh) !== 0x04034b50) throw new ZipError(`${path}: its entry is damaged`);
@@ -92,7 +101,7 @@ export function unzip(b: Buffer, o: { maxFiles?: number; maxBytes?: number } = {
     else if (method === 8) { try { raw = inflateRawSync(data, { maxOutputLength: Math.max(1, usize) }); } catch { throw new ZipError(`${path}: does not inflate (or is larger than it says)`); } }
     else throw new ZipError(`${path}: compression method ${method} is not read here (stored or deflated only)`);
     if (raw.length !== usize || crc32(raw) !== crc) throw new ZipError(`${path}: its checksum does not match`);
-    out.push({ path, text: raw.toString('utf8') });
+    out.push({ path, data: raw });
   }
   return out;
 }

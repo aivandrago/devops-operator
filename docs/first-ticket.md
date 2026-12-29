@@ -31,7 +31,7 @@ dop task list
 ## 2. From Jira
 
 1. Give the operator a Jira account of its own (an "agent" user), with an API token.
-2. Store it: Sources → Systems → List → Jira, or
+2. Store it: Connections → All sign-ins → Jira, or
 
    ```sh
    dop connection set jira --provider jira --by anna

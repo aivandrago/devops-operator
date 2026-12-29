@@ -14,6 +14,7 @@ import { ApiServer, ApiTokens, ChatMemory, ChatService, KnowledgeView, Operator,
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
 import { uiFile } from '../src/serve.js';
+import { ddPick } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -84,7 +85,7 @@ describe.runIf(!!PW)('remember this in the chat', () => {
 
       // ---- Move: to store-2
       await page.click(`${card} [data-remember-move]`);
-      await page.selectOption(`${card} [data-remember-move-to]`, 'host:store-2');
+      await ddPick(page, `${card} [data-remember-move-to]`, 'host:store-2');
       await page.click(`${card} [data-remember-move-go]`);
       await page.waitForFunction(() => /store-2 \(moved\)/.test(document.querySelector('[data-chatpanel] [data-remembered=saved] .krem-h')?.textContent ?? ''));
       expect(w.k.getFact(fact)!.node).toBe('host:store-2');

@@ -81,7 +81,7 @@ spec:
   # timeout: 120s
 ```
 
-A key: Sources → Systems → List → **Own model endpoint** (name e.g. `vllm-key`), then a Credential
+A key: Connections → All sign-ins → **Own model endpoint** (name e.g. `vllm-key`), then a Credential
 `{ type: model-api }` of the same name (examples/own-model/vllm.yaml). Plain http with a key is accepted only to a host
 of your own network (a compose or cluster service name, a private address); otherwise use https.
 

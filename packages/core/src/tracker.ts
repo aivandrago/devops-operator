@@ -34,6 +34,8 @@ export interface Tracker {
   enabled?: () => boolean;
   /** Why it is not polled now (off in Settings, no connection), for the Pollers page; undefined while it is on. */
   off?: () => string | undefined;
+  /** The gitea Intake that lists this repository among others (SPEC §5.20): its document, and the name a rule may give. */
+  via?: string;
   /** Its settings in the dashboard (a `#config/Intake/…` link). */
   settings?: string;
   /** For the Pollers page: the calls one look makes, and the calls of the comment reader. */

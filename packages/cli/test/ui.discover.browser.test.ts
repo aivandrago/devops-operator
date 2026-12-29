@@ -1,5 +1,5 @@
 /**
- * Sources → Discover in the browser (docs/discover.md): a real serve with the host helper in-process over a FAKE home
+ * Connections → Found on this machine (Sources → Discover before) in the browser (docs/discover.md): a real serve with the host helper in-process over a FAKE home
  * folder (sample data, never a real config). The grouped findings with their warnings, ticking and proposing (the
  * proposals wait: nothing is approved here), the diff of a re-run, the memory preview with skipped secrets and the
  * import to To review. No secret value of the fixture is ever on the page.
@@ -66,14 +66,16 @@ describe.runIf(!!PW)('Sources → Discover, in the browser', () => {
         // dusk (the default theme)
         expect(await page.evaluate(() => document.documentElement.dataset.theme ?? 'dark')).not.toBe('light');
 
-        await page.goto(`${w.url}/#sources`);
-        await page.waitForSelector('[data-add-source]');
-        expect(await page.getAttribute('[data-add-discover]', 'href')).toBe('#sources/discover');
+        // Found on this machine is a view of Connections (owner 2026-12-28); the old address lands there
+        await page.goto(`${w.url}/#connections`);
+        await page.waitForSelector('[data-cn-view=found]');
+        expect(await page.getAttribute('[data-cn-view=found]', 'href')).toBe('#connections/found');
         await page.goto(`${w.url}/#sources/discover`);
+        await page.waitForFunction(() => location.hash === '#connections/found');
         await page.waitForSelector('[data-disc-finding="aws:profile:prod-admin"]', { state: 'attached' });
         expect(await page.locator('[data-disc-group]').count()).toBe(10);
         expect(await page.textContent('[data-disc-finding="aws:profile:prod-admin"] [data-disc-warn=admin]')).toContain('use the profile prod-read (read-only) instead');
-        expect(await page.getAttribute('[data-disc-finding="gh:host:github.acme.example"] [data-disc-action=keychain-only]', 'href')).toBe('#connection/new');
+        expect(await page.getAttribute('[data-disc-finding="gh:host:github.acme.example"] [data-disc-action=keychain-only]', 'href')).toBe('#connect');
         expect(await page.textContent('[data-disc-finding="claude:mcp:global:jira"] [data-disc-warn=secret-in-file]')).toContain('references this file and key');
         expect(await page.locator('[data-disc-finding="claude:mcp:global:jira"] [data-disc-alt]').count()).toBe(1);
         await noSecretOn(page);
@@ -134,8 +136,8 @@ describe.runIf(!!PW)('Sources → Discover, in the browser', () => {
         await noSecretOn(page);
         if (width === 1440) {
           const shop = page.locator('[data-mem-cand]', { hasText: 'Shop deploys' });
-          expect(await shop.locator('select').inputValue()).toBe('service:shop');
-          expect(await page.locator('[data-mem-as=preference] select').first().inputValue()).toBe('');
+          expect(await shop.locator('.dd').evaluate((e) => (e as HTMLElement & { value: string }).value)).toBe('service:shop');
+          expect(await page.locator('[data-mem-as=preference] .dd').first().evaluate((e) => (e as HTMLElement & { value: string }).value)).toBe('');
           if (SHOTS) { await page.locator('[data-blk=discover-memory]').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, `discover-memory-${width}.png`), fullPage: true }); }
           await page.click('[data-mem-import]');
           await page.waitForSelector('[data-mem-imported]');

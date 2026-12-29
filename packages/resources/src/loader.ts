@@ -6,10 +6,12 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import { parseAllDocuments } from 'yaml';
-import { API_VERSION, KINDS, LEGACY_API_VERSIONS, SCHEMAS, type Kind, type Resource } from './kinds.js';
+import { API_VERSION, KINDS, LEGACY_API_VERSIONS, SCHEMAS, type Intake, type Kind, type Resource } from './kinds.js';
 import { canonicalJson, sha256 } from './hash.js';
 import { checkReferences } from './refs.js';
+import { expandIntake } from './repos.js';
 import { applyDefaults, type DefaultsContext, type Filled } from './defaults.js';
+import { builtinPlaybook } from './builtin.js';
 
 export type Status = 'Ready' | 'Invalid' | 'Degraded';
 
@@ -35,6 +37,14 @@ export interface Entry {
   source?: string;
   /** Fields the person left out that were filled in by default (defaults.ts); the resource holds the filled values. */
   defaults?: Filled[];
+  /** A run-time intake of one repository, expanded from the gitea Intake of this name that lists them (SPEC §5.20). */
+  via?: string;
+  /** Its index in that Intake's `repositories`. */
+  viaIndex?: number;
+  /** A gitea Intake that lists repositories: the names of the intakes it is read as. */
+  expanded?: string[];
+  /** A built-in fallback playbook (builtin.ts): shipped with dop, found by name, never listed or exported. */
+  builtin?: boolean;
 }
 
 const ajv = new Ajv({ allErrors: true, strict: true, allowUnionTypes: true, verbose: true });
@@ -168,10 +178,27 @@ export interface LoadOptions {
 }
 
 export class Catalogue {
+  /** The run-time intakes of gitea Intakes that list repositories (SPEC §5.20), by the Intake's entry. */
+  readonly derived: Entry[];
   constructor(
     readonly root: string,
+    /** The documents people wrote: what is edited, saved, exported and copied. */
     readonly entries: Entry[],
-  ) {}
+  ) {
+    this.derived = [];
+    for (const e of entries) {
+      const kids = expandIntake(e);
+      if (e.kind !== 'Intake' || (!kids.length && !(e.resource as Intake | undefined)?.spec?.repositories)) continue;
+      e.expanded = kids.map((k) => k.name);
+      this.derived.push(...kids);
+    }
+  }
+
+  /** What runs: the documents, with each gitea Intake that lists repositories replaced by its one-repository intakes. */
+  get running(): Entry[] {
+    if (!this.derived.length) return this.entries;
+    return this.entries.flatMap((e) => (e.expanded ? this.derived.filter((d) => d.via === e.name && d.workspace === e.workspace) : [e]));
+  }
 
   get ok(): boolean {
     return this.entries.every((e) => e.status !== 'Invalid');
@@ -181,8 +208,9 @@ export class Catalogue {
     return this.entries.filter((e) => e.status === 'Invalid');
   }
 
+  /** The entries of a kind as they run: an Intake that lists repositories is its one-repository intakes. */
   ofKind<K extends Kind>(kind: K): Entry[] {
-    return this.entries.filter((e) => e.kind === kind);
+    return (kind === 'Intake' ? this.running : this.entries).filter((e) => e.kind === kind);
   }
 
   /** Off in Settings → Operators: a Source or Intake with enabled: false. */
@@ -192,8 +220,9 @@ export class Catalogue {
 
   /** The Sources and Intakes one workspace sees (its own, then shared ones not shadowed by its own). */
   operatorsOf(workspace: string): Entry[] {
-    const own = this.entries.filter((e) => (e.kind === 'Source' || e.kind === 'Intake') && e.resource && e.workspace === workspace);
-    const shared = this.entries.filter((e) => (e.kind === 'Source' || e.kind === 'Intake') && e.resource && !e.workspace && !own.some((o) => o.kind === e.kind && o.name === e.name));
+    const all = this.running;
+    const own = all.filter((e) => (e.kind === 'Source' || e.kind === 'Intake') && e.resource && e.workspace === workspace);
+    const shared = all.filter((e) => (e.kind === 'Source' || e.kind === 'Intake') && e.resource && !e.workspace && !own.some((o) => o.kind === e.kind && o.name === e.name));
     return [...own, ...shared];
   }
 
@@ -208,12 +237,14 @@ export class Catalogue {
   }
 
   /** Resolve a name the way a resource in `workspace` sees it: its own workspace first, then the shared resources. */
+  /** Also finds a one-repository intake of an Intake that lists repositories, by its name. */
   find(kind: Kind, name: string, workspace?: string): Entry | undefined {
     const usable = (e: Entry) => e.kind === kind && e.name === name && e.resource;
-    if (workspace) {
-      return this.entries.find((e) => usable(e) && e.workspace === workspace) ?? this.entries.find((e) => usable(e) && !e.workspace);
-    }
-    return this.entries.find((e) => usable(e) && !e.workspace) ?? this.entries.find((e) => usable(e));
+    const all = kind === 'Intake' && this.derived.length ? [...this.entries, ...this.derived] : this.entries;
+    const hit = workspace ? all.find((e) => usable(e) && e.workspace === workspace) ?? all.find((e) => usable(e) && !e.workspace)
+      : all.find((e) => usable(e) && !e.workspace) ?? all.find((e) => usable(e));
+    // a built-in fallback playbook (SPEC §7.3) when the profile has none of that name
+    return hit ?? (kind === 'Playbook' ? builtinPlaybook(this, name, workspace) : undefined);
   }
 
   /** The hashes a task pins when it starts (SPEC §5.10.2). */

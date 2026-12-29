@@ -39,7 +39,9 @@ export const KNOWN_PATHS: KnownPath[] = [
   { id: 'doctl', tool: 'doctl', path: '.config/doctl', dir: true, why: 'DigitalOcean CLI: contexts', mac: 'Library/Application Support/doctl' },
   { id: 'ssh', tool: 'ssh', path: '.ssh/config', dir: false, why: 'SSH: host names only, never a key' },
   { id: 'docker', tool: 'docker', path: '.docker/config.json', dir: false, why: 'Docker: registries and the name of the credential store' },
-  { id: 'git', tool: 'git', path: '.gitconfig', dir: false, why: 'git: your name and e-mail' },
+  { id: 'git', tool: 'git', path: '.gitconfig', dir: false, why: 'git: your name, e-mail and credential helper' },
+  { id: 'git-credentials', tool: 'git', path: '.git-credentials', dir: false, why: 'git\'s store helper: a sign-in is read only when a credential that names it is used' },
+  { id: 'netrc', tool: 'netrc', path: '.netrc', dir: false, why: '~/.netrc: machine names and logins (a password is read only when a credential that names it is used)' },
   { id: 'claude-json', tool: 'claude', path: '.claude.json', dir: false, why: 'Claude Code: MCP servers (global and per project) and the projects' },
   { id: 'claude-settings', tool: 'claude', path: '.claude/settings.json', dir: false, why: 'Claude Code: permissions allow / ask / deny' },
   { id: 'claude-md', tool: 'claude', path: '.claude/CLAUDE.md', dir: false, why: 'Claude Code: your own instructions' },
@@ -91,6 +93,7 @@ export function mountPlan(l: HostLayout, o: { only?: string[]; extra?: string[];
     if (k.mac && (o.platform ?? process.platform) === 'darwin') add(homePath(l, k.mac), k.why);
   }
   if (want('claude-projects')) for (const p of claudeProjects(l)) for (const f of ['.mcp.json', 'CLAUDE.md', '.claude/settings.json']) add(join(p, f), `Claude Code project ${tilde(l, p)}: ${f}`);
+  if (want('git-remotes') || !!o.only?.includes('git')) for (const f of gitRepoConfigs(l)) add(f, `the remotes of ${tilde(l, f.replace(/\/\.git\/config$/, ''))} (host names, for git's credential helper)`);
   if (want('claude-memory')) for (const d of list(l, homePath(l, '.claude/projects'))) add(homePath(l, `.claude/projects/${d}/memory`), 'Claude Code memory notes (the memory folder only, never a transcript)');
   for (const x of o.extra ?? []) {
     const abs = x.startsWith('~/') ? homePath(l, x.slice(2)) : x;
@@ -99,4 +102,27 @@ export function mountPlan(l: HostLayout, o: { only?: string[]; extra?: string[];
     add(abs, 'added by you (--add-path)');
   }
   return out;
+}
+
+/** Folders where people keep their checkouts; read two levels deep for .git/config, nothing else. */
+export const CHECKOUT_FOLDERS = ['src', 'code', 'work', 'projects', 'git', 'dev', 'repos', 'Developer', 'workspace', 'Projects', 'Code'];
+const MAX_REPOS = 300;
+
+/** The .git/config files of the person's checkouts: the projects Claude Code knows and the usual folders, two deep. */
+export function gitRepoConfigs(l: HostLayout): string[] {
+  const out = new Set<string>();
+  const add = (dir: string) => { const f = join(dir, '.git/config'); if (out.size < MAX_REPOS && readText(l, f, 200_000) !== undefined) out.add(f); };
+  for (const p of claudeProjects(l)) add(p);
+  for (const f of CHECKOUT_FOLDERS) {
+    const base = homePath(l, f);
+    if (!isDir(l, base)) continue;
+    for (const a of list(l, base)) {
+      if (a.startsWith('.') || out.size >= MAX_REPOS) continue;
+      const d = join(base, a);
+      if (!isDir(l, d)) continue;
+      if (isDir(l, join(d, '.git'))) { add(d); continue; }
+      for (const b of list(l, d).slice(0, 200)) if (!b.startsWith('.') && isDir(l, join(d, b, '.git'))) add(join(d, b));
+    }
+  }
+  return [...out];
 }

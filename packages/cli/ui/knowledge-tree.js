@@ -738,7 +738,7 @@ main:has(.kt-split[data-push]){padding-right:var(--ktpush,28px)}
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented || !S.root || !S.root.isConnected || !selId()) return;
     const t = e.target;
-    if (t.closest && t.closest('input, textarea, select, dialog, [role=dialog], .sidechat, [contenteditable]')) return;
+    if (t.closest && t.closest('input, textarea, select, .dd, dialog, [role=dialog], .sidechat, [contenteditable]')) return;
     if (document.querySelector('.sidechat.drawer.open, dialog[open]')) return;
     e.preventDefault(); close();
   });
@@ -746,7 +746,7 @@ main:has(.kt-split[data-push]){padding-right:var(--ktpush,28px)}
   addEventListener('keydown', (e) => {
     if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || !S.root || !S.root.isConnected) return;
     const t = e.target;
-    if (t.closest && t.closest('input, textarea, select, [contenteditable]')) return;
+    if (t.closest && t.closest('input, textarea, select, .dd, [contenteditable]')) return;
     e.preventDefault();
     S.find.focus(); S.find.select();
   });
@@ -758,7 +758,13 @@ main:has(.kt-split[data-push]){padding-right:var(--ktpush,28px)}
     const st = readState();
     if (!v.nodes.length) {
       S.root = null; S.sig = '';
-      return shell([knowledgeTabs(tab || 'tree', v.proposed.length),
+      // no tree yet: the start templates are the Tree tab's; the Overview says so in one line (owner 2026-12-29: the
+      // same words were on both tabs)
+      if (tab === 'map') {
+        return shell([knowledgeTabs('map', v.proposed.length),
+          h('p', { class: 'card', style: 'margin-top:14px', 'data-tree-none': '' }, 'No tree yet → ', h('a', { href: '#knowledge/tree', 'data-tree-start': '' }, 'start one in Tree'), '.')]);
+      }
+      return shell([knowledgeTabs('tree', v.proposed.length),
         h('h2', { 'data-tone': 'slate', 'data-blk': 'tree' }, 'The tree'),
         h('div', { class: 'zero', 'data-tree-empty': '' }, h('h3', {}, 'No tree yet'),
           h('p', {}, 'Start from a template: the company, its teams and services with their repositories, and starter facts to fill in. Or add OrgUnit and Service resources one by one; their docs are imported on their own.'),

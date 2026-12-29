@@ -1,7 +1,7 @@
 /**
  * One page for places (owner 2026-12-26): Servers & clusters with the chips All · Servers · Clusters · Clouds · Needs
  * attention (the cloud accounts are its Clouds chip; the old Cloud accounts address lands there, its query kept); every
- * row's Access cell says the credential check it rests on. The credential checks are on Sources → Systems: each card
+ * row's Access cell says the credential check it rests on. The credential checks are on Connections (What dop reads, All sign-ins → Checks): each card
  * its check and Test, every check in one table (Checks); the old Health anchors land there. Health & build is about dop
  * itself, with one line for the credentials and no + Add. "+ Add" in the head is contextual. Settings → Access →
  * Sign-ins is Credentials. 1440 and 390 without sideways scrolling.
@@ -136,7 +136,7 @@ describe.runIf(!!PW)('One page for places, checks in Systems, Health only dop', 
     expect(await check('cloud:aws-prod')).toEqual(['ok', 'ok · checked 10m ago']);
     expect(await check('cloud:gcp-data')).toEqual(['unchecked', 'not checked']);
     // the adds are in the head, + Add cloud account only on the Clouds chip
-    expect(await page.getAttribute('.phd [data-infra-add=server]', 'href')).toBe('#config/new/ToolServer');
+    expect(await page.getAttribute('.phd [data-infra-add=server]', 'href')).toBe('#connect/ssh');
     expect(await page.locator('.phd [data-infra-add=cluster]').count()).toBe(1);
     expect(await page.isVisible('.phd [data-infra-add=cloud]')).toBe(false);
     expect(await page.locator('.phd [data-add]').count()).toBe(0);
@@ -152,7 +152,7 @@ describe.runIf(!!PW)('One page for places, checks in Systems, Health only dop', 
     expect(await page.locator('tr[data-cloud="aws-prod"] [data-cloud-check]').count()).toBe(1);
     expect(await page.locator('tr[data-cloud="aws-prod"] [data-cloud-read]').count()).toBe(1);
     expect(await page.isVisible('.phd [data-infra-add=cloud]')).toBe(true);
-    expect(await page.getAttribute('.phd [data-infra-add=cloud]', 'href')).toBe('#settings/access/credentials/cloud');
+    expect(await page.getAttribute('.phd [data-infra-add=cloud]', 'href')).toBe('#connections/sign-ins/cloud');
     await shot(page, 'servers-clouds-1440');
     // a reload keeps the chip; the search finds an account by its project
     await page.reload();
@@ -173,13 +173,15 @@ describe.runIf(!!PW)('One page for places, checks in Systems, Health only dop', 
     await page.close();
   }, 120_000);
 
-  it('Sources → Systems: each card its check and Test; Checks has every credential check; old Health anchors land there', async () => {
+  it('Connections → What dop reads: each card its check and Test; All sign-ins → Checks has every credential check; old Health anchors land there', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
     const posted = await stub(page);
     await signIn(page, w);
-    await page.goto(`${w.url}/#sources/systems`);
+    await page.goto(`${w.url}/#connections/reads`);
+    await page.evaluate(() => localStorage.setItem('dop-conns-open', '1'));
+    await page.reload();
     await page.waitForSelector('[data-service="conn:gitea-main"] [data-sys-check]');
     const sys = (id: string) => page.$eval(`[data-service="${id}"] [data-sys-check]`, (x) => [x.getAttribute('data-sys-check'), x.textContent]);
     expect(await sys('conn:gitea-main')).toEqual(['ok', 'Credential check: ok · checked 9m ago']);
@@ -191,29 +193,31 @@ describe.runIf(!!PW)('One page for places, checks in Systems, Health only dop', 
     await page.click('[data-service="conn:gitea-main"] [data-test-conn=gitea-main]');
     await expect.poll(() => posted.length).toBe(1);
     expect(posted[0]).toEqual({ path: '/api/connections/test', body: { name: 'gitea-main' } });
-    // the head's one add is + Add connection here
-    expect(await page.getAttribute('.phd [data-add]', 'href')).toBe('#connection/new');
-    expect(await page.textContent('.phd [data-add]')).toBe('+ Add connection');
+    // the head's one add is + Connect a system (owner 2026-12-28: one add for all of Connections)
+    expect(await page.getAttribute('.phd [data-add]', 'href')).toBe('#connect');
+    expect(await page.textContent('.phd [data-add]')).toBe('+ Connect a system');
     await shot(page, 'systems-cards-1440');
-    // Checks: every credential check in one table, the failing one with its fix
-    await page.click('[data-sys-view=checks]');
+    // Checks: every credential check in one table, the failing one with its fix; the line above the cards leads there (the
+    // Cards · List · Checks switch is gone: List and Checks are filters of All sign-ins, menu audit 2026-12-29)
+    expect(await page.locator('[data-sys-views]').count()).toBe(0);
+    await page.click('[data-blk=services] .sub a[href="#connections/sign-ins/checks"]');
     await page.waitForSelector('[data-blk=credentials] [data-cred-checks="3"]');
-    expect(await hash(page)).toBe('#sources/systems?view=checks');
+    expect(await hash(page)).toBe('#connections/sign-ins/checks');
     expect(await page.$$eval('tr[data-cred-check]', (xs) => xs.map((x) => [x.getAttribute('data-cred-check'), x.getAttribute('data-state')]))).toEqual([['ops-ssh-key', 'ok'], ['prom-auth', 'failing'], ['gitea-bot', 'ok']]);
     expect(await page.textContent('tr[data-cred-check=prom-auth]')).toContain('replace the token');
-    expect(await page.getAttribute('[data-sys-view=checks]', 'aria-pressed')).toBe('true');
+    expect(await page.getAttribute('[data-cred-filter=checks]', 'aria-pressed')).toBe('true');
     await shot(page, 'systems-checks-1440');
     // the old addresses of the checks on Health land here
-    for (const old of ['#settings/infrastructure/health/credentials', '#settings/health/credentials', '#settings/infrastructure/health/checks']) await landsOn(page, w.url, old, '#sources/systems?view=checks');
+    for (const old of ['#settings/infrastructure/health/credentials', '#settings/health/credentials', '#settings/infrastructure/health/checks']) await landsOn(page, w.url, old, '#connections/sign-ins/checks');
     await page.waitForSelector('[data-cred-checks="3"]');
-    // the Sources foot and the Credentials page lead here
-    await page.goto(`${w.url}/#sources`);
-    await page.waitForSelector('.phd [data-add-source]');
-    expect(await page.getAttribute('[data-foot-health]', 'href')).toBe('#sources/systems?view=checks');
-    expect(await page.locator('.phd [data-add-source]').count()).toBe(1);
+    // the foot of What dop reads and All sign-ins lead here
+    await page.goto(`${w.url}/#connections/reads`);
+    await page.waitForSelector('[data-foot-health]');
+    expect(await page.getAttribute('[data-foot-health]', 'href')).toBe('#connections/sign-ins/checks');
+    expect(await page.locator('[data-add-source]').count()).toBe(0);
     await page.goto(`${w.url}/#settings/access/credentials`);
     await page.waitForSelector('[data-checks-link]');
-    expect(await page.getAttribute('[data-checks-link]', 'href')).toBe('#sources/systems?view=checks');
+    expect(await page.getAttribute('[data-checks-link]', 'href')).toBe('#connections/sign-ins/checks');
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);
@@ -226,35 +230,44 @@ describe.runIf(!!PW)('One page for places, checks in Systems, Health only dop', 
     await signIn(page, w);
     await page.goto(`${w.url}/#settings/infrastructure/health`);
     await page.waitForSelector('[data-health-creds]');
-    expect(await page.textContent('[data-health-creds]')).toBe('Credentials: 2 work, 1 failing · open in Sources → Systems');
-    expect(await page.getAttribute('[data-health-creds-link]', 'href')).toBe('#sources/systems?view=checks');
+    expect(await page.textContent('[data-health-creds]')).toBe('Credentials: 2 work, 1 failing · open in Connections → Checks');
+    expect(await page.getAttribute('[data-health-creds-link]', 'href')).toBe('#connections/sign-ins/checks');
     expect(await page.locator('[data-blk=credentials]').count()).toBe(0);
     expect(await page.locator('.phd [data-add]').count()).toBe(0);
     expect(await page.locator('[data-build]').count()).toBe(1);
     expect(await page.locator('[data-health-pollers-line]').count()).toBe(1);
     await shot(page, 'health-1440');
-    // Sign-ins became Credentials; the old addresses land, what follows and the query kept
+    // Sign-ins became Credentials, then Connections → All sign-ins (owner 2026-12-28); the old addresses land, what follows and the query kept
+    // it is in the top bar, so Access lists it no more (owner 2026-12-29); the search still finds it, with its ↗
     await page.goto(`${w.url}/#settings/access`);
-    await page.waitForSelector('[data-set-item="access/credentials"]');
-    expect(await page.textContent('[data-set-item="access/credentials"]')).toBe('Credentials');
-    expect(await page.locator('[data-set-item="access/sign-ins"]').count()).toBe(0);
-    await landsOn(page, w.url, '#settings/access/sign-ins', '#settings/access/credentials');
-    await landsOn(page, w.url, '#settings/access/sign-ins/cloud', '#settings/access/credentials/cloud');
-    await landsOn(page, w.url, '#settings/access/sign-ins?x=1', '#settings/access/credentials?x=1');
-    await landsOn(page, w.url, '#settings/cloud', '#settings/access/credentials/cloud');
+    await page.waitForSelector('[data-set-intro=access]');
+    expect(await page.isVisible('[data-set-item="access/connections"]')).toBe(false);
+    expect(await page.locator('[data-set-card="access/connections"]').count()).toBe(0);
+    await page.fill('[data-settings-search]', 'connections');
+    expect(await page.textContent('[data-set-item="access/connections"]')).toBe('Connections↗');
+    expect(await page.getAttribute('[data-set-item="access/connections"]', 'href')).toBe('#connections');
+    await page.fill('[data-settings-search]', '');
+    expect(await page.locator('[data-set-item="access/sign-ins"], [data-set-item="access/credentials"]').count()).toBe(0);
+    await landsOn(page, w.url, '#settings/access/sign-ins', '#connections/sign-ins');
+    await landsOn(page, w.url, '#settings/access/sign-ins/cloud', '#connections/sign-ins/cloud');
+    await landsOn(page, w.url, '#settings/access/sign-ins?x=1', '#connections/sign-ins?x=1');
+    await landsOn(page, w.url, '#settings/cloud', '#connections/sign-ins/cloud');
     await page.waitForSelector('[data-sign-group=cloud]');
     // the search finds the new places by the old words
     await page.goto(`${w.url}/#settings`);
     await page.waitForSelector('[data-settings-search]');
     const found = async (q: string) => { await page.fill('[data-settings-search]', q); return page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item'))); };
-    expect(await found('credential checks')).toEqual(['access/credentials', 'infrastructure/servers']);
-    expect(await found('cloud accounts')).toEqual(expect.arrayContaining(['access/credentials', 'infrastructure/servers']));
-    expect(await found('probe')).toEqual(['access/credentials', 'infrastructure/servers']);
-    expect(await found('sign-ins')).toEqual(['access/credentials']);
+    expect(await found('credential checks')).toEqual(['access/connections', 'infrastructure/servers']);
+    expect(await found('cloud accounts')).toEqual(expect.arrayContaining(['access/connections', 'infrastructure/servers']));
+    expect(await found('probe')).toEqual(['access/connections', 'infrastructure/servers']);
+    expect(await found('sign-ins')).toEqual(['access/connections']);
     await page.fill('[data-settings-search]', '');
-    // + Add per page: none where nothing is added, the generic chooser elsewhere
-    for (const [at, want] of [['#settings/infrastructure/workers', null], ['#settings/finance/spend', null], ['#settings/ai/estimates', null], ['#settings/infrastructure/health', null],
-      ['#settings/access/people', '#config/new'], ['#settings/ai/models', '#config/new'], ['#settings', '#config/new']] as const) {
+    // + Add per page: none where nothing is added or the page has its own add, the one thing a page adds, the generic chooser elsewhere
+    for (const [at, want] of [['#settings/infrastructure/workers', null], ['#settings/finance/spend', null], ['#settings/infrastructure/health', null],
+      ['#settings/infrastructure/operators', null], ['#settings/ai/models', null], ['#settings/access/tokens', null], ['#settings/access/rules', null],
+      ['#settings/ai/agents', '#config/new/Agent'],
+      // People adds a person in its own form, so the generic chooser is not in its head (menu audit, owner 2026-12-29)
+      ['#settings/access/people', null], ['#settings/ai/knowledge', null], ['#settings/ai/findings-tickets', null], ['#settings', '#config/new']] as const) {
       await page.goto(`${w.url}/${at}`);
       await page.waitForSelector('[data-settings-side]');
       await page.waitForTimeout(150);
@@ -271,7 +284,7 @@ describe.runIf(!!PW)('One page for places, checks in Systems, Health only dop', 
       await signIn(page, w, dark);
       for (const [at, ready, name] of [['#settings/infrastructure/servers', '[data-place="cloud:aws-prod"] [data-access-check]', 'servers-all'],
         ['#settings/infrastructure/servers?kind=cloud', 'tr[data-cloud="aws-prod"] [data-env-pick]', 'servers-clouds'],
-        ['#sources/systems', '[data-service="conn:prom"] [data-sys-check]', 'systems-cards'], ['#sources/systems?view=checks', '[data-cred-checks="3"]', 'systems-checks'],
+        ['#connections/reads', '[data-service="conn:prom"] [data-sys-check]', 'systems-cards'], ['#connections/sign-ins/checks', '[data-cred-checks="3"]', 'systems-checks'],
         ['#settings/infrastructure/health', '[data-health-creds]', 'health']] as const) {
         await page.goto(`${w.url}/${at}`);
         await page.waitForSelector(ready);

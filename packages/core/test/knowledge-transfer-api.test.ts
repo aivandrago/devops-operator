@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
-import { ApiServer, ApiTokens, ApiUsers, DeviceLogins, KnowledgeView, Operator, ScriptedModel, ageDecrypt, isAge, stepAt, totp, unzip } from '../src/index.js';
+import { ApiServer, ApiTokens, ApiUsers, DeviceLogins, KnowledgeView, Operator, ScriptedModel, ageDecrypt, isAge, stepAt, totp, unzip, zip } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const H = (kind: string, name: string) => `apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: ${kind}\nmetadata: { name: ${name}, workspace: acme }\n`;
@@ -117,4 +117,33 @@ describe('knowledge export and import over the API', () => {
     expect(w.store.auditOf(['knowledge.import.applied', 'knowledge.import.undone']).map((a) => a.kind)).toEqual(['knowledge.import.applied', 'knowledge.import.undone']);
     expect((await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { text: 'nope' } })).status).toBe(400);
   }, 90_000);
+
+  it('your own Markdown: a plan as documents into this profile; documents only without a model; a zip with folders; undo', async () => {
+    const w = await served();
+    const c = await w.signIn('anna');
+    const md = '---\ntitle: DevOps KB\n---\n# DevOps KB & handoff\n\n## Deploys\n\nBilling deploys through Argo CD on Tuesdays.\n';
+    const file = Buffer.from(md).toString('base64');
+    const p = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file, name: 'DevOps KB & handoff.md' } });
+    expect(p.status).toBe(200);
+    expect(p.json).toMatchObject({ kind: 'documents', name: 'acme', file: 'DevOps KB & handoff.md', format: 'md', counts: { files: 1 }, ai: { on: false, why: expect.any(String) } });
+    // the model is not set up here: extraction says why, and documents only works
+    const x = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file, name: 'kb.md', extract: true } });
+    expect(x.status).toBe(409);
+    expect((await w.call('POST', '/api/knowledge/import', { token: w.service, body: { file, name: 'kb.md' } })).status).toBe(403);
+    const a = await w.call('POST', '/api/knowledge/import', { cookie: c, body: { file, name: 'DevOps KB & handoff.md', mode: 'documents' } });
+    expect(a.status).toBe(200);
+    expect(a.json.batch).toMatchObject({ format: 'docs', counts: { docs: 1, facts: 0 } });
+    expect(w.know.chunks({ service: '.dop:import' }).length).toBeGreaterThan(0);
+    const z = zip([{ path: 'kb/Payments/runbook.md', text: '# Runbook\n\nRestart one pod at a time.' }, { path: 'kb/New team/notes.md', text: '# Notes\n\nx' }]);
+    const zp = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file: z.toString('base64'), name: 'kb.zip' } });
+    expect(zp.json.files.map((f: { node: string }) => f.node)).toEqual(['org:payments', 'org:new-team']);
+    const one = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file: z.toString('base64'), name: 'kb.zip', layout: 'one', root: 'service:billing' } });
+    expect(one.json.files.map((f: { node: string }) => f.node)).toEqual(['service:billing', 'service:billing']);
+    const list = await w.call('GET', '/api/knowledge/imports', { cookie: c });
+    expect(list.json.imports[0]).toMatchObject({ from: 'file DevOps KB & handoff.md', counts: { docs: 1 } });
+    expect((await w.call('POST', `/api/knowledge/imports/${a.json.batch.id}/undo`, { cookie: c, body: {} })).status).toBe(200);
+    expect(w.know.chunks({ service: '.dop:import' })).toEqual([]);
+    const bad = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file: Buffer.from([0x89, 0x50, 0, 1]).toString('base64'), name: 'x.png' } });
+    expect(bad).toMatchObject({ status: 400, json: { error: expect.stringContaining('not a text file') } });
+  }, 60_000);
 });

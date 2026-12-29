@@ -243,6 +243,8 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
         await page.fill('[data-tree-find]', '');
         await page.unroute((u) => u.pathname === '/api/knowledge');
       }
+      // the Proposals list folds (owner 2026-12-28): measured open, as a person who opened it sees it
+      await page.evaluate("keepFold('sec:proposals', true)");
       await measure('Patterns', '#inbox/findings', '[data-findings] [data-finding]', null, '', { ms: 8000, dom: 20_000, redraw: 0 });
       if (BUDGET) {
         // 5,000 open findings: 50 cards, then Show more; the tile still counts all of them
@@ -256,7 +258,7 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
         // Settings reads one finding for its auto-filing line, not all of them
         const asked: string[] = [];
         page.on('request', (q) => { if (new URL(q.url()).pathname === '/api/findings') asked.push(new URL(q.url()).search); });
-        await page.goto(`${w.url}/#settings/infrastructure/findings-tickets`);
+        await page.goto(`${w.url}/#settings/ai/findings-tickets`);
         await page.waitForSelector('[data-ft-card]');
         await page.waitForTimeout(300);
         expect(asked.every((x) => x.includes('limit='))).toBe(true);

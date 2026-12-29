@@ -1,0 +1,22 @@
+# Built-in fallback (SPEC §7.3): the coordinator takes it when no playbook of the profile fits. Read-only: it finds out,
+# writes what it found and proposes the fix; nothing changes. A fix the person wants goes on as a run or access card in
+# the task chat, or as a follow-up task with the playbook that fits. `agent: auto`: core gives it the agent of this
+# profile with the widest read tools. A profile playbook named `investigate` replaces it.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: investigate }
+spec:
+  title: Investigate (read-only)
+  match:
+    hints: ["investigate", "look into", "diagnose", "find out", "check why"]
+  providers: []
+  agent: auto
+  inputs:
+    - { name: target, required: false, about: "the server, cluster, service, repository or page the ticket is about, if it names one" }
+  steps:
+    - { id: look, do: "read the ticket, its comments and the knowledge; then look with read tools only (server read commands the Policy allows, Kubernetes get, describe, logs and events, Gitea and repository reads, the knowledge search); never change anything", tier: R }
+    - { id: findings, do: "write the findings: what is wrong, where, the likely cause, and the evidence (the commands or reads and the lines they returned); say what you could not check and why", tier: R }
+    - { id: propose, do: "propose the fix: each change as one exact command or edit with its effect and its risk, and the playbook that should carry it out (or say a new one is needed); nothing runs here, a person decides", tier: R }
+  verify: ["the findings name the evidence they rest on"]
+  rollback: "nothing was changed: this playbook only reads"
+  manualMinutes: 20

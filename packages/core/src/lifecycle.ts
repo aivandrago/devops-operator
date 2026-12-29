@@ -3,19 +3,25 @@
  *
  * New → Triaged → (Clarifying) → Planned → (AwaitingApproval) → Executing → Verifying → Done
  *                      ↘ Blocked (needs a human) ↙              ↘ Failed
+ *
+ * Two states wait for a person without being failures: NeedsPlaybook (nothing fits, not even a built-in fallback
+ * playbook: a person picks one, investigates read-only or drafts a new one) and Waiting (a question went unanswered past
+ * its expiry: paused, an answer resumes it).
  */
 import type { StateStore, Task, TaskState } from '@devops-operator/state';
 
 export const TRANSITIONS: Record<TaskState, TaskState[]> = {
-  New: ['Triaged', 'Clarifying', 'Blocked', 'Failed'],
-  Triaged: ['Planned', 'Clarifying', 'Blocked', 'Failed'],
-  Clarifying: ['Triaged', 'Blocked', 'Failed'],
+  New: ['Triaged', 'Clarifying', 'Blocked', 'NeedsPlaybook', 'Failed'],
+  Triaged: ['Planned', 'Clarifying', 'Blocked', 'NeedsPlaybook', 'Failed'],
+  Clarifying: ['Triaged', 'Blocked', 'NeedsPlaybook', 'Waiting', 'Failed'],
   Planned: ['AwaitingApproval', 'Executing', 'Blocked', 'Failed', 'Planned'],
   AwaitingApproval: ['Executing', 'Planned', 'Blocked', 'Failed'],
   Executing: ['AwaitingApproval', 'Verifying', 'Planned', 'Blocked', 'Failed'],
   Verifying: ['Done', 'Executing', 'Blocked', 'Failed'],
   Done: [],
   Blocked: ['New', 'Triaged', 'Planned', 'Failed'],   // New: triage again, when it blocked before a plan
+  NeedsPlaybook: ['New', 'Triaged', 'Failed'],         // New: triage again; Triaged: a person picked the playbook
+  Waiting: ['Clarifying', 'Triaged', 'Blocked', 'NeedsPlaybook', 'Failed'], // an answer resumes it where it waited
   Failed: [],
 };
 

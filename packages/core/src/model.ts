@@ -30,7 +30,7 @@ export interface Usage {
  * a stage of a task (the role) or one of the small jobs without tools.
  */
 export interface Routing {
-  use?: 'learn' | 'wording' | 'review' | 'suggest' | 'outbox' | 'slack-sort' | 'slack-reply' | 'issue' | 'second-opinion' | 'arbiter' | 'knowledge-chat';
+  use?: 'learn' | 'wording' | 'review' | 'suggest' | 'outbox' | 'slack-sort' | 'slack-reply' | 'issue' | 'second-opinion' | 'arbiter' | 'knowledge-chat' | 'failure' | 'autofix' | 'recheck';
   agent?: string;
   playbook?: string;
 }

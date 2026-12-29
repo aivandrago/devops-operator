@@ -1,0 +1,168 @@
+/**
+ * The record mode (DOP_STORE=kurwa: the store cluster is the record, SQLite is not opened) outside Health: the store's
+ * card on Settings → Operators and its page say the record and its state (Healthy / Degraded / Down, replicas, leader,
+ * the newest backup), never "Off"; Health's pollers line counts never-run and stale pollers apart from the ones that
+ * read fine; Help → Where data lives names both layouts. The answers are sample data (the test core runs on SQLite).
+ * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> writes store-record-card.png,
+ * store-record-page.png, store-record-page-stale.png, store-record-health.png.
+ */
+import { mkdtempSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { run } from '../src/main.js';
+import { serve } from '../src/serve.js';
+
+const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
+const PW = process.env.DOP_PLAYWRIGHT;
+const SHOTS = process.env.DOP_SHOTS;
+
+async function world() {
+  const dir = mkdtempSync(join(tmpdir(), 'dop-ui-store-record-'));
+  const common = ['--agents', EXAMPLES, '--data', join(dir, 'data')];
+  const out: string[] = [];
+  await run(['api', 'token', 'add', 'anna', '--roles', 'platform-lead', '--ws', 'acme', ...common], { out: (s) => out.push(s), err: () => undefined });
+  const anna = out.join('\n').split('\n')[0]!;
+  const ac = new AbortController();
+  let done!: Promise<number>;
+  const port = await new Promise<number>((r) => { done = serve(['--listen', '127.0.0.1:0', '--every', '1s', '--model', 'none', '--store-key', join(dir, 'k'), ...common], { out: () => undefined, err: () => undefined }, { signal: ac.signal, onListen: r }); });
+  return { url: `http://127.0.0.1:${port}`, anna, stop: async () => { ac.abort(); await done; } };
+}
+
+/** GET /api/store/metrics of a core in the record mode on three replicas; `backupMin`: minutes since the last good backup. */
+function metrics(backupMin: number) {
+  const now = Date.now();
+  // the daily backup's gate (backupGate): fresh up to 26 h, late up to 50 h, then bad
+  const ok = backupMin <= 50 * 60, stale = ok && backupMin > 26 * 60, fresh = ok && !stale, H = 3_600_000;
+  const why = `the last successful backup of the store cluster is ${Math.round(backupMin / 60)} h old (a daily backup is expected; ${stale ? 'a warning after 26 h' : 'bad after 50 h'})`;
+  const rep = (id: number) => ({ addr: `kurwa-${id}.kurwa-peers:7700`, ok: true, at: now - 2000, id, state: id === 1 ? 'Leader' : 'Follower', applied: 9000 - id, snapshot: 8000, leaderContactMs: id === 1 ? null : 30, lag: id === 2 ? 3 : 0 });
+  const cluster = { addrs: 3, reachable: 3, leader: 1, voters: [0, 1, 2], at: now - 2000, replicas: [rep(0), rep(1), rep(2)].map(({ addr, id, ok: o, lag }) => ({ addr, id, ok: o, lag })), placement: { pods: 3, ready: 3, nodes: 1 }, client: { tls: true, token: true } };
+  return {
+    build: { version: 'test' }, workspace: 'acme',
+    store: {
+      mode: 'record', backend: 'kurwa', open: true, now, lease: { held: true, owner: 'core-1', fence: 12 },
+      backup: { ok, at: now - backupMin * 60_000, lastOkAt: now - backupMin * 60_000, nextAt: now - backupMin * 60_000 + 24 * H, target: 'kurwa-cluster/20261227T120701Z', by: 1, periodMs: 24 * H, warnMs: 26 * H, badMs: 50 * H, ...(stale ? { stale } : {}), ...(fresh ? {} : { why }) },
+      opened: { at: now - 30 * 60_000, ms: 2741, rows: 10629, fresh: false },
+      txns: { count: 1303, ops: 2493, avgMs: 7.95, conflicts: 0, readBacks: 0, failures: 0 },
+      tables: [{ name: 'audit', part: 'rows', rows: null, mode: 'index' }, { name: 'findings', part: 'rows', rows: 53, mode: 'cache' }, { name: 'versions', part: 'config', rows: 118, mode: 'cache' }],
+      roundTrips: 9081, cluster,
+      status: fresh ? 'healthy' : 'degraded', why: fresh ? 'every part of the state is kept in the store' : why,
+      view: { addrs: 3, namespace: 'acme', at: now - 2000, reachable: 3, leader: 1, term: 7, voters: [0, 1, 2], learners: [], clusterId: 'c-1', replicas: [rep(0), rep(1), rep(2)],
+        lastSnapshotIndex: 8000, lastBackup: { name: 'kurwa-cluster/20261227T120701Z', at: now - backupMin * 60_000 }, lease: { held: true, fence: 12 }, client: { tls: true, token: true, features: ['tls', 'token'], checkpointKeyId: 'k1' },
+        placement: { pods: 3, ready: 3, nodes: 1 } },
+    },
+  };
+}
+
+/** GET /api/pollers: 3 read fine, 1 failed, 1 stale (a 60 s intake last read 2 h ago), 2 never ran (a watch with nothing waiting, comments with no open ticket). */
+function pollers() {
+  const now = Date.now();
+  const row = (id: string, last: { at: number; ok: boolean } | null, o: { everyMs?: number | null; why?: string | null } = {}) => ({
+    id, name: id, service: 'gitea', kind: id.split(':')[0], unit: 'ticket', on: true, why: o.why ?? null, warn: false, everyMs: o.everyMs === undefined ? 60_000 : o.everyMs, every: null, link: null,
+    last: last ? { ...last, read: 1, error: last.ok ? null : 'HTTP 500' } : null,
+    today: { runs: 1, errors: 0, read: 1, byCode: 1, byModel: 0, tokens: 0, saved: 0 }, estimate: { perRun: 0, perItem: 0 }, recent: { medianMs: 10, timed: 1, lastErrorAt: null }, where: { at: 'inline' } });
+  return {
+    day: '2026-12-27', total: { byCode: 0, byModel: 0, tokens: 0, saved: 0 }, estimates: {}, waits: [], placement: { mode: 'inline', pods: [], groups: [] },
+    history: { range: '24h', step: 'hour', at: [], total: { runs: [], errors: [], read: [], byCode: [], byModel: [], saved: [] }, components: {} },
+    components: [
+      row('intake:gitea:a', { at: now - 20_000, ok: true }), row('intake:gitea:b', { at: now - 20_000, ok: true }), row('source:alerts', { at: now - 60_000, ok: true }, { everyMs: null }),
+      row('intake:gitea:c', { at: now - 30_000, ok: false }),
+      row('intake:gitea:d', { at: now - 2 * 3_600_000, ok: true }),
+      row('watch:http', null, { everyMs: null, why: 'nothing waits' }), row('comments:gitea:a', null, { why: 'no ticket of it is open' }),
+      { ...row('intake:gitea:off', null), on: false, why: 'off' }],
+  };
+}
+
+describe.runIf(!!PW)('the record mode: the store card and page, the pollers line, Help', () => {
+  it('the card and the page say the record (not Off), degraded when the backup is too old; pollers counted apart; Help names both layouts', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = await world();
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    let backupMin = 12;
+    try {
+      const page = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.route('**/api/store/metrics*', (r) => r.fulfill({ json: metrics(backupMin) }));
+      await page.route((u) => u.pathname === '/api/pollers', (r) => r.fulfill({ json: pollers() }));
+      await page.goto(`${w.url}/`);
+      await page.fill('input[aria-label="API token"]', w.anna);
+      await page.click('button:has-text("Sign in")');
+      await page.waitForSelector('[data-profile-switcher] .psw-btn');
+
+      // Settings → Operators: the card is there in the record mode, healthy, with replicas, leader and the backup
+      await page.goto(`${w.url}/#settings/infrastructure/operators`);
+      await page.waitForSelector('[data-op-tile=kurwadb] [data-kw-fact=replicas]');
+      expect(await page.getAttribute('[data-op-tile=kurwadb]', 'data-health')).toBe('ok');
+      expect(await page.textContent('[data-op-tile=kurwadb] [data-kw-fact=replicas]')).toBe('3/3 replicas');
+      expect(await page.textContent('[data-op-tile=kurwadb] [data-kw-fact=leader]')).toBe('leader 1');
+      expect(await page.textContent('[data-op-tile=kurwadb] [data-kw-fact=backup]')).toBe('daily backup 12m ago');
+      expect(await page.getAttribute('[data-op-tile=kurwadb] [data-kw-fact=backup]', 'title')).toBe('next expected in 24h');
+      expect(await page.textContent('[data-op-tile=kurwadb]')).toContain('store cluster (the record)');
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-card.png'), fullPage: true });
+
+      // its page: the record, not "off"; the cluster whole, the lease, the backup, the tables
+      await page.goto(`${w.url}/#op/kurwadb/acme`);
+      await page.waitForSelector('[data-kw-card=record]');
+      expect(await page.locator('[data-kw-off]').count()).toBe(0);
+      expect(await page.getAttribute('[data-kw-backend]', 'data-kw-mode')).toBe('record');
+      expect(await page.getAttribute('[data-kw-backend]', 'data-kw-backend')).toBe('cluster');
+      expect(await page.textContent('[data-kw-backend]')).toContain('store cluster of 3 replicas, the record of dop core (SQLite is not opened)');
+      expect(await page.getAttribute('[data-kw-status]', 'data-status')).toBe('healthy');
+      expect(await page.textContent('[data-kw-status]')).toBe('Healthy');
+      expect(await page.textContent('[data-kw-card=cluster] .od-sub')).toContain('The record of this profile is the store cluster');
+      expect(await page.textContent('[data-kw-leader]')).toContain('replica 1 · term 7');
+      expect(await page.textContent('[data-kw-placement]')).toContain('3 of 3 replicas ready, on 1 node');
+      expect(await page.locator('[data-kw-pauses]').count()).toBe(0);
+      expect(await page.getAttribute('[data-kw-rec-lease]', 'data-kw-rec-lease')).toBe('held');
+      expect(await page.getAttribute('[data-kw-rec-backup]', 'data-kw-rec-backup')).toBe('ok');
+      expect(await page.textContent('[data-kw-rec-backup]')).toContain('fresh daily backup · last good 12m ago · kurwa-cluster/20261227T120701Z · next expected in 24h');
+      expect(await page.textContent('[data-op-dash=kurwadb] [data-tile="Last backup"]')).toContain('daily backup · next expected in 24h');
+      expect(await page.locator('[data-kw-table]').count()).toBe(3);
+      const tiles = await page.$$eval('[data-op-dash=kurwadb] [data-tile]', (xs) => xs.map((x) => x.getAttribute('data-tile')));
+      expect(tiles).toEqual(['Replicas', 'Last backup', 'Writes', 'Conflicts / failed', 'Tables']);
+      expect(await page.textContent('[data-op-dash=kurwadb]')).not.toMatch(/beside SQLite|the mirror of/);
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-page.png'), fullPage: true });
+
+      // one daily backup missed (30 h): late, degraded, amber; the reason on the page and on the card
+      backupMin = 30 * 60;
+      await page.reload();
+      await page.waitForSelector('[data-kw-record=degraded]');
+      expect(await page.textContent('[data-kw-record]')).toContain('30 h old (a daily backup is expected; a warning after 26 h)');
+      expect(await page.textContent('[data-kw-status]')).toBe('Degraded');
+      expect(await page.getAttribute('[data-kw-rec-backup]', 'data-kw-rec-backup')).toBe('late');
+      expect(await page.getAttribute('[data-op-dash=kurwadb] [data-tile="Last backup"]', 'class')).toContain('warn');
+      expect(await page.textContent('[data-kw-rec-backup]')).toContain('next was due 6h ago');
+      // two missed (52 h): bad
+      backupMin = 52 * 60;
+      await page.reload();
+      await page.waitForSelector('[data-kw-rec-backup=bad]');
+      expect(await page.textContent('[data-kw-record]')).toContain('52 h old (a daily backup is expected; bad after 50 h)');
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-page-stale.png'), fullPage: true });
+      await page.goto(`${w.url}/#settings/infrastructure/operators`);
+      await page.waitForSelector('[data-op-tile=kurwadb][data-health=warn]');
+
+      // Health: the pollers line counts never-run and stale ones apart
+      await page.goto(`${w.url}/#settings/infrastructure/health`);
+      await page.waitForSelector('[data-health-pollers-line]');
+      expect(await page.getAttribute('[data-health-pollers-line]', 'data-health-pollers-count')).toBe('fine 3 failed 1 stale 1 never 2');
+      const line = await page.textContent('[data-health-pollers-line]');
+      expect(line).toContain('Pollers: 7 on, 3 read fine last time, 1 failed last time, 1 stale, 2 never ran (2 of them have nothing to read now)');
+      expect(line).not.toContain('all read fine');
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-health.png'), fullPage: true });
+
+      // Help → Where data lives: both layouts
+      await page.goto(`${w.url}/#help/data`);
+      await page.waitForSelector('[data-help-section=data]');
+      const help = await page.textContent('[data-help-section=data]');
+      expect(help).toContain('With SQLite (the default) it holds state.db');
+      expect(help).toContain('In the record mode (DOP_STORE=kurwa, or kurwa-embedded) neither file is opened');
+      expect(help).toContain('dop admin store export-sqlite');
+      expect(errors).toEqual([]);
+    } finally {
+      await b.close();
+      await w.stop();
+    }
+  }, 120_000);
+});

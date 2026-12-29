@@ -5,12 +5,14 @@
  */
 import { TO_FILL, type Agent, type Catalogue, type Intake, type Playbook, type Policy, type Workspace } from '@devops-operator/resources';
 import { FACT_TOPICS, KnowledgeError, tokensOf, type Fact, type FactTopic, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
-import { KnowledgeTree, assembleKnowledge, defaultNode, knowledgeBudget, knownNode, narrowAgent, scopesOf, serviceOf, serviceNode, signalsOf, taskNode, taskService } from './knowledge.js';
+import { KnowledgeTree, assembleKnowledge, defaultNode, knowledgeBudget, knownNode, narrowAgent, recordTaskService, scopesOf, serviceNamedIn, serviceOf, serviceNode, signalsOf, suggestService, taskNode, taskService, taskText, type ServiceVia } from './knowledge.js';
+import { findingService } from './finding-actions.js';
 import type { DocsSync } from './docs-sync.js';
 import { makeRedactor } from './redact.js';
 import type { StepContext } from './operator.js';
 import { nodeView, type NodeQuery } from './knowledge-node.js';
 import { KnowledgeTransfer } from './knowledge-transfer.js';
+import type { ModelPort } from './model.js';
 
 /** Every `[to fill: …]` part of a starter fact, in order. */
 const BLANKS = new RegExp(TO_FILL.source, 'gi');
@@ -31,12 +33,16 @@ const ZERO = () => ({ calls: 0, instructions: 0, ticket: 0, knowledge: 0, tools:
 
 export class KnowledgeView {
   private readonly redact = makeRedactor();
-  constructor(private readonly o: { store: StateStore; know: KnowledgeStore; catalogue: () => Catalogue; workspace: string; docs?: DocsSync; now?: () => number }) {}
+  constructor(private readonly o: { store: StateStore; know: KnowledgeStore; catalogue: () => Catalogue; workspace: string; docs?: DocsSync; now?: () => number;
+    /** A person's own documents are read with the learn step's model, inside its budget (knowledge-doc-import.ts). */
+    model?: ModelPort; learn?: () => { blocked(): string | undefined; settings(): { model: string; usdPerItem: number; usdPerDay: number }; spentToday?(): number } | undefined }) {}
 
   tree(): KnowledgeTree { return new KnowledgeTree(this.o.catalogue(), this.o.workspace, this.o.know); }
+  /** The docs import's record of each repository (Settings → Repositories: last read). */
+  repoStates(): ReturnType<KnowledgeStore['repos']> { return this.o.know.repos(); }
   private xfer?: KnowledgeTransfer;
   /** Knowledge export and import of this profile (knowledge-transfer.ts). */
-  transfer(): KnowledgeTransfer { return this.xfer ??= new KnowledgeTransfer({ store: this.o.store, know: this.o.know, workspace: this.o.workspace, tree: () => this.tree(), ...(this.o.now ? { now: this.o.now } : {}) }); }
+  transfer(): KnowledgeTransfer { return this.xfer ??= new KnowledgeTransfer({ store: this.o.store, know: this.o.know, workspace: this.o.workspace, tree: () => this.tree(), ...(this.o.now ? { now: this.o.now } : {}), ...(this.o.model ? { model: this.o.model } : {}), ...(this.o.learn ? { learn: this.o.learn } : {}) }); }
   private get now(): number { return (this.o.now ?? Date.now)(); }
 
   private factView(f: Fact, tree: KnowledgeTree) {
@@ -309,7 +315,7 @@ export class KnowledgeView {
     const pol = (cat.find('Policy', wsSpec?.policy ?? 'default', ws)?.resource as Policy | undefined)?.spec;
     // the intakes of this profile: those its Workspace lists, when it lists them
     const listed = wsSpec?.intake;
-    const intakes = cat.operatorsOf(ws).filter((e) => e.kind === 'Intake' && !cat.isOff(e) && (!listed || listed.includes(e.name))).map((e) => (e.resource as Intake).spec);
+    const intakes = cat.operatorsOf(ws).filter((e) => e.kind === 'Intake' && !cat.isOff(e) && (!listed || listed.includes(e.name) || (!!e.via && listed.includes(e.via)))).map((e) => (e.resource as Intake).spec);
     const channels: string[] = [];
     const trackers: string[] = [];
     for (const i of intakes) {
@@ -392,20 +398,73 @@ export class KnowledgeView {
     return f;
   }
 
-  /** A person sets (or clears) the service of a task; recorded, and later steps use it. */
-  setTaskService(by: string, task: string, service: string | null): { service: string | null } {
-    if (service && !this.tree().allServices().includes(service)) throw new KnowledgeError(400, `no service ${service} in this profile`);
-    if (!this.o.store.getTask(task)) throw new KnowledgeError(404, `no task ${task}`);
-    this.o.store.audit({ task, actor: by, kind: 'task.service', data: { service, why: `set by ${by}` } });
-    return { service };
+  /**
+   * A person sets (or clears) the service of a task, or an explicit caller field does (MCP, the API, the chat's create):
+   * recorded with who, when and how; later steps use it, core never overwrites it. `preset`: the task does not exist yet
+   * (an issue dop takes once it is filed).
+   */
+  setTaskService(by: string, task: string, service: string | null, o: { via?: ServiceVia; why?: string; preset?: boolean } = {}): { service: string | null; by: string; via: ServiceVia } {
+    const svc = service === null || service === undefined || service === '' ? null : String(service);
+    if (svc) this.checkService(svc);
+    if (!o.preset && !this.o.store.getTask(task)) throw new KnowledgeError(404, `no task ${task}`);
+    const via = o.via ?? 'dashboard';
+    const from = taskService(this.o.store, task)?.service ?? null;
+    recordTaskService(this.o.store, { task, by, service: svc, via, ...(o.why ? { why: o.why } : {}), from });
+    return { service: svc, by, via };
   }
 
-  /** The service of a task with why, and the other candidates (the task page). */
+  /** A service name of this profile, or a 400 that lists them. */
+  checkService(service: string): string {
+    const all = this.tree().allServices();
+    if (!all.includes(service)) throw new KnowledgeError(400, `no service ${service} in this profile${all.length ? `: one of ${all.slice(0, 30).join(', ')}` : ' (it has no services)'}`);
+    return service;
+  }
+
+  /** The services to pick from, grouped by their team (the OrgUnit above), as the task page's picker lists them. */
+  serviceChoices(tree = this.tree()): { service: string; title: string; team: string | null; teamTitle: string | null }[] {
+    return tree.allServices().map((name) => {
+      const n = tree.nodes.get(serviceNode(name));
+      const up = n?.parent ? tree.nodes.get(n.parent) : undefined;
+      return { service: name, title: n?.title ?? name, team: up?.name ?? null, teamTitle: up?.title ?? null };
+    }).sort((a, b) => (a.teamTitle ?? '\uffff').localeCompare(b.teamTitle ?? '\uffff') || a.service.localeCompare(b.service));
+  }
+
+  /**
+   * The service a conversation is about, from the page it was opened from: a task's service, a finding's, a node of the
+   * tree (a service or anything under it). A plain question has none.
+   */
+  serviceOfContext(context: string): { service: string; why: string } | undefined {
+    const tree = this.tree();
+    const task = /^task:(.+)$/.exec(context)?.[1];
+    if (task) { const s = taskService(this.o.store, task)?.service; return s && tree.allServices().includes(s) ? { service: s, why: `the conversation is about ${task}` } : undefined; }
+    const node = /^node:(\S{3,300})$/.exec(context)?.[1];
+    if (node) { const s = tree.nodes.get(node)?.service; return s ? { service: s, why: `the conversation was opened from ${tree.labelOf(node)}` } : undefined; }
+    const fid = /^finding:(\d{1,12})$/.exec(context)?.[1];
+    if (fid) {
+      const f = this.o.store.getFinding(Number(fid));
+      if (!f || f.workspace !== this.o.workspace) return undefined;
+      const s = findingService(tree, f).service;
+      return s ? { service: s, why: `the conversation is about finding ${fid}` } : undefined;
+    }
+    return undefined;
+  }
+
+  /** Does a person's own text name this service (its name, an alias, a repository, its title)? */
+  namedIn(service: string, text: string): boolean { return serviceNamedIn(this.tree(), service, text); }
+
+  /**
+   * The service of a task with why, who set it and when, the other candidates, the services to pick from (by team) and,
+   * when no rule matched and no person chose, dop's suggestion from the task's words (never applied by itself).
+   */
   taskService(task: string) {
     const tree = this.tree();
     const have = taskService(this.o.store, task);
     const m = serviceOf(tree, signalsOf(this.o.store, this.o.catalogue(), this.o.workspace, task, tree));
-    return { service: have?.service ?? null, by: have?.by ?? null, why: have?.why ?? m.why, candidates: m.candidates.slice(0, 5), services: tree.allServices() };
+    const person = !!have && have.by !== 'core';
+    // a person's choice stands (none too); core's own row, else what the rules find now (the tree may have grown)
+    const service = person ? have!.service ?? null : have?.service ?? m.service ?? null;
+    const suggestion = !service && !person ? suggestService(tree, taskText(this.o.store, task), this.o.know) ?? null : null;
+    return { service, by: have?.by ?? null, at: have?.at ?? null, via: have?.via ?? null, why: (person || have?.service ? have!.why : '') || m.why, candidates: m.candidates.slice(0, 5), services: tree.allServices(), choices: this.serviceChoices(tree), suggestion };
   }
 
   /**

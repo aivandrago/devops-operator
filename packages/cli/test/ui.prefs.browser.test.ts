@@ -19,6 +19,9 @@ const PW = process.env.DOP_PLAYWRIGHT;
 const SHOTS = process.env.DOP_SHOTS;
 type Page = import('playwright-core').Page;
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: false }); };
+// into view in one step in the page: a live redraw draws each card of Settings anew, and Playwright's
+// scrollIntoViewIfNeeded gives up when its element is replaced while it waits for it to be stable
+const into = (page: Page, sel: string) => page.waitForFunction((s) => { const e = document.querySelector(s); if (e) e.scrollIntoView({ block: 'nearest' }); return !!e; }, sel);
 
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-ui-prefs-'));
@@ -90,7 +93,7 @@ describe.runIf(!!PW)('preferences and profile export in the browser', () => {
       await p2.fill('[data-enc-pass]', 'sample passphrase words');
       await p2.fill('[data-enc-pass2]', 'sample passphrase words');
       await p2.fill('[data-enc-code]', w.code());
-      await p2.locator('[data-export]').scrollIntoViewIfNeeded();
+      await into(p2, '[data-export]');
       await shot(p2, 'export-1440-light');
       const [dl2] = await Promise.all([p2.waitForEvent('download', { timeout: 90_000 }), p2.click('[data-export-encrypted]')]);
       expect(dl2.suggestedFilename()).toBe('acme.dop.age');
@@ -106,7 +109,7 @@ describe.runIf(!!PW)('preferences and profile export in the browser', () => {
       await p2.click('[data-plan-item="Workspace/acme"] summary');
       expect(await p2.textContent('[data-plan-item="Workspace/acme"] pre.diff')).toContain('+ ');
       expect(await p2.locator('[data-plan-edited]').count()).toBe(1);
-      await p2.locator('[data-plan]').scrollIntoViewIfNeeded();
+      await into(p2, '[data-plan]');
       await shot(p2, 'import-plan-1440-light');
       await p2.click('[data-import-propose]');
       await expect.poll(async () => ((await (await two.request.get(`${w.url}/api/inbox`)).json()).config as unknown[]).length, { timeout: 10_000 }).toBe(1);
@@ -121,7 +124,7 @@ describe.runIf(!!PW)('preferences and profile export in the browser', () => {
       expect(await p2.textContent('[data-plan]')).toContain('encrypted file');
       // a phone
       await p2.setViewportSize({ width: 390, height: 844 });
-      await p2.locator('[data-plan]').scrollIntoViewIfNeeded();
+      await into(p2, '[data-plan]');
       await shot(p2, 'import-plan-390-light');
       expect(errors).toEqual([]);
     } finally { await b.close(); await w.stop(); }

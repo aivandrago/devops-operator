@@ -88,6 +88,20 @@ describe('downloadArchive', () => {
     await expect(downloadArchive({ host: 'gitea', url: 'https://git.example.com', token: 't', repo: 'acme/dop-sandbox', fetch: h.fetch, maxBytes: 10 })).rejects.toThrow('larger than 1 KiB');
   });
 
+  it('orDefault: a branch that does not exist gives the default branch, and says which; without it, not found', async () => {
+    const at = 'https://git.example.com/api/v1/repos/acme/dop-sandbox';
+    const h = host({
+      [at]: json({ default_branch: 'main' }),
+      [`${at}/commits?sha=main&limit=1&stat=false&files=false&verification=false`]: json([{ sha: SHA }]),
+      [`${at}/archive/${SHA}.tar.gz`]: () => new Response(new Uint8Array(gz)),
+    });
+    const o = { host: 'gitea' as const, url: 'https://git.example.com', token: 't', repo: 'acme/dop-sandbox', fetch: h.fetch };
+    await expect(downloadArchive({ ...o, ref: 'master' })).rejects.toThrow('master of acme/dop-sandbox: not found');
+    const d = await downloadArchive({ ...o, ref: 'master', orDefault: true });
+    expect(d).toMatchObject({ ref: 'main', commit: SHA, missing: 'master' });
+    expect((await downloadArchive({ ...o, ref: 'main', orDefault: true })).missing).toBeUndefined();
+  });
+
   it('an API redirect is refused; an archive redirect is followed once, without the token', async () => {
     const moved = host({ 'https://git.example.com/api/v1/repos/acme/old': () => new Response(null, { status: 301, headers: { location: 'https://git.example.com/api/v1/repos/evil/x' } }) });
     await expect(downloadArchive({ host: 'gitea', url: 'https://git.example.com', token: 't', repo: 'acme/old', fetch: moved.fetch })).rejects.toThrow('redirect');

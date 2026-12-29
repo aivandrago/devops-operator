@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { ddPick } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -92,7 +93,7 @@ async function signIn(page: Page, w: Awaited<ReturnType<typeof world>>, dark = f
   });
 }
 
-/** WCAG 2 text contrast by computed style inside `root` (as the Canvas test): 4.5:1, large text 3:1; hidden and faded text skipped. */
+/** WCAG 2 text contrast by computed style inside `root`: 4.5:1, large text 3:1; hidden and faded text skipped. */
 async function contrastIssues(page: Page, root: string): Promise<string[]> {
   return page.evaluate((sel) => {
     type C = [number, number, number, number];
@@ -381,7 +382,7 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
     const card = '[data-knode-panel=status]';
     await page.waitForSelector(`${card} [data-env-box="cluster:lab"]`);
     expect(await page.textContent(`${card} [data-env-box] dd`)).toBe('dev · set by anna (“test bench”)');
-    await page.selectOption(`${card} [data-env-select]`, 'staging');
+    await ddPick(page, `${card} [data-env-select]`, 'staging');
     await page.fill(`${card} [data-env-why]`, 'it runs the stage now');
     await page.click(`${card} [data-env-save]`);
     await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('lab: staging'));

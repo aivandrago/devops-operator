@@ -270,14 +270,22 @@ export class Settings {
 
   /** Switch a Source or an Intake on or off. */
   set(kind: OperatorKind, name: string, enabled: boolean, by: string, why?: string): SwitchResult {
-    const e = this.entry(kind, name);
-    if (this.cat.isOff(e) === !enabled) throw new Error(`${kind} ${name} is already ${enabled ? 'on' : 'off'}`);
+    const one = this.entry(kind, name);
+    if (this.cat.isOff(one) === !enabled) throw new Error(`${kind} ${name} is already ${enabled ? 'on' : 'off'}`);
+    // a repository of an Intake that lists them: its entry in that document is switched (SPEC §5.20)
+    const e = one.via ? this.cat.entries.find((x) => x.kind === 'Intake' && x.name === one.via && x.workspace === one.workspace) : one;
+    if (!e?.resource) throw new Error(`no Intake "${one.via}" in workspace ${this.o.workspace}`);
+    name = e.name;
     const doc = structuredClone(e.resource) as unknown as Record<string, unknown>;
-    (doc.spec as Record<string, unknown>).enabled = enabled;
+    if (one.via) {
+      const spec = doc.spec as { enabled?: boolean; repositories: { enabled?: boolean }[] };
+      const r = spec.repositories[one.viaIndex!]!;
+      if (enabled) { delete r.enabled; if (spec.enabled === false) { spec.enabled = true; spec.repositories.forEach((x, k) => { if (k !== one.viaIndex) x.enabled ??= false; }); } } else r.enabled = false;
+    } else (doc.spec as Record<string, unknown>).enabled = enabled;
     const reason = why?.trim() || `switched ${enabled ? 'on' : 'off'} in Settings`;
     // the new version must load cleanly before it can count
     const trial = this.load(this.overrides({ kind, workspace: e.workspace ?? '', name, doc, file: this.o.config.current(kind, e.workspace, name)?.file } as ConfigVersion))
-      .operatorsOf(this.o.workspace).find((x) => x.kind === kind && x.name === name);
+      .operatorsOf(this.o.workspace).find((x) => x.kind === kind && x.name === one.name);
     if (!trial || trial.status === 'Invalid') throw new Error(`${kind} ${name}: ${trial?.errors.join('; ') ?? 'not loadable'}`);
     const input = { kind, workspace: e.workspace ?? '', name, doc, by, why: reason };
     if (enabled && kind === 'Source' && !this.wasOn(e, doc)) {
@@ -312,12 +320,72 @@ export class Settings {
       if (solo) checkSolo(solo, by, p.by === by, p.name);
     }
     const own = p.by === by;
+    // a bundle (Connect a system): what comes before its head is made first, what comes after once it is in force
+    const bundle = this.bundles()[id];
+    if (bundle) for (const m of bundle.docs.slice(0, bundle.head)) this.adopt({ doc: m.doc }, by, `${bundle.why} (part of #${id})`);
     const v = this.o.config.decide(id, by, 'approved', comment, { self: free || open ? own : !!solo });
     this.o.store.audit({ actor: by, kind: 'config.approved', data: { id, kind: v.kind, name: v.name, version: v.version, proposedBy: v.by, ...(comment ? { comment } : {}), ...(solo ? { solo: true, self: true } : open ? openAudit(own) : {}) } });
     this.put();
+    if (bundle) {
+      for (const m of bundle.docs.slice(bundle.head + 1)) this.adopt({ doc: m.doc }, by, `${bundle.why} (part of #${id})`);
+      this.dropBundle(id);
+    }
     const resumed = v.kind === 'Source' && on(v.doc) ? this.o.operator?.resumeSource(v.name, by) ?? [] : [];
     this.runWaiting();
     return { status: 'running', version: v.version, resumed };
+  }
+
+  // ---------------------------------------------------------------- bundles (Connect a system, docs/connect-system.md)
+  /**
+   * Several resources as one change: the Credential, the Source, the ToolServer and the Agent grants of one system. In
+   * force at once when none of them needs a person's approval; otherwise ONE proposal, whose head is the last part
+   * that needs approval: approving it makes the whole bundle (in its order), rejecting it drops the whole bundle.
+   * Parts that would not change are left out.
+   */
+  saveBundle(docs: Doc[], by: string, why: string): { status: 'running' | 'proposed'; id?: number; approvers?: string[]; why?: string[]; items: { kind: string; name: string; status: 'saved' | 'proposed' | 'unchanged'; version?: number; isNew: boolean; tier: 'now' | 'W1'; changes: string[] }[] } {
+    const checks = docs.map((d, i) => this.check({ doc: d }, docs.filter((_, j) => j !== i)));
+    const bad = checks.flatMap((c, i) => (c.ok ? [] : [`${String(docs[i]!.kind)} ${String((docs[i]!.metadata as { name?: string }).name)}: ${[...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].join('; ')}`]));
+    if (bad.length) throw new Error(bad.join(' · '));
+    const live = checks.map((c, i) => ({ c, doc: docs[i]! })).filter((x) => !x.c.unchanged);
+    const items: { kind: string; name: string; status: 'saved' | 'proposed' | 'unchanged'; version?: number; isNew: boolean; tier: 'now' | 'W1'; changes: string[] }[] = checks.map((c) => ({ kind: c.kind!, name: c.name!, status: c.unchanged ? 'unchanged' : 'saved', isNew: c.isNew, tier: c.tier, changes: c.changes }));
+    if (!live.length) throw new Error('nothing changed: it is connected like this already');
+    let head = -1;
+    live.forEach((x, i) => { if (x.c.tier === 'W1') head = i; });
+    if (head < 0) {
+      for (const x of live) {
+        const r = this.save({ doc: x.doc }, by, why);
+        const it = items.find((y) => y.kind === x.c.kind && y.name === x.c.name)!;
+        if (r.status === 'proposed') { it.status = 'proposed'; } else it.version = r.version;
+      }
+      return { status: 'running', items };
+    }
+    const h = live[head]!;
+    const cur = this.exact(this.cat, h.c.kind!, h.c.name!, h.c.workspace ?? undefined);
+    const p = this.o.config.propose({ kind: h.c.kind!, workspace: h.c.workspace ?? '', name: h.c.name!, doc: h.c.doc!, by, why, ...(cur && !cur.source ? { file: cur.file } : {}) });
+    const b = this.bundles();
+    b[p.id] = { head, why, docs: live.map((x) => ({ kind: x.c.kind!, name: x.c.name!, workspace: x.c.workspace ?? '', doc: x.c.doc! })) };
+    this.o.config.setMeta('bundles', JSON.stringify(b));
+    for (const it of items) if (it.status === 'saved') it.status = 'proposed';
+    this.o.store.audit({ actor: by, kind: 'config.proposed', data: { id: p.id, kind: h.c.kind, name: h.c.name, version: p.version, why, tier: 'W1', because: h.c.why, changes: h.c.changes, bundle: live.map((x) => `${x.c.kind}/${x.c.name}`) } });
+    return { status: 'proposed', id: p.id, approvers: this.approversW1(), why: h.c.why, items };
+  }
+
+  private bundles(): Record<number, { head: number; why: string; docs: { kind: string; name: string; workspace: string; doc: Doc }[] }> {
+    const raw = this.o.config.meta('bundles');
+    return raw ? JSON.parse(raw) : {};
+  }
+
+  private dropBundle(id: number): void {
+    const b = this.bundles();
+    if (!(id in b)) return;
+    delete b[id];
+    this.o.config.setMeta('bundles', JSON.stringify(b));
+  }
+
+  /** The other parts of a bundle proposal, when #id is one. */
+  bundleOf(id: number): { kind: string; name: string; workspace: string; doc: Doc }[] | undefined {
+    const b = this.bundles()[id];
+    return b ? b.docs.filter((_, i) => i !== b.head) : undefined;
   }
 
   // ---------------------------------------------------------------- the resource editor (SPEC §5.10.6)
@@ -516,7 +584,16 @@ export class Settings {
 
   /** The proposal that waits for this resource, if one does. */
   pendingFor(kind: string, name: string, workspace?: string): ConfigVersion | undefined {
-    return this.o.config.pending().find((x) => x.kind === kind && x.name === name && x.workspace === (workspace ?? ''));
+    const pend = this.o.config.pending();
+    const own = pend.find((x) => x.kind === kind && x.name === name && x.workspace === (workspace ?? ''));
+    if (own) return own;
+    // a part of a bundle proposal waits with it
+    for (const [id, b] of Object.entries(this.bundles())) {
+      const p = pend.find((x) => x.id === Number(id));
+      const m = p && b.docs.find((d) => d.kind === kind && d.name === name && d.workspace === (workspace ?? ''));
+      if (p && m) return { ...p, kind, name, workspace: m.workspace, doc: m.doc };
+    }
+    return undefined;
   }
 
   private proposalView(p: ConfigVersion, o: { open?: boolean; viewer?: ProposalViewer }) {
@@ -530,6 +607,7 @@ export class Settings {
       // a resource that is not there yet: it comes into being only when this is approved
       isNew: !cur,
       ...(o.viewer ? { mayApprove: this.mayApprove(p, o.viewer) } : {}),
+      ...(this.bundleOf(p.id) ? { bundle: this.bundleOf(p.id)!.map((m) => { const was = this.exact(this.cat, m.kind, m.name, m.workspace || undefined)?.resource as unknown as Doc | undefined; return { kind: m.kind, name: m.name, isNew: !was, changes: changesFor(m.kind, m.name, was, m.doc), diff: lineDiff(was ? toYaml(was) : '', toYaml(m.doc)) }; }) } : {}),
     };
   }
 
@@ -557,6 +635,7 @@ export class Settings {
   reject(id: number, by: string, comment?: string): void {
     refuseSeat(by, `reject proposal #${id}`);
     const v = this.o.config.decide(id, by, 'rejected', comment);
+    this.dropBundle(id);
     this.o.store.audit({ actor: by, kind: 'config.rejected', data: { id, kind: v.kind, name: v.name, version: v.version, ...(comment ? { comment } : {}) } });
     this.runWaiting();
   }
@@ -566,6 +645,7 @@ export class Settings {
   has(kind: string, name: string): boolean {
     if (this.cat.entries.some((e) => e.kind === kind && e.name === name && (!e.workspace || e.workspace === this.o.workspace))) return true;
     if (this.o.config.pending().some((p) => p.kind === kind && p.name === name)) return true;
+    if (this.pendingFor(kind, name, this.o.workspace)) return true;
     return this.waiting().some((w) => w.kind === kind && w.name === name);
   }
 

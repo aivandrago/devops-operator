@@ -25,7 +25,14 @@ dop                                      the terminal app (client build: same as
 ├── cluster add|list|remove …            other clusters through the DOP Cluster Agent
 ├── discover [--print] [--json] [--paths <ids>] [--add-path <path>]
 │                                        client build: --print only
+├── connect [<context>] [--copy|--reference] [--yes] [--only <id,…>]
+│                                        your CLI sign-ins for a dop that runs as another user (cli-credentials.md)
+├── connect --export <file> [--update] [--password-stdin] [--public-metadata]
+│                                        the picked sign-ins as an encrypted file (dop local up --creds-file)
+├── helper [--socket <path>] [--group <name>] [--install|--uninstall]
+│                                        your own helper for dop connect; full dop only, both
 ├── version [--json]
+├── update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge]   the single binary to a new release
 │
 ├── get <dir> [kind] [name] [-o json]    resources of a folder
 ├── task new|list|show|approve|reject|run|resume|tick …
@@ -61,7 +68,13 @@ dop                                      the terminal app (client build: same as
 │   └── api user|token|machine …          people, API, poller and MCP tokens
 │
 └── local                                dop on this machine
-    └── up [--discover] [--dry-run] [-f <compose file>]…
+    ├── up [--discover] [--dry-run] [-f <compose file>]… [--creds-file <file>]
+    ├── up --native [--install|--uninstall] [--workspace-dir <path>[:rw]]… [--whole-home [--whole-home-rw <sub>]…]
+    │                                    core as a process of yours, agents in your own engine (docs/laptop.md#native);
+    │                                    full dop only
+    ├── status · down [-v] · logs [-f] · ps · admin … · run …
+    └── update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge]   to a new release, back by itself
+                                         if it fails (docs/upgrade.md)
 ```
 
 `dop <group>` alone, or `dop <group> --help`, prints that group's part of `dop help`.

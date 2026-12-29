@@ -31,7 +31,7 @@ export interface DayView {
 
 const LANE: Partial<Record<TaskState, LaneKind>> = {
   New: 'queued', Triaged: 'work', Planned: 'work', Executing: 'work', Verifying: 'work',
-  Clarifying: 'you', AwaitingApproval: 'you', Blocked: 'blocked',
+  Clarifying: 'you', AwaitingApproval: 'you', Blocked: 'blocked', NeedsPlaybook: 'you', Waiting: 'you',
 };
 
 /** Every audit row, oldest first, in pages. */

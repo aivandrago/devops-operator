@@ -95,7 +95,7 @@ async function contrastIssues(page: Page, root = 'body'): Promise<string[]> {
 
 describe('the help data block', () => {
   it('has the sections in the menu\'s order, each with text and links to pages of the dashboard', () => {
-    expect(HELP.map((x) => x.id)).toEqual(['inbox', 'sources', 'knowledge', 'access', 'infrastructure', 'finance', 'ai', 'workspace', 'chat', 'cli', 'keys', 'data']);
+    expect(HELP.map((x) => x.id)).toEqual(['inbox', 'connections', 'knowledge', 'access', 'infrastructure', 'finance', 'ai', 'workspace', 'chat', 'cli', 'keys', 'data']);
     expect(HELP.filter((x) => x.group === 'Settings').map((x) => x.title)).toEqual(['Access', 'Infrastructure', 'Finance', 'AI', 'Workspace']);
     expect(new Set(HELP.map((x) => x.id)).size).toBe(HELP.length);
     for (const x of HELP) {
@@ -104,7 +104,7 @@ describe('the help data block', () => {
       expect(x.links.length, `${x.id}: a section links to its page`).toBeGreaterThan(0);
     }
     // only the dashboard's own views; a Settings address names a group and an item of the sidebar (SETTINGS)
-    const VIEWS = ['inbox', 'sources', 'knowledge', 'settings', 'connection', 'help'];
+    const VIEWS = ['inbox', 'tasks', 'connections', 'knowledge', 'settings', 'connection', 'connect', 'help'];
     for (const a of ADDRESSES) {
       expect(a, a).toMatch(/^#[a-z]/);
       const [view, g, it2] = pathOf(a).split('/');
@@ -137,7 +137,7 @@ describe.runIf(!!PW)('Help in a browser', () => {
 
       // the person's menu: Help, with its icon, before Sign out; a click opens #help
       await page.click('[data-user-menu] .um-btn');
-      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices', 'Help', 'Sign out']);
+      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices & sessions', 'Help', 'Sign out']);
       expect(await page.locator('[data-user-help] svg').count()).toBe(1);
       await page.hover('[data-user-help]');
       await shot(page, 'help-menu-1440-haze');

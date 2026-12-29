@@ -234,7 +234,7 @@ describe('Ward Operator as a source', () => {
   });
 });
 
-describe('infrastructure cost for the Spend page and the Canvas', () => {
+describe('infrastructure cost for the Spend page', () => {
   it('by cluster and by Service (its namespaces in its cluster), in the report currency, marked as infra', () => {
     const lists = { costreports: [costReport({ priced: true, total: '400.00', idle: '100.00', namespaces: [['shop', '200.00'], ['web', '50.50'], ['(idle)', '100.00']] })] };
     const v = infraCost([{ source: 'cost', cluster: 'dop', own: true, at: 1, lists }, { source: 'cost', cluster: 'pool', own: false, at: 1, lists: { costreports: [costReport()] } }],

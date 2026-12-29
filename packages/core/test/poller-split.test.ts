@@ -255,7 +255,7 @@ describe('poller pod end to end, on localhost', () => {
     expect(c.store.auditOf(['ticket.comment'], { task: 'acme/infra#7' }).map((r) => (r.data as { text: string }).text)).toEqual(['the eu-west-1 account']);
     expect(c.operator.answered('acme/infra#7')).toBe(true);
     const row = c.pollers.view().components.find((x) => x.id === 'comments:gitea:issues')!;
-    expect(row).toMatchObject({ today: expect.objectContaining({ read: 1, byModel: 1 }), where: { at: 'pod', pod: 'pollers-0' } });
+    expect(row).toMatchObject({ today: expect.objectContaining({ read: 1, byModel: 1 }), where: { at: 'pod', pod: 'pollers-0' }, on: true, why: '1 open' });
 
     // the pod stops: after three missed heartbeats core polls Gitea itself again
     c.later(3_001);

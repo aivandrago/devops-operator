@@ -35,7 +35,8 @@ describe('the template catalogue', () => {
   it('the index and the files agree: every file is in the index once, every entry has its file', () => {
     expect(tc.errors).toEqual([]);
     const listed = tc.templates.map((t) => t.file).sort();
-    const onDisk = files(TEMPLATES_DIR).map((f) => relative(TEMPLATES_DIR, f)).filter((f) => f !== 'index.yaml').sort();
+    // builtin/: the built-in fallback playbooks (SPEC §7.3), shipped beside the templates, not templates themselves
+    const onDisk = files(TEMPLATES_DIR).map((f) => relative(TEMPLATES_DIR, f)).filter((f) => f !== 'index.yaml' && !f.startsWith('builtin/')).sort();
     expect(listed).toEqual(onDisk);
     expect(new Set(tc.templates.map((t) => t.id)).size).toBe(tc.templates.length);
     expect(tc.templates.length).toBeGreaterThanOrEqual(60);

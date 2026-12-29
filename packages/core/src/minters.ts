@@ -6,6 +6,8 @@ import { createSign } from 'node:crypto';
 import type { Lease } from '@devops-operator/state';
 import type { MintContext, Minted, Minter } from './broker.js';
 import { parseDuration } from './watches.js';
+import { readOnlyGit } from '@devops-operator/resources';
+import { pushGuard } from './cli-creds.js';
 
 export type ExecFn = (argv: string[], env: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }>;
 
@@ -154,11 +156,15 @@ export function githubApp(fetchFn: FetchFn, api = 'https://api.github.com'): Min
 // ---------------------------------------------------------------- git hosts: GitHub (token), Bitbucket, any other
 
 /** Git reads `git/credentials` for this host only. Several git credentials of one agent are merged in the grant. */
-function gitAccess(host: string, username: string, password: string): { env: Record<string, string>; files: Record<string, string> } {
-  return {
-    env: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `credential.https://${host}.helper`, GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials', GIT_TERMINAL_PROMPT: '0' },
-    files: { 'git/credentials': `https://${encodeURIComponent(username)}:${encodeURIComponent(password)}@${host}\n` },
-  };
+function gitAccess(host: string, username: string, password: string, spec?: MintContext['spec']): { env: Record<string, string>; files: Record<string, string> } {
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `credential.https://${host}.helper`, GIT_CONFIG_VALUE_0: 'store --file=~/.dop/git/credentials', GIT_TERMINAL_PROMPT: '0' };
+  // a credential by reference (docs/cli-credentials.md) is read-only in git until a person lists repositories to push to
+  if (spec && readOnlyGit(spec.source)) {
+    let n = 1;
+    for (const [k, v] of pushGuard(host, spec.writeRepositories ?? [])) { env[`GIT_CONFIG_KEY_${n}`] = k; env[`GIT_CONFIG_VALUE_${n}`] = v; n++; }
+    env.GIT_CONFIG_COUNT = String(n);
+  }
+  return { env, files: { 'git/credentials': `https://${encodeURIComponent(username)}:${encodeURIComponent(password)}@${host}\n` } };
 }
 
 /** A token a person made cannot be narrowed or revoked by us: it leaves the worker with the task. */
@@ -171,20 +177,23 @@ export function githubToken(): Minter {
     type: 'github-token',
     async mint(ctx) {
       const token = (await ctx.root()).trim();
-      const g = gitAccess('github.com', 'x-access-token', token);
+      const g = gitAccess('github.com', 'x-access-token', token, ctx.spec);
       return { env: { ...g.env, GH_TOKEN: token, GITHUB_TOKEN: token }, files: g.files, secrets: [token], expiresAt: staticLease(ctx) };
     },
     async revoke() { return STATIC_NOTE; },
   };
 }
 
-/** Root of bitbucket-token: JSON `{ "email"?, "token" }`, or the bare repository / workspace access token. */
-export function parseBitbucketRoot(root: string): { email?: string; token: string } {
+/**
+ * Root of bitbucket-token: JSON `{ "email"?, "token" }` (an Atlassian API token), JSON `{ "username", "token" }` (an
+ * app password, as git's credential helper keeps it), or the bare repository / workspace access token.
+ */
+export function parseBitbucketRoot(root: string): { email?: string; username?: string; token: string } {
   const t = root.trim();
   if (!t.startsWith('{')) return { token: t };
-  const j = JSON.parse(t) as { email?: string; token?: string };
+  const j = JSON.parse(t) as { email?: string; username?: string; token?: string };
   if (!j.token) throw new Error('the bitbucket-token root needs a token');
-  return { token: j.token, ...(j.email ? { email: j.email } : {}) };
+  return { token: j.token, ...(j.email ? { email: j.email } : {}), ...(j.username && !j.email ? { username: j.username } : {}) };
 }
 
 const curlQuote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -194,12 +203,13 @@ export function bitbucketToken(): Minter {
   return {
     type: 'bitbucket-token',
     async mint(ctx) {
-      const { email, token } = parseBitbucketRoot(await ctx.root());
-      const g = gitAccess('bitbucket.org', email ? 'x-bitbucket-api-token-auth' : 'x-token-auth', token);
-      const curl = email ? `user = ${curlQuote(`${email}:${token}`)}\n` : `header = ${curlQuote(`Authorization: Bearer ${token}`)}\n`;
+      const { email, username, token } = parseBitbucketRoot(await ctx.root());
+      const g = gitAccess('bitbucket.org', email ? 'x-bitbucket-api-token-auth' : username ?? 'x-token-auth', token, ctx.spec);
+      const user = email ?? username;
+      const curl = user ? `user = ${curlQuote(`${user}:${token}`)}\n` : `header = ${curlQuote(`Authorization: Bearer ${token}`)}\n`;
       return {
         env: g.env, files: { ...g.files, 'bitbucket/curlrc': curl },
-        secrets: [token, encodeURIComponent(token), ...(email ? [Buffer.from(`${email}:${token}`).toString('base64')] : [])], expiresAt: staticLease(ctx),
+        secrets: [token, encodeURIComponent(token), ...(user ? [Buffer.from(`${user}:${token}`).toString('base64')] : [])], expiresAt: staticLease(ctx),
       };
     },
     async revoke() { return STATIC_NOTE; },
@@ -214,7 +224,7 @@ export function gitHttps(): Minter {
       let j: { host?: string; username?: string; token?: string };
       try { j = JSON.parse(await ctx.root()) as typeof j; } catch { throw new Error(`${ctx.name}: the git-https root is JSON with host, username and token`); }
       if (!j.host || !j.username || !j.token || !/^[A-Za-z0-9.-]+(:\d+)?$/.test(j.host)) throw new Error(`${ctx.name}: the git-https root needs host, username and token`);
-      return { ...gitAccess(j.host, j.username, j.token), secrets: [j.token, encodeURIComponent(j.token)], expiresAt: staticLease(ctx) };
+      return { ...gitAccess(j.host, j.username, j.token, ctx.spec), secrets: [j.token, encodeURIComponent(j.token)], expiresAt: staticLease(ctx) };
     },
     async revoke() { return STATIC_NOTE; },
   };

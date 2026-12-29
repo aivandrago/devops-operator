@@ -85,7 +85,7 @@ describe.runIf(!!PW)('templates in the browser', () => {
       await page.waitForSelector('[data-org-inputs] [data-input=company]');
       await page.waitForSelector('[data-profile-plan] [data-plan-item="OrgUnit/acme"][data-action=create]');
       await page.waitForSelector('[data-profile-plan] [data-next="gh-bot"]');
-      expect(await page.getAttribute('[data-profile-plan] [data-next="gh-bot"] a', 'href')).toBe('/w/gh/#connection/new/github/gh-bot');
+      expect(await page.getAttribute('[data-profile-plan] [data-next="gh-bot"] a', 'href')).toBe('/w/gh/#connect/other/github/gh-bot');
       expect(await page.textContent('[data-profile-plan]')).toContain('With the profile (approved together with it)');
       expect(await page.locator('[data-profile-plan] [data-plan-item="Policy/default"]').count()).toBe(1);
       // a wrong input is marked at its field
@@ -117,8 +117,10 @@ describe.runIf(!!PW)('templates in the browser', () => {
       expect(outcome).toMatch(/From the template: GitHub: CI and releases · \d+ saved, \d+ proposed, \d+ waiting/);
       expect(await page.textContent('[data-profile-card=gh] [data-autonomy]')).toContain('assisted');
       await shot(page, 'profile-template-card');
-      // the next step opens the connection form of the new profile with the name the credential expects
+      // the next step opens the connection form of the new profile with the name the credential expects (the old
+      // address of the form lands on the same place: Connect a system → Something else)
       await page.goto(`${w.url}/w/gh/#connection/new/github/gh-bot`);
+      await page.waitForFunction(() => location.hash === '#connect/other/github/gh-bot');
       await page.waitForSelector('[data-field=name]');
       expect(await page.inputValue('[data-field=name]')).toBe('gh-bot');
       await shot(page, 'profile-template-connect');
@@ -138,7 +140,7 @@ describe.runIf(!!PW)('templates in the browser', () => {
       const page = await b.newPage({ viewport: { width: 1360, height: 900 } });
       page.on('pageerror', (e) => errors.push(e.message));
       await signIn(page, w.url, w.anna);
-      await page.goto(`${w.url}/#knowledge`);
+      await page.goto(`${w.url}/#knowledge/tree`);
       await page.waitForSelector('[data-tree-empty] [data-knowledge-template=knowledge-small-company]');
       expect(await page.locator('[data-tree-empty] [data-knowledge-template]').count()).toBe(3);
       await shot(page, 'knowledge-empty-templates');

@@ -6,6 +6,7 @@
  *   would need a person still stops for one, so the approval path is exercised end to end.
  * - Every step runs at most once (claim with lease + fencing); spend is recorded; a quota refusal parks the task.
  */
+import { assembleSkills, skillBudget } from './team-repos.js';
 import type { Agent, Catalogue, ModelConfig, Playbook, Policy, ToolServer, Workspace } from '@devops-operator/resources';
 import { Estimates, playbookEstimate } from './estimates.js';
 import { builtinX, decide, decideTier, splitCommand, type Call, type Decision } from '@devops-operator/policy';
@@ -27,7 +28,7 @@ import { sshTools, type SshRunner } from './ssh-tools.js';
 import type { McpFetch } from './mcp-client.js';
 import { recordUsage } from './usage.js';
 import { QuotaError, type AgentEvent, type AgentTool, type Gate, type ModelPort, type Usage } from './model.js';
-import { makeRedactor, type Redactor } from './redact.js';
+import { makeRedactor, newPlaceholders, newSecrets, REDACTED_MARK, secretRefusal, type Redactor } from './redact.js';
 import { SessionLog } from './sessions.js';
 import { runArgv, type RunResult } from './run.js';
 import type { Watcher } from './watches.js';
@@ -39,9 +40,12 @@ import { sortTags, themesOf } from './themes.js';
 import { draftMissing, draftTools, fileSummary, MAX_CHANGE_FILE, sizeText, type Draft } from './outputs.js';
 import { githubWriter, giteaWriter, type VcsFetch, type VcsWriter } from './vcs.js';
 import { repoAllowed, type GiteaLogin } from './gitea.js';
-import { checkRef, downloadArchive, readArchive, writeTar, CHECKOUT_MAX_BYTES, CHECKOUT_MAX_FILES, type CheckoutFetch } from './checkout.js';
+import { checkRef, downloadArchive, readArchive, writeTar, CHECKOUT_MAX_BYTES, CHECKOUT_MAX_FILES, DEFAULT_BRANCH_NAMES, type CheckoutFetch } from './checkout.js';
 import { planSchema, reportSchema, triageSchema, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
+import { asksSame, dedupeQuestions } from './question-dedupe.js';
 import { intakeOfSource, offerFor, offerText, OPS_PLAYBOOK_HINT, OPS_SOURCE } from './fit.js';
+import { fallbacksOf, NEEDS_PLAYBOOK_ACTIONS, pickFallback } from './fallback.js';
+import { QuestionReminders } from './question-reminders.js';
 import { STEP_RESULT_NOTE, judgeStep, stepResultTool, trackCalls } from './step-result.js';
 import { KnowledgeTree, assembleKnowledge, knowledgeBudget, knowledgeTools, narrowAgent, resolveTaskService, scopesOf, taskService, type Assembled } from './knowledge.js';
 import { refuseSeat } from './seats.js';
@@ -150,6 +154,7 @@ export type Outcome =
   | { state: 'Clarifying'; questions: string[] }
   | { state: 'AwaitingApproval'; step: string; approvers: string[]; fourEyes: boolean; reason: string }
   | { state: 'Blocked'; reason: string }
+  | { state: 'NeedsPlaybook'; reason: string }
   | { state: 'Parked'; reason: string }
   | { state: 'Waiting'; step: string; watch: number; what: string }
   | { state: 'Done' | 'Failed'; report?: ReportAnswer; reason?: string };
@@ -286,6 +291,13 @@ export class Operator {
     if (!this.o.knowledge) return { tree, ...(service ? { service } : {}) };
     const scopes = scopesOf(tree, key, service, agent?.memory?.read);
     const a = assembleKnowledge({ tree, know: this.o.knowledge, scopes, query, budget: knowledgeBudget(this.o.catalogue, this.o.workspace) });
+    // the team's skills from its repository, under their own budget, cited S<n> (SPEC §5.20.4)
+    const sk = assembleSkills({ know: this.o.knowledge, nodes: [...scopes.own, ...scopes.ancestors], query, budget: skillBudget(this.o.catalogue, this.o.workspace) });
+    if (sk.items.length) {
+      a.text = [a.text, sk.text].filter(Boolean).join('\n\n');
+      a.tokens += sk.tokens;
+      a.items.push(...sk.items.map((i) => ({ ref: i.ref, kind: 'chunk' as const, id: i.id, node: i.node, why: scopes.own.includes(i.node) ? 'own' as const : 'ancestor' as const, tokens: i.tokens, label: `skill ${i.title}` })));
+    }
     return { a, tree, ...(service ? { service } : {}) };
   }
 
@@ -333,10 +345,27 @@ export class Operator {
     return rows.length > 0 && rows.at(-1)!.kind === 'ticket.comment' && rows.some((r) => r.kind === 'question');
   }
 
+  /**
+   * The questions of the newest round and what the person chose for the ones they sent open (SPEC §5.6.20): `decide`
+   * (dop picks and states its assumption) and `later` (asked again when needed). Empty before any question.
+   */
+  private openAnswers(key: string): { asked: string[]; at: number; decide: string[]; later: string[] } {
+    const rows = this.o.store.auditOf(['question', 'answer.open'], { task: key });
+    const qi = rows.map((r) => r.kind).lastIndexOf('question');
+    if (qi < 0) return { asked: [], at: 0, decide: [], later: [] };
+    const q = rows[qi]!;
+    const asked = dedupeQuestions(((q.data as { questions?: unknown[] }).questions ?? []).map(String));
+    const o = rows.slice(qi + 1).filter((r) => r.kind === 'answer.open').at(-1)?.data as { open?: string; questions?: unknown[] } | undefined;
+    const qs = (o?.questions ?? []).map(String);
+    return { asked, at: q.at, decide: o?.open === 'decide' ? qs : [], later: o?.open === 'later' ? qs : [] };
+  }
+
   /** What people wrote about the ticket, newest version of each, for a prompt. Bounded: at most 20 of 1000 characters. */
   private said(key: string): string {
     const last = new Map<string, { by: string; text: string }>();
-    for (const r of this.o.store.auditOf(['ticket.comment', 'slack.context'], { task: key })) {
+    // autofix.note: what dop adds after a failure when it plans again or re-runs (autofix.ts): the cause and the correction
+    // task.assumption: what dop chose for the questions a person left to it (SPEC §5.6.20), for the plan and the steps
+    for (const r of this.o.store.auditOf(['ticket.comment', 'slack.context', 'autofix.note', 'task.assumption'], { task: key })) {
       const d = r.data as { id?: string; ts?: string; author?: string; text?: string };
       last.set(d.id ?? `slack ${d.ts}`, { by: d.author ?? r.actor, text: d.text ?? '' });
     }
@@ -379,17 +408,27 @@ export class Operator {
     // only the playbooks that can work for this ticket's intake (pinned by it, or fitting its provider): SPEC §7
     const ops = this.o.store.auditOf(['ticket'], { task: key }).at(0)?.actor === OPS_SOURCE;
     const offer = offerFor(this.o.catalogue, this.o.workspace, this.playbooks(), this.intakeOf(key), { ops });
-    const playbooks = offer.offered;
-    this.o.store.audit({ task: key, actor: 'core', kind: 'triage.offered', data: { ...offer, text: offerText(offer), ...(ops ? { ops: true } : {}) } });
+    // the built-in fallbacks (SPEC §7.3) come after the profile's own: investigate, answer, the ops runbooks; read first
+    const fallbacks = fallbacksOf(this.o.catalogue, this.o.workspace, offer.offered, { ops }).filter((p) => !offer.offered.includes(p));
+    const playbooks = [...offer.offered, ...fallbacks];
+    this.o.store.audit({ task: key, actor: 'core', kind: 'triage.offered', data: { ...offer, text: offerText(offer), ...(fallbacks.length ? { fallbacks } : {}), ...(ops ? { ops: true } : {}) } });
     if (!playbooks.length) {
-      const reason = ops ? `no server or cluster playbook in this profile for this ops task: a person decides. ${OPS_PLAYBOOK_HINT} ${offerText(offer)}`
-        : `no playbook can be offered for this ticket: a person decides. ${offerText(offer)}`;
-      move(this.o.store, key, 'Blocked', 'core', reason);
-      return { state: 'Blocked', reason };
+      const reason = ops ? `no server or cluster playbook in this profile for this ops task, and no agent a built-in runbook could run with. ${OPS_PLAYBOOK_HINT} ${offerText(offer)}`
+        : `no playbook can be offered for this ticket, and no agent a built-in fallback could run with. ${offerText(offer)}`;
+      return this.needsPlaybook(key, 'core', reason);
     }
     const tk = this.knowledgeFor(key, `${ticket.title}\n${ticket.body ?? ''}`, coord);
-    const tSystem = [this.system(this.o.coordinator ?? 'coordinator', 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits from the list (only these can work for this ticket\'s source), the environment, the inputs the ticket states, and ask only for what is missing: never ask what the knowledge given here already answers (the answers people gave to earlier questions are saved there), use it. Fill the inputs of the playbook you pick under the names listed with it, exactly; put a required input in plain words when the ticket gives it in other words.'), tk.a?.text ?? ''].filter(Boolean).join('\n\n');
-    const tPrompt = [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', this.said(key), `Playbooks: ${playbooks.map((p) => playbookLine(p, this.spec<Playbook['spec']>('Playbook', p))).join('; ')}`, `Themes (tag the ticket with 1 to 3 of these): ${themes.join('; ')}`].join('\n\n');
+    const tSystem = [this.system(this.o.coordinator ?? 'coordinator', 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits from the list (only these can work for this ticket\'s source), the environment, the inputs the ticket states, and ask only for what is missing: never ask what the knowledge given here already answers (the answers people gave to earlier questions are saved there), use it. Ask each missing thing once: never two questions about the same thing, and a missing input of the playbook in its own words. Fill the inputs of the playbook you pick under the names listed with it, exactly; put a required input in plain words when the ticket gives it in other words.'), tk.a?.text ?? ''].filter(Boolean).join('\n\n');
+    // the earlier round (SPEC §5.6.20): its questions, so numbered answers read right, and what was sent open
+    const oa = this.openAnswers(key);
+    const safeQ = (x: string) => this.redact(x).replaceAll('<', '‹').slice(0, 300);
+    const earlierQ = oa.asked.length ? `Your earlier questions to the requester (the numbers their answers use): ${oa.asked.map((x, i) => `${i + 1}. ${safeQ(x)}`).join(' ')}` : '';
+    const decideQ = oa.decide.length ? `The requester left these to you (dop decides): ${oa.decide.map((x) => `"${safeQ(x)}"`).join('; ')}. Do not ask them again: pick the safest reasonable choice that fits the ticket and the knowledge (fill the input when it is one; steps that change anything still wait for a person's approval), and state each choice in assumptions as "<the question>: <what you chose and why>".` : '';
+    const laterQ = oa.later.length ? `The requester answers these later: ${oa.later.map((x) => `"${safeQ(x)}"`).join('; ')}. Go on without them where you can; ask one again only when the task cannot go on without it.` : '';
+    const tPrompt = [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', earlierQ, this.said(key), decideQ, laterQ,
+      offer.offered.length ? `Playbooks: ${offer.offered.map((p) => playbookLine(p, this.spec<Playbook['spec']>('Playbook', p))).join('; ')}` : '',
+      fallbacks.length ? `Built-in fallbacks, read first (pick one only when none of the playbooks above fits; "answer" for a question, "investigate" when the cause is unknown, a runbook for its alert): ${fallbacks.map((p) => playbookLine(p, this.spec<Playbook['spec']>('Playbook', p))).join('; ')}` : '',
+      `Themes (tag the ticket with 1 to 3 of these): ${themes.join('; ')}`].filter(Boolean).join('\n\n');
     this.recordContext(key, { step: 'triage', role: 'triage', system: tSystem, ticket: `Ticket ${t.key}: ${ticket.title}\n\n${ticket.body ?? ''}`, prompt: tPrompt, tools: [], ...(tk.a ? { a: tk.a } : {}), ...(tk.service ? { service: tk.service } : {}) });
     const r = await this.o.model.structured<TriageAnswer>({
       role: 'triage',
@@ -408,7 +447,23 @@ export class Operator {
       move(this.o.store, key, 'Blocked', 'core', reason);
       return { state: 'Blocked', reason };
     }
-    const questions = [...a.questions];
+    // nothing of the profile fits: core takes the fallback by its rules (a question, an alert's runbook, else investigate)
+    let fellBack: { playbook: string; why: string } | undefined;
+    if (a.playbook === 'none') {
+      fellBack = pickFallback(ticket, fallbacks, { ops });
+      if (!fellBack) return this.needsPlaybook(key, 'coordinator', `no playbook fits this ticket and no built-in fallback can run here. ${offerText(offer)}`);
+      a.playbook = fellBack.playbook;
+      // an ops alert's fallback reads first: it does not wait for answers a playbook that did not fit would have needed
+      // (OPS-1 asked which repository holds the alert rule); the questions are kept with the fallback for its findings.
+      // A ticket's questions still go to its requester (Clarifying: reminded, paused, never failed)
+      const open = ops ? a.questions : [];
+      if (ops) a.questions = [];
+      this.o.store.audit({ task: key, actor: 'core', kind: 'triage.fallback', data: { playbook: fellBack.playbook, why: fellBack.why, offered: offer.offered, ...(open.length ? { openQuestions: open } : {}) } });
+    } else if (fallbacks.includes(a.playbook)) {
+      fellBack = { playbook: a.playbook, why: 'the coordinator picked the built-in fallback: no playbook of this profile fits' };
+      this.o.store.audit({ task: key, actor: 'coordinator', kind: 'triage.fallback', data: { playbook: a.playbook, why: fellBack.why, offered: offer.offered } });
+    }
+    let questions = [...a.questions];
     if (a.playbook !== 'none') {
       const pb = this.spec<Playbook['spec']>('Playbook', a.playbook);
       const given = new Map(a.inputs.map((i) => [i.name, i.value]));
@@ -417,6 +472,23 @@ export class Operator {
         if (inp.required && !v) questions.push(`What is the ${inp.name}?`);
         if (v && inp.oneOf && !inp.oneOf.includes(v)) questions.push(`${inp.name} must be one of ${inp.oneOf.join(', ')}; which one?`);
       }
+    }
+    // one question per thing (SPEC §5.6.20): "What is the repo?" next to "Which repository holds the rule?" is asked once
+    const asked = questions.length;
+    questions = dedupeQuestions(questions);
+    // what the person left to dop is not asked again: the triage chose it (its assumptions), else the plan does
+    const decided = questions.filter((x) => oa.decide.some((d) => asksSame(x, d)));
+    if (decided.length) questions = questions.filter((x) => !decided.includes(x));
+    // what the person answers later stays open: asked again with the others when dop asks anything again
+    if (questions.length && oa.later.length) questions = dedupeQuestions([...questions, ...oa.later]);
+    if (questions.length < asked) this.o.store.audit({ task: key, actor: 'core', kind: 'question.deduped', data: { asked, kept: questions.length, ...(decided.length ? { leftToDop: decided.length } : {}) } });
+    if (oa.decide.length && !this.o.store.auditOf(['task.assumption'], { task: key }).some((r) => (r.data as { asked?: number }).asked === oa.at)) {
+      const said = (Array.isArray(a.assumptions) ? a.assumptions : []).map((x) => this.redact(String(x)).trim().slice(0, 500)).filter(Boolean).slice(0, 10);
+      // a question the triage gave no assumption for: the plan decides it (its prompt says so, through said())
+      const missing = oa.decide.filter((d) => !said.some((x) => x.toLowerCase().startsWith(d.toLowerCase().slice(0, 40)) || asksSame(x.split(':')[0] ?? '', d)));
+      const lines = [...said, ...missing.map((d) => `${d}: no answer was given; dop decides it in the plan and states the choice in its step`)];
+      this.o.store.audit({ task: key, actor: 'coordinator', kind: 'task.assumption', data: { id: `assumption:${oa.at}`, author: 'dop', asked: oa.at, questions: oa.decide, assumptions: lines,
+        text: `dop decided what the requester left open (a step that changes anything still waits for approval):\n${lines.map((x) => `- ${x}`).join('\n')}` } });
     }
     // theme tags (SPEC §5.11): only from the vocabulary; another one is a proposed theme, never stored silently
     const sorted = sortTags(Array.isArray(a.tags) ? a.tags : [], themes);
@@ -435,12 +507,80 @@ export class Operator {
       this.o.store.audit({ task: key, actor: 'coordinator', kind: 'question', data: { questions } });
       return { state: 'Clarifying', questions };
     }
-    if (a.playbook === 'none') {
-      move(this.o.store, key, 'Blocked', 'coordinator', 'no playbook fits');
-      return { state: 'Blocked', reason: 'no playbook fits this ticket: a person decides' };
-    }
-    move(this.o.store, key, 'Triaged', 'coordinator', `playbook ${a.playbook}`);
+    move(this.o.store, key, 'Triaged', 'coordinator', fellBack ? `playbook ${a.playbook} (fallback: ${fellBack.why})` : `playbook ${a.playbook}`);
     return undefined;
+  }
+
+  /**
+   * Nothing fits, not even a built-in fallback (SPEC §7.3): the task waits in NeedsPlaybook (not Blocked, not Failed)
+   * with a card for a person: investigate read-only, pick a playbook, or draft a new one.
+   */
+  private needsPlaybook(key: string, actor: string, reason: string): Outcome {
+    move(this.o.store, key, 'NeedsPlaybook', actor, reason);
+    this.o.store.audit({ task: key, actor: 'core', kind: 'task.needs-playbook', data: { reason, actions: NEEDS_PLAYBOOK_ACTIONS.map((x) => x.id) } });
+    return { state: 'NeedsPlaybook', reason };
+  }
+
+  private qr?: QuestionReminders;
+  /** The reminders of unanswered questions (SPEC §7.4), with the Policy's `spec.questions`. */
+  questionReminders(): QuestionReminders {
+    return this.qr ??= new QuestionReminders({ store: this.o.store, workspace: this.o.workspace, settings: () => { try { return this.policy.questions; } catch { return undefined; } }, ...(this.o.now ? { now: this.o.now } : {}) });
+  }
+
+  /** The playbooks a person may pick for a task: the profile's, then the built-in fallbacks that can run here. */
+  pickablePlaybooks(): { name: string; title: string; builtin: boolean; tiers: string[] }[] {
+    const own = this.playbooks();
+    const out = own.map((n) => ({ n, b: false }));
+    for (const n of fallbacksOf(this.o.catalogue, this.o.workspace, own)) if (!own.includes(n)) out.push({ n, b: true });
+    return out.map(({ n, b }) => {
+      const pb = this.spec<Playbook['spec']>('Playbook', n);
+      return { name: n, title: pb.title, builtin: b, tiers: [...new Set(pb.steps.map((s) => s.tier))] };
+    });
+  }
+
+  /**
+   * A person picks how a task goes on (SPEC §7.3): a task that needs a playbook, or one that blocked before it had a
+   * plan (the old "no playbook fits"), takes `playbook` (default: the fallback core would pick) and is planned now. A
+   * fallback only reads; whatever it then proposes waits for a person as before.
+   */
+  async usePlaybook(key: string, by: string, playbook?: string): Promise<Outcome> {
+    const t = this.task(key);
+    const noPlan = !this.o.store.getPlan(key);
+    if (!(t.state === 'NeedsPlaybook' || (t.state === 'Blocked' && noPlan))) throw new Error(`${key} is ${t.state}: only a task that needs a playbook (or blocked before its plan) takes one this way`);
+    const ops = this.o.store.auditOf(['ticket'], { task: key }).at(0)?.actor === OPS_SOURCE;
+    const pick = playbook ?? pickFallback(this.ticketText(key), fallbacksOf(this.o.catalogue, this.o.workspace, this.playbooks(), { ops }), { ops })?.playbook;
+    if (!pick) throw new Error(`no playbook can run for ${key} in this profile: add an agent, or draft a playbook`);
+    if (!this.pickablePlaybooks().some((p) => p.name === pick)) throw new Error(`no playbook "${pick}" in this profile`);
+    this.applyIntakeEnvironment(key);
+    this.o.store.upsertTask({ ...this.task(key), playbook: pick });
+    this.o.store.audit({ task: key, actor: by, kind: 'triage.picked', data: { playbook: pick, from: t.state, builtin: !this.playbooks().includes(pick) } });
+    this.recordEstimate(key);
+    move(this.o.store, key, 'Triaged', by, `playbook ${pick} (picked by ${by})`);
+    return this.run(key);
+  }
+
+  /**
+   * Investigate a task that already ended or blocked with its plan (an old "no playbook fits" failure, a question nobody
+   * answered): a new read-first task of the same ticket text, with the fallback the rules pick (answer, a runbook, else
+   * investigate). The old task is not touched. Returns the new key and its run.
+   */
+  investigateAgain(key: string, by: string): { task: string; playbook: string; started: Promise<Outcome> } {
+    const t = this.task(key);
+    if (!['Failed', 'Done', 'Blocked', 'NeedsPlaybook'].includes(t.state)) throw new Error(`${key} is ${t.state}: it is still at work`);
+    const ticket = this.ticketText(key);
+    const ops = this.o.store.auditOf(['ticket'], { task: key }).at(0)?.actor === OPS_SOURCE;
+    const pick = pickFallback(ticket, fallbacksOf(this.o.catalogue, this.o.workspace, this.playbooks(), { ops }), { ops });
+    if (!pick) throw new Error('no built-in fallback can run in this profile: add an agent first');
+    const base = key.replace(/#(\d+)$/, '-$1');
+    let nk = `${base}-investigate`;
+    for (let n = 2; this.o.store.getTask(nk); n++) nk = `${base}-investigate-${n}`;
+    const created = this.intake({ key: nk, title: `Investigate: ${ticket.title}`.slice(0, 200), body: [ticket.body ?? '', `A read-first follow-up of ${key}, which is ${t.state}. Nothing changes without a person.`].filter(Boolean).join('\n\n'), requester: by }, ops ? OPS_SOURCE : 'dashboard');
+    if (!created) throw new Error(`${nk} exists already`);
+    this.o.store.upsertTask({ ...this.task(nk), playbook: pick.playbook, ...(t.env ? { env: t.env } : {}) });
+    this.o.store.audit({ task: nk, actor: by, kind: 'triage.picked', data: { playbook: pick.playbook, why: pick.why, from: 'New', followUpOf: key, builtin: !this.playbooks().includes(pick.playbook) } });
+    this.o.store.audit({ task: key, actor: by, kind: 'task.followup', data: { task: nk, playbook: pick.playbook } });
+    move(this.o.store, nk, 'Triaged', by, `playbook ${pick.playbook} (follow-up of ${key}: ${pick.why})`);
+    return { task: nk, playbook: pick.playbook, started: this.run(nk) };
   }
 
   /** The Intake the ticket came from (its `ticket` row's actor, `<type>:<name>`). */
@@ -586,6 +726,21 @@ export class Operator {
     return why ? { ...out, repo, error: why } : { ...out, repo };
   }
 
+  /**
+   * The checkout or output of a planned step that carries an error, planned again from its playbook step with the rules
+   * of this core (the stored plan keeps what core said when it was made). The step changes in memory for this run only;
+   * a cleared error is audited. A cluster change is not planned again here (it reads the cluster).
+   */
+  private planAgainUnplanned(key: string, step: PlanStep, pb: Playbook['spec']): void {
+    const tpl = pb.steps.find((s) => s.id === step.id);
+    if (!tpl) return;
+    const was = { checkout: step.checkout?.error, output: step.output?.error };
+    if (step.checkout?.error && tpl.checkout) step.checkout = this.planStepCheckout(key, tpl.checkout);
+    if (step.output?.error && tpl.output) step.output = this.planStepOutput(key, tpl.output);
+    const cleared = (['checkout', 'output'] as const).filter((k) => was[k] && !step[k]?.error);
+    if (cleared.length) this.o.store.audit({ task: key, actor: 'core', kind: 'step.planned.again', data: { step: step.id, cleared: cleared.map((k) => ({ part: k, was: was[k] })) } });
+  }
+
   /** A step's checkout as planned: repository and ref filled in from the ticket, the repository checked against the credential. */
   private planStepCheckout(key: string, tpl: NonNullable<Playbook['spec']['steps'][number]['checkout']>): StepCheckout {
     const out: StepCheckout = { host: tpl.host, credential: tpl.credential, dir: tpl.dir ?? 'repo', ...(tpl.pullRequest ? { pullRequest: true } : {}) };
@@ -593,8 +748,10 @@ export class Operator {
     const repo = this.filler(key, missing)(tpl.repo);
     if (missing.length) return { ...out, error: `the ticket does not say ${[...new Set(missing)].join(', ')}` };
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { ...out, error: `"${this.redact(repo).slice(0, 100)}" is not owner/name` };
-    // a ref the ticket does not give: the default branch
-    const ref = tpl.ref ? this.filler(key, [])(tpl.ref) : '';
+    // a ref the ticket does not give: the default branch. Words are no ref ("the default branch, not master", as a
+    // triage may fill it in): the default branch too, never a blocked step
+    const filled = tpl.ref ? this.filler(key, [])(tpl.ref) : '';
+    const ref = /\s/.test(filled) ? '' : filled;
     if (ref) { try { checkRef(ref); } catch (e) { return { ...out, repo, error: (e as Error).message }; } }
     const why = this.repoRefused(out, repo);
     return { ...out, repo, ...(ref ? { ref } : {}), ...(why ? { error: why } : {}) };
@@ -605,12 +762,12 @@ export class Operator {
    * core: the worker gets a tar core made (plain files, no .git, no credential files) through stdin. Read only, so it
    * runs in dry-run too. Returns what the agent is told, or throws.
    */
-  private async checkoutStep(key: string, step: PlanStep, signal: AbortSignal): Promise<string> {
+  private async checkoutStep(key: string, step: PlanStep, signal: AbortSignal, pin?: string): Promise<string> {
     const c = step.checkout!;
     const repo = c.repo!;
     if (!this.o.workers) throw new Error('a checkout needs workers: this install runs commands on the core host');
-    let ref = c.ref;
-    if (c.pullRequest) {
+    let ref = pin ?? c.ref;
+    if (c.pullRequest && !pin) {
       const pr = this.o.store.auditOf(['pr.opened'], { task: key }).map((r) => r.data as { repo?: string; branch?: string }).filter((d) => d.repo?.toLowerCase() === repo.toLowerCase()).at(-1);
       if (!pr?.branch) throw new Error(`no pull request of ${repo} was opened in this task`);
       ref = pr.branch;
@@ -633,17 +790,46 @@ export class Operator {
     this.redact.add(token);
     const limits = { maxBytes: this.o.checkout?.maxBytes ?? CHECKOUT_MAX_BYTES, maxFiles: this.o.checkout?.maxFiles ?? CHECKOUT_MAX_FILES };
     const f = this.o.checkout?.fetch ?? this.o.vcs?.fetch;
-    const dl = await downloadArchive({ host: c.host, ...(url ? { url } : {}), token, repo, ...(ref ? { ref } : {}), ...(f ? { fetch: f } : {}), signal, maxBytes: limits.maxBytes });
+    // "main" or "master" from a ticket that does not know the repository's own name for it: its default branch
+    const orDefault = !pin && !c.pullRequest && !!ref && DEFAULT_BRANCH_NAMES.includes(ref);
+    const dl = await downloadArchive({ host: c.host, ...(url ? { url } : {}), token, repo, ...(ref ? { ref } : {}), ...(f ? { fetch: f } : {}), signal, maxBytes: limits.maxBytes, ...(orDefault ? { orDefault } : {}) });
     const tree = readArchive(dl.gz, limits);
     await this.o.workers.putTree(key, c.dir, writeTar(tree.files));
     const skipped = { ...(tree.skipped.secret.length ? { secret: tree.skipped.secret.slice(0, 50) } : {}), ...(tree.skipped.links ? { links: tree.skipped.links } : {}), ...(tree.skipped.git ? { git: tree.skipped.git } : {}) };
-    this.o.store.audit({ task: key, actor: 'core', kind: 'repo.checkout', data: { step: step.id, host: c.host, repo, ref: dl.ref, commit: dl.commit, dir: c.dir, files: tree.files.length, bytes: tree.bytes, ...(Object.keys(skipped).length ? { skipped } : {}) } });
+    this.o.store.audit({ task: key, actor: 'core', kind: 'repo.checkout', data: { step: step.id, host: c.host, repo, ref: dl.ref, commit: dl.commit, dir: c.dir, files: tree.files.length, bytes: tree.bytes, ...(dl.missing ? { missing: dl.missing } : {}), ...(pin ? { again: true } : {}), ...(Object.keys(skipped).length ? { skipped } : {}) } });
     this.sessions.note(key, step.id, 'checkout', `${repo} at ${dl.ref} (commit ${dl.commit.slice(0, 12)}) into ${c.dir}/: ${tree.files.length} files, ${tree.bytes} bytes`, { repo, ref: dl.ref, commit: dl.commit, dir: c.dir, files: tree.files.length, bytes: tree.bytes });
     return [
+      dl.missing ? `${repo} has no branch ${dl.missing}, so core took its default branch ${dl.ref}.` : '',
       `Core checked out ${repo} at ${dl.ref} (commit ${dl.commit.slice(0, 12)}) into your work folder: ${c.dir}/ (${tree.files.length} files, /work/${c.dir}).`,
       'Read and change it with list_files, find_in_files, read_file, edit_file and write_file; run commands in it with dir set to that folder. It has no .git and no credentials: nothing you change leaves the worker except through a step output core writes.',
       tree.skipped.secret.length ? `Left out as files that hold credentials by their name: ${tree.skipped.secret.slice(0, 20).join(', ')}.` : '',
     ].filter(Boolean).join(' ');
+  }
+
+  /**
+   * A task's worker goes when the task blocks, fails or core restarts: the step a person retries starts in a new, empty
+   * worker. Before a step runs in a new worker, core checks out again what earlier steps of this task checked out (the
+   * newest per folder, at the same commit), so no step finds its folder missing. What the agent changed there before is
+   * gone: the note says so. '' when the worker is the one the earlier steps used (or nothing was checked out). Throws
+   * when a checkout cannot be made again: the step must not run without it.
+   */
+  private async restoreCheckouts(key: string, plan: Plan, step: PlanStep, signal: AbortSignal): Promise<string> {
+    const w = this.o.workers;
+    if (!w || w.has(key)) return '';
+    const last = new Map<string, { repo: string; commit: string; dir: string; step: string }>();
+    for (const r of this.o.store.auditOf(['repo.checkout'], { task: key })) { const d = r.data as { repo: string; commit: string; dir: string; step: string }; last.set(d.dir, d); }
+    const notes: string[] = [];
+    for (const d of last.values()) {
+      if (step.checkout?.dir === d.dir) continue; // the step checks this folder out itself
+      // a checkout of a step this plan does not have (an older plan): nothing to make it again from
+      const from = plan.steps.find((s) => s.id === d.step && s.checkout);
+      if (!from) continue;
+      try { await this.checkoutStep(key, from, signal, d.commit); } catch (e) {
+        throw new Error(`the worker is new (the earlier one went when the task stopped) and core could not check out ${d.repo} into ${d.dir}/ again: ${this.redact((e as Error).message)}`);
+      }
+      notes.push(`This step runs in a new worker (the earlier one went when the task stopped). Core checked out ${d.repo} again at commit ${String(d.commit).slice(0, 12)} into ${d.dir}/ (/work/${d.dir}), as step ${d.step} had it. What earlier steps changed there is not in it: make those changes again if this step needs them.`);
+    }
+    return notes.join('\n');
   }
 
   /** For a step without its own checkout: what earlier steps checked out into the worker, still there for this one. */
@@ -770,7 +956,8 @@ export class Operator {
           const why = refused(pr.repo) ?? this.repoRefused(o, pr.repo);
           if (why) return failed(why);
           const ownBranch = this.o.store.auditOf(['pr.branch'], { task: key }).some((r) => { const d = r.data as { step?: string; repo?: string; branch?: string }; return d.step === step.id && d.repo === pr.repo && d.branch === pr.branch; });
-          const r = await w.openPullRequest(pr, { ownBranch, signal, onBranch: () => this.o.store.audit({ task: key, actor: 'core', kind: 'pr.branch', data: { step: step.id, repo: pr.repo, branch: pr.branch, base: pr.base } }) });
+          const check = (path: string, content: string, base: string | undefined) => secretRefusal(path, newSecrets(content, base ?? '', this.redact));
+          const r = await w.openPullRequest(pr, { ownBranch, signal, check, onBranch: () => this.o.store.audit({ task: key, actor: 'core', kind: 'pr.branch', data: { step: step.id, repo: pr.repo, branch: pr.branch, base: pr.base } }) });
           return done('pr.opened', { ...shown, url: r.url, number: r.number }, `opened ${r.url}: ${what}`);
         }
         case 'repository': {
@@ -1003,6 +1190,14 @@ export class Operator {
     const ac = new AbortController();
     this.running.set(key, ac);
     try {
+      // a new worker (the task stopped, core restarted): the earlier checkouts first, or the commands find no folder
+      const plan = this.o.store.getPlan(key);
+      if (plan) {
+        try { await this.restoreCheckouts(key, plan, step, ac.signal); } catch (e) {
+          if (ac.signal.aborted) throw e;
+          return refuse((e as Error).message);
+        }
+      }
       if (step.checkout) await this.checkoutStep(key, step, ac.signal);
       const dir = r.dir ?? server.workdir;
       let planHash: string | undefined;
@@ -1186,6 +1381,63 @@ export class Operator {
     this.o.store.audit({ task: key, actor: by, kind: 'step.retry', data: { step: step.id, planVersion: plan.version, ...(diagnosis ? { cause: diagnosis.cause, system: diagnosis.system } : {}) } });
     move(this.o.store, key, 'Planned', by, `retry step ${step.id}`);
     return this.run(key);
+  }
+
+  /**
+   * Plan a blocked task again with a correction (SPEC §5.10.22, autofix.ts): inputs the plan is filled from (a base ref
+   * found in the ticket) replace the triage's, and a note (why the last run failed, the verifier's words) reaches the
+   * planner and the agents. Nothing that wrote anything runs again: refused when a done step of the plan wrote (W1 or
+   * higher, or opened a pull request). The new plan's steps wait for their approvals as any plan does.
+   */
+  async replanWith(key: string, by: string, o: { inputs?: Record<string, string>; note?: string; why: string }): Promise<Outcome> {
+    const t = this.task(key);
+    if (t.state !== 'Blocked') throw new Error(`${key} is ${t.state}: only a blocked task can plan again`);
+    const plan = this.o.store.getPlan(key);
+    if (plan) {
+      const recs = this.o.store.getSteps(key, plan.version);
+      const wrote = plan.steps.find((s) => recs.find((r) => r.step === s.id)?.state === 'done' && (TIER_ORDER.indexOf(s.tier) >= TIER_ORDER.indexOf('W1') || s.output?.kind === 'pull-request'));
+      if (wrote) throw new Error(`step ${wrote.id} of ${key} wrote already (${wrote.output?.kind === 'pull-request' ? 'a pull request' : wrote.tier}): a person decides how to go on`);
+    }
+    const inputs = Object.fromEntries(Object.entries(o.inputs ?? {}).filter(([n, v]) => /^[A-Za-z0-9_-]{1,64}$/.test(n) && typeof v === 'string' && v.length > 0 && v.length <= 300));
+    if (inputs.ref !== undefined) checkRef(inputs.ref);
+    if (o.note) this.o.store.audit({ task: key, actor: by, kind: 'autofix.note', data: { id: `autofix-${Date.now()}`, author: by, text: this.redact(o.note).slice(0, 1000) } });
+    if (!t.playbook) {
+      this.o.store.audit({ task: key, actor: by, kind: 'task.retriage', data: { reason: o.why } });
+      move(this.o.store, key, 'New', by, `triage again: ${o.why}`.slice(0, 300));
+      return this.run(key);
+    }
+    if (Object.keys(inputs).length) {
+      const last = this.o.store.auditOf(['triage'], { task: key }).at(-1)?.data as (TriageAnswer & Record<string, unknown>) | undefined;
+      const merged = new Map((last?.inputs ?? []).map((i) => [i.name, i.value]));
+      for (const [n, v] of Object.entries(inputs)) merged.set(n, v);
+      this.o.store.audit({ task: key, actor: by, kind: 'triage', data: { ...(last ?? { playbook: t.playbook, environment: t.env ?? 'unknown', questions: [], tags: [] }), inputs: [...merged].map(([name, value]) => ({ name, value })), corrected: { by, inputs, why: o.why } } });
+    }
+    this.o.store.audit({ task: key, actor: by, kind: 'task.replan', data: { why: o.why, ...(Object.keys(inputs).length ? { inputs } : {}), ...(plan ? { planVersion: plan.version } : {}) } });
+    move(this.o.store, key, 'Triaged', by, `plan again: ${o.why}`.slice(0, 300));
+    return this.run(key);
+  }
+
+  /**
+   * Run a failed task's ticket again as a new task (SPEC §5.10.22): a Failed task never moves again, so its ticket is
+   * taken in once more under `<key>-r<n>` from the same intake, with a note of what went wrong and what to do
+   * otherwise. Both tasks get a `task.rerun` row. Returns the new task; the caller drives it.
+   */
+  rerun(key: string, by: string, o: { note?: string; why: string }): Task {
+    const t = this.task(key);
+    if (t.state !== 'Failed') throw new Error(`${key} is ${t.state}: only a failed task is run again as a new one`);
+    const row = this.o.store.auditOf(['ticket'], { task: key }).at(-1);
+    const ticket = (row?.data as Ticket | undefined) ?? { key, title: t.title };
+    const source = row?.actor ?? 'api';
+    const base = key.replace(/[/#]/g, '-');
+    let n = 1;
+    while (this.o.store.getTask(`${base}-r${n}`)) n++;
+    const next = `${base}-r${n}`;
+    const task = this.intake({ ...ticket, key: next, ...(ticket.requester ?? t.requester ? { requester: ticket.requester ?? t.requester } : {}) }, source);
+    if (!task) throw new Error(`${next} was taken already`);
+    this.o.store.audit({ task: next, actor: by, kind: 'task.rerun', data: { of: key, why: o.why } });
+    this.o.store.audit({ task: key, actor: by, kind: 'task.rerun', data: { as: next, why: o.why } });
+    if (o.note) this.o.store.audit({ task: next, actor: by, kind: 'autofix.note', data: { id: `autofix-${Date.now()}`, author: by, text: this.redact(`${o.note} (from ${key})`).slice(0, 1000) } });
+    return task;
   }
 
   /** The audit seq of the last retry or "plan again" that let this step run again (0: never). */
@@ -1490,7 +1742,10 @@ export class Operator {
           try {
             const r = await w.readFile(task.key, i.path!, MAX_CHANGE_FILE);
             if (r.truncated) throw new Error(`${i.path} is larger than ${sizeText(MAX_CHANGE_FILE)}`);
+            if (REDACTED_MARK.test(i.old_text ?? '') && !r.text.includes(i.old_text ?? '')) throw new Error(placeholderRead('old_text'));
             const next = replaceOnce(r.text, i.old_text ?? '', i.new_text ?? '');
+            const copied = newPlaceholders(next, r.text);
+            if (copied.length) throw new Error(placeholderCopied('new_text', copied, 'edit_file'));
             await w.writeFile(task.key, i.path!, next, MAX_CHANGE_FILE);
             const bytes = Buffer.byteLength(next);
             this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'file.write', data: { step, path: i.path, bytes, edit: true } });
@@ -1505,6 +1760,12 @@ export class Operator {
         schema: { type: 'object', properties: { path, content: { type: 'string', description: 'the complete new content of the file' } }, required: ['path', 'content'], additionalProperties: false },
         run: async (i) => {
           try {
+            if (REDACTED_MARK.test(i.content ?? '')) {
+              // the file as it is now (if any): a placeholder it really holds may stay
+              const now = await w.readFile(task.key, i.path!, MAX_CHANGE_FILE).then((r) => r.text, () => '');
+              const copied = newPlaceholders(i.content ?? '', now);
+              if (copied.length) throw new Error(placeholderCopied('content', copied, 'write_file'));
+            }
             await w.writeFile(task.key, i.path!, i.content ?? '');
             this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'file.write', data: { step, path: i.path, bytes: Buffer.byteLength(i.content ?? '') } });
             this.sessions.note(task.key, step, 'file', `wrote ${i.path} (${Buffer.byteLength(i.content ?? '')} bytes)`, { path: i.path, bytes: Buffer.byteLength(i.content ?? '') });
@@ -1696,6 +1957,10 @@ export class Operator {
             ? `\n\nYou asked the team (question ${(last.spec as { ask?: string }).ask}). ${last.status === 'fired' ? 'They answered: the answers are below, under "What people answered".' : `No answer came (${last.status}): go on with what you know, or end the step blocked with the question.`}${said ? `\nWhat you wrote before asking: ${said}` : ''}\nContinue this step from here.`
             : `\n\nYou asked to wait (watch ${last?.id}, ${last?.kind}). Outcome: ${last?.status}: ${res}.${said ? `\nWhat you wrote before waiting: ${said}` : ''}\nContinue this step from here.`;
       }
+      // a checkout or output that could not be planned is planned again from the playbook now (no model): a plan saved
+      // before core learnt better (a ref in words is the default branch) or a credential that lists the repository by now
+      // must not keep a retried step blocked on the old reason
+      if (pb) this.planAgainUnplanned(key, step, pb);
       const unplanned = step.change?.error ?? step.output?.error ?? step.checkout?.error;
       if (unplanned) {
         // it could not be planned (not allowed, not found): nobody is asked to approve a change that cannot be made
@@ -1802,12 +2067,29 @@ export class Operator {
         if (!dir) return undefined;
         return this.o.workers!.readFile(key, `${dir}/${path}`, MAX_CHANGE_FILE).then((r) => { if (r.truncated) throw new Error(`${path} is larger than ${sizeText(MAX_CHANGE_FILE)}`); return r.text; });
       };
-      const drafting = step.output && draft ? draftTools(step.output, draft, { redact: this.redact, now: this.now, allowed: (r) => this.repoRefused(step.output!, r), checkedOut }) : [];
+      // what core would refuse to write, told to the agent while it can still fix it: not in a dry run (nothing is
+      // written), and on Gitea only (its token is stored; a GitHub token would be minted twice). Core checks again when it writes.
+      let reader: Promise<{ w: VcsWriter }> | undefined;
+      const baseFile = step.output?.kind === 'pull-request' && step.output.host === 'gitea' && !dryRun
+        ? async (repo: string, ref: string, path: string) => (await (reader ??= this.writer(step.output!, key, step.id))).w.readFile(repo, ref, path)
+        : undefined;
+      const drafting = step.output && draft ? draftTools(step.output, draft, { redact: this.redact, now: this.now, allowed: (r) => this.repoRefused(step.output!, r), checkedOut, ...(baseFile ? { baseFile } : {}) }) : [];
       let mcp: McpToolSet | undefined;
       let checkedNote = '';
       try {
+        try {
+          checkedNote = await this.restoreCheckouts(key, plan, step, ac.signal);
+        } catch (e) {
+          if (ac.signal.aborted) throw e;
+          const reason = (e as Error).message;
+          this.o.store.audit({ task: key, actor: 'core', kind: 'repo.checkout.failed', data: { step: step.id, reason } });
+          this.o.store.completeStep(claimKey, this.owner, claim.fence, false, { reason });
+          this.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'failed', result: reason });
+          move(this.o.store, key, 'Blocked', 'core', `step ${step.id}: ${reason}`);
+          return { state: 'Blocked', reason: `step ${step.id}: ${reason}` };
+        }
         if (step.checkout) {
-          try { checkedNote = await this.checkoutStep(key, step, ac.signal); } catch (e) {
+          try { checkedNote = [checkedNote, await this.checkoutStep(key, step, ac.signal)].filter(Boolean).join('\n'); } catch (e) {
             if (ac.signal.aborted) throw e;
             const reason = `checkout of ${step.checkout.repo}: ${this.redact((e as Error).message)}`;
             this.o.store.audit({ task: key, actor: 'core', kind: 'repo.checkout.failed', data: { step: step.id, host: step.checkout.host, repo: step.checkout.repo, reason } });
@@ -2012,7 +2294,7 @@ export class Operator {
   async run(key: string): Promise<Outcome> {
     const out = await this.drive(key);
     const s = this.task(key).state;
-    if (s === 'Done' || s === 'Failed' || s === 'Blocked') {
+    if (s === 'Done' || s === 'Failed' || s === 'Blocked' || s === 'NeedsPlaybook') {
       this.sessions.end(key, 'reason' in out && out.reason ? `${s}: ${out.reason}` : s);
       if (this.o.broker) await this.o.broker.revokeTask(key, `task ${s}`);
       // the container goes too: nothing of the task stays on a worker
@@ -2023,7 +2305,9 @@ export class Operator {
 
   private async drive(key: string): Promise<Outcome> {
     const t = this.task(key);
-    if (t.state === 'New' || t.state === 'Clarifying') {
+    // Waiting: a question paused it past its expiry (SPEC §7.4); the answer that came in triages it again like Clarifying
+    if (t.state === 'Waiting') move(this.o.store, key, 'Clarifying', 'core', 'answered: resumed');
+    if (t.state === 'New' || t.state === 'Clarifying' || t.state === 'Waiting') {
       const stop = await this.triage(key);
       if (stop) return stop;
     }
@@ -2033,4 +2317,18 @@ export class Operator {
     if (s === 'Done' || s === 'Failed') return { state: s };
     return { state: 'Blocked', reason: `task is ${s}` };
   }
+}
+
+/** old_text holds a placeholder the file does not: it was copied from a redacted read. */
+function placeholderRead(what: string): string {
+  return `${what} holds "[REDACTED…]", which is not in the file: read_file and find_in_files show it in place of a text that looks like a secret. Change a smaller passage that leaves that line out (read the part again with from_line), so the line stays as it is in the file`;
+}
+
+/** The text to write holds a placeholder on lines the file does not have: writing it would put the placeholder in place of real code. */
+function placeholderCopied(what: string, lines: number[], tool: 'edit_file' | 'write_file'): string {
+  const at = `line${lines.length === 1 ? '' : 's'} ${lines.slice(0, 10).join(', ')}${lines.length > 10 ? ` and ${lines.length - 10} more` : ''}`;
+  const how = tool === 'write_file'
+    ? 'Do not write the whole file again from what you read: change only the passages you mean to change with edit_file, each one leaving out the lines that show the placeholder'
+    : 'Change a smaller passage that leaves those lines out (read the part again with from_line), so they stay as they are in the file';
+  return `${what} holds "[REDACTED…]" (${at} of the file after the change): that is the placeholder read_file shows in place of a text that looks like a secret, not the file's text, and writing it would replace the real line. Nothing was written. ${how}`;
 }

@@ -8,14 +8,14 @@
  *   embedded store's directory lock. A process that gets neither opens read only: the cluster as it is, the embedded
  *   store as a picture taken at the open (`openReadOnly`); every write is refused with the reason.
  * - Backups are a condition (§2.5): the writer starts only when the cluster reports a successful backup younger than
- *   two periods (`clusterStatus().lastBackup`: the cluster's own schedule, or `kurwa-server backup-mark` after a backup
+ *   the bad threshold (`backupThresholds`: 50 h for the daily backup; `clusterStatus().lastBackup`: the cluster's own schedule, or `kurwa-server backup-mark` after a backup
  *   taken outside it), or with DOP_STORE_RECORD_NO_BACKUP=accept. The embedded store has no backup of its own: it
  *   needs the accept (a laptop's backups are its owner's).
  */
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadKurwa, type KurwaStore } from './kurwa.js';
-import { ClusterKv, clusterConfig, clusterClientPath, namespaceOf } from './kurwa-cluster.js';
+import { ClusterKv, clusterConfig, clusterClientPath, namespaceOf, type ClusterView } from './kurwa-cluster.js';
 import { FILE_COLL, RecordDb, type RecordDbOptions, type TableUse } from './record-db.js';
 import { dirKey, hashId } from './store-rows.js';
 import { StateError } from './store.js';
@@ -40,10 +40,48 @@ export const ROW_USES: Record<string, TableUse> = {
   machine_events: { mode: 'index', indexes: { node: ['workspace', 'source', 'node', 'at'], at: ['workspace', 'at'] } },
 };
 
-/** The default backup period the gate measures against (the cluster's hourly backup). */
-const BACKUP_PERIOD = 3_600_000;
+/** The default period of the store cluster's backup: once a day (its timer's schedule; DOP_STORE_BACKUP_PERIOD_MS). */
+const BACKUP_PERIOD = 24 * 3_600_000;
+/** Slack over a period before a backup counts as late: the timer's own delay and a slow run. */
+const BACKUP_SLACK = 2 * 3_600_000;
 
-export interface RecordBackup { ok: boolean; at?: number; lastOkAt?: number; target?: string; by?: number; error?: string; accepted?: boolean; why?: string }
+/**
+ * The thresholds of the backup gate. period: how often the cluster is backed up (DOP_STORE_BACKUP_PERIOD_MS, a day);
+ * warn: older than this is a warning in Health, on the store's card and in the bell (DOP_STORE_BACKUP_WARN_HOURS,
+ * default one period + 2 h = 26 h); bad: older than this (or none) is bad, and a writer does not start
+ * (DOP_STORE_BACKUP_BAD_HOURS, default two periods + 2 h = 50 h, never below warn).
+ */
+export function backupThresholds(env: NodeJS.ProcessEnv): { periodMs: number; warnMs: number; badMs: number } {
+  const pos = (v: string | undefined) => (Number(v) > 0 ? Number(v) : undefined);
+  const periodMs = pos(env.DOP_STORE_BACKUP_PERIOD_MS) ?? BACKUP_PERIOD;
+  const warnH = pos(env.DOP_STORE_BACKUP_WARN_HOURS), badH = pos(env.DOP_STORE_BACKUP_BAD_HOURS);
+  const warnMs = warnH !== undefined ? warnH * 3_600_000 : periodMs + BACKUP_SLACK;
+  const badMs = Math.max(warnMs, badH !== undefined ? badH * 3_600_000 : 2 * periodMs + BACKUP_SLACK);
+  return { periodMs, warnMs, badMs };
+}
+
+/** An age in words for the gate's reasons: minutes under two hours, hours under three days, then days. */
+export function backupAge(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  if (m < 120) return `${m} min`;
+  const hrs = Math.round(ms / 3_600_000);
+  return hrs < 72 ? `${hrs} h` : `${Math.round(ms / 86_400_000)} days`;
+}
+
+/** The schedule in words: "a daily backup", "an hourly backup", else "a backup every <age>". */
+function periodWords(ms: number): string {
+  return ms === 86_400_000 ? 'a daily backup' : ms === 3_600_000 ? 'an hourly backup' : `a backup every ${backupAge(ms)}`;
+}
+
+export interface RecordBackup {
+  ok: boolean; at?: number; lastOkAt?: number; target?: string; by?: number; error?: string; accepted?: boolean; why?: string;
+  /** Older than the warning threshold but not bad yet: a warning (Health, the card, the bell); a writer still starts. */
+  stale?: boolean;
+  /** When the next backup is expected: the last good one plus a period (the cluster does not report its schedule). */
+  nextAt?: number;
+  /** The gate's thresholds in ms (backupThresholds), for the words of Health and the card. */
+  periodMs?: number; warnMs?: number; badMs?: number;
+}
 
 export interface RecordHealth {
   mode: 'record';
@@ -58,18 +96,81 @@ export interface RecordHealth {
   tables: { name: string; part: 'rows' | 'config'; rows: number | null; mode: 'cache' | 'index' }[];
   /** Calls sent to the cluster since the start (the cluster backend). */
   roundTrips?: number;
+  /** The cluster backend: the replicas as the client's worker last saw them (no wait) and where their pods run. */
+  cluster?: RecordCluster;
 }
 
-/** The newest backup the cluster reports, checked against the gate. */
+/** The store cluster in the record mode's Health: replicas, leader, voters, lag, placement, how this core reaches it. */
+export interface RecordCluster {
+  addrs: number; reachable: number; leader: number | null; voters: number[]; at: number | null;
+  replicas: { addr: string; id?: number; ok: boolean; lag: number | null }[];
+  placement?: { pods: number; ready: number; nodes: number; error?: string };
+  client?: { tls: boolean; token: boolean };
+  down?: { since: number; why: string };
+}
+
+/** The record mode on the store's page: Health's numbers, a status, and the whole cluster view (the cluster backend). */
+export interface RecordMetrics extends RecordHealth {
+  now: number;
+  /** healthy: written, a fresh backup, every replica answers; degraded: one of those is not so; down: the record is away. */
+  status: 'healthy' | 'degraded' | 'down';
+  why: string;
+  view?: ClusterView & { placement?: RecordCluster['placement'] };
+}
+
+/** The status of the record: down when it cannot be written at all, degraded when a part of its safety is missing. */
+export function recordStatus(h: RecordHealth): Pick<RecordMetrics, 'status' | 'why'> {
+  const cl = h.cluster;
+  if (!h.open) return { status: 'down', why: h.error || 'the store is closed' };
+  if (h.error) return { status: 'down', why: h.error };
+  if (cl && cl.reachable === 0) return { status: 'down', why: cl.down ? `no replica answers: ${cl.down.why}` : 'no replica answers' };
+  const bad: string[] = [];
+  if (h.readOnly) bad.push(`reads only: ${h.readOnly}`);
+  if (!h.backup.ok || h.backup.accepted || h.backup.stale) bad.push(h.backup.why || 'no recent backup');
+  if (cl && cl.reachable < cl.addrs) bad.push(`${cl.reachable} of ${cl.addrs} replicas answer`);
+  if (cl && cl.leader === null) bad.push('no leader');
+  return bad.length ? { status: 'degraded', why: bad.join('; ') } : { status: 'healthy', why: 'every part of the state is kept in the store' };
+}
+
+/**
+ * The backup as Health shows it while the profile is open: the gate again over the newest backup the cluster reports
+ * now (the client's worker reads the replicas every few seconds), so a daily backup shows as it is taken and a
+ * stopped one turns the block amber after the warning threshold (26 h) and red after the bad one (50 h); nothing
+ * reported yet: the backup the start was checked with, aged.
+ */
+export function liveBackup(atOpen: RecordBackup, view: Pick<ClusterView, 'lastBackup'> | undefined, env: NodeJS.ProcessEnv, now: number): RecordBackup {
+  if (view?.lastBackup) return backupGate({ lastBackup: view.lastBackup }, env, now);
+  if (atOpen.lastOkAt) return backupGate({ lastBackup: { ok: true, at: atOpen.lastOkAt, ...(atOpen.target ? { target: atOpen.target } : {}), ...(atOpen.by !== undefined ? { by: atOpen.by } : {}) } }, env, now);
+  return atOpen;
+}
+
+/** The cluster view reduced to what Health shows. */
+export function recordCluster(v: ClusterView, placement?: RecordCluster['placement']): RecordCluster {
+  return {
+    addrs: v.addrs, reachable: v.reachable, leader: v.leader, voters: v.voters, at: v.at,
+    replicas: v.replicas.map((r) => ({ addr: r.addr, ...(r.id !== undefined ? { id: r.id } : {}), ok: r.ok, lag: r.lag })),
+    ...(placement ? { placement } : {}),
+    ...(v.client ? { client: { tls: v.client.tls, token: v.client.token } } : {}),
+    ...(v.down ? { down: v.down } : {}),
+  };
+}
+
+/**
+ * The newest backup the cluster reports, checked against the gate: fresh up to the warning threshold, stale (a warning,
+ * still ok to start) up to the bad one, then bad (a writer refuses to start unless DOP_STORE_RECORD_NO_BACKUP=accept).
+ */
 export function backupGate(status: unknown, env: NodeJS.ProcessEnv, now: number): RecordBackup {
   const lb = (status as { lastBackup?: { ok?: boolean; at?: number; lastOkAt?: number; target?: string; by?: number; error?: string } } | undefined)?.lastBackup;
-  const period = Number(env.DOP_STORE_BACKUP_PERIOD_MS) > 0 ? Number(env.DOP_STORE_BACKUP_PERIOD_MS) : BACKUP_PERIOD;
+  const { periodMs, warnMs, badMs } = backupThresholds(env);
   const lastOk = lb ? (lb.ok ? Number(lb.at) : Number(lb.lastOkAt) || 0) : 0;
   const accepted = env.DOP_STORE_RECORD_NO_BACKUP === 'accept';
-  const base: RecordBackup = { ok: false, ...(lb?.at ? { at: Number(lb.at) } : {}), ...(lastOk ? { lastOkAt: lastOk } : {}), ...(lb?.target ? { target: lb.target } : {}), ...(lb?.by !== undefined ? { by: lb.by } : {}), ...(lb?.error ? { error: lb.error } : {}) };
-  if (lastOk && now - lastOk <= 2 * period) return { ...base, ok: true };
+  const base: RecordBackup = { ok: false, ...(lb?.at ? { at: Number(lb.at) } : {}), ...(lastOk ? { lastOkAt: lastOk, nextAt: lastOk + periodMs } : {}), ...(lb?.target ? { target: lb.target } : {}), ...(lb?.by !== undefined ? { by: lb.by } : {}), ...(lb?.error ? { error: lb.error } : {}), periodMs, warnMs, badMs };
+  const age = now - lastOk;
+  if (lastOk && age <= warnMs) return { ...base, ok: true };
+  const what = `${periodWords(periodMs)} is expected`;
+  if (lastOk && age <= badMs) return { ...base, ok: true, stale: true, why: `the last successful backup of the store cluster is ${backupAge(age)} old (${what}; a warning after ${backupAge(warnMs)})` };
   const why = lastOk
-    ? `the last successful backup of the store cluster is ${Math.round((now - lastOk) / 60_000)} min old (more than two periods of ${Math.round(period / 60_000)} min)`
+    ? `the last successful backup of the store cluster is ${backupAge(age)} old (${what}; bad after ${backupAge(badMs)})`
     : 'the store cluster reports no successful backup (clusterStatus().lastBackup)';
   return { ...base, ok: accepted, ...(accepted ? { accepted: true } : {}), why };
 }
@@ -83,13 +184,20 @@ export class RecordProfile {
   readonly config: RecordDb;
   readonly vectors: boolean;
   readonly readOnly?: string;
+  /** The backup the start was checked with (Health shows the newest one: liveBackup). */
   readonly backup: RecordBackup;
   readonly opened: RecordHealth['opened'];
+  /** Where the cluster's pods run (core reads it at most once a minute: DOP_STORE_CLUSTER_PODS). */
+  placement?: RecordCluster['placement'];
   private closed = false;
-  private constructor(readonly dir: string, readonly mode: RecordMode, readonly kv: KurwaStore, o: { readOnly?: string; vectors: boolean; backup: RecordBackup; now: () => number; log: (s: string) => void; cluster?: ClusterKv }) {
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly now: () => number;
+  private constructor(readonly dir: string, readonly mode: RecordMode, readonly kv: KurwaStore, o: { readOnly?: string; vectors: boolean; backup: RecordBackup; now: () => number; log: (s: string) => void; cluster?: ClusterKv; env?: NodeJS.ProcessEnv }) {
     this.vectors = o.vectors;
     if (o.readOnly) this.readOnly = o.readOnly;
     this.backup = o.backup;
+    this.env = o.env ?? {};
+    this.now = o.now;
     this.cluster = o.cluster;
     const dbo: RecordDbOptions = { now: o.now, log: o.log, ...(o.readOnly ? { readOnly: o.readOnly } : {}) };
     const t0 = Date.now();
@@ -177,8 +285,9 @@ export class RecordProfile {
           backup = backupGate(st, env, now());
           if (!backup.ok) throw new StateError(`DOP_STORE=kurwa: ${backup.why}; the record mode starts only with a recent backup (see the kit's README, Backups), or with DOP_STORE_RECORD_NO_BACKUP=accept on purpose`, 'invalid');
           if (backup.accepted) log(`dop: the record mode starts without a recent backup (DOP_STORE_RECORD_NO_BACKUP=accept): ${backup.why}`);
+          else if (backup.stale) log(`dop: the record mode starts with a late backup: ${backup.why}`);
         }
-        p = new RecordProfile(dir, mode, kv, { ...(readOnly ? { readOnly } : {}), vectors: !!env.DOP_EMBED_MODEL, backup, now, log, cluster: kv });
+        p = new RecordProfile(dir, mode, kv, { ...(readOnly ? { readOnly } : {}), vectors: !!env.DOP_EMBED_MODEL, backup, now, log, cluster: kv, env });
       } catch (e) { kv.close(); throw e; }
     }
     open.set(key, { p, refs: 1 });
@@ -237,16 +346,33 @@ export class RecordProfile {
     try { this.kv.close(); } catch { /* closed */ }
   }
 
-  health(): RecordHealth {
+  health(): RecordHealth { return this.look().health; }
+
+  /**
+   * GET /api/store/metrics in the record mode (the store's page and its card on Fleet → Operators): Health's numbers,
+   * a status and the cluster as its client's worker last saw it, whole (term, learners, snapshot, lease, connection).
+   */
+  metrics(): RecordMetrics {
+    const { health, view } = this.look();
+    const now = this.now();
+    return { ...health, now, ...recordStatus(health), ...(view ? { view: { ...view, ...(this.placement ? { placement: this.placement } : {}) } } : {}) };
+  }
+
+  private look(): { health: RecordHealth; view?: ClusterView } {
     const s = [this.rows.stats, this.config.stats];
     const count = s.reduce((n, x) => n + x.txns, 0);
     const lease = this.cluster ? (() => { try { const l = this.cluster!.lease(); return { held: l.held, ...(l.owner ? { owner: l.owner } : {}), ...(l.fence !== undefined ? { fence: l.fence } : {}) }; } catch { return { held: false }; } })() : undefined;
-    return {
+    // the cluster as the client's worker last saw it (no round trip); a reader keeps the backup it started with
+    const view = this.cluster ? (() => { try { return this.cluster!.status(); } catch { return undefined; } })() : undefined;
+    const backup = this.cluster && !this.readOnly ? liveBackup(this.backup, view, this.env, this.now()) : this.backup;
+    const health: RecordHealth = {
       mode: 'record', backend: this.mode, open: !this.closed, ...(this.readOnly ? { readOnly: this.readOnly } : {}), ...(lease ? { lease } : {}),
-      backup: this.backup, opened: this.opened,
+      backup, opened: this.opened,
       txns: { count, ops: s.reduce((n, x) => n + x.ops, 0), avgMs: count ? Math.round((s.reduce((n, x) => n + x.us, 0) / count / 1000) * 100) / 100 : 0, conflicts: s.reduce((n, x) => n + x.conflicts, 0), readBacks: s.reduce((n, x) => n + x.readBacks, 0), failures: s.reduce((n, x) => n + x.failures, 0) },
       tables: [this.rows, this.config].flatMap((db) => [...db.tables.values()].map((t) => ({ name: t.name, part: db.part, rows: t.rows ? t.rows.size : null, mode: t.use.mode }))),
       ...(this.cluster ? { roundTrips: this.cluster.roundTrips } : {}),
+      ...(view ? { cluster: recordCluster(view, this.placement) } : {}),
     };
+    return { health, ...(view ? { view } : {}) };
   }
 }

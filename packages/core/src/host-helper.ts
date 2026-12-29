@@ -14,9 +14,10 @@
 import { execFile } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import type { HostConfigRef } from '@devops-operator/resources';
+import type { Credential, HostConfigRef, SourceRef } from '@devops-operator/resources';
+import { SourceGoneError, SourceUnreachableError, cliExec, homeOwnerProblem, scanCliSignIns, sourceSecret, type CliExec, type CliScan } from './cli-creds.js';
 import type { MintContext, Minted, Minter } from './broker.js';
 import { claudeMemory, claudeProjects, scanHost, seen, type Discovery, type HostLayout, type MemoryCandidate, type MemorySkip } from './discover.js';
 import type { ExecFn } from './minters.js';
@@ -33,7 +34,14 @@ export interface HostHelper {
   scan(): Promise<Discovery>;
   memory(): Promise<{ candidates: MemoryCandidate[]; skipped: MemorySkip[] }>;
   resolve(ref: HostConfigRef): Promise<Resolved>;
+  /** Ask the person's CLIs who they are signed in as (cli-creds.ts): metadata only; `skip`: sources denied before. */
+  cliScan(o?: { skip?: string[] }): Promise<CliScan>;
+  /** The value of a Credential's reference source (`cli`, `git-credential`, `netrc`), for one use. */
+  secret(source: SourceRef, type: Credential['spec']['type']): Promise<{ value: string; expiresAt?: number }>;
+  /** Who answers: the user the helper runs as, and (a person's helper) how many sign-ins they shared. */
+  hello?(): Promise<HelperHello>;
 }
+export interface HelperHello { user: string; uid?: number; person?: boolean; shared?: number }
 
 export class HostHelperError extends Error {
   constructor(readonly code: 'refused' | 'failed' | 'unavailable', message: string) { super(message); this.name = 'HostHelperError'; }
@@ -44,7 +52,40 @@ const MIN = 60_000;
 const line = (s: string) => s.trim().split(/\r?\n/)[0]!.trim();
 
 export class LocalHostHelper implements HostHelper {
-  constructor(private readonly o: { layout: HostLayout; exec: ExecFn; now?: () => number; tmp?: string }) {}
+  constructor(private readonly o: {
+    layout: HostLayout; exec: ExecFn; now?: () => number; tmp?: string; /** the CLI calls of cliScan and secret */ cli?: CliExec; /** their PATH (DOP_HOST_PATH) */ path?: string; cliTimeoutMs?: number;
+    /** The uid this process runs as (tests simulate another one); `owner`: see homeOwnerProblem (strict in core, root in the helper container). */
+    uid?: number; owner?: 'strict' | 'root';
+  }) {}
+  private cliPath(): string { return this.o.path ?? process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'; }
+  /** Sign-ins are only read from this user's own home folder: never another user's, not even as root. */
+  private ownHome(): void {
+    const why = homeOwnerProblem(this.o.layout, { ...(this.o.uid !== undefined ? { uid: this.o.uid } : {}), mode: this.o.owner ?? 'strict' });
+    if (why) throw new HostHelperError('refused', why);
+  }
+
+  async hello(): Promise<HelperHello> {
+    const uid = this.o.uid ?? (typeof process.getuid === 'function' ? process.getuid() : undefined);
+    let user = process.env.USER ?? '';
+    try { user = userInfo().username || user; } catch { /* an arbitrary uid */ }
+    return { user: user || `uid ${uid ?? '?'}`, ...(uid !== undefined ? { uid } : {}) };
+  }
+
+  async cliScan(o: { skip?: string[] } = {}): Promise<CliScan> {
+    this.ownHome();
+    return scanCliSignIns({ layout: this.o.layout, exec: this.o.cli ?? cliExec, path: this.cliPath(), timeoutMs: this.o.cliTimeoutMs ?? 10_000, skip: o.skip ?? [], now: this.now() });
+  }
+
+  async secret(source: SourceRef, type: Credential['spec']['type']): Promise<{ value: string; expiresAt?: number }> {
+    this.ownHome();
+    try {
+      return await sourceSecret(source, type, { layout: this.o.layout, exec: this.o.cli ?? cliExec, path: this.cliPath(), timeoutMs: this.o.cliTimeoutMs ?? 20_000 });
+    } catch (e) {
+      if (e instanceof SourceGoneError) throw new HostHelperError('failed', e.message);
+      if (e instanceof SourceUnreachableError) throw new HostHelperError('unavailable', e.message);
+      throw e;
+    }
+  }
   private now(): number { return (this.o.now ?? Date.now)(); }
   private abs(rel: string): string { return seen(this.o.layout, join(this.o.layout.home, rel)); }
 
@@ -135,7 +176,7 @@ export class LocalHostHelper implements HostHelper {
 // ---------------------------------------------------------------- over a unix socket
 
 const MAX_BODY = 4 * 1024 * 1024;
-function call(socketPath: string, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
+function call(socketPath: string, path: string, body: unknown, timeoutMs: number, offline?: (code: string) => string): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body ?? {});
     const req = http.request({ socketPath, path, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) }, timeout: timeoutMs }, (res) => {
@@ -150,19 +191,29 @@ function call(socketPath: string, path: string, body: unknown, timeoutMs: number
       });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', (e) => reject(new HostHelperError('unavailable', `the host helper is not reachable (${(e as NodeJS.ErrnoException).code ?? e.message}): is it running? (up --discover)`)));
+    req.on('error', (e) => { const code = (e as NodeJS.ErrnoException).code ?? e.message; reject(new HostHelperError('unavailable', offline ? offline(code) : `the host helper is not reachable (${code}): is it running? (up --discover)`)); });
     req.end(data);
   });
 }
 
 export class SocketHostHelper implements HostHelper {
-  constructor(private readonly socketPath: string, private readonly timeoutMs = 60_000) {}
-  async scan(): Promise<Discovery> { return await call(this.socketPath, '/scan', {}, this.timeoutMs) as Discovery; }
-  async memory() { return await call(this.socketPath, '/memory', {}, this.timeoutMs) as { candidates: MemoryCandidate[]; skipped: MemorySkip[] }; }
-  async resolve(ref: HostConfigRef): Promise<Resolved> { return await call(this.socketPath, '/resolve', { ref }, this.timeoutMs) as Resolved; }
+  /** `offline`: the words when nothing answers on the socket (a person's helper: "helper offline"). */
+  constructor(readonly socketPath: string, private readonly timeoutMs = 60_000, private readonly offline?: (code: string) => string) {}
+  private call(path: string, body: unknown, ms = this.timeoutMs) { return call(this.socketPath, path, body, ms, this.offline); }
+  async scan(): Promise<Discovery> { return await this.call('/scan', {}) as Discovery; }
+  async memory() { return await this.call('/memory', {}) as { candidates: MemoryCandidate[]; skipped: MemorySkip[] }; }
+  async resolve(ref: HostConfigRef): Promise<Resolved> { return await this.call('/resolve', { ref }) as Resolved; }
+  async cliScan(o: { skip?: string[] } = {}): Promise<CliScan> { return await this.call('/cli-scan', { skip: o.skip ?? [] }, this.timeoutMs * 3) as CliScan; }
+  async secret(source: SourceRef, type: Credential['spec']['type']): Promise<{ value: string; expiresAt?: number }> { return await this.call('/secret', { source, type }) as { value: string; expiresAt?: number }; }
+  async hello(): Promise<HelperHello> { return await this.call('/hello', {}, 5_000) as HelperHello; }
 }
 
-/** The helper's server: three calls, JSON in and out; errors carry the CLI's words, never a value. It logs nothing of a body. */
+/** A person's helper (`dop helper`), as core reaches it: its socket, and "helper offline" when nothing answers. */
+export function personHelperClient(socketPath: string): SocketHostHelper {
+  return new SocketHostHelper(socketPath, 30_000, (code) => `helper offline (${code}): the dop helper of the person who connected this sign-in does not run; it is unavailable until they start it again (dop helper, or dop helper --install)`);
+}
+
+/** The helper's server: five calls, JSON in and out; errors carry the CLI's words, never a value. It logs nothing of a body. */
 export function hostHelperServer(h: HostHelper, log: (s: string) => void = () => undefined): http.Server {
   return http.createServer((req, res) => {
     const send = (status: number, body: unknown) => { const t = JSON.stringify(body); res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(t); };
@@ -171,7 +222,7 @@ export function hostHelperServer(h: HostHelper, log: (s: string) => void = () =>
     let n = 0;
     req.on('data', (c: Buffer) => { n += c.length; if (n > 64 * 1024) req.destroy(); else chunks.push(c); });
     req.on('end', () => {
-      let b: { ref?: HostConfigRef };
+      let b: { ref?: HostConfigRef; skip?: unknown; source?: SourceRef; type?: Credential['spec']['type'] };
       try { b = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return send(400, { error: 'JSON body' }); }
       const at = Date.now();
       const done = (what: string, p: Promise<unknown>) => p.then((v) => { log(`${what}: ok in ${Date.now() - at} ms`); send(200, v); }, (e: unknown) => {
@@ -182,7 +233,10 @@ export function hostHelperServer(h: HostHelper, log: (s: string) => void = () =>
       if (req.url === '/scan') return done('scan', h.scan());
       if (req.url === '/memory') return done('memory', h.memory());
       if (req.url === '/resolve' && b.ref && typeof b.ref === 'object') return done(`resolve ${String(b.ref.tool)}`, h.resolve(b.ref));
-      send(404, { error: 'scan, memory or resolve' });
+      if (req.url === '/cli-scan') return done('cli-scan', h.cliScan({ skip: Array.isArray(b.skip) ? b.skip.filter((x): x is string => typeof x === 'string').slice(0, 100) : [] }));
+      if (req.url === '/hello') return h.hello ? done('hello', h.hello()) : send(404, { error: 'no hello here' });
+      if (req.url === '/secret' && b.source && typeof b.source === 'object' && typeof b.type === 'string') return done(`secret ${b.source.cli ?? (b.source['git-credential'] ? 'git-credential' : b.source.netrc ? 'netrc' : '?')}`, h.secret(b.source, b.type));
+      send(404, { error: 'scan, memory, resolve, cli-scan or secret' });
     });
   });
 }
@@ -234,6 +288,13 @@ export const helperExec: ExecFn = (argv, env) => new Promise((resolve) => {
 export function hostHelperFromEnv(env: NodeJS.ProcessEnv = process.env, exec: ExecFn = helperExec): HostHelper | undefined {
   const v = env.DOP_HOST_HELPER?.trim();
   if (!v || v === 'off') return undefined;
-  if (v === 'local') return new LocalHostHelper({ layout: { root: env.DOP_HOST_ROOT ?? '', home: env.DOP_HOST_HOME ?? env.HOME ?? '/' }, exec });
+  if (v === 'local') return new LocalHostHelper({ layout: { root: env.DOP_HOST_ROOT ?? '', home: env.DOP_HOST_HOME ?? env.HOME ?? '/' }, exec, ...(env.DOP_HOST_PATH ? { path: env.DOP_HOST_PATH } : {}) });
   return new SocketHostHelper(v.replace(/^unix:\/\//, ''));
+}
+
+/** The helper of a person (`dop helper`) that core asks for their sign-ins, from DOP_PERSON_HELPER (unix://<path>, or the path). */
+export function personHelperFromEnv(env: NodeJS.ProcessEnv = process.env): SocketHostHelper | undefined {
+  const v = env.DOP_PERSON_HELPER?.trim();
+  if (!v || v === 'off') return undefined;
+  return personHelperClient(v.replace(/^unix:\/\//, ''));
 }

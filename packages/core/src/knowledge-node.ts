@@ -4,6 +4,7 @@
  * answer: where it sits (ancestors, children), what it is linked to (depends on, needed by, learned links), its counts
  * for the tiles, and ALL its facts grouped, filtered and paged. Read-only: no model call, nothing counted as read.
  */
+import { DOCS_SERVICE } from './knowledge-doc-import.js';
 import { KnowledgeError, type Fact, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
 import { type KnowledgeTree, type NodeKind, serviceNode } from './knowledge.js';
 import type { StepContext } from './operator.js';
@@ -24,7 +25,7 @@ export const FACT_GROUPS = [
 export type FactGroup = (typeof FACT_GROUPS)[number][0];
 export const FACT_FILTERS = ['all', 'confirmed', 'proposed', 'learned', 'stale'] as const;
 export type FactFilter = (typeof FACT_FILTERS)[number];
-/** A fact not changed for this long is "stale" (the filter, and a mark on its row). */
+/** A fact neither changed nor found still true for this long is "not checked for a while" (the filter `stale`, a mark on its row). */
 export const STALE_MS = 90 * 86_400_000;
 
 const word = (re: string) => new RegExp(`\\b(?:${re})\\b`, 'i');
@@ -66,7 +67,13 @@ function originHref(o: LearnedOrigin): string {
   return o.kind === 'task' ? `#task/${encodeURIComponent(o.ref)}` : o.kind === 'chat' ? `#chat/${encodeURIComponent(o.ref)}` : o.kind === 'cluster' ? `#knowledge/node/cluster/${encodeURIComponent(o.ref)}?tab=status` : o.kind === 'import' ? '#knowledge/transfer' : '#inbox/work';
 }
 
-export interface NodeQuery { below?: boolean; q?: string; filter?: FactFilter; group?: FactGroup; env?: string; offset?: number; limit?: number }
+export interface NodeQuery {
+  below?: boolean; q?: string; filter?: FactFilter; group?: FactGroup; env?: string; offset?: number; limit?: number;
+  /** When each fact was last found still true (a check's stamp, SPEC §5.6.19/§5.6.21): it counts as checked then. */
+  verified?: Map<number, number>;
+  /** How long a fact may go neither changed nor found still true before it is "not checked for a while"; default 90 days. */
+  staleMs?: number;
+}
 
 export interface NodeRef { id: string; kind: NodeKind; name: string; title: string }
 
@@ -122,6 +129,12 @@ export function nodeView(o: { store: StateStore; know: KnowledgeStore; tree: Kno
   const envNames = [...new Set(subtree.concat(tree.ancestors(id)).flatMap((x) => { const m = tree.nodes.get(x)!; return m.kind === 'service' ? tree.services.get(m.name)?.environments ?? [] : m.kind === 'env' ? [m.name] : []; }))];
   const all = know.listFacts({ nodes: scope, status: ['confirmed', 'proposed'], limit: 5000 });
   const kindOf = (node: string) => tree.nodes.get(node)?.kind;
+  // a learned fact proposed to its team's repository (SPEC §5.20.4): "proposed in acme/platform#12"
+  const inPr = new Map<number, { repo: string; number: number; url: string }>();
+  for (const r of store.auditOf(['knowledge.memory-pr'], { sinceMs: now - 90 * 86_400_000 })) {
+    const d = r.data as { repo: string; number: number; url: string; facts?: number[] };
+    for (const fid of d.facts ?? []) inPr.set(fid, { repo: d.repo, number: d.number, url: d.url });
+  }
   const rows = all.map((f) => {
     const group = groupOf(f, kindOf(f.node));
     const learned = f.source.kind === 'learned' || f.source.kind === 'agent';
@@ -134,8 +147,9 @@ export function nodeView(o: { store: StateStore; know: KnowledgeStore; tree: Kno
       // who stands behind it: the person who confirmed it, or the person who wrote it (a person's fact counts at once)
       confirmedBy: f.status === 'confirmed' ? (f.decidedBy ?? (learned ? null : f.by)) : null,
       learned, confidence: typeof f.source.confidence === 'number' ? f.source.confidence : null,
-      created: f.created, updated: f.updated, reads: f.reads, stale: now - f.updated > STALE_MS,
+      created: f.created, updated: f.updated, reads: f.reads, stale: now - Math.max(f.updated, q.verified?.get(f.id) ?? 0) > (q.staleMs ?? STALE_MS),
       ...(f.expires && now > f.expires ? { expired: true } : {}),
+      ...(f.status === 'proposed' && inPr.has(f.id) ? { pr: inPr.get(f.id) } : {}),
     };
   });
   const filter = q.filter ?? 'all';
@@ -161,7 +175,29 @@ export function nodeView(o: { store: StateStore; know: KnowledgeStore; tree: Kno
     f.chunks++; f.tokens += c.tokens;
     files.set(k, f);
   }
-  const repoStates = services.flatMap((s) => know.repos(s)).filter((r) => !repoOnly || r.repo === repoOnly);
+  // a team repository's memory and skills (SPEC §5.20.4): the files with an item on a node of this subtree
+  const inTree = new Set(subtree);
+  const teamKeys = new Set<string>();
+  for (const r of know.repos()) {
+    if (!r.service.startsWith('.dop:')) continue;
+    for (const c of know.chunks({ service: r.service, limit: 5000 })) {
+      if (!inTree.has(c.node) || (repoOnly && c.repo !== repoOnly)) continue;
+      teamKeys.add(r.service);
+      const k = `${r.service}\n${c.repo}\n${c.path}`;
+      const f = files.get(k) ?? { service: r.service, repo: c.repo, path: c.path, chunks: 0, tokens: 0 };
+      f.chunks++; f.tokens += c.tokens;
+      files.set(k, f);
+    }
+  }
+  // the documents a person imported (Knowledge → Import, knowledge-doc-import.ts) on a node of this subtree
+  if (!repoOnly) for (const c of know.chunks({ service: DOCS_SERVICE, limit: 5000 })) {
+    if (!inTree.has(c.node)) continue;
+    const k = `${DOCS_SERVICE}\n${c.repo}\n${c.path}`;
+    const f = files.get(k) ?? { service: DOCS_SERVICE, repo: c.repo, path: c.path, chunks: 0, tokens: 0 };
+    f.chunks++; f.tokens += c.tokens;
+    files.set(k, f);
+  }
+  const repoStates = [...services, ...teamKeys].flatMap((s) => know.repos(s)).filter((r) => !repoOnly || r.repo === repoOnly);
 
   // recent tasks: the steps that used the knowledge of a service in the scope (90 days), and the tasks facts came from
   const svcInScope = new Set(services);

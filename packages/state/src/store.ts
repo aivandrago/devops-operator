@@ -4,15 +4,18 @@
  */
 import type { StoreHealth } from './store-mirror.js';
 import type { StoreMetrics } from './store-metrics.js';
+import type { RecordMetrics } from './record-profile.js';
 
 /** The embedded store's state in Health: open (StoreHealth), or why it is not. */
 export type StoreHealthView = StoreHealth | { mode: 'dual'; parts: string[]; open: false; error: string };
 /** The KurwaDB page: the metrics of the open store, or why it is not written. */
-export type StoreMetricsView = StoreMetrics | { mode: 'dual'; parts: string[]; open: false; status: 'off'; error: string; why: string };
+export type StoreMetricsView = StoreMetrics | RecordMetrics | { mode: 'dual'; parts: string[]; open: false; status: 'off'; error: string; why: string };
 
 export type Tier = 'R' | 'W0' | 'W1' | 'X';
 export type TaskState =
-  | 'New' | 'Triaged' | 'Clarifying' | 'Planned' | 'AwaitingApproval' | 'Executing' | 'Verifying' | 'Done' | 'Blocked' | 'Failed';
+  | 'New' | 'Triaged' | 'Clarifying' | 'Planned' | 'AwaitingApproval' | 'Executing' | 'Verifying' | 'Done' | 'Blocked' | 'Failed'
+  // a person picks how it goes on: no playbook (not even a built-in fallback) fits; a question waited past its expiry
+  | 'NeedsPlaybook' | 'Waiting';
 export type StepState = 'pending' | 'awaiting-approval' | 'running' | 'waiting' | 'done' | 'failed' | 'skipped';
 export type Decision = 'approved' | 'rejected';
 

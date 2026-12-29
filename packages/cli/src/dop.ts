@@ -11,7 +11,8 @@
  *   dop cluster add|list|remove                                  other clusters through the DOP Cluster Agent
  *   dop discover [--print] [--send [<context>]]                  what this machine is signed in to (the scan runs in dop's image);
  *                                                                --send: its names to a dop signed in to (a cluster, a server)
- *   dop local up [--discover] · down · admin … · run …           dop itself on this machine, from the released images
+ *   dop local up [--discover] · down · admin … · run … · update  dop itself on this machine, from the released images
+ *   dop update [--check]                                         this binary to the newest release
  *   dop watch claude|file|run|token|install                      your own coding agents, live in dop (docs/watch.md)
  *   dop version
  *
@@ -33,13 +34,14 @@ import { clientDiscover } from './discover-print.js';
 import { clientScan, clientScanJson, local } from './local-kit.js';
 import { sendScan } from './discover-send.js';
 import { watch } from './watch.js';
+import { selfUpdate } from './update.js';
 
 /** Where the full dop is: server, admin and resource commands. */
 export const FULL_DOP = 'https://hypersurgery.dev/dop/install/';
 /** Commands of the full dop only (docs/cli.md), old flat forms included. */
 const FULL_ONLY = new Set(['server', 'admin', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings', 'api',
   'serve', 'poller', 'receiver', 'toolbox', 'docker-proxy', 'egress-relay', 'host-helper', 'doctor', 'backup', 'restore', 'migrate-store', 'store', 'migrate-resources',
-  'audit', 'secret', 'validate', 'schema', 'config', 'licence', 'mcp', 'up']);
+  'audit', 'secret', 'validate', 'schema', 'config', 'licence', 'mcp', 'up', 'connect', 'helper']);
 export const CLIENT_BUILD_HINT = `this is the client build; install the full dop: ${FULL_DOP}`;
 
 export const DOP_HELP = `dop ${VERSION}: the terminal app of dop
@@ -71,10 +73,18 @@ ${CLUSTER_HELP}
         image with only these files, read-only. --print: the files \`dop local up --discover\`
         would mount (no Docker needed). --send: the scan's names (never a token, key or
         password) to the dop you signed in to with dop login, e.g. one in a cluster that
-        cannot see this machine; then Sources → Found on this machine there
+        cannot see this machine; then Connections → Found on this machine there
+  dop connect · dop helper
+        your CLI sign-ins for a dop that runs as another user than you: in the full dop
+        (npm package), as it reads them in this process (docs/cli-credentials.md);
+        dop connect --export <file>: the same as an encrypted file (dop local up --creds-file)
   dop local up [--discover] [--solo-owner <you>] [--no-auth] [--engine docker|podman|auto]
         dop itself on this machine with Docker or Podman: the images of this version are
-        pulled, nothing is built (dop local help: down, ps, logs, admin, run)
+        pulled, nothing is built (dop local help: status, down, ps, logs, admin, run, update);
+        --native (full dop): core as a process of yours, agents still in containers
+  dop update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge]
+        this binary to the newest release (checked as install.sh does). dop local update:
+        dop on this machine too, with a backup first and back by itself if it fails
   dop watch claude|file|run|token|install
         your own coding agents, live in a work item's Terminal in dop: what they run and say,
         as metadata, redacted; never output, file contents or the environment (docs/watch.md)
@@ -147,6 +157,7 @@ export async function dop(argv: string[], io: DopIo): Promise<number> {
       });
     }
     case 'local': return local(rest, { io });
+    case 'update': return selfUpdate(rest, { io });
     case 'watch': return watch(rest, io);
     case undefined: return tui([], io);
     case 'version': case '--version': case '-v': io.out(`dop ${VERSION} (${process.platform}-${process.arch})`); return 0;

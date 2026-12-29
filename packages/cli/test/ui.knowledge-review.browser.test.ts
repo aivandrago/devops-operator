@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { ddPick, ddValue } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -158,9 +159,9 @@ describe.runIf(!!PW)('the review desk in the browser', () => {
       await page.fill('[data-rv-search]', '');
       await page.waitForFunction(() => document.querySelectorAll('[data-rv-row]').length > 10);
       // confidence and source filters
-      await page.selectOption('[data-rv-conf]', 'low');
+      await ddPick(page, '[data-rv-conf]', 'low');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-rv-row]:not([data-rv-row="vacuum"])')].length === 1);
-      await page.selectOption('[data-rv-conf]', '');
+      await ddPick(page, '[data-rv-conf]', '');
       await page.click('[data-rv-g="node"]');
       // the list's contrast: 7:1 for its text in dusk
       expect(await contrast(page, '.rvq-t')).toBeGreaterThanOrEqual(7);
@@ -225,7 +226,7 @@ describe.runIf(!!PW)('the review desk in the browser', () => {
 
       // ---- through to the task and back: the same item and filters come back; Forward too
       await all(page);
-      await page.selectOption('[data-rv-src]', 'task');
+      await ddPick(page, '[data-rv-src]', 'task');
       await page.waitForFunction(() => /src=task/.test(location.hash));
       await pick(page, `F${id.ag}`);
       const before = await hash(page);
@@ -242,7 +243,7 @@ describe.runIf(!!PW)('the review desk in the browser', () => {
       await page.waitForSelector(`[data-rv-item="F${id.ag}"]`);
       expect(await hash(page)).toBe(before);
       await all(page);
-      expect(await page.inputValue('[data-rv-src]')).toBe('task');
+      expect(await ddValue(page, '[data-rv-src]')).toBe('task');
       await page.keyboard.press('Escape');
       await page.goForward();
       await page.waitForSelector('[data-screen]');

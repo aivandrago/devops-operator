@@ -10,7 +10,9 @@
  * - A locked keychain fails closed: the step waits.
  */
 import { connect } from 'node:net';
-import type { Agent, Catalogue, Credential, Playbook } from '@devops-operator/resources';
+import { fileSource, referenceSource, type Agent, type Catalogue, type Credential, type Playbook, type ToolServer } from '@devops-operator/resources';
+import { describeSource } from './cli-creds.js';
+import { grantRepositories, narrowRepositories } from './agent-tools.js';
 import type { Lease, StateStore } from '@devops-operator/state';
 import type { Redactor } from './redact.js';
 import { diagnose } from './diagnose.js';
@@ -109,6 +111,16 @@ export function credentialHealth(store: StateStore, workspace: string, exists?: 
   return [...last.values()].sort((a, b) => a.credential.localeCompare(b.credential));
 }
 
+/** The probes of one credential, newest first (Connections → a system → Checks: its error history). */
+export function credentialHistory(store: StateStore, workspace: string, credential: string, limit = 20): CredentialProbe[] {
+  const out: CredentialProbe[] = [];
+  for (const r of auditKinds(store).of(['cred.probe'])) {
+    const d = r.data as CredentialProbe & { workspace?: string };
+    if (d.credential === credential && sameWorkspace(workspace, d.workspace)) out.push(d);
+  }
+  return out.sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
 /** Root secrets stored as connections in the workspace's config.db (connections.ts). */
 export interface ConnectionSecrets { secret(name: string, type: Credential['spec']['type'], usedFor: string): string }
 
@@ -168,6 +180,10 @@ export interface BrokerOptions {
   now?: () => number;
   /** The host helper (host-helper.ts): host-config credentials sent as a header to an mcp-http server. */
   hostHeader?: (ref: NonNullable<Credential['spec']['fromHostConfig']>) => Promise<string>;
+  /** A Credential whose source names a sign-in of the person's machine (cli, git-credential, netrc): its value at use time. */
+  sourceSecret?: (source: NonNullable<Credential['spec']['source']>, type: Credential['spec']['type']) => Promise<{ value: string; expiresAt?: number }>;
+  /** A Credential whose source is an item of the encrypted credentials file (`{ file, item }`): its value while unlocked. */
+  fileSecret?: (source: NonNullable<Credential['spec']['source']>) => Promise<{ value: string }>;
 }
 
 /** Credentials core may send as a header to an MCP server over HTTP: single static tokens. */
@@ -237,7 +253,12 @@ export class Broker {
       const a = plan ? store.getApproval(taskKey, step, plan.version) : undefined;
       if (a?.decision !== 'approved') this.refuse(taskKey, name, `minting needs step ${step} approved (mintTier W1)`);
     }
-    return this.issue(taskKey, name, step, cred.spec, (dep) => this.mint(taskKey, dep, step));
+    // only these repositories (Agent spec.tools[].repositories): the GitHub App token covers just them
+    const servers = Object.fromEntries((agent.spec.tools ?? []).map((g) => [g.server, (this.o.catalogue.find('ToolServer', g.server, ws)?.resource as ToolServer | undefined)?.spec]));
+    const only = cred.spec.type === 'github-app' ? grantRepositories(agent.spec, servers, name) : undefined;
+    const spec = only ? { ...cred.spec, repositories: narrowRepositories(cred.spec.repositories, only) } : cred.spec;
+    if (only && !spec.repositories?.length) this.refuse(taskKey, name, `none of the repositories the agent is narrowed to (${only.join(', ')}) is in the credential's`);
+    return this.issue(taskKey, name, step, spec, (dep) => this.mint(taskKey, dep, step));
   }
 
   /**
@@ -371,7 +392,15 @@ export class Broker {
   private async root(spec: Credential['spec'], task: string): Promise<string> {
     const { keychain, store } = spec.source ?? {};
     let v: string;
-    if (store) {
+    if (fileSource(spec.source)) {
+      // an item of the credentials file (creds-file-service.ts): in memory while a person has unlocked it
+      if (!this.o.fileSecret) throw new BrokerError('unavailable', `no credentials file here: ${spec.source!.file} is not mounted into core (dop local up --creds-file)`);
+      try { v = (await this.o.fileSecret(spec.source!)).value; } catch (e) { throw new BrokerError('unavailable', (e as Error).message); }
+    } else if (referenceSource(spec.source)) {
+      // a reference (docs/cli-credentials.md): the host helper asks the person's CLI now; nothing is kept
+      if (!this.o.sourceSecret) throw new BrokerError('unavailable', `source not reachable here: ${describeSource(spec.source)} is a sign-in of the person's own machine and no host helper runs here (run dop there, or Store a copy)`);
+      try { v = (await this.o.sourceSecret(spec.source!, spec.type)).value; } catch (e) { throw new BrokerError('unavailable', (e as Error).message); }
+    } else if (store) {
       if (!this.o.connections) throw new BrokerError('unavailable', 'this install has no credential store');
       try { v = this.o.connections.secret(store, spec.type, task); } catch (e) { throw new BrokerError('unavailable', (e as Error).message); }
     } else if (keychain) {

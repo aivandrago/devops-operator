@@ -20,6 +20,9 @@ export function workersConfigured(env: NodeJS.ProcessEnv = process.env): boolean
   return !!env.DOP_DOCKER || env.DOP_WORKERS === 'kubernetes';
 }
 
+/** A native dop (dop local up --native): commands never run on the host, workers or nothing. */
+export const isNative = (env: NodeJS.ProcessEnv = process.env) => env.DOP_NATIVE === '1';
+
 export const EXECUTION_HELP = `  --keyring <socket>          the host keyring bridge (default: its own default path; env DOP_KEYRING)
   --workers docker|kubernetes where workers run: Docker containers (give --docker), or pods of the cluster core runs in (env DOP_WORKERS)
   --docker <socket|url>       Docker for worker containers, best the docker-proxy socket (env DOP_DOCKER)
@@ -161,11 +164,17 @@ export async function execution(cfg: ExecutionConfig, o: { workspace: string; st
   }
   // host-config credentials (docs/discover.md): the person's own CLI sign-in, resolved by the host helper at use time
   const hostHelper = core.hostHelperFromEnv();
-  if (bridge || o.connections || hostHelper) {
+  // a reference's value: from the person's own helper when one is set (dop runs as another user), else the host helper
+  const signIns = core.personHelperFromEnv() ?? hostHelper;
+  // the encrypted credentials file (dop local up --creds-file): its items while a person has unlocked it
+  const credsFile = core.credsFileFromEnv();
+  if (bridge || o.connections || hostHelper || signIns || credsFile) {
     const redact = core.makeRedactor();
     x.broker = new core.Broker({
       store: o.store, catalogue: o.catalogue, workspace: o.workspace, redact,
       ...(hostHelper ? { hostHeader: core.hostHeader(() => hostHelper) } : {}),
+      ...(signIns ? { sourceSecret: (src, type) => signIns.secret(src, type) } : {}),
+      ...(credsFile ? { fileSecret: (src) => credsFile.secret(src) } : {}),
       ...(bridge ? { keyring: new core.SocketKeyring(cfg.keyring) } : {}), ...(o.connections ? { connections: o.connections } : {}),
       minters: [
         core.githubApp((url, init) => fetch(url, init)), core.githubToken(), core.bitbucketToken(), core.gitHttps(),
@@ -181,7 +190,7 @@ export async function execution(cfg: ExecutionConfig, o: { workspace: string; st
         core.hostConfigMinter(() => hostHelper),
       ],
     });
-    x.summary.push(`credentials: ${[o.connections ? 'stored connections' : '', bridge ? `the keyring bridge at ${cfg.keyring}` : '', hostHelper ? 'your machine\'s CLI sign-ins through the host helper (by reference)' : ''].filter(Boolean).join(' and ')}`);
+    x.summary.push(`credentials: ${[o.connections ? 'stored connections' : '', bridge ? `the keyring bridge at ${cfg.keyring}` : '', credsFile ? `the credentials file ${credsFile.name} (locked until a person enters its password)` : '', signIns ? (signIns === hostHelper ? 'your machine\'s CLI sign-ins through the host helper (by reference)' : 'a person\'s CLI sign-ins through their own dop helper (by reference)') : ''].filter(Boolean).join(' and ')}`);
   } else x.summary.push('credentials: none (no keyring bridge): steps that need a credential stop');
 
   let port: import('@devops-operator/core').DockerPort | undefined;
@@ -243,16 +252,26 @@ export async function execution(cfg: ExecutionConfig, o: { workspace: string; st
       servers.push(await x.egress.listen(cfg.egress.listen));
       x.summary.push(`egress: proxy on ${cfg.egress.listen.host}:${cfg.egress.listen.port}, workers use ${cfg.egress.url}`);
     } else x.summary.push('egress: none: workers reach nothing outside');
+    // a native dop: the person's local folders (and with --whole-home the home) mounted as their own uid
+    const native = isNative() ? core.nativeRuntime() : undefined;
     x.workers = new core.WorkerPool({
       docker, workspace: o.workspace, image: cfg.toolbox, network: cfg.kubernetes ? core.POD_NETWORK : cfg.network,
+      ...(native ? { user: `${native.uid}:${native.gid}`, mounts: () => native.folders.plan(), prepare: native.prepare, ...(native.wholeHome ? { gate: () => native.wholeHome!.gate() } : {}) } : {}),
       ...(cfg.size?.cpus ? { cpus: cfg.size.cpus } : {}), ...(cfg.size?.memoryMb ? { memoryMb: cfg.size.memoryMb } : {}),
       ...(x.egress && cfg.egress ? { egress: { proxy: x.egress, url: cfg.egress.url } } : {}),
     });
+    if (native?.wholeHome) {
+      // which files a command read in the home is not observable: the audit says the whole home was there
+      x.workers.onStart((task, name) => o.store.audit({ actor: 'dop', kind: 'worker.whole-home', data: { workspace: o.workspace, task, worker: name, home: native.home } }));
+      x.summary.push(`workers: the whole home ${native.home} read-only in each (--whole-home), after a person confirms what agents get`);
+    }
+    if (native) { const v = native.folders.view(); if (v.dirs.length) x.summary.push(`workers: local folders ${v.dirs.map((d) => `${d.path} (${d.rw ? 'read-write' : 'read-only'})`).join(', ')}, as uid ${native.uid}${v.userns ? ', --userns=keep-id' : ''}`); }
     const sized = `${cfg.size?.cpus ?? 1} CPU, ${cfg.size?.memoryMb ?? 1024} MiB each${cfg.kubernetes ? `, asking ${cfg.size?.requests ? `${cfg.size.requests.cpu} / ${cfg.size.requests.memory}` : '100m / 128Mi'}` : ''}`;
     x.summary.push(cfg.kubernetes
       ? `workers: pods of ${cfg.toolbox} in namespace ${cfg.kubernetes.namespace} (its NetworkPolicy: the egress proxy only), ${sized}`
       : `workers: ${cfg.toolbox} on network ${cfg.network}, through ${cfg.docker}, ${sized}`);
-  } else x.summary.push('workers: none: commands run on this host, with no credentials, and not at all once core holds any (dry-run and development only)');
+  } else if (isNative()) x.summary.push(`workers: none: ${core.nativeRuntime()?.sandbox.why ?? 'no container engine'} (a native dop never runs commands on this host)`);
+  else x.summary.push('workers: none: commands run on this host, with no credentials, and not at all once core holds any (dry-run and development only)');
 
   x.close = async () => { await Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r())))); };
   return x;

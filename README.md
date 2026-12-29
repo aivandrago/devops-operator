@@ -99,7 +99,8 @@ dop local run task new TEST-1 "Check what is visible in the cluster"
 
 Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Everything starts in dry-run: Claude
 triages and plans, and changes nothing. Step by step: [docs/quick-start.md](docs/quick-start.md) and
-[docs/laptop.md](docs/laptop.md).
+[docs/laptop.md](docs/laptop.md). A newer dop later: `dop local update` (a backup first, back by itself if it fails:
+[docs/upgrade.md](docs/upgrade.md)).
 
 ### Podman
 
@@ -134,12 +135,13 @@ Without any sign-in, for one person on their own machine:
 - It answers only to a localhost address, and writes need the dashboard's own header, so a web page cannot drive it.
 - Outside Docker: `serve --no-auth --as <you> --roles platform-lead`, on 127.0.0.1 only.
 
-The example resources are in dry-run, so Claude triages and plans but changes nothing. Put your own resource folder
-in place of `./examples/agents` in `compose.yaml`.
+A fresh install starts empty: one profile, `main`, in dry-run, with no agent, tool server or playbook. Add what you
+need in Settings ("Add from template"), or mount your own resource folder at `/op/agents` (the commented line in
+`compose.yaml`). `examples/agents` is a catalogue of sample resources to copy from; dop never loads it by itself.
 
 - **Several jobs or clients:** add a `Workspace` per job to the resource folder and start `serve --ws all`: the bar at the top
   switches between them, with its own colour, tickets, people and credentials. With workers, run one `serve` per job.
-- **Credentials:** Sources → Systems → List stores them encrypted per workspace: Claude, Jira, Linear, AWS, GitHub, Bitbucket,
+- **Credentials:** Connections → All sign-ins stores them encrypted per workspace: Claude, Jira, Linear, AWS, GitHub, Bitbucket,
   git over HTTPS, Gitea (Azure, Google Cloud and Jenkins are stored, not used yet). The key is in the separate `key` volume:
   do not back it up together with `data`.
 - **Data:** the `data` volume holds the state, the config versions and the sign-in files. Remove it with `docker compose down -v`.
@@ -147,7 +149,8 @@ in place of `./examples/agents` in `compose.yaml`.
 - **Container:** core runs as a non-root user with a read-only root and no capabilities.
 
 From source instead: Node ≥ 22.13, `npm ci && npm run build`, then
-`node packages/cli/dist/main.js serve --agents examples/agents --data ./data`.
+`node packages/cli/dist/main.js serve --agents images/core/agents --data ./data` (the base install;
+`--agents examples/agents` for the sample resources).
 
 ### Several jobs
 

@@ -126,11 +126,13 @@ export class Recheck {
   private mine(d: unknown): boolean { return sameWorkspace(this.o.workspace, (d as { workspace?: string }).workspace); }
 
   /** The last check of each fact (of the last 90 days). */
-  stamps(): Map<number, CheckStamp> {
+  stamps(sinceMs = RECHECK_STALE_MS): Map<number, CheckStamp> {
     const out = new Map<number, CheckStamp>();
-    for (const r of this.o.store.auditOf(['knowledge.checked'], { sinceMs: this.now - RECHECK_STALE_MS })) {
+    // a knowledge re-check after a task that a person took back (knowledge-after.ts): its stamps no longer count
+    const undone = new Set(this.o.store.auditOf(['knowledge.recheck.undone']).filter((r) => this.mine(r.data)).map((r) => Number((r.data as { run?: number }).run)));
+    for (const r of this.o.store.auditOf(['knowledge.checked'], { sinceMs: this.now - sinceMs })) {
       const d = r.data as CheckStamp & { workspace?: string };
-      if (this.mine(d)) out.set(d.fact, { fact: d.fact, at: typeof d.at === 'number' ? d.at : r.at, verdict: d.verdict, by: d.by ?? [], ...(d.quote ? { quote: d.quote } : {}), ...(d.correction ? { correction: d.correction } : {}), run: d.run });
+      if (this.mine(d) && !undone.has(d.run)) out.set(d.fact, { fact: d.fact, at: typeof d.at === 'number' ? d.at : r.at, verdict: d.verdict, by: d.by ?? [], ...(d.quote ? { quote: d.quote } : {}), ...(d.correction ? { correction: d.correction } : {}), run: d.run });
     }
     return out;
   }

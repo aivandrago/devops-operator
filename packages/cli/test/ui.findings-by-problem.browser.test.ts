@@ -151,7 +151,8 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and the Fleet findings bloc
       expect(await page.getAttribute(`[data-fd-rule="${top.key}"] > summary [data-fd-trend]`, 'data-fd-trend')).toBe(String(top.wk - top.prev));
       expect(await page.locator(`[data-fd-rule="${top.key}"] > summary [data-spk]`).count()).toBe(1);
       expect(await page.textContent(`[data-fd-all="${top.key}"]`)).toBe(`All ${top.hostN} hosts with this problem →`);
-      // the proposals and their actions stay below
+      // the proposals and their actions stay below, folded (owner 2026-12-28) until opened
+      await page.click('[data-fold-toggle=proposals]');
       await page.waitForSelector('[data-blk=proposals] [data-findings] [data-finding] [data-fa-fix]');
       await shot('findings-page-top');
       // a click unfolds a row; the keyboard: rows take the focus, Enter unfolds

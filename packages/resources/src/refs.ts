@@ -3,8 +3,10 @@
  * A broken reference makes the referring resource Invalid, so it is never used half-configured.
  */
 import type { Catalogue, Entry } from './loader.js';
+import { intakeRepositories } from './repos.js';
+import { readOnlyGit, referenceSource } from './kinds.js';
 import type { Agent, CloudAccount, Credential, Intake, Kind, ModelConfig, ModelProvider, ModelsSettings, OrgUnit, Playbook, Policy, Service, Source, ToolServer, Workspace } from './kinds.js';
-import { allowSelects, globToRegExp } from './glob.js';
+import { allowSelects, globMatch, globToRegExp } from './glob.js';
 import { canonicalJson, sha256 } from './hash.js';
 
 const REQUIRED_BY_CREDENTIAL: Record<Credential['spec']['type'], (keyof Credential['spec'])[]> = {
@@ -49,6 +51,10 @@ function privateHost(url: string): boolean {
 }
 /** Static tokens core may send to an mcp-http server as its Authorization header (core broker.ts HEADER_TYPES). */
 const MCP_HEADER: Credential['spec']['type'][] = ['github-token', 'linear-token', 'gitea-token', 'atlassian-token', 'jenkins-token', 'host-config'];
+/** The credential types a reference source may give its root secret to (docs/cli-credentials.md). */
+const REFERENCE_TYPES: Record<'cli' | 'git-credential' | 'netrc', Credential['spec']['type'][]> = {
+  cli: ['github-token', 'git-https'], 'git-credential': ['github-token', 'git-https', 'bitbucket-token'], netrc: ['github-token', 'git-https', 'bitbucket-token'],
+};
 const CORE_ONLY: Credential['spec']['type'][] = ['atlassian-token', 'slack-bot', 'anthropic-api', 'linear-token', 'gitea-token', 'alertmanager-auth', 'db-login', 'monitoring-auth', 'model-api'];
 /** Database servers core queries itself (sql_query): their two tools. */
 export const DB_TYPES: ToolServer['spec']['type'][] = ['postgres', 'mysql', 'sqlite'];
@@ -106,8 +112,24 @@ function listed(list: string[], repo: string): boolean {
 }
 
 /** `partial`: the catalogue has one workspace of several, so a name that only another one has cannot be told from a typo. */
+/** What an agent's schedule (SPEC §5.21) gets wrong that the schema cannot see: the zone, empty windows, escalation. */
+export function scheduleRefs(s: Agent['spec']['schedule']): string[] {
+  if (!s) return [];
+  const out: string[] = [];
+  try { new Intl.DateTimeFormat('en-US', { timeZone: s.timezone }); } catch { out.push(`spec.schedule.timezone: ${s.timezone} is not a time zone (an IANA name, e.g. Europe/Amsterdam)`); }
+  s.watch.forEach((w, i) => { if (w.from === w.to && w.from !== '00:00') out.push(`spec.schedule.watch[${i}]: from and to are both ${w.from}; 00:00 to 24:00 is the whole day`); });
+  for (const d of s.holidays?.dates ?? []) { const [x, y] = d.split('..'); if (Number.isNaN(Date.parse(`${x}T00:00:00Z`)) || (y && (Number.isNaN(Date.parse(`${y}T00:00:00Z`)) || y < x!))) out.push(`spec.schedule.holidays.dates: ${d} is not a day or a range from an earlier to a later day`); }
+  (s.escalate ?? []).forEach((x, i) => {
+    if (!!x.person === !!x.role) out.push(`spec.schedule.escalate[${i}]: a person or a role, one of them`);
+    if (x.channels.includes('slack') && !x.slack) out.push(`spec.schedule.escalate[${i}]: slack needs the channel or user it posts to (slack: "#oncall")`);
+    if (x.channels.includes('telegram') && !x.telegram) out.push(`spec.schedule.escalate[${i}]: telegram needs the chat id`);
+  });
+  return out;
+}
+
 export function checkReferences(cat: Catalogue, readRelative: (rel: string) => string | undefined, partial = false): void {
-  const ready = cat.entries.filter((e) => e.status === 'Ready' && e.resource);
+  // the one-repository intakes of an Intake that lists repositories are checked as intakes of their own (SPEC §5.20)
+  const ready = [...cat.entries, ...cat.derived].filter((e) => e.status === 'Ready' && e.resource);
 
   // A resource in workspace W sees W's resources and the shared ones. A shared resource is usable by any workspace,
   // so a name it references must exist in the shared scope or in at least one workspace.
@@ -160,10 +182,29 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
       }
       case 'Policy': {
         routeRefs(e, (e.resource as Policy).spec.models);
+        // night actions (SPEC §5.21.5): one exact step each, a unique id, an agent that exists
+        const seen = new Set<string>();
+        ((e.resource as Policy).spec.nightActions ?? []).forEach((n, k) => {
+          if (seen.has(n.id)) e.errors.push(`spec.nightActions[${k}].id: ${n.id} twice`);
+          seen.add(n.id);
+          if (!!n.change === !!n.commands) e.errors.push(`spec.nightActions[${k}]: exactly one of change or commands (one exact step)`);
+          if (n.agent) need(e, 'Agent', n.agent, `spec.nightActions[${k}].agent`);
+        });
         const a = (e.resource as Policy).spec.improve?.autoFile;
         if (!a) break;
         const hit = need(e, 'Intake', a.tracker, 'spec.improve.autoFile.tracker');
-        if (hit) e.errors.push(...autoFileProblems(a, hit.resource as Intake));
+        // an Intake that lists repositories files in its first repository with the role tickets (SPEC §5.20)
+        const into = hit?.expanded ? ready.find((x) => x.via === hit.name && x.workspace === hit.workspace) : hit;
+        if (hit?.expanded && !into) e.errors.push(`spec.improve.autoFile.tracker: Intake ${a.tracker} has no repository with the role tickets`);
+        if (into) e.errors.push(...autoFileProblems(a, into.resource as Intake));
+        // a rule's intake must exist and take the rule's labels, like the tracker (SPEC §5.20.3)
+        const { project: _p, issueType: _i, ...labelsOnly } = a;
+        (a.rules ?? []).forEach((r, k) => {
+          const to = need(e, 'Intake', r.to, `spec.improve.autoFile.rules[${k}].to`);
+          const t = to?.expanded ? ready.find((x) => x.via === to.name && x.workspace === to.workspace) : to;
+          if (t) e.errors.push(...autoFileProblems(labelsOnly, t.resource as Intake).map((m) => m.replace('spec.improve.autoFile.', `spec.improve.autoFile.rules[${k}]: `)));
+          if (!r.kinds?.length && !r.words?.length) e.errors.push(`spec.improve.autoFile.rules[${k}]: give kinds or words, or it takes every finding`);
+        });
         break;
       }
       case 'ModelConfig': {
@@ -221,7 +262,7 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
           if (t.spec.url || t.spec.agentCard) e.errors.push('spec.url: the address of a gitea server comes from its stored connection');
         }
         if (t.spec.monitoring && t.spec.type !== 'monitoring') e.errors.push('spec.monitoring: only for a monitoring server');
-        if (t.spec.type === 'monitoring' && (t.spec.credential || t.spec.url || t.spec.agentCard || t.spec.image || t.spec.command)) e.errors.push('spec: a monitoring server uses the stored monitoring connections (Sources → Systems → List); it takes no credential, address or image');
+        if (t.spec.type === 'monitoring' && (t.spec.credential || t.spec.url || t.spec.agentCard || t.spec.image || t.spec.command)) e.errors.push('spec: a monitoring server uses the stored monitoring connections (Connections → All sign-ins); it takes no credential, address or image');
         if (t.spec.db && !DB_TYPES.includes(t.spec.type)) e.errors.push('spec.db: only for a postgres, mysql or sqlite server');
         if (DB_TYPES.includes(t.spec.type)) {
           const db = t.spec.db;
@@ -322,7 +363,19 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
       case 'Credential': {
         const c = e.resource as Credential;
         if (!e.workspace && c.spec.source) e.errors.push('metadata.workspace: a credential with a source must belong to a workspace');
-        if (c.spec.source && !c.spec.source.keychain === !c.spec.source.store) e.errors.push('spec.source: either keychain or store');
+        if (c.spec.source) {
+          const src = c.spec.source;
+          const ways = [src.keychain, src.store, src.cli, src['git-credential'], src.netrc, src.file].filter((x) => x !== undefined).length;
+          if (ways !== 1) e.errors.push('spec.source: one of keychain, store, cli, git-credential, netrc or file');
+          if ((src.file === undefined) !== (src.item === undefined)) e.errors.push('spec.source: file and item go together (the credentials file and the id of its item)');
+          if (src.file !== undefined && !['github-token', 'git-https', 'bitbucket-token'].includes(c.spec.type)) e.errors.push(`spec.source: a ${c.spec.type} credential cannot come from a credentials file (it can for github-token, git-https, bitbucket-token)`);
+          const ref = referenceSource(src);
+          if ((src.host !== undefined || src.account !== undefined) && !src.cli) e.errors.push('spec.source: host and account are only for cli');
+          if (ref && !REFERENCE_TYPES[ref].includes(c.spec.type)) e.errors.push(`spec.source: a ${c.spec.type} credential cannot come from ${ref === 'cli' ? `the ${src.cli} CLI` : ref} (it can for ${REFERENCE_TYPES[ref].join(', ')})`);
+          if (src.cli === 'glab' && c.spec.type === 'github-token') e.errors.push('spec.source: glab signs in to GitLab: use type git-https');
+          if (src.cli === 'gh' && c.spec.type === 'git-https' && !src.host) e.errors.push('spec.source.host: gh for git-https names the host (a GitHub Enterprise server)');
+          if (c.spec.type === 'bitbucket-token' && ref && ref !== 'cli' && (src['git-credential'] ?? src.netrc) !== 'bitbucket.org') e.errors.push('spec.source: a bitbucket-token by reference is for bitbucket.org; another Bitbucket host is git-https');
+        }
         for (const f of REQUIRED_BY_CREDENTIAL[c.spec.type]) if (c.spec[f] === undefined) e.errors.push(`spec.${String(f)}: required for type ${c.spec.type}`);
         if (CORE_ONLY.includes(c.spec.type) && c.spec.heldBy === 'worker') e.errors.push(`spec.heldBy: ${c.spec.type} is held by core only`);
         if (c.spec.type === 'gitea-token') {
@@ -333,7 +386,11 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
             // owner/* is within the list only when the list has owner/* too
             else if (!(c.spec.repositories ?? []).some((x) => x.toLowerCase() === r.toLowerCase()) && !(!r.endsWith('/*') && listed(c.spec.repositories ?? [], r))) e.errors.push(`spec.writeRepositories: "${r}" is not in spec.repositories: a repository written in is also one read`);
           }
-        } else if (c.spec.writeRepositories) e.errors.push('spec.writeRepositories: only for type gitea-token');
+        } else if (c.spec.writeRepositories) {
+          // a git credential by reference is read-only until a person lists the repositories git may push to
+          if (!readOnlyGit(c.spec.source) || !['github-token', 'git-https', 'bitbucket-token'].includes(c.spec.type)) e.errors.push('spec.writeRepositories: only for type gitea-token, or a git credential by reference (source cli, git-credential, netrc or file)');
+          for (const r of c.spec.writeRepositories) if (!/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/.test(r)) e.errors.push(`spec.writeRepositories: "${r}" is not owner/name (group/sub/name on GitLab)`);
+        }
         if (c.spec.type === 'kubeconfig') {
           if (c.spec.cluster === 'in-cluster') {
             if (!c.spec.kubeServiceAccount) e.errors.push('spec.kubeServiceAccount: required for cluster in-cluster (<namespace>/<name>)');
@@ -362,6 +419,7 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
       case 'Agent': {
         const a = e.resource as Agent;
         need(e, 'ModelConfig', a.spec.model, 'spec.model');
+        e.errors.push(...scheduleRefs(a.spec.schedule));
         for (const type of Object.keys(READ_TOOLS)) {
           const same = (a.spec.tools ?? []).map((t) => t.server).filter((n) => (resolve(e, 'ToolServer', n)?.resource as ToolServer | undefined)?.spec.type === type);
           if (same.length > 1) e.errors.push(`spec.tools: one ${type} server per agent, not ${same.join(' and ')}`);
@@ -372,6 +430,13 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
           const tools = (srv.resource as ToolServer).spec.tools;
           for (const allow of t.allow) {
             if (!tools.some((x) => allowSelects(allow, x.name))) e.errors.push(`spec.tools[${i}].allow: "${allow}" matches no tool of ${t.server}`);
+          }
+          // only these repositories: inside what the server's credential lists (a scope never widens it)
+          if (t.repositories?.length) {
+            const sc = (srv.resource as ToolServer).spec.credential;
+            const list = sc ? (resolve(e, 'Credential', sc)?.resource as Credential | undefined)?.spec.repositories : undefined;
+            if (!list?.length) e.errors.push(`spec.tools[${i}].repositories: ${t.server} has no credential that lists repositories to narrow`);
+            else for (const r of t.repositories) if (!list.some((a) => globMatch(a.toLowerCase(), r.toLowerCase()))) e.errors.push(`spec.tools[${i}].repositories: ${r} is not in the repositories of ${sc} (${list.join(', ')})`);
           }
         }
         for (const c of a.spec.credentials ?? []) {
@@ -462,6 +527,27 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
       }
       case 'Intake': {
         const i = e.resource as Intake;
+        if (i.spec.repositories) {
+          // the list: each repository is checked as its own intake below; here what is about the list itself
+          if (i.spec.type !== 'gitea') { e.errors.push('spec.repositories: only a gitea intake lists repositories'); break; }
+          if (i.spec.repository) e.errors.push('spec: repository or repositories, not both');
+          const seen = new Map<string, number>();
+          i.spec.repositories.forEach((r, k) => {
+            const low = r.repository.toLowerCase();
+            if (seen.has(low)) e.errors.push(`spec.repositories[${k}]: ${r.repository} is listed twice`);
+            seen.set(low, k);
+            // the owner is a node of the knowledge tree (SPEC §5.20.2)
+            const own = r.owner ? /^(org|service):(.+)$/.exec(r.owner) : null;
+            if (own) need(e, own[1] === 'org' ? 'OrgUnit' : 'Service', own[2]!, `spec.repositories[${k}].owner`);
+          });
+          const names = intakeRepositories(i).filter((r) => r.roles.includes('tickets')).map((r) => r.name);
+          for (const n of names) {
+            if (names.filter((x) => x === n).length > 1) { e.errors.push(`spec.repositories: two repositories are read as "${n}": give them their own as`); break; }
+            const other = ready.find((x) => x.kind === 'Intake' && x !== e && x.name === n && x.via !== e.name && x.workspace === e.workspace);
+            if (other) e.errors.push(`spec.repositories: "${n}" is the name of ${other.via ? `a repository of Intake ${other.via}` : 'another Intake'}: give this repository another as`);
+          }
+          break;
+        }
         const co = need(e, 'Agent', i.spec.coordinator, 'spec.coordinator');
         if (co && (co.resource as Agent).spec.role !== 'coordinator') e.errors.push(`spec.coordinator: "${i.spec.coordinator}" is not a coordinator`);
         need(e, 'ModelConfig', i.spec.classifier, 'spec.classifier');
@@ -479,7 +565,7 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         if (i.spec.type === 'slack' && !i.spec.channels?.length) e.errors.push('spec.channels: a slack intake needs channels');
         if (i.spec.playbooks?.length) {
           // pinned playbooks: each must exist in every workspace that takes tickets from this intake (or be shared)
-          const wss = e.workspace ? [e.workspace] : ready.filter((w) => w.kind === 'Workspace' && ((w.resource as Workspace).spec.intake ?? []).includes(e.name)).map((w) => w.name);
+          const wss = e.workspace ? [e.workspace] : ready.filter((w) => w.kind === 'Workspace' && listsIntake(w, e)).map((w) => w.name);
           for (const p of i.spec.playbooks) {
             if (!wss.length) need(e, 'Playbook', p, 'spec.playbooks');
             for (const w of wss) need(e, 'Playbook', p, 'spec.playbooks', w);
@@ -487,7 +573,7 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         }
         if (i.spec.environment) {
           // only an environment the Policy has rules for, in every workspace that takes tickets from this intake
-          const wss = ready.filter((w) => w.kind === 'Workspace' && (e.workspace ? w.name === e.workspace : ((w.resource as Workspace).spec.intake ?? []).includes(e.name)));
+          const wss = ready.filter((w) => w.kind === 'Workspace' && (e.workspace ? w.name === e.workspace : listsIntake(w, e)));
           for (const w of wss) {
             const name = (w.resource as Workspace).spec.policy ?? 'default';
             const pol = resolve(e, 'Policy', name, w.name)?.resource as Policy | undefined;
@@ -602,5 +688,20 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
   const workspaces = new Set(ready.filter((e) => e.kind === 'Workspace').map((e) => e.name));
   for (const e of ready) if (e.workspace && !workspaces.has(e.workspace)) e.errors.push(`metadata.workspace: workspace "${e.workspace}" is not defined`);
 
+  // a repository's problem is the document's: it is fixed there, and a broken entry is never half-used
+  for (const d of cat.derived) {
+    const doc = cat.entries.find((x) => x.kind === 'Intake' && x.name === d.via && x.workspace === d.workspace);
+    if (doc) for (const m of d.errors) doc.errors.push(`spec.repositories[${d.viaIndex}] (${d.name}): ${m.replace(/^spec\.repository: /, '')}`);
+  }
   for (const e of ready) if (e.errors.length) e.status = 'Invalid';
+  for (const d of cat.derived) {
+    const doc = cat.entries.find((x) => x.kind === 'Intake' && x.name === d.via && x.workspace === d.workspace);
+    if (doc?.status === 'Invalid') { d.status = 'Invalid'; if (!d.errors.length) d.errors.push(`Intake ${d.via} needs a fix`); }
+  }
+}
+
+/** Does a Workspace take this shared intake: by its name, or by the name of the Intake that lists its repository? */
+function listsIntake(w: Entry, e: Entry): boolean {
+  const l = (w.resource as Workspace).spec.intake ?? [];
+  return l.includes(e.name) || (!!e.via && l.includes(e.via));
 }

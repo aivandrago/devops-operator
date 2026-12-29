@@ -1,5 +1,5 @@
 export { TRANSITIONS, TERMINAL, TransitionError, canMove, move } from './lifecycle.js';
-export { makeRedactor, secretKinds, type Redactor } from './redact.js';
+export { makeRedactor, newPlaceholders, newSecrets, REDACTED_MARK, secretKinds, secretRefusal, type NewSecrets, type Redactor } from './redact.js';
 export { accessCard, parseAccess, isAccessAsk, checkRequest, requestOfCredential, secretsIn, AccessError, type AccessCard, type AccessRequest } from './access.js';
 export { SessionLog, plainText, type SessionLogOptions, type CommandSink, type CommandLog } from './sessions.js';
 export { runArgv, BASE_ENV, type RunOptions, type RunResult } from './run.js';
@@ -13,7 +13,7 @@ export { ScriptedModel, autoOutbox, type Script, type ScriptedCall } from './tes
 export { triageSchema, planSchema, reportSchema, type TriageAnswer, type PlanAnswer, type ReportAnswer } from './schemas.js';
 export { Operator, type OperatorOptions, type Ticket, type Outcome, type Runner, type TaskErrors } from './operator.js';
 export { Watcher, PROBES, BACKOFF_MS, untilTime, githubChecks, jiraStatus, httpStatus, dnsRecord, backoff, parseDuration, type Probe, type ProbeDeps, type ProbeResult, type WatchEvent, type WatcherOptions, PROBE_SERVICE, LOCAL_PROBES, signedDeps, type WatchService, type WatchSignIn, type RemoteCheck, type CheckOutcome, type CheckPlacement } from './watches.js';
-export { credentialHealth, type CredentialProbe, Broker, BrokerError, HEADER_TYPES, headerOf, secretParts, KeyringError, SocketKeyring, keychainValue, type BrokerOptions, type ConnectionSecrets, type KeyringPort, type MintContext, type Minted, type Minter } from './broker.js';
+export { credentialHealth, credentialHistory, type CredentialProbe, Broker, BrokerError, HEADER_TYPES, headerOf, secretParts, KeyringError, SocketKeyring, keychainValue, type BrokerOptions, type ConnectionSecrets, type KeyringPort, type MintContext, type Minted, type Minter } from './broker.js';
 export { PROVIDERS, provider, splitFields, setMonitoringHttp, stsRequest, claudeRoute, type Provider, type ConnectionField, type ConnFetch, type CredentialType } from './connections.js';
 export { ConnectionService, intakeTracker, type ConnectionServiceOptions, type ConnectionView } from './connection-service.js';
 export { LinearClient, LinearError, linearFilter, linearTracker, commentId, type LinearOptions, type LinearSelect } from './linear.js';
@@ -42,10 +42,13 @@ export { MonitoringService, MonError, RateLimit, MONITORING_PROVIDERS, MONITORIN
 export { DbRunner, runnerInput, egressPolicy, DB_RUN_LABEL, DB_RUNNER_USER, DB_RUN_DIR, DB_RUNNER_ENTRY, type DbRunnerOptions, type DbDest, type PolicyPort } from './db-runner.js';
 export { DbService, DbError, type DbChange, type DbChangeState, type DbContext, type DbServiceOptions } from './db-service.js';
 export { workerDbExec, parseCsv, parseBatch, readTables, maskTable, sensitiveColumn, tableText, readCommand, writeCommand, explainCommand, targetOf, rowsOf, planRows, MASK, type ClientRun, type ClientResult, type DbExec, type DbLogin, type DbTarget, type Table } from './db.js';
-export { ChatService, ChatError, parseChatContext, isTaskKey, SSH_CARD_TTL_MS, type ChatContext, type ChatGroup, type ChatAbout, type ChatTagEdit, type SshCard, type SshCardState, type ChatIssueLink, cardApproval, isApprovalWords, type CardViewer, type CardApproval } from './chat.js';
+export { ChatService, ChatError, isDutyAsk, parseChatContext, isTaskKey, SSH_CARD_TTL_MS, type ChatContext, type ChatGroup, type ChatAbout, type ChatTagEdit, type SshCard, type SshCardState, type ChatIssueLink, cardApproval, isApprovalWords, type CardViewer, type CardApproval } from './chat.js';
 export { allowOptions, checkRules, cleanupChange, cleanupSuggestions, expiryFrom, ruleKind, ruleScope, grantScope, permissionGranted, permissionHits, PermissionError, prefixOf, ruleFromCard, ruleId, ruleView, testCommand, withRules, GRANT_MS, type AllowChoice, type AllowOptions, type CleanupSuggestion, type RuleKind } from './permissions.js';
 export { ChatIssues, ChatIssueError, unreadReason, type IssueTarget, type IssueCard, type ChatIssueInput, type IssueProvider } from './chat-issue.js';
 export { ChatDirect, ChatDirectError, createIntent, ownWords, DIRECT_LIMIT, DIRECT_PER_MESSAGE, type DirectKind, type DirectAsker, type DirectState, type ChatDirectOptions } from './chat-direct.js';
+export { ChatAnswers, ChatAnswersError, ANSWER_CARD_TTL_MS, type AnswerCard as ChatAnswerCard, type AnswerCardState as ChatAnswerCardState, type ChatAnswersOptions } from './chat-answers.js';
+export { questionsNow, sameQuestion, splitAnswers, joinAnswers, partialAnswers, composeAnswers, isOpenAnswer, openChoiceOf, dedupeQuestions, asksSame, questionWords, OPEN_TEXT, type OpenChoice, type TaskQuestions } from './task-questions.js';
+export { ChatAccess, ChatAccessError, sudoProblem, pathProblem, changedLines, ACCESS_HOURS, ACCESS_MAX_HOURS, ACCESS_CARD_TTL_MS, ACCESS_IDLE_MS, ACCESS_MAX_ITEMS, type AccessItem, type AccessItemKind, type AccessScope, type AccessCard as ChatAccessCard, type AccessCardState, type AccessState, type AccessSettings, type ChatAccessOptions, accessSettings } from './chat-access.js';
 export { opensshRunner, sshTools, runSshCommand, stopHost, parseArgv, knownHostsOf, sshConfigFor, type SshRunner, type SshRunRequest, type SshRunResult, type SshServerDeps, type SshToolOptions } from './ssh-tools.js';
 export { generateSshKey, publicLineOf, authorizedKeysLine, trustedCaLine, parseKeyscan, parsePublicLine, fingerprint as sshFingerprint, fingerprintCommand, type SshKeyPair, type ScannedKey } from './ssh-keys.js';
 export { TOPICS, TOPIC_SLUGS, MAX_TOPICS, isTopic, topicsByKeywords, topicOfTheme, topicsOfFinding, pickTopics, mergeTopics, takeTopics, topicAsk, type Topic } from './topics.js';
@@ -55,7 +58,7 @@ export { Outbox, OutboxError, outboxPolicy, detectLang, jargonIn, templateText, 
 export { message as outboxMessage } from './daemon.js';
 export { SlackService, type SlackLogin, type SlackServiceOptions } from './slack-service.js';
 export { SlackJudge, sift, plain, relatedTasks, type Verdict, type Sifted, type OpenTask } from './slack-filter.js';
-export { recordUsage, usageView, usageByService, SLACK_SPEND, type UsageView, type ServiceSpend, type TokenSum, type Stage } from './usage.js';
+export { recordUsage, usageView, SLACK_SPEND, type UsageView, type TokenSum, type Stage } from './usage.js';
 export { SlackIntake, type SlackCounts, type SlackMessage, type SlackClassifier, type Route, type SlackIntakeOptions, type WatchedChannel } from './slack-intake.js';
 export { Daemon, type CommentPlan, type DaemonOptions, type TickResult } from './daemon.js';
 export { diagnose, tail, NEEDS_PERSON, type Diagnosis, type Cause, type Failure } from './diagnose.js';
@@ -98,12 +101,15 @@ export { PollerHub, PushError, POLLER_GROUPS, type Assignment, type PollerGroup,
 export { pollerEgressHosts, proxyFetch, tunnelAgent, type ProxyRoute } from './poller-egress.js';
 export { PollerRunner, type PollerRunnerOptions, type CoreFetch, type CycleResult, type PollerCluster, type ClusterGate } from './poller-runner.js';
 export { WebhookReceiver, TokenBucket, RECEIVER_DEFAULTS, type WebhookReceiverOptions, type ReceiverLimits } from './receiver.js';
-export { KnowledgeTree, serviceOf, signalsOf, resolveTaskService, taskService, scopesOf, assembleKnowledge, knowledgeTools, narrowAgent, knowledgeBudget, defaultNode, knownNode, DEFAULT_KNOWLEDGE_TOKENS, type TaskSignals, type ServiceMatch, type Scopes, type ContextItem, type Assembled, type TreeNode } from './knowledge.js';
+export { KnowledgeTree, serviceOf, signalsOf, resolveTaskService, taskService, recordTaskService, suggestService, serviceNamedIn, taskText, type ServiceSuggestion, type ServiceVia, scopesOf, assembleKnowledge, knowledgeTools, narrowAgent, knowledgeBudget, defaultNode, knownNode, DEFAULT_KNOWLEDGE_TOKENS, type TaskSignals, type ServiceMatch, type Scopes, type ContextItem, type Assembled, type TreeNode } from './knowledge.js';
 export { DocsSync, syncRepo, chunkMarkdown, giteaDocs, githubDocs, bitbucketDocs, docsHostFor, DOCS_DEFAULTS, type DocsHost, type DocsFile, type DocsHostFor, type Chunk, type RepoSpec } from './docs-sync.js';
 export { KnowledgeView, blanksOf, type FillSuggestions } from './knowledge-view.js';
+export { repositoriesView, repoOwner, companyOf, intakeDocuments, inRepoList, type RepoRow, type RepoOwner, type RepoRole, type RepoConnection } from './repositories.js';
+export { AfterTask, AFTER_DEFAULTS, AFTER_MAX_FACTS, AFTER_MAX_CHANGES, AFTER_MAX_VERIFY, AFTER_SCHEMA, AFTER_SYSTEM, VERIFY_TOOLS, afterSettings, type AfterSettings, type AfterRun, type AfterItem, type AfterTrigger, type AfterOptions, type Verifier, type VerifyTool } from './knowledge-after.js';
 export { Recheck, docsReader, sourcesReader, clusterReader, RECHECK_SCHEMA, RECHECK_SYSTEM, RECHECK_PER_DAY, RECHECK_PER_CALL, RECHECK_RUN_USD, RECHECK_STALE_MS, RECHECK_AGAIN_MS, type RecheckReader, type RecheckEvidence, type CheckStamp, type CheckVerdict } from './knowledge-recheck.js';
 export { KnowledgeSources, SourceError, SOURCE_FACTS_MAX, SOURCE_FACTS_SCHEMA, SOURCE_FACTS_SYSTEM, SOURCE_EVERY_MS, type KnowledgeSource, type SourceKind } from './knowledge-sources.js';
-export { KnowledgeTransfer, KnowledgeTransferError, KNOWLEDGE_SCHEMA, MAX_EXPORT_FACTS, DUPLICATE_SCORE, alike, pathOf, findNode, toMarkdown, fromMarkdown, type KnowledgeBundle, type KnowledgePlan, type ImportBatch, type XFact, type XLearned, type XNode, type PlanFact, type PlanNode, type Masked } from './knowledge-transfer.js';
+export { DOCS_SERVICE, DOC_EXT, DOC_CALLS_MAX, DOC_USD_MAX, decodeText, docFiles, docSections, docParts, type DocsPlan, type DocPlanFact, type DocPlanFile, type DocsAi } from './knowledge-doc-import.js';
+export { isDopMarkdown, type DocsRead, type ExportRead, KnowledgeTransfer, KnowledgeTransferError, KNOWLEDGE_SCHEMA, MAX_EXPORT_FACTS, DUPLICATE_SCORE, alike, pathOf, findNode, toMarkdown, fromMarkdown, type KnowledgeBundle, type KnowledgePlan, type ImportBatch, type XFact, type XLearned, type XNode, type PlanFact, type PlanNode, type Masked } from './knowledge-transfer.js';
 export { zip, unzip, isZip, crc32, ZipError, type ZipFile } from './zip.js';
 export { BranchConfirm, BranchError, BRANCH_MAX, BRANCH_UNDO_MS, factStamp, type BranchItem, type BranchPreview, type BranchBatch } from './knowledge-branch.js';
 export { AnswerKnowledge, AnswerKnowledgeError, ANSWER_FACTS_SCHEMA, ANSWER_FACTS_SYSTEM, ANSWER_FACTS_MAX, type AnswerFacts } from './knowledge-answers.js';
@@ -142,13 +148,33 @@ export { OidcIssuer, IssuerError, verifyJwt, thumbprint, checkIssuerUrl, KEY_ROL
 export { CloudService, CloudError, AwsClient, GcpClient, signV4, cloudTemplates, cloudAccountYaml, awsTrustPolicy, awsGuardPolicy, audienceOf, subjectOf, gcpProviderName, gcpPrincipal, awsEndpoint, gcpEndpoint, AWS_AUDIENCE, AWS_WRITE_ACTIONS, GCP_WRITE_PERMISSIONS, type CloudFetch, type CloudServiceOptions, type CloudAccountView, type CheckResult as CloudCheckResult, type Inventory as CloudInventory, type AwsEndpoint, type GcpEndpoint, type CloudTemplates } from './cloud-accounts.js';
 export { ProdWatch, ProdError, resolveEnvs, prodSignals, normEnv, envOfLabels, prodSeverity, subjectKey, isSubjectKey, isProdMuteFor, ENV_LABELS, SUBJECT_KINDS, PROD_MUTE_FOR, type ProdInputs, type ProdSignal, type ProdView, type ProdProblem, type ProdMuted, type ProdChange, type ProdStatus, type Subject as ProdSubject, type EnvOverride, type SubjectKind, type ProdWatchOptions } from './prod.js';
 export { offerFor, offerText, isOpsPlaybook, OPS_SOURCE, OPS_PLAYBOOK_HINT, type Offer } from './fit.js';
+export { pickFallback, fallbacksOf, isQuestion, runbookFor, NEEDS_PLAYBOOK_ACTIONS, type FallbackPick } from './fallback.js';
+export { QuestionReminders, questionPlan, waitMs, DEFAULT_REMIND, DEFAULT_ESCALATE_AFTER, DEFAULT_EXPIRE, type QuestionWait, type QuestionSettings } from './question-reminders.js';
 export {
   BUILTIN_NEEDS, needsOf, resolveNeeds, nodeFor, listAsks, getAsk, addAsk, askPerson, askRecipients, PERSON_ASKS_PER_HOUR, answerAsk, undoAskFact, answersNote, askView, factText, knowledgeGaps, gapsOfNode, askTool, AskError,
   type Need, type Resolved, type Missing, type Ask, type AskQuestion, type AskAnswer, type NodeGaps, type GapQuestion,
 } from './task-knowledge.js';
 export { STARTER_DOC_SITES, taskKnowledge, siteCovers, checkDocUrl, privateAddress, cleanHtml, fetchDoc, docTool, clearDocCache, httpsDocGet, type DocGet, type DocResponse } from './doc-fetch.js';
 export { scanHost, mountPlan, claudeMemory, claudeMemoryFiles, claudeProjects, permissionRules, memorySecretWhy, secretValue, secretKey, adminLooking, parseIni, slug as discoverSlug, KNOWN_PATHS, GROUP_TITLES, CONTAINER_ROOT, type HostLayout, type Discovery, type Finding, type Draft as DiscoverDraft, type DiscoverWarning, type Mount, type MemoryCandidate, type KnownPath } from './discover.js';
-export { LocalHostHelper, SocketHostHelper, HostHelperError, hostHelperServer, hostConfigMinter, hostHeader, helperExec, hostHelperFromEnv, type HostHelper, type Resolved as HostResolved } from './host-helper.js';
+export { LocalHostHelper, SocketHostHelper, HostHelperError, hostHelperServer, hostConfigMinter, hostHeader, helperExec, hostHelperFromEnv, personHelperClient, personHelperFromEnv, type HostHelper, type HelperHello, type Resolved as HostResolved } from './host-helper.js';
+export { PersonHelper, readHelperConfig, writeShared, helperConfigPath, helperAuditPath, type Shared, type HelperConfig } from './person-helper.js';
 export { DiscoverService, DiscoverError, type DiscoverServiceOptions } from './discover-service.js';
+export { CliCredsService, CliCredsError, type CliCredsOptions } from './cli-creds-service.js';
+export { CREDS_FILE_MAGIC, KDF_DEFAULT, PASSWORD_MIN, CredsFileError, readCredsHeader, encryptCredsFile, decryptCredsFile, newItemId, keepIds, type CredsItem, type CredsItemMeta, type CredsHeader, type CredsPayload } from './creds-file.js';
+export { CredsFileService, CredsFileLockedError, credsFileFromEnv, MAX_TRIES as CREDS_FILE_MAX_TRIES, LOCKOUT_MS as CREDS_FILE_LOCKOUT_MS, type CredsFileView, type ProfileCtx as CredsFileProfile } from './creds-file-service.js';
+export { mountPlan as localMountPlan, dirProblem, parseDirs, formatDirs, LocalFolders, LocalFoldersError, PROTECTED_FILES, PROTECTED_DIRS, BROWSER_PROFILES, type LocalDir, type MountPlan as LocalMountPlan } from './local-mounts.js';
+export { homeInventory, homeWarnings, sshKeys, WholeHomeGate, WholeHomeError, type HomeInventory, type HomeItem } from './whole-home.js';
+export { nativeRuntime, resetNativeRuntime, type NativeRuntime } from './native-runtime.js';
+export { scanCliSignIns, sourceSecret, credentialReach, describeSource, pushGuard, parseGhStatus, parseGlabStatus, parseNetrc, parseCredentialFill, remoteHost, remoteHosts, gitRepoConfigs, cliExec, SourceGoneError, SourceUnreachableError, sameSource, homeOwnerProblem, runContext, credentialCheck, type RunContext, type CliScan, type CliSignIn, type CliExec, type Reach, type ReachFetch } from './cli-creds.js';
+export { OnCall, OnCallError, ALL_WATCHES, matchNightAction, nightActionProblems, stepWords, type OnSignal, type OnAgent, type OnPerson, type PageView, type NightReport, type OnSeverity, type RoundWatch, type PageChannel } from './oncall.js';
+export { dutyAt, dutyLine, windowsLine, intervals, segmentsOn, localParts, localToUtc, lastShift, clockWord, validTimezone, scheduleProblems, upcomingHolidays, type Duty, type Schedule } from './schedule.js';
+export { holidaysIn, holidayOn, nextHolidays, easter, orthodoxEaster, HOLIDAY_CALENDARS, type Holiday } from './holidays.js';
 export { agentStats, toolMatches, type AgentStats, type RecipeStats, type VersionStats, type StatsFinding, type RunSum } from './agent-stats.js';
+export { agentToolRows, builtinServers, builtinSpec, describeServer, levelOf as toolLevelOf, presetOf, allowOf, withLevel, toolsAsk, grantRepositories, narrowRepositories, type AgentToolRow, type ToolLevel } from './agent-tools.js';
+export { SYSTEMS, connectHref, connectionCards, planBundle, removalPlan, systemOf, signInHow, connectAsk, systemGroups, systemsView, type SystemGroup, type SystemsView, type SystemRead, type ModelSignIn, type UnusedSignIn, type ReadState, type GroupsInput, type BundleRequest, type BundleContext, type ConnectionCard, type SystemDef } from './connect-system.js';
 export { CHECK_COMMANDS, CHECK_EVERY_MS, CheckError, checkHostsOf, checkPlan, lastCheck, parseDf, parseDfInodes, parseDockerDf, parseFree, parseUptime, runServerCheck, type CheckPlan, type ServerCheck } from './server-check.js';
+export * from './route-findings.js';
+export * from './team-repos.js';
+export * from './memory-pr.js';
+export * from './failures.js';
+export * from './autofix.js';

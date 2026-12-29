@@ -3,7 +3,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RecordProfile, RecordStateStore, SqliteStateStore, backupGate, exportRows, openProfileState, rowsDigest, type KurwaStore, type StateStore } from '../src/index.js';
+import { RecordProfile, RecordStateStore, SqliteStateStore, backupGate, storeAway, exportRows, openProfileState, rowsDigest, type KurwaStore, type StateStore } from '../src/index.js';
 import { openSqlite } from '../src/sqlite-load.js';
 import { stateStoreContract, type Clock } from './contract.js';
 
@@ -89,6 +89,79 @@ describe.skipIf(!ON_CLUSTER)('record on the cluster: the leader killed during wr
       s2.close();
     } finally { await cl.stop(); }
   }, 120_000);
+});
+
+describe.skipIf(!ON_CLUSTER)('record on the cluster: the whole cluster stalls (every replica busy at once, as while each packs its snapshot)', () => {
+  // the read requests the replicas got (each replica's /metrics), over all three
+  const reads = async (cl: TestCluster) => {
+    let n = 0;
+    for (const h of cl.http) {
+      const t = await (await fetch(`http://${h}/metrics`, { signal: AbortSignal.timeout(2000) })).text();
+      n += Number(/^kurwa_request_seconds_count\{kind="read"\} (\d+)/m.exec(t)?.[1] ?? 0);
+    }
+    return n;
+  };
+  // stops every replica for `ms` from another process (a call holds this thread)
+  const stall = (cl: TestCluster, ms: number) => {
+    const pids = [0, 1, 2].map((i) => cl.pid(i)).join(' ');
+    spawn('sh', ['-c', `kill -STOP ${pids}; sleep ${ms / 1000}; kill -CONT ${pids}`], { stdio: 'ignore' });
+  };
+  const kvOf = (s: StateStore) => (s as RecordStateStore).profile.kv;
+
+  it('a slow answer inside the budget is waited for once, not sent again every two seconds', async () => {
+    const cl = await threeReplicas(BIN!);
+    try {
+      const s = openProfileState(tmp(), 'sl', { env: clusterEnv(cl, { DOP_STORE_CLUSTER_TIMEOUT_MS: '8000', DOP_STORE_CLUSTER_STATUS_MS: '600000' }), ...quiet });
+      s.upsertTask({ key: 'T-1', workspace: 'sl', title: 'one', state: 'New' });
+      const kv = kvOf(s);
+      // one read when nothing stalls: how many requests the replicas count for it
+      let r0 = await reads(cl);
+      kv.chainLast('audit');
+      await sleep(200);
+      const one = (await reads(cl)) - r0;
+      expect(one).toBeGreaterThan(0);
+      r0 = await reads(cl);
+      stall(cl, 4500);
+      await sleep(150);
+      const t0 = Date.now();
+      kv.chainLast('audit');
+      expect(Date.now() - t0).toBeGreaterThan(3500);
+      await sleep(300);
+      // the call waited for its first attempt: attempts of 2 s would have sent it three times by the end of the stall
+      // (one more is allowed: the replicas may elect again when they all wake up, and a read is then asked again)
+      expect((await reads(cl)) - r0).toBeLessThanOrEqual(2 * one);
+      s.close();
+    } finally { await cl.stop(); }
+  }, 90_000);
+
+  it('a stall over the budget fails as away (at once after the first), and reads alone bring the store back', async () => {
+    const cl = await threeReplicas(BIN!);
+    try {
+      const s = openProfileState(tmp(), 'aw', { env: clusterEnv(cl, { DOP_STORE_CLUSTER_TIMEOUT_MS: '1500' }), ...quiet });
+      s.upsertTask({ key: 'T-1', workspace: 'aw', title: 'one', state: 'New' });
+      const kv = kvOf(s);
+      stall(cl, 3500);
+      await sleep(150);
+      let first: unknown;
+      try { kv.chainLast('audit'); } catch (e) { first = e; }
+      expect(String((first as Error)?.message)).toMatch(/KURWA_(TIMEOUT|UNKNOWN)/);
+      expect(storeAway(first)).toBe(true);
+      const t1 = Date.now();
+      let second: unknown;
+      try { kv.chainLast('audit'); } catch (e) { second = e; }
+      expect(String((second as Error)?.message)).toMatch(/KURWA_DOWN/);
+      expect(Date.now() - t1).toBeLessThan(500);
+      // the replicas back; no write in between: a read asks again by itself (at most every 3 s)
+      await sleep(3000);
+      let back = false;
+      for (let end = Date.now() + 15_000; !back && Date.now() < end;) {
+        try { kv.chainLast('audit'); back = true; } catch (e) { expect(storeAway(e)).toBe(true); await sleep(500); }
+      }
+      expect(back).toBe(true);
+      expect(s.listTasks({ workspace: 'aw' }).map((t) => t.title)).toEqual(['one']);
+      s.close();
+    } finally { await cl.stop(); }
+  }, 90_000);
 });
 
 // ---------------------------------------------------------------- the SQLite store's own cases, on the record
@@ -188,7 +261,8 @@ describe.skipIf(!ADDON)('record specifics (embedded store)', () => {
     const now = 10 * 3_600_000;
     expect(backupGate({ lastBackup: { ok: true, at: now - 30 * 60_000, target: 'x' } }, {}, now)).toMatchObject({ ok: true, lastOkAt: now - 30 * 60_000 });
     expect(backupGate({ lastBackup: { ok: false, at: now - 60_000, lastOkAt: now - 90 * 60_000 } }, {}, now)).toMatchObject({ ok: true, lastOkAt: now - 90 * 60_000 });
-    expect(backupGate({ lastBackup: { ok: false, at: now - 60_000, lastOkAt: now - 3 * 3_600_000 } }, {}, now)).toMatchObject({ ok: false, why: expect.stringMatching(/180 min old/) });
+    expect(backupGate({ lastBackup: { ok: false, at: now - 60_000, lastOkAt: now - 3 * 3_600_000 } }, {}, now)).toMatchObject({ ok: true, lastOkAt: now - 3 * 3_600_000 });
+    expect(backupGate({ lastBackup: { ok: false, at: now - 60_000, lastOkAt: now - 60 * 3_600_000 } }, {}, now + 60 * 3_600_000)).toMatchObject({ ok: false, why: expect.stringMatching(/5 days old/) });
     expect(backupGate({}, {}, now)).toMatchObject({ ok: false, why: expect.stringMatching(/no successful backup/) });
     expect(backupGate({}, { DOP_STORE_RECORD_NO_BACKUP: 'accept' }, now)).toMatchObject({ ok: true, accepted: true });
     expect(backupGate({ lastBackup: { ok: true, at: now - 5 * 3_600_000 } }, { DOP_STORE_BACKUP_PERIOD_MS: String(3 * 3_600_000) }, now)).toMatchObject({ ok: true });

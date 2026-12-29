@@ -126,6 +126,18 @@ for (const side of ADDON ? [sqlite, record] : [sqlite]) {
       close();
     });
 
+    it('a team repository\'s chunks sit on their own nodes and are counted there (SPEC §5.20.4)', () => {
+      const { k, close } = side.know();
+      k.putFile({ service: 'billing', repo: 'gitea:acme/billing', path: 'docs/a.md', sha: 'a', commit: 'c', bytes: 1, chunks: [{ heading: 'A', text: 'Billing alpha.' }] });
+      k.putFile({ service: '.dop:org:platform', repo: 'gitea:acme/platform', path: '.dop/memory/m.md', sha: 'm', commit: 'c', bytes: 1, chunks: [
+        { heading: 'memory', text: 'Restarts take five minutes.', node: 'org:platform' }, { heading: 'memory', text: 'The queue is SQS.', node: 'service:billing' }, { heading: 'memory', text: 'Freeze on Fridays.', node: 'org:acme' },
+      ] });
+      expect(k.chunks({ service: '.dop:org:platform' }).map((c) => c.node)).toEqual(['org:platform', 'service:billing', 'org:acme']);
+      expect(k.search({ text: 'restarts minutes', nodes: ['org:platform'], limit: 3 })[0]).toMatchObject({ kind: 'chunk', node: 'org:platform', path: '.dop/memory/m.md' });
+      expect(k.counts()).toEqual({ 'org:acme': { confirmed: 0, proposed: 0, chunks: 1 }, 'org:platform': { confirmed: 0, proposed: 0, chunks: 1 }, 'service:billing': { confirmed: 0, proposed: 0, chunks: 2 } });
+      close();
+    });
+
     it('learned items, decisions, history; drafts; distinct pairs', () => {
       let t = 1000;
       const { k, close } = side.know('acme', () => t++);

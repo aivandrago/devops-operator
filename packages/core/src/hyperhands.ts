@@ -102,7 +102,9 @@ export function signedString(method: string, path: string, linkId: string, time:
 /** The id of a task in the events: dop's keys may hold / and #, the protocol's ids may not. */
 export const taskEventId = (key: string) => `t_${sha256hex(key).slice(0, 20)}`;
 const approvalEventId = (key: string, step: string, v: number) => `a_${sha256hex(`${key}\0${step}\0${v}`).slice(0, 20)}`;
-const STATES: Record<TaskState, string> = { New: 'new', Triaged: 'triaged', Clarifying: 'clarifying', Planned: 'planned', AwaitingApproval: 'awaiting_approval', Executing: 'executing', Verifying: 'verifying', Done: 'done', Blocked: 'blocked', Failed: 'failed' };
+const STATES: Record<TaskState, string> = { New: 'new', Triaged: 'triaged', Clarifying: 'clarifying', Planned: 'planned', AwaitingApproval: 'awaiting_approval', Executing: 'executing', Verifying: 'verifying', Done: 'done', Blocked: 'blocked', Failed: 'failed',
+  // the protocol's states stay as they are: a task that needs a playbook waits like a blocked one, a paused question like a clarifying one
+  NeedsPlaybook: 'blocked', Waiting: 'clarifying' };
 const FINDING_STATES: Record<string, string> = { open: 'open', ticketed: 'ticket', dismissed: 'dismissed', resolved: 'resolved' };
 
 export interface LinkView {

@@ -106,14 +106,14 @@ describe('the chat', () => {
     let req: AgentRequest | undefined;
     const w = world((r) => { req = r; return { calls: [], text: 'ok' }; }, (d) => { const p = join(d, 'agents/cluster-chat.yaml'); writeFileSync(p, readFileSync(p, 'utf8').replace('  limits:', '    - server: github-cli\n      allow: ["*"]\n  limits:')); });
     w.chat.ask('anna', 'x'); await w.chat.idle();
-    expect(req!.tools.map((t) => t.name)).toEqual(['k8s_list', 'k8s_get', 'k8s_describe', 'k8s_logs', 'k8s_events', 'open_findings', 'tickets']);
+    expect(req!.tools.map((t) => t.name)).toEqual(['k8s_list', 'k8s_get', 'k8s_describe', 'k8s_logs', 'k8s_events', 'open_findings', 'tickets', 'why_failed', 'fix_failure']);
     expect(req!.gate({ server: 'cluster', kind: 'mcp', tool: 'list' }).verdict).toBe('allow');
     expect(req!.gate({ server: 'cluster', kind: 'mcp', tool: 'delete' }).verdict).toBe('deny');
     expect(req!.gate({ server: 'github-cli', kind: 'cli', command: 'gh pr merge 1' }).verdict).toBe('deny');
     expect(req!.gate({ server: 'github-cli', kind: 'cli', command: 'gh pr create' }).verdict).toBe('deny');
     const none = world((r) => { req = r; return { calls: [], text: 'ok' }; }, (d) => { const p = join(d, 'agents/cluster-chat.yaml'); writeFileSync(p, readFileSync(p, 'utf8').replace(/  tools:\n.*\n.*\n/, '')); });
     none.chat.ask('anna', 'x'); await none.chat.idle();
-    expect(req!.tools.map((t) => t.name)).toEqual(['open_findings', 'tickets']);
+    expect(req!.tools.map((t) => t.name)).toEqual(['open_findings', 'tickets', 'why_failed', 'fix_failure']);
   });
 
   it('says why it cannot answer: a stop, a model that fails, no agent; a failed answer is not part of the memory', async () => {

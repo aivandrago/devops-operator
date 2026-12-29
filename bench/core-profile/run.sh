@@ -19,7 +19,7 @@ START=$(date +%s%3N)
 docker run -d --name perfcore --network none --cpus 1 --cpu-shares 64 --memory 768m --memory-swap 768m -u 1000 \
   -v "$R/data:/op/data" -v "$R/agents:/op/agents:ro" -v "$R/prof:/prof" -v "$R/tokens:/op/pollers" -v "$R/key:/op/key" -v "$B:/bench:ro" -v "$R/token:/op/token:ro" \
   -e DOP_TOKEN_FILE=/op/token -e DOP_TOKEN_NAME=perf -e DOP_STORE_KEY_FILE=/op/key/connections.key -e DOP_IN_CONTAINER=1 -e DOP_BUILD=perf \
-  -e DOP_TWO_PERSON=false -e DOP_CANVAS=off -e DOP_CLUSTER_NAME=dop -e DOP_CLOUD_POLLER=off -e DOP_POLLERS=external \
+  -e DOP_TWO_PERSON=false -e DOP_CLUSTER_NAME=dop -e DOP_CLOUD_POLLER=off -e DOP_POLLERS=external \
   -e DOP_INTERNAL_LISTEN=127.0.0.1:8771 -e DOP_POLLER_TOKENS_DIR=/op/pollers -e PROBE_OUT=/prof/samples.jsonl -e NODE_NO_WARNINGS=1 \
   --entrypoint /usr/bin/tini "$IMG" -- node --cpu-prof --cpu-prof-dir=/prof --cpu-prof-interval 1000 --heap-prof --heap-prof-dir=/prof --heapsnapshot-signal=SIGUSR2 --diagnostic-dir=/prof \
   --import /bench/probe.mjs /app/packages/cli/dist/main.js serve --listen 127.0.0.1:8770 --ws all --model scripted:/bench/script.json --wip 2 >/dev/null

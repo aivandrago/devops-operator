@@ -286,7 +286,7 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     this.rdb.tx((w) => {
       this.rDropFile(w, f.service, f.repo, f.path);
       f.chunks.forEach((c, ord) => {
-        w.insert(this.chunkT, { workspace: this.workspace, node: `service:${f.service}`, service: f.service, repo: f.repo, path: f.path, commit_sha: f.commit, heading: c.heading, text: c.text,
+        w.insert(this.chunkT, { workspace: this.workspace, node: c.node ?? `service:${f.service}`, service: f.service, repo: f.repo, path: f.path, commit_sha: f.commit, heading: c.heading, text: c.text,
           hash: sha256(c.text), tokens: tokensOf(c.text), ord }, this.chunkExtra(c.heading, c.text));
         this.addLen(w, c.heading, c.text, 1);
       });
@@ -375,6 +375,15 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     // a chunk's node is its service's (putFile): count each service's chunks by the node index, without their bodies
     const nodes = [...new Set(this.wsFiles().map((r) => `service:${String(r.service)}`))].sort();
     for (const n of nodes) { const c = this.chunkT.rangeIds('node', { prefix: [this.workspace, n] }).length; if (c) at(n).chunks += c; }
+    // a team repository's memory and skills (SPEC §5.20.4) sit on nodes of their own: few, counted by their files
+    const counted = new Set(nodes);
+    const teams = [...new Set(this.wsFiles().filter((r) => String(r.service).startsWith('.dop:')).map((r) => `${String(r.service)}\n${String(r.repo)}`))];
+    const extra = new Map<string, number>();
+    for (const k of teams) {
+      const [service, repo] = k.split('\n') as [string, string];
+      for (const r of this.chunkT.range('file', { prefix: [this.workspace, service, repo] })) { const n = String(r.node); if (!counted.has(n)) extra.set(n, (extra.get(n) ?? 0) + 1); }
+    }
+    for (const n of [...extra.keys()].sort()) at(n).chunks += extra.get(n)!;
     return out;
   }
 

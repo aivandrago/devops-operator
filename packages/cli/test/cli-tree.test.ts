@@ -28,10 +28,10 @@ describe('the command tree', () => {
   it('has the groups and the top-level commands of docs/cli.md', () => {
     expect(Object.keys(SERVER).sort()).toEqual(['docker-proxy', 'egress-relay', 'host-helper', 'poller', 'receiver', 'serve', 'toolbox']);
     expect(Object.keys(ADMIN).sort()).toEqual(['api', 'audit', 'backup', 'config', 'doctor', 'licence', 'mcp', 'migrate-resources', 'migrate-store', 'restore', 'schema', 'secret', 'store', 'validate']);
-    expect(Object.keys(LOCAL)).toEqual(['up', 'down', 'ps', 'logs', 'admin', 'run', 'compose', 'dir']);
+    expect(Object.keys(LOCAL)).toEqual(['up', 'status', 'down', 'ps', 'logs', 'admin', 'run', 'compose', 'dir', 'update']);
     for (const c of ['login', 'logout', 'whoami', 'tui', 'contexts', 'use', 'profile', 'cluster', 'version', 'discover', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings']) expect(Object.keys(TOP)).toContain(c);
-    // no name in two places
-    const all = [...Object.keys(TOP), ...Object.values(GROUPS).flatMap((g) => Object.keys(g))];
+    // no name in two places, but update: `dop update` (this binary) and `dop local update` (dop on this machine)
+    const all = [...Object.keys(TOP).filter((x) => x !== 'update'), ...Object.values(GROUPS).flatMap((g) => Object.keys(g))];
     expect(new Set(all).size).toBe(all.length);
   });
 

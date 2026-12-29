@@ -291,10 +291,9 @@ describe('the API: /api/findings/act', () => {
     const card = (await w.call('GET', '/api/findings', { cookie: w.cookie })).json.findings.find((x: Finding) => x.id === a.id);
     expect(card.link).toMatchObject({ task: 'OPS-1' });
     expect((await w.act({ action: 'fix', ids: [a.id] })).json.results[0]).toMatchObject({ already: true, task: 'OPS-1' });
-    // no server or cluster playbook in this profile: the task stops with what to add, never a code playbook
-    await expect.poll(() => w.store.getTask('OPS-1')?.state).toBe('Blocked');
-    expect(w.store.auditOf(['triage.offered'], { task: 'OPS-1' })[0]!.data).toMatchObject({ offered: [], ops: true });
-    expect(w.store.auditOf(['task.state'], { task: 'OPS-1' }).map((x) => JSON.stringify(x.data)).join(' ')).toContain('Check a server or a cluster');
+    // no server or cluster playbook in this profile: never a code playbook; the built-in investigate is offered (SPEC §7.3)
+    await expect.poll(() => w.store.auditOf(['triage.offered'], { task: 'OPS-1' }).length).toBe(1);
+    expect(w.store.auditOf(['triage.offered'], { task: 'OPS-1' })[0]!.data).toMatchObject({ offered: [], fallbacks: ['investigate'], ops: true });
   });
 
   it('the bug of 2026-12-21: an alert filed before with Create ticket (its intake never takes it) gets an ops task on Fix, not an error', async () => {

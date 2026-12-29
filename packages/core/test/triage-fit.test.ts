@@ -176,7 +176,8 @@ describe('triage offers only the playbooks that fit the ticket', () => {
     const w = world({ cat });
     w.op.intake({ key: 'owner/repo#5', title: 'CI is red' }, 'gitea:gitea-sandbox');
     await w.op.triage('owner/repo#5');
-    expect(w.offered[0]).toEqual(['p5-red-ci-gitea', 'none']);
+    // the built-in fallbacks (SPEC §7.3) come after the pinned list: read first, only when the pinned one does not fit
+    expect(w.offered[0]).toEqual(['p5-red-ci-gitea', 'answer', 'investigate', 'none']);
     const text = (w.store.auditOf(['triage.offered'], { task: 'owner/repo#5' })[0]!.data as { text: string }).text;
     expect(text).toMatch(/^Offered \(pinned by Intake gitea-sandbox\): p5-red-ci-gitea; left out: /);
     // pinned wins over the fit: a person chose it

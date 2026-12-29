@@ -1,0 +1,24 @@
+# Built-in ops runbook (SPEC §7.3): a disk fills up (DiskSpaceHigh, DiskWillFillIn24h, NodeFilesystemSpaceFillingUp, no
+# space left). Read first; every cleanup is one exact command a person approves as a card in the task chat (W1).
+# `agent: auto`: core gives it the agent of this profile that has ssh or Kubernetes tools; without one it is not offered.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: ops-disk-space }
+spec:
+  title: A disk is full or filling up (runbook)
+  match:
+    labels: [disk, storage]
+    hints: ["DiskSpaceHigh", "DiskWillFillIn24h", "NodeFilesystemSpaceFillingUp", "NodeFilesystemAlmostOutOfSpace", "disk full", "disk space", "no space left", "filling up", "inodes"]
+  providers: []
+  agent: auto
+  inputs:
+    - { name: host, required: false, about: "the server or node of the alert" }
+  steps:
+    - { id: measure, do: "on {{host}}, read-only: df -h and df -i of the mount, du -xh --max-depth=2 of it sorted (the top directories), docker system df and docker system df -v (images, build cache, volumes), journalctl --disk-usage, the largest files under /var/log; say how full and how fast it grows", tier: R }
+    - { id: cause, do: "say what takes the space and why, in one or two sentences with the output lines as evidence, and when it is full if nothing is done", tier: R }
+    - { id: propose, do: "propose the cleanups, each one exact command with what it frees and its risk (docker builder prune, docker image prune -a --filter until=…, journalctl --vacuum-size=…, named old logs or files, a log rotation fix); the lasting fix too if it lives in a repository; nothing runs here", tier: R }
+    - { id: cleanup, do: "on {{host}}, one proposed command at a time with ssh_run: each is a card a person approves in the task chat (W1); measure after each before the next; a person may skip this step", tier: W1 }
+    - { id: verify, do: "measure again (df -h, df -i) and say what was freed and what is left to do", tier: R }
+  verify: ["the disk is below the alert's threshold, or a person decided to leave it"]
+  rollback: "only commands a person approved ran; each was shown with its effect first"
+  manualMinutes: 30

@@ -42,7 +42,7 @@ and a file made by `age -p` or `age -r` from such a YAML imports.
      under this install's credential key, as hidden rows of the encrypted store, until a second person approves the
      request in Settings → Profiles (the solo owner with the button "Approve my own import"; with the two-person rule off any person
      signed in with a code). Approve stores them as connections; Reject deletes the hidden rows.
-   - a connection still `<fill in>` is only listed: enter it in Sources → Systems → List.
+   - a connection still `<fill in>` is only listed: enter it in Connections → All sign-ins.
 3. The workspace name in the file is replaced by the profile's own name; `spec.aliases` of the Workspace is dropped.
 
 ## Threat model

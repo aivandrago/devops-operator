@@ -4,11 +4,12 @@
  * connection is there and works, and the Credential change that would grant it. Words never grant anything: the card's
  * Propose makes a proposal, and only Approve on that proposal puts it in force.
  *
- * A secret is never taken from a chat: the secret form (Sources → Systems → List) stores it encrypted. A Credential whose
+ * A secret is never taken from a chat: the secret form (Connections → All sign-ins) stores it encrypted. A Credential whose
  * connection is not stored cannot work (it fails every probe with "no connection"), so a card proposes one only once
  * its connection is there.
  */
 import type { Credential } from '@devops-operator/resources';
+import { connectHref } from './connect-system.js';
 
 export type AccessKind = 'repo' | 'org' | 'cloud' | 'cluster' | 'server' | 'mcp';
 export type AccessProvider = 'github' | 'gitea' | 'gitlab' | 'bitbucket' | 'git' | 'aws' | 'gcloud' | 'azure' | 'kubernetes' | 'ssh' | 'mcp';
@@ -192,7 +193,7 @@ export function accessCard(r: AccessRequest, o: { workspace: string; credentials
   const base = { request: r, label, scope, level };
   // set up on pages of their own: the card says where and makes no Credential
   if (r.kind === 'cloud') return { ...base, options: [{ how: 'role', recommended: true, text: r.provider === 'aws' ? `A role in account ${r.target} that dop assumes for each step (STS, minutes, revoked after): Settings → Cloud accounts` : `A service account of ${r.target} that dop impersonates for each step: Settings → Cloud accounts`, href: '#settings/cloud' }],
-    status: { state: 'none', note: 'cloud accounts are connected on Settings → Access → Credentials → Cloud accounts', testable: false }, proposal: null, blocked: 'a cloud account is added on Settings → Cloud accounts (a role, never a key in the chat)' };
+    status: { state: 'none', note: 'cloud accounts are connected on Connections → All sign-ins → Cloud accounts', testable: false }, proposal: null, blocked: 'a cloud account is added on Settings → Cloud accounts (a role, never a key in the chat)' };
   if (r.kind === 'cluster') return { ...base, options: [{ how: 'agent', recommended: true, text: `The DOP Cluster Agent in ${r.target}: read-only (inventory, events, logs), it dials out, no kubeconfig is handed over`, href: '#settings/infrastructure/servers' }],
     status: { state: 'none', note: 'clusters join through the DOP Cluster Agent (Settings → Infrastructure → Servers & clusters → + Add cluster)', testable: false }, proposal: null, blocked: 'a cluster is added in Settings → Infrastructure → Servers & clusters (the DOP Cluster Agent)' };
   if (r.kind === 'mcp') return { ...base, options: [{ how: 'toolserver', recommended: true, text: `A ToolServer ${r.target}: each tool with its tier; an agent gets only the tools its Agent lists`, href: '#config/new/ToolServer' }],
@@ -214,14 +215,14 @@ export function accessCard(r: AccessRequest, o: { workspace: string; credentials
   const connName = conns[0]?.name ?? (r.provider === 'github' ? 'github' : r.provider === 'gitea' ? `gitea-${slug(r.host ?? 'gitea').split('-')[0]}` : r.provider === 'ssh' ? 'ssh' : `git-${slug(r.host ?? 'git').split('-')[0]}`);
   if (r.provider === 'github') {
     options.push({ how: 'app', recommended: !best, text: `A GitHub App installed on ${r.kind === 'repo' ? `only ${r.target}` : r.target}: agents get one-hour tokens, never the key`, href: 'https://github.com/settings/installations', external: true });
-    options.push({ how: 'app', text: 'Store the App (App ID and private key) in the secret form', href: '#connection/new/github-app' });
+    options.push({ how: 'app', text: 'Store the App (App ID and private key) in the secret form', href: connectHref('github-app') });
   }
   if (r.kind === 'repo' && r.provider !== 'ssh') {
     const keys = r.provider === 'github' ? `https://github.com/${r.target}/settings/keys` : r.provider === 'gitlab' ? `https://gitlab.com/${r.target}/-/settings/repository` : r.provider === 'gitea' || r.provider === 'git' ? `https://${r.host}/${r.target}/settings/keys` : undefined;
     options.push({ how: 'deploy-key', text: `A deploy key on ${r.target} (${r.level === 'read' ? 'read-only' : 'with write access'}): the public half goes to the repository, the private half into the secret form (SSH key)`, ...(keys ? { href: keys, external: true } : {}) });
   }
   const provider = r.provider === 'gitea' ? 'gitea' : r.provider === 'github' ? 'github' : r.provider === 'bitbucket' ? 'bitbucket' : r.provider === 'ssh' ? 'ssh' : 'git';
-  options.push({ how: r.provider === 'ssh' ? 'ssh' : 'token', recommended: !best && r.provider !== 'github', text: r.provider === 'ssh' ? `An SSH key of the user ${r.user ?? 'dop'} on ${r.target}: paste the private key into the secret form` : `Paste ${tokenHelp(r)} into the secret form, never into the chat`, href: `#connection/new/${provider}/${connName}` });
+  options.push({ how: r.provider === 'ssh' ? 'ssh' : 'token', recommended: !best && r.provider !== 'github', text: r.provider === 'ssh' ? `An SSH key of the user ${r.user ?? 'dop'} on ${r.target}: paste the private key into the secret form` : `Paste ${tokenHelp(r)} into the secret form, never into the chat`, href: connectHref(provider, connName) });
 
   if (best && covers(best)) return { ...base, options, status: statusOf(connOf(best), best.name), proposal: null, granted: true, blocked: `Credential ${best.name} lists ${r.kind === 'server' ? r.target : r.target} already` };
   const shared = mine.find((c) => !c.workspace && covers(c));

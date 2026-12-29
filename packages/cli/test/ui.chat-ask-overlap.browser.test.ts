@@ -110,7 +110,8 @@ async function layout(page: Page, panel: string) {
       before: kids.filter((k, i) => k.matches('[data-msg]') && i < kids.indexOf(slot as Element)).length,
       after: kids.filter((k, i) => k.matches('[data-msg]') && i > kids.indexOf(slot as Element)).length,
       cardScrolls: card ? (() => { for (let e: HTMLElement | null = card; e && e !== log; e = e.parentElement) { const s = getComputedStyle(e); if (/(auto|scroll|hidden)/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 1) return true; } return false; })() : false,
-      textarea: top(p.querySelector('[data-asked-answer]')),
+      // one field per question: the one nearest the button (the focused one, after the bar)
+      textarea: top((p.querySelector('[data-asked-answer]:focus') as HTMLElement | null) ?? ([...p.querySelectorAll('[data-asked-answer]')].at(-1) as HTMLElement | undefined) ?? null),
       send: top(p.querySelector('[data-asked-send]')),
       composer: top(p.querySelector('#chatbox')),
       bar: (() => { const b = p.querySelector('[data-ask-bar]') as HTMLElement | null; return b && !b.hidden && b.offsetHeight ? top(b) : 'hidden'; })(),
@@ -186,8 +187,11 @@ describe.skipIf(!PW)('the chat column with dop\'s questions and a conversation i
     await page.click(`${panel} [data-ask-bar]`);
     await page.waitForFunction(() => document.activeElement?.hasAttribute('data-asked-answer'));
     await page.waitForTimeout(400);
-    const v = await layout(page, panel);
-    expect([v.textarea, v.send], where).toEqual(['ok', 'ok']);
+    // the focused field is in view (one field per question: on a short screen the button may be further down)
+    expect((await layout(page, panel)).textarea, where).toBe('ok');
+    await page.locator(`${panel} [data-asked-send]`).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    expect((await layout(page, panel)).send, where).toBe('ok');
     await page.waitForSelector(`${panel} [data-ask-bar][hidden]`, { state: 'attached' });
   };
 
@@ -232,7 +236,7 @@ describe.skipIf(!PW)('the chat column with dop\'s questions and a conversation i
     await page.click(`${panel} [data-asked-send="PLAT-7"]`);
     await page.waitForSelector('.toast:has-text("answer sent")');
     const c = w.audit(['ticket.comment']).filter((x) => x.task === 'PLAT-7');
-    expect(c.at(-1)!.data).toMatchObject({ via: 'dashboard', text: 'Only the prune and fstrim need an approval; the rule lives in acme/infra.' });
+    expect(c.at(-1)!.data).toMatchObject({ via: 'dashboard', text: expect.stringMatching(/^1\. Only the prune and fstrim need an approval; the rule lives in acme\/infra\.\n2\. \(open: dop decides\./) });
     await page.close();
     expect(errors).toEqual([]);
   }, 120_000);

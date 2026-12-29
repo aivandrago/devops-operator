@@ -394,13 +394,13 @@ export class KnowledgeStore implements KnowledgeIndex {
       .map((r) => [String(r.path), { sha: String(r.sha), chunks: Number(r.chunks), bytes: Number(r.bytes) }]));
   }
 
-  /** Replace the chunks of one file. */
-  putFile(f: { service: string; repo: string; path: string; sha: string; commit: string; bytes: number; chunks: { heading: string; text: string }[] }): void {
+  /** Replace the chunks of one file. A chunk sits on the service's node, or on its own `node` (a team repository's memory, SPEC §5.20.4). */
+  putFile(f: { service: string; repo: string; path: string; sha: string; commit: string; bytes: number; chunks: { heading: string; text: string; node?: string }[] }): void {
     this.tx(() => {
       this.dropFile(f.service, f.repo, f.path);
       f.chunks.forEach((c, ord) => {
         const r = this.run(`INSERT INTO knowledge_chunks (workspace, node, service, repo, path, commit_sha, heading, text, hash, tokens, ord) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          this.workspace, `service:${f.service}`, f.service, f.repo, f.path, f.commit, c.heading, c.text, sha256(c.text), tokensOf(c.text), ord);
+          this.workspace, c.node ?? `service:${f.service}`, f.service, f.repo, f.path, f.commit, c.heading, c.text, sha256(c.text), tokensOf(c.text), ord);
         this.run('INSERT INTO knowledge_chunks_fts (rowid, heading, text) VALUES (?, ?, ?)', Number(r.lastInsertRowid), c.heading, c.text);
       });
       this.run(`INSERT INTO knowledge_files (workspace, service, repo, path, sha, commit_sha, bytes, chunks, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

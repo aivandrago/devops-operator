@@ -13,7 +13,8 @@
  * The model answers through one tool, answer_questions. Core checks each answer: a source it cites must be a source it
  * was given or read; no source, no answer (the question stays open for the person); a text the redactor would change
  * is dropped; an answer none of whose words is in what it cites drops to low confidence. Nothing is sent: the UI puts
- * the answers as a numbered draft into the answer box, the person edits it and presses Send the answer.
+ * each answer into the field of its question (marked "suggested", with its sources); an open one stays empty and
+ * highlighted, and the person writes it, or sends without it (dop decides it, or asks it again later).
  *
  * Off without a model for the profile; refused while the kill switch is on or the daily budget is spent; at most
  * `usd` a press ($0.05) and `per10Min` presses a person in ten minutes. Audit: `ask.suggested` (who, the model, the
@@ -27,6 +28,7 @@ import { assembleKnowledge, knowledgeTools, KnowledgeTree, resolveTaskService, s
 import { learnSettings } from './knowledge-learn.js';
 import { profileResources } from './knowledge-suggest.js';
 import { QuotaError, type AgentTool, type Gate, type ModelPort } from './model.js';
+import { dedupeQuestions } from './question-dedupe.js';
 import { makeRedactor } from './redact.js';
 import { recordUsage } from './usage.js';
 
@@ -90,12 +92,15 @@ export interface AskSuggestOptions {
   log?: (s: string) => void;
 }
 
-/** The questions dop asked the requester and nobody answered yet (Clarifying): the newest ask, or null. */
+/**
+ * The questions dop asked the requester and nobody answered yet (Clarifying): the newest ask, or null. Near-duplicates
+ * stored before they were collapsed at the asking (question-dedupe.ts) are collapsed here, so every view shows one.
+ */
 export function askedOf(store: StateStore, key: string): { questions: string[]; at: number } | null {
   const last = store.auditOf(['question', 'ticket.comment'], { task: key }).at(-1);
   if (!last || last.kind !== 'question') return null;
   const q = (last.data as { questions?: unknown }).questions;
-  return Array.isArray(q) ? { questions: q.map(String).slice(0, 10), at: last.at } : null;
+  return Array.isArray(q) ? { questions: dedupeQuestions(q.map(String)).slice(0, 10), at: last.at } : null;
 }
 
 /** What a still-open item reads like in the draft: the person writes the answer there, or deletes the line. */
@@ -176,7 +181,7 @@ export class AskSuggester {
     if (!st.on) throw new AskSuggestError(409, st.why!);
     const t = this.o.store.getTask(task);
     if (!t || t.workspace !== this.o.workspace) throw new AskSuggestError(404, `task ${task} not found`);
-    if (t.state !== 'Clarifying') throw new AskSuggestError(409, `${task} is ${t.state}: it asks nothing now`);
+    if (t.state !== 'Clarifying' && t.state !== 'Waiting') throw new AskSuggestError(409, `${task} is ${t.state}: it asks nothing now`);
     const ask = askedOf(this.o.store, task);
     if (!ask || !ask.questions.length) throw new AskSuggestError(409, `${task} has no open questions`);
     this.limit(by);
@@ -243,7 +248,8 @@ export class AskSuggester {
     const d = this.drafts.get(id);
     if (!d || d.task !== task) return;
     this.drafts.delete(id);
-    const norm = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
+    // an item sent open reads as the draft's open item ("3. (open: dop decides …)" is "3. [open: your answer]")
+    const norm = (s: string) => s.split('\n').map((l) => l.trim().replace(/^(\d{1,2})[.)]\s*\(open: .*$/, `$1. ${OPEN_MARK}`)).filter(Boolean);
     const a = norm(d.draft), b = new Set(norm(text));
     const kept = a.length ? a.filter((l) => b.has(l)).length / a.length : 0;
     const same = norm(text).join('\n') === a.join('\n');

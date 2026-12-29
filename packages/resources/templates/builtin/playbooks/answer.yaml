@@ -1,0 +1,19 @@
+# Built-in fallback (SPEC §7.3): for a question ("why …", "how …", "read only: …") no playbook of the profile fits. It
+# researches and answers in the task, citing its sources. Read-only. `agent: auto`: core gives it the agent of this
+# profile with the widest read tools. A profile playbook named `answer` replaces it.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: answer }
+spec:
+  title: Answer a question (read-only)
+  match:
+    hints: ["why", "how", "what", "where", "which", "read only", "read-only", "question", "explain"]
+  providers: []
+  agent: auto
+  inputs: []
+  steps:
+    - { id: research, do: "find the answer with read tools only: the knowledge search, the repositories and their history, Gitea or the tracker, server and cluster reads the Policy allows; keep where each fact came from", tier: R }
+    - { id: answer, do: "answer the question in a few short paragraphs; cite every source you used (a file and line, a commit, an issue, a command and its output, a knowledge fact) and say plainly what you could not confirm", tier: R }
+  verify: ["the answer cites a source for each claim"]
+  rollback: "nothing was changed: this playbook only reads"
+  manualMinutes: 15

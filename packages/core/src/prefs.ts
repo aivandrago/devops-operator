@@ -3,7 +3,7 @@
  * person, the same in every browser and on every terminal they sign in from.
  *
  * - Two scopes: `global` (the same in every profile of this server: theme, background, chat panel, the terminal's
- *   choices) and `profile` (one profile: the Canvas, ranges, filters, folded sections).
+ *   choices) and `profile` (one profile: ranges, filters, folded sections).
  * - Only the keys below, each with its own check: a preference is never free text, so nothing secret or long can be
  *   kept here, and the global scope holds no value that names anything of a profile (people of two client profiles
  *   with one name share only their look).
@@ -29,15 +29,14 @@ const folds = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v) 
  * applied when a preference is read and before it is checked on a write.
  */
 export const PREF_KEYS: Record<string, { scope: PrefScope; check: (v: unknown) => boolean; about: string; norm?: (v: unknown) => unknown }> = {
-  theme: { scope: 'global', check: oneOf('haze', 'light', 'dark', 'system'), about: 'haze (the default), light (day), dark (dusk) or system (your menu, Settings → Appearance)' },
+  theme: { scope: 'global', check: oneOf('haze', 'light', 'dark', 'system', 'slate', 'night', 'neon', 'forest', 'plum', 'paper'), about: 'haze (the default), light (day), dark (dusk), system, or a skin: slate, night, neon, forest, plum (over dusk) or paper (over haze) (your menu, Settings → Appearance)' },
   bg: { scope: 'global', check: oneOf('space', 'plain'), about: 'the background: space or plain' },
   chatPanel: { scope: 'global', check: oneOf('side', 'drawer'), about: 'the chat beside the page, or a drawer that opens on demand' },
+  updateNotice: { scope: 'global', check: bool, about: 'a quiet line when a new dop is out (Appearance → New versions); off: the dashboard does not ask' },
+  updateSeen: { scope: 'global', check: (v) => typeof v === 'string' && /^\d+\.\d+\.\d+(-[0-9a-z.-]{1,40})?$/i.test(v), about: 'the version whose "is out" line was dismissed' },
   'tui.numbers': { scope: 'global', check: bool, about: 'the terminal app shows the exact numbers next to the bars (i)' },
   'tui.start': { scope: 'global', check: oneOf('inbox', 'dev', 'tasks', 'sources', 'fleet', 'proposals', 'audit', 'knowledge'), about: 'the first screen of the terminal app' },
   'tui.ascii': { scope: 'global', check: bool, about: 'the terminal app draws with ASCII only' },
-  canvas: { scope: 'profile', check: oneOf('on', 'off'), about: 'the Canvas view (absent: as the profile says)' },
-  canvasLayer: { scope: 'profile', check: word, about: 'Canvas: the layer shown' },
-  canvasCostDays: { scope: 'profile', check: (v) => v === 1 || v === 30, about: 'Canvas: the cost layer\'s days' },
   range: { scope: 'profile', check: oneOf(...Object.keys(DAY_RANGES)), about: 'Inbox → History: the time range (24h, 7d or 30d)', norm: (v) => dayRange(v) ?? v },
   days: { scope: 'profile', check: oneOf('30', '90'), about: 'Inbox → Findings: the days' },
   usage: { scope: 'profile', check: oneOf('1', '7', '30'), about: 'Usage: the days' },
@@ -53,10 +52,16 @@ export const PREF_KEYS: Record<string, { scope: PrefScope; check: (v: unknown) =
   flipped: { scope: 'profile', check: folds, about: 'flip cards turned to their details by hand (card id -> true)' },
 };
 
-/** Kept preferences as they read now: a value of before as what it means today. */
+/**
+ * Keys of features that are gone (the Canvas, removed 2026-12-29): a kept value is never read, and an old browser or
+ * an old file that still sends one is not refused; the key is dropped without a word.
+ */
+const RETIRED = new Set(['canvas', 'canvasLayer', 'canvasCostDays']);
+
+/** Kept preferences as they read now: a value of before as what it means today; a retired key is left out. */
 function normAll(xs: Record<string, PrefValue> | undefined): Record<string, PrefValue> {
-  const out: Record<string, PrefValue> = { ...(xs ?? {}) };
-  for (const [k, v] of Object.entries(out)) { const n = PREF_KEYS[k]?.norm; if (n) out[k] = n(v) as PrefValue; }
+  const out: Record<string, PrefValue> = {};
+  for (const [k, v] of Object.entries(xs ?? {})) { if (RETIRED.has(k)) continue; const n = PREF_KEYS[k]?.norm; out[k] = n ? n(v) as PrefValue : v; }
   return out;
 }
 
@@ -94,7 +99,8 @@ export class UiPrefs {
 
   get(person: string, profile: string): PrefView {
     const p = this.read().people[person];
-    return { global: normAll(p?.global), profile: normAll(p?.profiles[profile]), stored: !!p && (Object.keys(p.global).length > 0 || Object.keys(p.profiles[profile] ?? {}).length > 0) };
+    const global = normAll(p?.global), mine = normAll(p?.profiles[profile]);
+    return { global, profile: mine, stored: Object.keys(global).length > 0 || Object.keys(mine).length > 0 };
   }
 
   /**
@@ -105,12 +111,14 @@ export class UiPrefs {
     const f = this.read();
     const cur: PersonPrefs = f.people[person] ?? { global: {}, profiles: {}, at: 0 };
     const next: PersonPrefs = { global: { ...cur.global }, profiles: { ...cur.profiles, [profile]: { ...(cur.profiles[profile] ?? {}) } }, at: this.now() };
+    for (const k of RETIRED) { delete next.global[k]; delete next.profiles[profile]![k]; }
     for (const scope of ['global', 'profile'] as const) {
       const part = patch[scope];
       if (part === undefined) continue;
       if (!part || typeof part !== 'object' || Array.isArray(part)) throw new PrefError(400, `${scope}: an object of preferences`);
       const into = scope === 'global' ? next.global : next.profiles[profile]!;
       for (const [k, raw] of Object.entries(part as Record<string, unknown>)) {
+        if (RETIRED.has(k)) continue;
         const def = PREF_KEYS[k];
         if (!def) throw new PrefError(400, `unknown preference "${k.slice(0, 40)}" (${Object.keys(PREF_KEYS).join(', ')})`);
         if (def.scope !== scope) throw new PrefError(400, `${k} is a ${def.scope} preference, not ${scope}`);

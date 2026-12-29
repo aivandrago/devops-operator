@@ -24,6 +24,7 @@ import type { AutoFiler } from './autofile.js';
 import type { PollerDef, PollerSink } from './pollers.js';
 import { Outbox, commentSender, humanName, type QueueInput } from './outbox.js';
 import type { OutboxKind } from '@devops-operator/state';
+import { storeAway } from '@devops-operator/state';
 import { sameWorkspace } from './profile-rename.js';
 
 export interface DaemonOptions {
@@ -62,6 +63,10 @@ export interface DaemonOptions {
   learn?: { tick(): Promise<{ errors: string[] }> };
   /** The knowledge vacuum (SPEC §5.6.7): nightly and when thresholds trip, it tidies duplicates and stale learned items. */
   vacuum?: { tick(): Promise<unknown> };
+  /** Why tasks failed (SPEC §5.10.21): each failed or blocked task gets its cause, by rules (a small model only when they are not sure). */
+  failures?: { tick(): Promise<{ errors: string[] }> };
+  /** On call (SPEC §5.21): the agents with a schedule make their rounds and page while they are on duty. */
+  oncall?: { tick(): Promise<unknown> };
   /** Copies stored credentials into the Secrets of external agents. */
   deliverer?: Pick<Deliverer, 'tick'> & Partial<Pick<Deliverer, 'targets'>>;
   /** The Pollers page (SPEC §11.1): every code-only part of the loop reports its runs here. */
@@ -85,7 +90,7 @@ export interface DaemonOptions {
   outbox?: Outbox;
 }
 
-const OUTBOX = new Set(['question', 'approval.requested', 'report', 'task.stopped', 'step.diagnosis', 'step.blocked', 'ticket.note']);
+const OUTBOX = new Set(['question', 'question.reminder', 'question.escalated', 'question.expired', 'approval.requested', 'report', 'task.stopped', 'step.diagnosis', 'step.blocked', 'ticket.note']);
 const ACTIVE: TaskState[] = ['New', 'Triaged', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
 
 /** Comments are looked for from a little before the last look: clocks differ, and a tracker's index lags. */
@@ -273,8 +278,15 @@ export class Daemon {
         saves: 'Without it an agent would look at the tracker in a loop: one model turn per look, and every ticket\'s text read again to tell new from known.',
         calls: t.api?.poll ?? [],
       });
+      // on with its intake; idle (it makes no request) while no ticket of it is open: the Pollers page and Health say so
+      const listening = () => {
+        const st = state();
+        if (!st.on) return st;
+        const n = this.o.store.listTasks().filter((x) => x.state !== 'Done' && x.state !== 'Failed' && this.originOf(x.key) === t.source).length;
+        return { on: true, why: n ? `${n} open` : 'no ticket of it is open' };
+      };
       if (t.comments) defs.push({
-        id: `comments:${t.source}`, name: `${t.name} comments ${name}`, service: t.name, kind: 'comments', unit: 'comment', everyMs: every, every: 'with its intake, only while a ticket of it is open', state, perRun: 'look', perItem: 'comment', ...(link ? { link } : {}),
+        id: `comments:${t.source}`, name: `${t.name} comments ${name}`, service: t.name, kind: 'comments', unit: 'comment', everyMs: every, every: 'with its intake, only while a ticket of it is open', state: listening, perRun: 'look', perItem: 'comment', ...(link ? { link } : {}),
         does: `Reads new and edited comments on the open tickets of this intake. Core's own comments and ones seen already are dropped by code; a new one from a person is passed to its task (an answer, an approval, a change of mind).`,
         saves: 'The model never reads comments to find out they are its own or old: it reads a comment only when a person wrote something new.',
         calls: t.api?.comments ?? [],
@@ -400,6 +412,8 @@ export class Daemon {
       void this.o.learn.tick().then((r) => { for (const x of r.errors) this.o.log?.(x); }, (e: Error) => this.o.log?.(`learn: ${e.message}`));
     }
     if (this.o.vacuum) void this.o.vacuum.tick().catch((e: Error) => this.o.log?.(`vacuum: ${e.message}`));
+    if (this.o.oncall) void this.o.oncall.tick().catch((e: Error) => this.o.log?.(`on call: ${e.message}`));
+    if (this.o.failures) void this.o.failures.tick().then((r) => { for (const x of r.errors) this.o.log?.(x); }, (e: Error) => this.o.log?.(`failures: ${e.message}`));
     if (this.o.autoFile && (scanned || this.o.autoFile.due(tickStart))) {
       try { (res.autoFiled ??= []).push(...(await this.o.autoFile.run()).filed); } catch (e) { res.errors.push(`auto-filing: ${(e as Error).message}`); }
     }
@@ -418,10 +432,14 @@ export class Daemon {
     if (this.o.watcher) {
       try { await this.o.watcher.tick(); } catch (e) { res.errors.push(`watches: ${(e as Error).message}`); }
     }
+    try {
+      // unanswered questions (SPEC §7.4): reminders, a second person, and the pause (Waiting) after the expiry; code, no tokens
+      this.o.operator.questionReminders?.().tick();
+    } catch (e) { res.errors.push(`questions: ${(e as Error).message}`); }
     const started: Promise<unknown>[] = [];
-    for (const t of this.o.store.listTasks({ states: [...ACTIVE, 'Clarifying'] })) {
-      // waits for its requester: goes on once somebody wrote on the ticket
-      if (t.state === 'Clarifying' && !this.o.operator.answered(t.key)) continue;
+    for (const t of this.o.store.listTasks({ states: [...ACTIVE, 'Clarifying', 'Waiting'] })) {
+      // waits for its requester: goes on once somebody wrote on the ticket (a Waiting task too: the answer resumes it)
+      if ((t.state === 'Clarifying' || t.state === 'Waiting') && !this.o.operator.answered(t.key)) continue;
       if (this.runs.has(t.key)) continue;          // its agent is still at work
       if (this.runs.size >= this.runs.wip) break;  // the rest wait for a free slot (oldest first)
       started.push(this.runs.kick(t.key).then((o) => { if (o) res.ran[t.key] = o.state; }));
@@ -501,8 +519,14 @@ export class Daemon {
   async serve(everyMs: number, signal: AbortSignal): Promise<void> {
     this.loopMs = everyMs;
     await this.o.operator.resumeAll();
+    let away = 0;
     while (!signal.aborted) {
-      await this.tick();
+      // the store away for now (its cluster busy or electing): this turn is skipped, the loop goes on; anything else
+      // still ends it (and the server with it), as before
+      try { await this.tick(); if (away) { this.log(`store back after ${away} skipped turn${away === 1 ? '' : 's'}`); away = 0; } } catch (e) {
+        if (!storeAway(e)) throw e;
+        if (!away++) this.log(`store away, this turn skipped: ${String((e as Error).message).split('\n')[0]!.slice(0, 200)}`);
+      }
       await new Promise<void>((r) => {
         // stopped during the tick: the abort event is already over
         if (signal.aborted) return r();
@@ -533,6 +557,13 @@ export function message(r: AuditRow, store: Pick<StateStore, 'getPlan'>): { kind
   switch (r.kind) {
     case 'question':
       return { kind: 'question', facts: { questions: (d.questions as string[] | undefined) ?? [] }, ids };
+    // a reminder of an unanswered question, the second person asked, the pause (SPEC §7.4)
+    case 'question.reminder':
+      return { kind: 'question', facts: { questions: (d.questions as string[] | undefined) ?? [], reminder: Number(d.n ?? 1), asked: String(d.after ?? '') }, ids };
+    case 'question.escalated':
+      return { kind: 'question', facts: { questions: (d.questions as string[] | undefined) ?? [], reminder: 0, alsoAsked: ((d.to as string[] | undefined) ?? []).map(humanName), asked: String(d.after ?? '') }, ids };
+    case 'question.expired':
+      return { kind: 'status-note', facts: { note: d.paused ? `No answer in ${String(d.after ?? '')}, so we've paused this ticket (nothing failed). Answer here whenever you can and we'll pick it up from there.` : `No answer in ${String(d.after ?? '')}: the step still waits for it; answer here whenever you can.` }, ids };
     case 'approval.requested':
       return { kind: 'approval', facts: { ...(what ? { what } : {}), who: roles.map(humanName), notRequester: !!d.fourEyes }, ids };
     case 'report':

@@ -154,7 +154,7 @@ describe('the chat: approve where you are', () => {
     expect(m.text).toContain('Permission rules (2, in the Policy)');
     expect(m.text).toContain('allow, runs at once: `du -xh *` on db-1 as dop (du-xh)');
     expect(m.text).toContain('never: `dd ...` on all hosts (no-dd)');
-    expect(m.text).toContain('Settings → Permissions');
+    expect(m.text).toContain('Settings → Rules & approvals → Permissions');
     // an allowed command runs at once, also on production, and counts as a use of its rule
     const v = world((_r, n) => (n === 0 ? { calls: [runCall('db-1', OPS1)], text: 'looked' } : { calls: [], text: '' }), { permissions: '  permissions:\n    - { id: du-xh, effect: allow, run: auto, command: "du -xh *" }\n' });
     v.chat.ask('lee', 'disk');

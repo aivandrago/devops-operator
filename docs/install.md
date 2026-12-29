@@ -37,7 +37,7 @@ docker compose run -T --rm core admin api user add <you> --roles platform-lead  
 docker compose run -T --rm core admin doctor
 ```
 
-Or with an Anthropic API key, Amazon Bedrock or Google Vertex AI: store the key in Sources → Systems → List (Claude),
+Or with an Anthropic API key, Amazon Bedrock or Google Vertex AI: store the key in Connections → All sign-ins (Claude),
 or give a `ModelConfig` with `route: api | bedrock | vertex` (see [settings.md](settings.md)).
 
 Open http://127.0.0.1:8770 and sign in (see [sign-in.md](sign-in.md)). The port is published on 127.0.0.1 only.
@@ -46,8 +46,10 @@ What `compose.yaml` sets up:
 - `core` runs as a non-root user, with a read-only root filesystem and no capabilities.
 - Volume `data`: `state.db`, `config.db` and the sign-in files.
 - Volume `key`: the key of the stored connections. Never back it up together with `data`.
-- `./examples/agents` is the resource folder, imported into `config.db` on the first start. Put your own folder in
-  its place.
+- The resource folder is the image's base one: a profile `main` with the strictest rules (dry-run, every write
+  approved) and nothing else: no agent, tool server, playbook, intake, source or credential. Add them in Settings
+  ("Add from template"), or mount your own folder at `/op/agents` (the commented line in `compose.yaml`); it is
+  imported into `config.db` on the first start. `examples/agents` is a catalogue to copy from, never loaded by itself.
 
 Verified on a fresh Debian host with Docker 26 and compose 2.26 from the kit alone: `up`, `doctor` ready, a ticket to
 "waits for approval", backup and restore. Docker inside an LXC or Incus container: the
@@ -83,12 +85,26 @@ dop local up --discover        # writes compose.discover.yaml, starts everything
 
 Only the known config files are mounted, read-only, into one extra container (the host helper, as your uid:gid); core
 never mounts them and dop keeps no password, key or token: credentials are references (`type: host-config`) that your
-CLI resolves at use time. Then open **Sources → Found on this machine**. Everything is a proposal until approved.
+CLI resolves at use time. Then open **Connections → Found on this machine**. Everything is a proposal until approved.
 Details: [discover.md](discover.md).
+
+### Credentials from your CLIs: gh, glab, git, ~/.netrc
+
+At start dop also asks your CLIs who you are signed in as (`gh auth status`, `glab auth status`, `git credential fill`
+for bitbucket.org and your checkouts' hosts, `~/.netrc`): metadata only, with time limits, never a prompt. One card in
+**Inbox → Needs you** offers them: **Connect selected**, **Not now**, **Never for this one**. A connected credential
+refers to the sign-in (`source: { cli: gh, host: github.com }`), is read-only in git until you allow write per
+repository, and says "source gone" when you sign out. Details: [cli-credentials.md](cli-credentials.md).
+
+**dop under a separate user or in podman.** When dop runs as another user than you (a service account, rootless Podman
+under it), it cannot see your sign-ins and never reads your home folder, not even as root. Run `dop connect` in your
+own terminal, as yourself: by reference through your own helper (`dop helper --install --socket <shared folder>/<you>.sock
+--group <dop's group>`, then `dop local up --helper-socket <that socket>`), or `dop connect --copy` to store a copy.
+Podman mounts, `:z` and keep-groups: [cli-credentials.md](cli-credentials.md#dop-under-a-separate-user-or-in-podman).
 
 ### Credentials from the OS keyring (Linux)
 
-Credentials can be stored in Sources → Systems → List (encrypted in `config.db`), or stay in the OS keyring and reach
+Credentials can be stored in Connections → All sign-ins (encrypted in `config.db`), or stay in the OS keyring and reach
 core through the keyring bridge ([keyring/README.md](../keyring/README.md)):
 
 ```sh
@@ -147,7 +163,7 @@ docker compose -f compose.yaml -f compose.pollers.yaml up -d --build
 Adds `dop-pollers-intakes` (Jira, Linear, Gitea), `dop-pollers-sources` (Alertmanagers core asks), `dop-pollers-checks` (the
 looks of the waits) and `receiver` (the Alertmanager webhook on `127.0.0.1:8772`) from the same image, and sets `DOP_POLLERS=external` on core. Core makes one
 token per container in the `pollers` volume at its first start; nothing to set up, and it works the same on macOS.
-Settings → Pollers shows which container runs each poller and its last heartbeat. Stop one
+Connections → What dop reads → Pollers shows which container runs each poller and its last heartbeat. Stop one
 (`docker compose stop dop-pollers-intakes`) and core reads that group itself after three missed heartbeats (45 s).
 Without the second file core runs every poller itself, as before.
 With workers (`compose.workers.yaml`) add `-f compose.pollers-proxy.yaml` to send the pollers' traffic through core's
@@ -278,7 +294,13 @@ the module) and its snapshot format (KWS2/3/4), errors. Core samples once a minu
 (sizes and record counts at most every 5 minutes, one chain verify at most every 6 h) and keeps the samples in memory,
 24 h by the minute and 7 days by ten minutes (about 0.3 MB): a restart starts the charts again. The store module
 reports no compaction duration and no fsync count; the page says so. API: `GET /api/store/metrics?range=24h|7d`
-(`&series=0` without the samples), any signed-in caller of the profile, as Health.
+(`&series=0` without the samples), any signed-in caller of the profile, as Health. In the record mode
+(`DOP_STORE=kurwa` or `kurwa-embedded`) the card and the page show the record instead: Healthy, Degraded (no recent
+backup, a replica away, reads only) or Down, the cluster whole (leader, voters, each replica's lag, placement, writer
+lease, connection), the newest backup against its gate (the daily backup and when the next one is expected; late
+after 26 h, a warning in the bell; bad after 50 h or none, and a writer does not start: `DOP_STORE_BACKUP_WARN_HOURS`,
+`DOP_STORE_BACKUP_BAD_HOURS`, ADR §2.5), the writes and the tables; the minute samples and the
+comparison with SQLite belong to the double write and are not kept there.
 
 ### The store cluster (`DOP_STORE=kurwa-cluster-dual`): the mirror on three replicas
 
@@ -294,7 +316,7 @@ DOP_KURWA_ADDON=/app/kurwa                     # the store module with its clust
 # optional
 DOP_STORE_CLUSTER_PODS=hypersurgery/app.kubernetes.io/name=kurwa-cluster   # placement on the KurwaDB page
 DOP_STORE_CLUSTER_NS=profile                   # profile (names prefixed hs., the default) | none
-DOP_STORE_CLUSTER_TIMEOUT_MS=3000              # the longest one call holds core (200–60000)
+DOP_STORE_CLUSTER_TIMEOUT_MS=15000             # the longest one call holds core (200–60000)
 DOP_STORE_CLUSTER_LEASE_MS=30000               # the writer lease, renewed every third of it
 DOP_STORE_CLUSTER_STATUS_MS=5000               # how often core looks at every replica
 DOP_STORE_CLUSTER_READ=linearizable            # | lease | stale:MS
@@ -321,7 +343,10 @@ DOP_STORE_CLUSTER_CKPT_KEY_ID=k1               # sessions: the replicas' checkpo
   every read (the reads the cluster served are counted as fallbacks, "cluster unavailable"), no side-by-side read is
   counted while paused, and every 30 s the mirror tries again; back, it checks the cluster's audit chain is still the
   file's, copies what was not copied and applies the outbox from its marks. A call never holds core longer than
-  `DOP_STORE_CLUSTER_TIMEOUT_MS`; after a timeout calls fail at once until the next try.
+  `DOP_STORE_CLUSTER_TIMEOUT_MS` (15 s; one attempt may use all of it, so a slow bulk read is waited for, not sent
+  again); after a timeout calls fail at once until the next try, and a read asks again by itself every few seconds.
+  A cluster away never ends core: the loop skips its turn, an open page's stream waits and goes on, a request answers
+  500, and whatever slips out of a timer is logged (`store away: a background step skipped`).
 - **What the page shows.** Health → *Store cluster* and the KurwaDB page: leader and term, voters, each replica's
   applied index and lag, last snapshot, the writer lease, pauses and time paused, "3 of 3 replicas ready, on N
   nodes" (core lists the pods with its own read rights; one node protects from a replica's crash, not from the
@@ -357,11 +382,14 @@ Node 22.13 or newer.
 ```sh
 npm ci && npm run build
 alias dop="node $PWD/packages/cli/dist/main.js"
-dop admin validate examples/agents
-dop admin api user add <you> --roles platform-lead --agents examples/agents --data ./data
-dop admin doctor --agents examples/agents --data ./data
-dop server serve --agents examples/agents --data ./data
+dop admin validate images/core/agents
+dop admin api user add <you> --roles platform-lead --agents images/core/agents --data ./data
+dop admin doctor --agents images/core/agents --data ./data
+dop server serve --agents images/core/agents --data ./data
 ```
+
+`images/core/agents` is the base install (one empty profile). `--agents examples/agents` loads the example resources
+instead (two sample profiles with agents, tools and playbooks in dry-run), for a look around or a test.
 
 Workers, the egress proxy and the keyring bridge are flags of `serve` and `doctor` (`dop server serve help`).
 The macOS walk-through with all of them: [run-on-macos.md](run-on-macos.md).

@@ -8,6 +8,7 @@
  */
 import type { Catalogue, Credential, Entry, Intake, ModelConfig, Source, ToolServer } from '@devops-operator/resources';
 import type { CredentialProbe } from './broker.js';
+import { connectHref } from './connect-system.js';
 import { PROVIDERS } from './connections.js';
 
 export type ServiceState = 'ok' | 'failing' | 'unset' | 'unknown' | 'off';
@@ -61,7 +62,7 @@ const NEVER = /no connection|not stored|never stored|is not set|missing/i;
 export function servicesView(i: ServicesInput): { summary: { ok: number; attention: number; unset: number }; services: Service[] } {
   const ws = i.workspace;
   const listed = ((i.catalogue.find('Workspace', ws)?.resource?.spec as { intake?: string[] } | undefined)?.intake) ?? [];
-  const mine = (kind: string) => i.catalogue.ofKind(kind as 'Credential').filter((e) => e.resource && (e.workspace === ws || (!e.workspace && (kind !== 'Intake' || listed.includes(e.name)))));
+  const mine = (kind: string) => i.catalogue.ofKind(kind as 'Credential').filter((e) => e.resource && (e.workspace === ws || (!e.workspace && (kind !== 'Intake' || listed.includes(e.name) || (!!e.via && listed.includes(e.via))))));
   const services = new Map<string, Service>();
   const get = (id: string, make: () => Omit<Service, 'items' | 'state' | 'reason'>): Service => {
     let s = services.get(id);
@@ -75,7 +76,7 @@ export function servicesView(i: ServicesInput): { summary: { ok: number; attenti
     return {
       id: `conn:${name}`, title: p?.title ?? c?.title ?? name, provider: c?.provider ?? providerHint ?? 'other',
       connection: { name, stored: !!c, ...(c?.test ? { test: c.test } : {}), testable },
-      ...(c ? {} : { setup: `#connection/new/${providerHint ?? ''}` }),
+      ...(c ? {} : { setup: connectHref(providerHint) }),
     };
   });
   // every stored connection is a service, also when nothing uses it yet
@@ -131,7 +132,7 @@ export function servicesView(i: ServicesInput): { summary: { ok: number; attenti
     const key = /^keychain item (\S+)$/.exec(known?.note ?? '')?.[1];
     const prov = INTAKE_PROVIDER[it.spec.type];
     const svc = store ? connService(store) : key ? get(`keychain:${prov}`, () => ({ id: `keychain:${prov}`, title: `${PROVIDERS.find((p) => p.id === prov)?.title ?? prov} (keychain)`, provider: prov ?? 'keychain' }))
-      : get(`intake:${it.spec.type}`, () => ({ id: `intake:${it.spec.type}`, title: PROVIDERS.find((p) => p.id === prov)?.title ?? it.spec.type, provider: prov ?? 'other', setup: `#connection/new/${prov ?? ''}`, connection: { name: prov ?? it.spec.type, stored: false, testable: true } }));
+      : get(`intake:${it.spec.type}`, () => ({ id: `intake:${it.spec.type}`, title: PROVIDERS.find((p) => p.id === prov)?.title ?? it.spec.type, provider: prov ?? 'other', setup: connectHref(prov), connection: { name: prov ?? it.spec.type, stored: false, testable: true } }));
     const poll = i.pollers?.find((x) => x.name === e.name);
     svc.items.push(off ? { kind: 'Intake', name: e.name, state: 'off', reason: 'switched off in Settings' }
       : !known?.connected ? { kind: 'Intake', name: e.name, state: 'unset', reason: `never set up: ${known?.note ?? 'no connection'}` }
@@ -177,7 +178,7 @@ export function servicesView(i: ServicesInput): { summary: { ok: number; attenti
     const states = [own, ...s.items.map((x) => x.state)];
     s.state = worst(states);
     if (s.state === 'off') s.state = s.items.length ? 'off' : 'unknown';
-    if (s.state === 'unset' && own === 'unset') s.setup = s.setup ?? `#connection/new/${s.provider}`;
+    if (s.state === 'unset' && own === 'unset') s.setup = s.setup ?? connectHref(s.provider);
     s.checkedAt = Math.max(c?.test?.at ?? 0, ...s.items.map((x) => x.at ?? 0)) || undefined;
     const bad = s.items.find((x) => x.state === s.state && s.state !== 'ok');
     s.reason = own === 'failing' && s.state === 'failing' ? `the connection test fails: ${c!.test!.note}`

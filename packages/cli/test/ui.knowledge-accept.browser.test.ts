@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { ddPick } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -190,7 +191,7 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       await shot(page, 'policy-1440-light');
       await page.check('[data-pol=on]');
       await page.check('[data-pol=scope-archive]');
-      await page.selectOption('[data-pol=delayMinutes]', '120');
+      await ddPick(page, '[data-pol=delayMinutes]', '120');
       await page.check('[data-pol=second]');
       await page.check('[data-pol=correct]');
       await page.click('[data-pol-save]');

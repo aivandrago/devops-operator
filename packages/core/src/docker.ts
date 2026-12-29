@@ -28,6 +28,12 @@ export interface ContainerSpec {
   requests?: { cpu: string; memory: string };
   /** Pods only: the app.kubernetes.io/name label (default devops-operator-worker). */
   app?: string;
+  /** A native dop's local folders (local-mounts.ts): host:container:ro|rw[,z]. Never set otherwise (the docker-proxy refuses binds). */
+  binds?: string[];
+  /** Rootless Podman: keep-id, so the files keep their owner. */
+  userns?: string;
+  /** More security options (label=disable for the whole home under SELinux). */
+  securityOpt?: string[];
 }
 
 export interface ExecRequest {
@@ -199,7 +205,9 @@ export class DockerApi implements DockerPort {
       HostConfig: {
         ReadonlyRootfs: true,
         CapDrop: ['ALL'],
-        SecurityOpt: ['no-new-privileges'],
+        SecurityOpt: ['no-new-privileges', ...(s.securityOpt ?? [])],
+        ...(s.binds?.length ? { Binds: s.binds } : {}),
+        ...(s.userns ? { UsernsMode: s.userns } : {}),
         Privileged: false,
         Tmpfs: s.tmpfs,
         NetworkMode: s.network,

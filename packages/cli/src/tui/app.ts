@@ -124,8 +124,8 @@ export interface AppOptions {
 }
 
 const URGENT: Record<string, Role> = { critical: 'bad', high: 'you', medium: 'warn', low: 'mute' };
-const STATE: Record<string, Role> = { New: 'mute', Triaged: 'mute', Clarifying: 'you', Planned: 'run', AwaitingApproval: 'you', Executing: 'run', Verifying: 'run', Blocked: 'bad', Done: 'ok', Failed: 'bad', Cancelled: 'mute' };
-const ACTIVE = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying', 'Blocked'];
+const STATE: Record<string, Role> = { New: 'mute', Triaged: 'mute', Clarifying: 'you', Planned: 'run', AwaitingApproval: 'you', Executing: 'run', Verifying: 'run', Blocked: 'bad', Done: 'ok', Failed: 'bad', Cancelled: 'mute', NeedsPlaybook: 'you', Waiting: 'you' };
+const ACTIVE = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying', 'Blocked', 'NeedsPlaybook', 'Waiting'];
 /** Lists the terminal reads a page of (servers, open findings): enough to scroll, not megabytes at thousands. */
 const TUI_PAGE = 500;
 

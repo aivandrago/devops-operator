@@ -141,7 +141,7 @@ describe('dop profile import', () => {
     expect(s.out).toContain('    +   model: haiku');
     expect(s.out).toContain('    · model: sonnet → haiku');
     expect(s.out).toContain('  gitea (gitea): secret given (token); waits for a W1 approval');
-    expect(s.out).toContain('  slack (slack): a placeholder: enter the secret in Sources → Systems → List');
+    expect(s.out).toContain('  slack (slack): a placeholder: enter the secret in Connections → All sign-ins');
     expect(s.out).toContain('proposed: #41, #42 (Inbox → proposals; nothing counts until approved)');
     expect(s.out.some((l) => l.includes('import request #7'))).toBe(true);
     expect(s.all()).not.toContain(PASS);

@@ -101,7 +101,8 @@ export interface ProfileNextStep { kind: 'connection' | 'model-env'; text: strin
 
 export interface ProfileCounts {
   counts: Record<string, number>;
-  connections: { set: number; missing: string[] };
+  /** `named`: the Credential that names a missing connection (its page says what to enter), shared = not of this profile only. */
+  connections: { set: number; missing: string[]; named?: Record<string, { credential: string; shared: boolean }> };
   autonomy: string;
   lastActivity: number | null;
 }
@@ -333,13 +334,14 @@ export class ProfileManager {
     for (const k of COUNTED) counts[k] = mine.filter((e) => e.kind === k).length;
     const stored = new Set(h.connections.list().map((c) => c.name));
     const missing = new Set<string>();
+    const named: Record<string, { credential: string; shared: boolean }> = {};
     for (const e of mine.filter((x) => x.kind === 'Credential')) {
       const s = (e.resource!.spec as { source?: { store?: string } }).source?.store;
-      if (s && !stored.has(s)) missing.add(s);
+      if (s && !stored.has(s)) { missing.add(s); named[s] ??= { credential: e.name, shared: !e.workspace }; }
     }
     for (const p of placeholdersOf(h.config)) if (!stored.has(p.name)) missing.add(p.name);
     return {
-      counts, connections: { set: stored.size, missing: [...missing].sort() },
+      counts, connections: { set: stored.size, missing: [...missing].sort(), named },
       autonomy: this.policySpec(h)?.autonomy ?? 'dry-run', lastActivity: h.store.lastActivity() ?? null,
     };
   }

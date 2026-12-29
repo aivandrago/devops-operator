@@ -16,6 +16,7 @@ import { ApiServer, ApiTokens, ApiUsers, ChatService, Operator, ScriptedModel, S
 import { loadCatalogue } from '@devops-operator/resources';
 import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
 import { uiFile } from '../src/serve.js';
+import { ddPick } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -75,7 +76,7 @@ spec:
   return { api, chat, store, settings, runs, token, code: () => totp(seed, stepAt(Date.now())) };
 }
 
-async function shot(page: Page, name: string, widths = [1440, 390], focus?: string): Promise<void> {
+async function shot(page: Page, name: string, widths = [1440, 390], focus?: string, theme = 'dusk'): Promise<void> {
   if (!SHOTS) return;
   const vp = page.viewportSize()!;
   for (const width of widths) {
@@ -88,18 +89,18 @@ async function shot(page: Page, name: string, widths = [1440, 390], focus?: stri
     if (focus) await page.locator(focus).last().evaluate((e) => e.scrollIntoView({ block: 'center' }));
     else await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(100);
-    await page.screenshot({ path: join(SHOTS, `${name}-${width}-dusk.png`), fullPage: width === 390 && !focus });
+    await page.screenshot({ path: join(SHOTS, `${name}-${width}-${theme}.png`), fullPage: width === 390 && !focus });
   }
   await page.setViewportSize(vp);
   await page.waitForTimeout(150);
 }
 
-async function open(url: string, o: { code?: string; token?: string }, pw: typeof import('playwright-core'), b: import('playwright-core').Browser, errors: string[]): Promise<Page> {
+async function open(url: string, o: { code?: string; token?: string; theme?: string }, pw: typeof import('playwright-core'), b: import('playwright-core').Browser, errors: string[]): Promise<Page> {
   void pw;
   const page = await (await b.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })).newPage();
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${url}/`);
-  await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
+  await page.evaluate((t) => localStorage.setItem('dop-theme', t), o.theme ?? 'dark');
   await page.goto(`${url}/`);
   if (o.code) {
     await page.waitForSelector('[data-login=code].pri');
@@ -173,12 +174,13 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
       expect(w.runs).toEqual([OPS1.join(' ')]);
       expect(w.store.auditOf(['ssh.decided']).at(-1)!.data).toMatchObject({ confirmed: 'db-1', via: 'click', twoPerson: false });
 
-      // /permissions in the chat: core lists the rule, with a link to Settings → Permissions
+      // /permissions in the chat: core lists the rule, with a link to Settings → Rules & approvals → Permissions
       await ask(page, '/permissions');
       await page.waitForSelector('[data-chatpanel] [data-open-permissions]', { timeout: 10_000 });
       expect(await page.textContent('[data-chatpanel]')).toContain('allow, runs at once: du -xh * on db-1 as dop (du-xh)');
       await page.click('[data-chatpanel] [data-open-permissions]');
       await page.waitForSelector('[data-perm-rule=du-xh]');
+      expect(await page.evaluate(() => location.hash)).toBe('#settings/access/rules/permissions');
       expect(errors).toEqual([]);
     } finally { await b.close(); await w.api.close(); }
   }, 120_000);
@@ -296,7 +298,7 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
     } finally { await b.close(); await w.api.close(); }
   }, 120_000);
 
-  it('Settings → Permissions: rules by allow, ask and deny with their use; test a command; remove is a proposal', async () => {
+  it('Settings → Rules → Permissions: rules by allow, ask and deny with their use; test a command; remove is a proposal', async () => {
     const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = world({ permissions: [
       '  permissions:',
@@ -314,8 +316,10 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
     try {
       w.store.audit({ actor: 'chat', kind: 'ssh.ran', data: { workspace: 'acme', server: 'servers', host: 'db-1', argv: OPS1, permission: 'du-xh', code: 0 } });
       const page = await open(url, { code: w.code() }, pw, b, errors);
+      // the old address lands on the Permissions tab of Rules & approvals
       await page.goto(`${url}/#settings/permissions`);
       await page.waitForSelector('[data-perm-group=auto] [data-perm-rule=du-xh]');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/permissions');
       expect(await page.locator('[data-perm-group=auto] [data-perm-rule]').count()).toBe(2);
       expect(await page.locator('[data-perm-group=once] [data-perm-rule]').count()).toBe(1);
       expect(await page.locator('[data-perm-group=ask] [data-perm-rule]').count()).toBe(1);
@@ -327,30 +331,134 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
       await page.fill('[data-perm-search]', 'restart');
       await page.waitForFunction(() => document.querySelectorAll('[data-perm-rule]').length === 1);
       await page.fill('[data-perm-search]', '');
-      await page.selectOption('[data-perm-by]', 'where');
+      await ddPick(page, '[data-perm-by]', 'where');
       await page.waitForSelector('[data-perm-group="hosts db-1"] [data-perm-rule=du-xh]');
       expect(await page.locator('[data-perm-group="all hosts"] [data-perm-rule]').count()).toBe(3);
-      await page.selectOption('[data-perm-by]', 'kind');
+      await ddPick(page, '[data-perm-by]', 'kind');
       await page.waitForSelector('[data-perm-group=auto]');
       expect(await page.getAttribute('[data-perm-rule=du-xh] [data-perm-hits]', 'data-perm-hits')).toBe('1');
       expect(await page.textContent('[data-perm-rule=restart]')).toContain('asks once per task');
-      await page.selectOption('[data-perm-test-host]', 'servers/db-1');
+      await shot(page, 'settings-permissions');
+      // the tester is a tab of its own
+      await page.click('[data-page-tab=test]');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/test');
+      await ddPick(page, '[data-perm-test-host]', 'servers/db-1');
       await page.fill('[data-perm-test-cmd]', OPS1.join(' '));
       await page.click('[data-perm-test]');
       await page.waitForSelector('[data-perm-test-result=run]');
       expect(await page.textContent('[data-perm-test-result]')).toContain('by rule du-xh');
-      await shot(page, 'settings-permissions');
       await page.fill('[data-perm-test-cmd]', 'dd if=/dev/zero of=/tmp/x');
       await page.click('[data-perm-test]');
       await page.waitForSelector('[data-perm-test-result=denied]');
       await page.fill('[data-perm-test-cmd]', 'du -xh / ; reboot');
       await page.click('[data-perm-test]');
       await page.waitForSelector('[data-perm-test-result=denied]');
+      await shot(page, 'settings-permissions-tester', [1440], '[data-perm-tester]');
       // remove: a Policy proposal, shown at the top to approve
+      await page.click('[data-page-tab=permissions]');
       await page.click('[data-perm-remove=apt]');
       await page.waitForSelector('[data-perm-pending] [data-proposal-approve]', { timeout: 10_000 });
       await shot(page, 'settings-permissions-pending', [1440]);
-      await shot(page, 'settings-permissions-tester', [1440], '[data-perm-tester]');
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+
+  it('Settings → Rules & approvals in tabs: in the address, the old link lands, keyboard, a draft is kept, the search finds a tab', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world({ permissions: [
+      '  permissions:',
+      `    - { id: du-xh, effect: allow, run: auto, command: "du -xh *", hosts: [db-1], user: dop, by: lee, at: "${daysAgo(0.1)}" }`,
+      '    - { id: never-dd, effect: deny, command: "dd ...", note: "raw disk writes" }',
+      '',
+    ].join('\n') });
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    const tabNow = (page: Page) => page.evaluate(() => [location.hash, document.querySelector('[data-page-tabbox=rules]')?.getAttribute('data-tab'),
+      [...document.querySelectorAll('[data-page-tabbox=rules] > [data-page-panel]')].filter((p) => !(p as HTMLElement).hidden).map((p) => p.getAttribute('data-page-panel')).join(',')]);
+    try {
+      const page = await open(url, { code: w.code(), theme: 'haze' }, pw, b, errors);
+      // Permissions is no item of its own any more: one page, Rules & approvals
+      await page.goto(`${url}/#settings/access`);
+      await page.waitForSelector('[data-set-intro=access]');
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/devices', 'access/tokens']);
+      // the bare address: the first tab; four tabs as a tab list
+      await page.goto(`${url}/#settings/access/rules`);
+      await page.waitForSelector('[data-page-tabs=rules] [data-page-tab=may-do].on');
+      expect(await page.$$eval('[data-page-tabs=rules] [role=tab]', (xs) => xs.map((x) => [x.getAttribute('data-page-tab'), x.textContent, x.getAttribute('aria-selected'), x.getAttribute('tabindex')]))).toEqual([
+        ['may-do', 'What dop may do', 'true', '0'], ['permissions', 'Permissions2', 'false', '-1'], ['test', 'Test a command', 'false', '-1'], ['chat', 'Chat', 'false', '-1']]);
+      expect(await page.getAttribute('[data-page-tabs=rules]', 'role')).toBe('tablist');
+      expect(await page.getAttribute('[data-page-panel=may-do]', 'role')).toBe('tabpanel');
+      expect(await page.getAttribute('[data-page-panel=may-do]', 'aria-labelledby')).toBe('ptab-rules-may-do');
+      expect(await page.isVisible('[data-q=rules] [data-modes]')).toBe(true);
+      expect(await page.isVisible('[data-perm-list]')).toBe(false);
+      await shot(page, 'rules-tabs-may-do-after', [1440, 390], undefined, 'haze');
+      // a click: the tab and the address; the page is not drawn again
+      await page.evaluate(() => { (document.querySelector('[data-page-tabbox=rules]') as HTMLElement & { _mark?: number })._mark = 1; });
+      await page.click('[data-page-tab=permissions]');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/permissions');
+      expect(await tabNow(page)).toEqual(['#settings/access/rules/permissions', 'permissions', 'permissions']);
+      // a draft in the Add a rule form: kept over the tabs, the keyboard, Back and a live redraw
+      await page.fill('[data-perm-add] [data-pf=command]', 'uptime');
+      await shot(page, 'rules-tabs-permissions-after', [1440, 390], undefined, 'haze');
+      await page.focus('[data-page-tab=permissions]');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/test');
+      expect(await page.evaluate(() => document.activeElement?.getAttribute('data-page-tab'))).toBe('test');
+      expect(await tabNow(page)).toEqual(['#settings/access/rules/test', 'test', 'test']);
+      await shot(page, 'rules-tabs-test-after', [1440, 390], undefined, 'haze');
+      await page.keyboard.press('End');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/chat');
+      await page.waitForSelector('[data-page-panel=chat] [data-blk=chat-rights]');
+      await shot(page, 'rules-tabs-chat-after', [1440, 390], undefined, 'haze');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/may-do');
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/chat');
+      await page.keyboard.press('Home');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/may-do');
+      await page.goBack();
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/chat');
+      expect(await tabNow(page)).toEqual(['#settings/access/rules/chat', 'chat', 'chat']);
+      await page.click('[data-page-tab=permissions]');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/permissions');
+      expect(await page.evaluate(() => (document.querySelector('[data-page-tabbox=rules]') as HTMLElement & { _mark?: number })._mark)).toBe(1);
+      expect(await page.inputValue('[data-perm-add] [data-pf=command]')).toBe('uptime');
+      // a redraw by itself (something changed on the server): the tab and the draft stay
+      await page.evaluate(() => (window as unknown as { refresh?: (x: boolean) => unknown }).refresh?.(true));
+      await page.waitForTimeout(800);
+      expect(await tabNow(page)).toEqual(['#settings/access/rules/permissions', 'permissions', 'permissions']);
+      expect(await page.inputValue('[data-perm-add] [data-pf=command]')).toBe('uptime');
+      // a reload keeps the tab
+      await page.reload();
+      await page.waitForSelector('[data-page-tab=permissions].on');
+      expect(await page.isVisible('[data-perm-rule=du-xh]')).toBe(true);
+      // the old link lands on its tab
+      await page.goto(`${url}/#settings/access/permissions`);
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/permissions');
+      await page.waitForSelector('[data-page-tab=permissions].on');
+      // links into a tab: from the rules to Permissions, from People to the rules of a role
+      await page.click('[data-page-tab=may-do]');
+      await page.click('[data-rules-to-perm]');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/permissions');
+      await page.waitForSelector('[data-page-panel=permissions]:not([hidden]) [data-perm-rule=du-xh]');
+      // the sidebar search: words of a tab lead to that tab (Enter too)
+      await page.fill('[data-settings-search]', 'deny');
+      await page.waitForSelector('[data-set-li="access/rules"]:not([hidden]) [data-set-tab-hit=permissions]');
+      expect(await page.getAttribute('[data-set-item="access/rules"]', 'href')).toBe('#settings/access/rules/permissions');
+      await page.fill('[data-settings-search]', 'sudo');
+      await page.waitForSelector('[data-set-tab-hit=chat]');
+      await page.press('[data-settings-search]', 'Enter');
+      await page.waitForFunction(() => location.hash === '#settings/access/rules/chat');
+      await page.waitForSelector('[data-page-tab=chat].on');
+      // on a phone the tabs keep to one line and scroll sideways; nothing wider than the screen
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(200);
+      expect(await page.$eval('[data-page-tabs=rules]', (e) => [getComputedStyle(e).flexWrap, getComputedStyle(e).overflowX])).toEqual(['nowrap', 'auto']);
+      // the tab picked stays in sight in the row
+      expect(await page.$eval('[data-page-tab=chat]', (a) => { const b = a.parentElement!.getBoundingClientRect(); const r = a.getBoundingClientRect(); return r.left >= b.left - 1 && r.right <= b.right + 1; })).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
       expect(errors).toEqual([]);
     } finally { await b.close(); await w.api.close(); }
   }, 120_000);

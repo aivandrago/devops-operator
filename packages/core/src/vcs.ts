@@ -19,11 +19,19 @@ export interface ProtectionDraft { repo: string; branch: string; checks: string[
 
 export interface VcsWriter {
   readonly host: 'github' | 'gitea';
-  /** `ownBranch`: the branch was made by an earlier try of this same step, so finding it is not an error. */
-  openPullRequest(d: PullRequestDraft, o: { ownBranch: boolean; onBranch?: () => void; signal?: AbortSignal }): Promise<{ url: string; number: number; branchCreated: boolean }>;
+  /**
+   * `ownBranch`: the branch was made by an earlier try of this same step, so finding it is not an error. `check`: why a
+   * file may not be written, given its text on base (undefined: a new file); asked for every file before anything is
+   * written, and one refusal stops the whole pull request.
+   */
+  openPullRequest(d: PullRequestDraft, o: { ownBranch: boolean; onBranch?: () => void; signal?: AbortSignal; check?: FileCheck }): Promise<{ url: string; number: number; branchCreated: boolean }>;
+  /** A text file of `repo` at `ref` as the host has it; undefined when there is no such file. */
+  readFile(repo: string, ref: string, path: string, signal?: AbortSignal): Promise<string | undefined>;
   createRepository(d: RepositoryDraft, signal?: AbortSignal): Promise<{ url: string }>;
   protectBranch(d: ProtectionDraft, signal?: AbortSignal): Promise<{ url: string }>;
 }
+
+export type FileCheck = (path: string, content: string, base: string | undefined) => string | undefined;
 
 export class VcsError extends Error {
   constructor(message: string, readonly status?: number) { super(message); this.name = 'VcsError'; }
@@ -37,12 +45,12 @@ const nameOf = (repo: string) => repo.split('/')[1]!;
 
 /** One JSON request; a redirect is refused (it would carry the token, or a renamed repository, somewhere else). */
 function client(base: string, headers: Record<string, string>, f: VcsFetch, host: string) {
-  return async (method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<{ status: number; json: J | J[] | undefined }> => {
+  return async (method: string, path: string, body?: unknown, signal?: AbortSignal, accept = 'application/json'): Promise<{ status: number; json: J | J[] | undefined; text: string }> => {
     let r: Response;
     try {
       r = await f(`${base}${path}`, {
         method, redirect: 'manual',
-        headers: { ...headers, Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { ...headers, Accept: accept, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
       });
@@ -51,8 +59,19 @@ function client(base: string, headers: Record<string, string>, f: VcsFetch, host
     const text = await r.text();
     let json: J | J[] | undefined;
     try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
-    return { status: r.status, json };
+    return { status: r.status, json, text };
   };
+}
+
+/** Every file checked against its text on base before the first write: a refusal leaves the host untouched. */
+async function checkFiles(d: PullRequestDraft, check: FileCheck | undefined, read: (path: string) => Promise<string | undefined>): Promise<void> {
+  if (!check) return;
+  const why: string[] = [];
+  for (const f of d.files) {
+    const no = check(f.path, f.content, await read(f.path));
+    if (no) why.push(no);
+  }
+  if (why.length) throw new VcsError(`core did not write the pull request: ${why.join('. ')}`);
 }
 
 function fail(host: string, what: string, status: number, json: unknown): never {
@@ -68,8 +87,15 @@ export function githubWriter(o: { token: string; api?: string; fetch?: VcsFetch 
   const req = client(api, { Authorization: `Bearer ${o.token}`, 'X-GitHub-Api-Version': '2022-11-28' }, o.fetch ?? ((u, i) => fetch(u, i)), 'GitHub');
   return {
     host: 'github',
-    async openPullRequest(d, { ownBranch, onBranch, signal }) {
+    async readFile(repo, ref, path, signal) {
+      const r = await req('GET', `/repos/${repo}/contents/${enc(path)}?ref=${encodeURIComponent(ref)}`, undefined, signal, 'application/vnd.github.raw+json');
+      if (r.status === 404) return undefined;
+      if (r.status !== 200) fail('GitHub', `file ${path} on ${ref}`, r.status, r.json);
+      return r.text;
+    },
+    async openPullRequest(d, { ownBranch, onBranch, signal, check }) {
       const at = `/repos/${d.repo}`;
+      await checkFiles(d, check, (p) => this.readFile(d.repo, d.base, p, signal));
       const base = await req('GET', `${at}/git/ref/heads/${enc(d.base)}`, undefined, signal);
       if (base.status !== 200) fail('GitHub', `branch ${d.base} of ${d.repo}`, base.status, base.json);
       const sha = String((base.json as J).object?.sha ?? '');
@@ -128,8 +154,15 @@ export function giteaWriter(o: { url: string; token: string; fetch?: VcsFetch })
   const req = client(`${site}/api/v1`, { Authorization: `token ${o.token}` }, o.fetch ?? ((u, i) => fetch(u, i)), 'Gitea');
   return {
     host: 'gitea',
-    async openPullRequest(d, { ownBranch, onBranch, signal }) {
+    async readFile(repo, ref, path, signal) {
+      const r = await req('GET', `/repos/${repo}/raw/${enc(path)}?ref=${encodeURIComponent(ref)}`, undefined, signal, '*/*');
+      if (r.status === 404) return undefined;
+      if (r.status !== 200) fail('Gitea', `file ${path} on ${ref}`, r.status, r.json);
+      return r.text;
+    },
+    async openPullRequest(d, { ownBranch, onBranch, signal, check }) {
       const at = `/repos/${d.repo}`;
+      await checkFiles(d, check, (p) => this.readFile(d.repo, d.base, p, signal));
       const made = await req('POST', `${at}/branches`, { new_branch_name: d.branch, old_branch_name: d.base }, signal);
       const branchCreated = made.status === 201;
       if (branchCreated) onBranch?.();

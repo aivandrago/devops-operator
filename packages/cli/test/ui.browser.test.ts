@@ -347,6 +347,9 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.waitForSelector('[data-findings] [data-finding="approval-wait"][data-linked]');
       expect(await H()).toBe('#inbox/findings/approval-wait');
       await page.goto(`http://127.0.0.1:${port}/#inbox/findings`);
+      // Proposals start folded (owner 2026-12-28): one row with the newest; opened by hand, it stays open
+      await page.waitForSelector('[data-blk=proposals][data-open="0"] [data-fold-toggle=proposals][aria-expanded=false]');
+      await page.click('[data-fold-toggle=proposals]');
       await page.waitForSelector('[data-findings] [data-finding="approval-wait"]');
       expect(await page.$$eval('nav a', (xs) => xs.map((x) => x.getAttribute('href')))).not.toContain('#improve');
       // the tab's count: the open findings, as the Fleet findings block counts them (none here: no operator finding)
@@ -446,7 +449,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect(Object.keys(accents)).toEqual(expect.arrayContaining(['by-problem', 'proposals']));
       expect(accents['by-problem']).not.toBe(accents.proposals);
       expect(await page.textContent('[data-blk=by-problem] .blkh')).toContain('By problem');
-      expect(await page.textContent('[data-blk=proposals] .blkh')).toContain('Proposals');
+      expect(await page.textContent('[data-blk=proposals] .blkh')).toContain('Every open finding');
       expect(await page.isVisible('[data-blk=proposals] [data-findings] [data-finding="approval-wait"]')).toBe(true);
       if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-improve.png'), fullPage: true });
       // Create ticket: the draft first, nothing filed; no tracker here, so the key of one filed by hand
@@ -543,7 +546,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // devops-operator's own agents are in Settings (the Agents shelf), not in Fleet
       await page.goto(`http://127.0.0.1:${port}/#settings/components`);
       await page.waitForSelector('[data-agent-shelf] [data-agent-card="terraform-specialist"]');
-      expect(await page.getAttribute('[data-agent-card="terraform-specialist"]', 'href')).toBe('#settings/ai/agents/terraform-specialist');
+      expect(await page.getAttribute('[data-agent-card="terraform-specialist"] [data-agent-open]', 'href')).toBe('#settings/ai/agents/terraform-specialist');
       // Fleet is gone (owner 2026-12-26): #fleet lands on Settings → Infrastructure → Servers & clusters, one row a place
       await page.goto(`http://127.0.0.1:${port}/#fleet`);
       await page.waitForSelector('[data-infra-table=places]');
@@ -566,7 +569,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('[data-op-open="devops"]');
       await page.waitForSelector('[data-op-drawer].open [data-watches-link]');
       expect(await page.textContent('[data-op-drawer] [data-watches-link]')).toContain('1 watch waiting');
-      expect(await page.getAttribute('[data-op-drawer] [data-watches-link] a', 'href')).toBe('#settings/infrastructure/pollers');
+      expect(await page.getAttribute('[data-op-drawer] [data-watches-link] a', 'href')).toBe('#connections/reads/pollers');
       expect(await page.locator('table[data-watches]').count()).toBe(0);
       await page.keyboard.press('Escape');
       // Sources shows no operator unless one fails (owner 2026-12-22)
@@ -620,13 +623,13 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect(await page.textContent('main')).toContain('No Slack message was read.');
       if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-usage.png'), fullPage: true });
       // Pollers: every code-only component of this profile, with what it did today
-      // Pollers is a tab of Settings; the old address leads there
+      // Pollers is a tab of Connections → What dop reads (owner 2026-12-29); the old addresses lead there
       await page.goto(`http://127.0.0.1:${port}/#pollers`);
-      await page.waitForSelector('[data-settings-tab=pollers].on');
-      expect(page.url()).toContain('#settings/infrastructure/pollers');
-      expect(await page.locator('nav a:has-text("Pollers")').count()).toBe(0);
+      await page.waitForSelector('[data-reads-tab=pollers].on');
+      expect(page.url()).toContain('#connections/reads/pollers');
+      expect(await page.locator('.top nav a:has-text("Pollers")').count()).toBe(0);
       await page.waitForSelector('[data-pollers] [data-poller="intake:jira:platform-jira"]');
-      expect(page.url()).toContain('#settings/infrastructure/pollers');
+      expect(page.url()).toContain('#connections/reads/pollers');
       const jira = page.locator('[data-poller="intake:jira:platform-jira"]');
       expect(await jira.locator('[data-read]').getAttribute('data-read')).toBe('4');
       expect(await jira.locator('[data-code]').getAttribute('data-code')).toBe('3');
@@ -664,7 +667,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // a component's page: what it does, the calls it makes, its charts and its last runs
       await jira.locator('[data-detail]').click();
       await page.waitForSelector('[data-poller-page="intake:jira:platform-jira"]');
-      expect(page.url()).toContain(`#settings/infrastructure/pollers/${encodeURIComponent('intake:jira:platform-jira')}`);
+      expect(page.url()).toContain(`#connections/reads/pollers/${encodeURIComponent('intake:jira:platform-jira')}`);
       expect(await page.textContent('[data-does]')).toContain('Why it saves tokens');
       expect(await page.textContent('table[data-calls]')).toContain('/rest/api/3/search/jql');
       expect(await page.getAttribute('[data-settings] a', 'href')).toBe('#config/Intake/platform-jira/shared');
@@ -745,7 +748,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('[data-waits-link] a');
       await page.waitForSelector('[data-needs-top] [data-sec=config]');
       expect(await page.textContent('[data-needs-top] [data-sec=config]')).toContain('alert-prom-staging');
-      await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/findings-tickets`);
+      await page.goto(`http://127.0.0.1:${port}/#settings/ai/findings-tickets`);
       expect(await page.textContent('[data-ft-state]')).toContain('Off: findings only show in the Inbox');
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/operators/alert-prom-staging`);
       await page.waitForSelector('[data-op="Source/alert-prom-staging"] .pend');
@@ -935,26 +938,27 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // Settings starts with its groups: the sidebar and every group with its items as cards
       await page.waitForSelector('[data-set-over]');
       expect(await page.$$eval('[data-set-group]', (xs) => xs.map((x) => x.getAttribute('data-set-group')))).toEqual(['access', 'infrastructure', 'finance', 'ai', 'workspace']);
-      expect(await page.$$eval('[data-settings-side] [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual([
-        'access/people', 'access/permissions', 'access/rules', 'access/devices', 'access/credentials', 'access/tokens',
+      // Connections (the top bar) and Appearance (the person's menu) are found by the search only (owner 2026-12-29)
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual([
+        'access/people', 'access/rules', 'access/devices', 'access/tokens',
         'infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers',
-        'infrastructure/tools', 'infrastructure/pollers', 'infrastructure/findings-tickets', 'infrastructure/health', 'infrastructure/hyperhands',
-        'finance/spend', 'ai/agents', 'ai/models', 'ai/knowledge', 'ai/estimates',
-        'workspace/profiles', 'workspace/appearance']);
-      expect(await page.locator('[data-set-over] [data-set-card]').count()).toBe(21);
-      // Connections are Sources → Systems → List (owner 2026-12-22): the old address lands there
+        'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands',
+        'finance/spend', 'ai/agents', 'ai/models', 'ai/knowledge', 'ai/findings-tickets',
+        'workspace/profiles', 'workspace/deleted']);
+      expect(await page.locator('[data-set-over] [data-set-card]').count()).toBe(17);
+      // the stored connections are Connections → All sign-ins → Stored by dop (owner 2026-12-28): the old address lands there
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/connections`);
-      await page.waitForFunction(() => location.hash === '#sources/systems?view=list');
-      await page.waitForSelector('[data-conn-table]');
-      expect(await page.getAttribute('[data-sys-view=list]', 'aria-pressed')).toBe('true');
-      expect(await page.getAttribute('nav a.on', 'href')).toBe('#sources');
+      await page.waitForFunction(() => location.hash === '#connections/sign-ins/stored');
+      await page.waitForSelector('[data-sign-group=stored]');
+      expect(await page.getAttribute('[data-cred-filter=stored]', 'aria-pressed')).toBe('true');
+      expect(await page.getAttribute('nav a.on', 'href')).toBe('#connections');
       await page.goto(`http://127.0.0.1:${port}/#settings`);
       await page.waitForSelector('[data-set-over]');
       // a group's page: its intro and its items (Rules & approvals is in Access since Changes folded away; the old
       // Security address lands there); nothing waits for approval, so the rules page has no line for it
       await page.click('[data-set-group=infrastructure] .sg-gl');
       await page.waitForSelector('[data-set-intro=infrastructure]');
-      expect(await page.$$eval('.sg-main [data-set-card]', (xs) => xs.map((x) => x.getAttribute('data-set-card')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/tools', 'infrastructure/pollers', 'infrastructure/findings-tickets', 'infrastructure/health', 'infrastructure/hyperhands']);
+      expect(await page.$$eval('.sg-main [data-set-card]', (xs) => xs.map((x) => x.getAttribute('data-set-card')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands']);
       await page.goto(`http://127.0.0.1:${port}/#settings/security`);
       await page.waitForURL(/#settings\/access\/rules$/);
       await page.waitForSelector('[data-q=rules]');
@@ -967,15 +971,17 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // keyboard check below starts once the spend page is on screen
       await page.waitForSelector('[data-settings-side] [data-set-item="finance/spend"][aria-current=page]');
       // the menu: what needs you, then where the data comes from; Settings holds configuration only
-      expect(await page.$$eval('nav a', (xs) => xs.map((x) => x.textContent!.replace(/\d+$/, '').trim()))).toEqual(['Inbox', 'Sources', 'Knowledge', 'Settings']);
+      expect(await page.$$eval('nav a', (xs) => xs.map((x) => x.textContent!.replace(/\d+$/, '').trim()))).toEqual(['Inbox', 'Connections', 'Knowledge', 'Settings']);
 
-      // Sources: by keyboard from the menu (the second item after the brand's links)
+      // Connections: by keyboard from the menu (the second item after the brand's links); What dop reads is its view
       await page.focus('nav a[href="#inbox"]');
       await page.keyboard.press('Tab');
-      expect(await page.evaluate(() => document.activeElement!.getAttribute('href'))).toBe('#sources');
+      expect(await page.evaluate(() => document.activeElement!.getAttribute('href'))).toBe('#connections');
       await page.keyboard.press('Enter');
+      await page.waitForSelector('[data-cn-systems]');
+      await page.click('[data-cn-view=reads]');
       await page.waitForSelector('[data-blk=services] [data-feed]');
-      expect(await page.getAttribute('nav a.on', 'href')).toBe('#sources');
+      expect(await page.getAttribute('nav a.on', 'href')).toBe('#connections');
       // every intake is one feed row with a state, the last look and today's events; the operators are on Settings → Operators
       // (owner 2026-12-22: one home), Sources names them in one line
       const feedRows = await page.$$eval('[data-feed]', (xs) => xs.map((x) => [x.getAttribute('data-feed'), x.getAttribute('data-feed-state')]));
@@ -1022,16 +1028,9 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.waitForSelector('[data-kind=Intake] [data-op="Intake/platform-jira"] button[data-sw]', { state: 'attached' });
       expect(await page.getAttribute('[data-op="Intake/platform-jira"] [data-res]', 'href')).toBe('#config/Intake/platform-jira/shared');
       expect(await page.locator('[data-kind=Source]').count()).toBe(0);
-      // + Add: one chooser, by keyboard (owner 2026-12-22: one add button on Sources)
-      expect(await page.textContent('[data-add-source] > summary')).toBe('+ Add');
-      await page.focus('[data-add-source] > summary');
-      await page.keyboard.press('Enter');
-      await page.waitForSelector('[data-add-source][open]');
-      expect(await page.getAttribute('[data-add-intake]', 'href')).toBe('#config/new/Intake');
-      expect(await page.getAttribute('[data-add-watch]', 'href')).toBe('#config/new/Source');
-      expect(await page.getAttribute('[data-add-conn]', 'href')).toBe('#connection/new');
-      await page.keyboard.press('Enter');
-      await page.waitForSelector('[data-add-source]:not([open])');
+      // one add for all of Connections (owner 2026-12-28): + Connect a system, no chooser of its own here
+      expect(await page.locator('[data-add-source]').count()).toBe(0);
+      expect(await page.textContent('.phd [data-add="#connect"]')).toBe('+ Connect a system');
       // Settings → Operators: a tile per Source with its feed state; a never-on connection says so; the details lead to its page
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/operators`);
       await page.waitForSelector('[data-op-tile="alert-prom-staging"]');
@@ -1088,10 +1087,12 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('[data-conns-toggle]');
       await page.waitForSelector('[data-conns=folded]', { state: 'attached' });
       expect(await page.getAttribute('[data-conns-toggle]', 'aria-expanded')).toBe('false');
-      // a link to the connections opens them
+      // the old link to the connections lands on Connections → All systems; What dop reads stays folded
       await page.goto(`http://127.0.0.1:${port}/#sources/connections`);
-      await page.waitForSelector('[data-conns=open]');
+      await page.waitForFunction(() => location.hash === '#connections');
+      await page.waitForSelector('[data-cn-systems]');
       await page.goto(`http://127.0.0.1:${port}/#sources`);
+      await page.waitForFunction(() => location.hash === '#connections/reads');
       await page.waitForSelector('[data-conns=folded]', { state: 'attached' });
       if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-sources-setup.png'), fullPage: true });
       // the control panel on top of the Inbox (SPEC §11.0): a few big numbers, their exact numbers in the aria text and the tips
@@ -1108,7 +1109,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       const [flowing, silent, failing] = await Promise.all(['data-flowing', 'data-silent', 'data-failing'].map(async (a) => Number(await page.getAttribute('[data-sources-strip]', a))));
       const srcText = await page.getAttribute('[data-kpi=sources]', 'data-sources-text');
       expect(srcText).toMatch(new RegExp(`^${flowing} flowing, ${silent} silent, ${failing} failing`));
-      expect(await page.getAttribute('[data-kpi=sources] [data-flip-open]', 'aria-label')).toBe(`Sources: ${srcText}. Open Sources`);
+      expect(await page.getAttribute('[data-kpi=sources] [data-flip-open]', 'aria-label')).toBe(`Sources: ${srcText}. Open What dop reads`);
       // the parts are sized by count: flowing, silent, off, failing
       const segs = await page.$$eval('[data-sources-bar] [data-seg]', (xs) => xs.map((x) => [x.getAttribute('data-seg'), Number(x.getAttribute('data-n')), getComputedStyle(x).flexGrow]));
       expect(segs.map(([k]) => k)).toEqual(['flowing', 'silent', 'paused', 'never', 'failing'].filter((k) => segs.some(([x]) => x === k)));
@@ -1125,7 +1126,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('[data-kpi=sources][data-flipped=true] [data-flip-open]');
       await page.evaluate(() => localStorage.removeItem('dop-flip'));
       await page.waitForSelector('[data-blk=services]');
-      expect(page.url()).toMatch(/#sources$/);
+      expect(page.url()).toMatch(/#connections\/reads$/);
       // spend against the budget: ochre above 70 %, brick at the budget; no budget, the tile says so
       let day: { day: number; budget: number | null; days?: number[] } = { day: 0.25, budget: 10, days: [1, 2, 0.25] };
       await page.route('**/api/fleet', async (route) => {
@@ -1169,15 +1170,15 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       if (process.env.DOP_SHOTS) await page.screenshot({ path: join(process.env.DOP_SHOTS, 'ui-sources-390.png'), fullPage: true });
       await page.setViewportSize({ width: 1280, height: 900 });
       // each kind has its own item in Settings and says in one sentence why it is there; items have a one-line summary
-      const why = { ToolServer: ['infrastructure/tools', 'risk tier'], Credential: ['access/credentials', 'agents never see them'], Policy: ['access/rules', 'what runs alone'] };
+      const why = { Credential: ['#connections/sign-ins', 'agents never see them'], Policy: ['#settings/access/rules', 'what runs alone'] };
       for (const [k, [at, w]] of Object.entries(why)) {
-        await page.goto(`http://127.0.0.1:${port}/#settings/${at}`);
+        await page.goto(`http://127.0.0.1:${port}/${at}`);
         await page.waitForSelector(`[data-kind=${k}] [data-why]`);
         expect(await page.textContent(`[data-kind=${k}] [data-why]`)).toContain(w);
         // agents and models have one place (Agents & models)
         expect(await page.locator('[data-kind=Agent], [data-kind=ModelConfig]').count()).toBe(0);
       }
-      await page.goto(`http://127.0.0.1:${port}/#settings/access/credentials`);
+      await page.goto(`http://127.0.0.1:${port}/#connections/sign-ins`);
       await page.waitForSelector('[data-kind=Credential] [data-summary-line]');
       expect(await page.getAttribute('[data-kind=Credential]', 'open')).toBe('');
       // folded by hand, a live redraw keeps it folded
@@ -1260,7 +1261,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector('[data-tree] [data-node="org:acme-co"]');
       // a top-level menu item next to Inbox (Improve, then Patterns, is Inbox → Findings now), active here, with the count of facts that wait
-      expect(await page.$$eval('nav a', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#inbox', '#sources', '#knowledge', '#settings']);
+      expect(await page.$$eval('nav a', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#inbox', '#connections', '#knowledge', '#settings']);
       expect(await page.getAttribute('nav a[href="#knowledge"]', 'class')).toBe('on');
       expect(await page.getAttribute('nav a[href="#knowledge"]', 'aria-current')).toBe('page');
       expect(await page.textContent('nav a[href="#knowledge"] .n')).toBe('1');
@@ -1515,6 +1516,16 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.waitForTimeout(300);
       await shot(page, 'knowledge-map-dark');
       expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+      // a skin over dusk (same data-theme) redraws the map at once: its lines turn to the skin's --line (slate #43535B)
+      await page.evaluate(() => {
+        const w = window as unknown as { applyTheme(v: string): void; strokes: string[] };
+        w.strokes = [];
+        const st = CanvasRenderingContext2D.prototype.stroke;
+        CanvasRenderingContext2D.prototype.stroke = function (...a: Parameters<typeof st>) { w.strokes.push(String(this.strokeStyle)); return st.apply(this, a); };
+        w.applyTheme('slate');
+      });
+      await page.waitForFunction(() => (window as unknown as { strokes: string[] }).strokes.includes('#43535b'), undefined, { timeout: 5_000 });
+      await page.evaluate(() => (window as unknown as { applyTheme(v: string): void }).applyTheme('dark'));
       // a phone: a smaller canvas, nothing wider than the screen, the card a sheet at the bottom that closes
       await page.setViewportSize({ width: 390, height: 844 });
       await page.evaluate(() => localStorage.setItem('dop-theme', 'light'));
@@ -1626,11 +1637,16 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect(await page.getAttribute('.phd [data-add]', 'href')).toBe('#config/new/for/knowledge');
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/servers`);
       await page.waitForSelector('.phd [data-infra-add=cluster]');
-      expect(await page.getAttribute('.phd [data-infra-add=server]', 'href')).toBe('#config/new/ToolServer');
-      for (const tab of ['', '/workspace/profiles', '/access']) {
+      expect(await page.getAttribute('.phd [data-infra-add=server]', 'href')).toBe('#connect/ssh');
+      // Knowledge settings has no generic + Add since the menu audit (owner 2026-12-29): it is switches
+      for (const tab of ['', '/access']) {
         await page.goto(`http://127.0.0.1:${port}/#settings${tab}`);
         await page.waitForSelector('.phd [data-add="#config/new"]');
       }
+      // one add a page, right of the page's title (owner 2026-12-27): Profiles has + New profile there, no generic + Add
+      await page.goto(`http://127.0.0.1:${port}/#settings/workspace/profiles`);
+      await page.waitForSelector('.sg-trow [data-new-profile-open]');
+      expect(await page.locator('.phd [data-add]').count()).toBe(0);
       for (const tab of ['/finance/spend', '/infrastructure/health']) {
         await page.goto(`http://127.0.0.1:${port}/#settings${tab}`);
         await page.waitForSelector('.phd[data-head-adds=none]');
@@ -1692,10 +1708,12 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // every kind has its group, with what it does and what needs approval; intakes are on Sources, added from its menu
       await page.waitForSelector('[data-kind=Credential]');
       expect(await page.textContent('[data-kind=Credential]')).toContain('Anyone signed in adds or changes a Credential at once');
-      await page.goto(`http://127.0.0.1:${port}/#sources`);
+      // What dop reads lists the intakes; its one add is Connect a system, the form of a kind is the Advanced way in
+      await page.goto(`http://127.0.0.1:${port}/#connections/reads`);
       await page.waitForSelector('[data-kind=Intake] [data-res="Intake/platform-jira"]', { state: 'attached' });
-      await page.click('[data-add-source] > summary');
-      await page.click('[data-add-intake]');
+      expect(await page.getAttribute('.phd [data-add]', 'href')).toBe('#connect');
+      expect(await page.locator('[data-add-source]').count()).toBe(0);
+      await page.goto(`http://127.0.0.1:${port}/#config/new/Intake`);
       // the gallery of the kind: templates, Blank last
       await page.waitForSelector('[data-gallery=Intake] [data-blank=Intake]');
       expect(page.url()).toMatch(/#config\/new\/Intake$/);
@@ -1717,7 +1735,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.fill('#tplwhy', 'issues of the infra repo');
       await page.click('#tplsave');
       await page.waitForSelector('[data-plan-item="Intake/gitea-issues"][data-action=saved]');
-      expect(await page.textContent('[data-next-steps]')).toContain('Sources');
+      expect(await page.textContent('[data-next-steps]')).toContain('What dop reads');
       const shown = (await cli('config', 'show', 'Intake/gitea-issues', ...common)).out;
       expect(shown).toContain('repository: platform/infra');
       expect(shown).toContain('coordinator: coordinator');
@@ -1749,8 +1767,11 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect((await cli('config', 'show', 'Credential/gitea-old', ...common)).out).toContain('platform/infra');
 
       // Sources → Connections (was Settings → Services): one card per channel; a connection never stored is "never set up" with Set up, not failing
-      await page.click('nav a:has-text("Sources")');
-      expect(page.url()).toMatch(/#sources$/);
+      await page.click('nav a:has-text("Connections")');
+      await page.waitForSelector('[data-cn-systems]');
+      expect(page.url()).toMatch(/#connections$/);
+      await page.click('[data-cn-view=reads]');
+      await page.waitForFunction(() => location.hash === '#connections/reads');
       // the cards start folded under their counts (owner 2026-12-19); the toggle opens them
       await page.waitForSelector('[data-conns=folded]', { state: 'attached' });
       await page.click('[data-conns-toggle][aria-expanded=false]');
@@ -1759,7 +1780,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect(await page.getAttribute('[data-service="intake:jira"]', 'data-state')).toBe('unset');
       expect(await page.textContent('[data-service="intake:jira"]')).toContain('Never set up');
       expect(await page.textContent('[data-service="intake:jira"]')).not.toContain('Failing');
-      expect(await page.getAttribute('[data-setup="intake:jira"]', 'href')).toBe('#connection/new/jira');
+      expect(await page.getAttribute('[data-setup="intake:jira"]', 'href')).toBe('#connect/jira?token=jira');
       expect(await page.locator('[data-service="intake:jira"] [data-feed="Intake/platform-jira"]').count()).toBe(1);
       expect(await page.locator('[data-service=cluster] [data-item="ToolServer/cluster"] .tier').count()).toBe(4);
       expect(await page.locator('[data-service=clusters] [data-item="Source/skt-staging"]').count()).toBe(1);
@@ -1778,13 +1799,12 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect(await page.getAttribute('nav a.on', 'href')).toBe('#settings');
       expect(await page.locator('nav a:has-text("Health"), nav a:has-text("Services")').count()).toBe(0);
       expect(await page.locator('[data-settings-tab=services]').count()).toBe(0);
-      // the old addresses of the Services tab land on Sources, and the menu marks it
+      // the old addresses of the Services tab land on Connections, and the menu marks it
       for (const old of ['#services', '#settings/services']) {
         await page.goto(`http://127.0.0.1:${port}/${old}`);
-        await page.waitForSelector('[data-blk=services] [data-feed]');
-        await page.waitForSelector('[data-service="intake:jira"]');
-        expect(page.url()).toMatch(/#sources\/systems$/);
-        expect(await page.getAttribute('nav a.on', 'href')).toBe('#sources');
+        await page.waitForSelector('[data-cn-systems] [data-cn-card=jira]');
+        expect(page.url()).toMatch(/#connections$/);
+        expect(await page.getAttribute('nav a.on', 'href')).toBe('#connections');
       }
       expect(errors, errors.join(' | ')).toEqual([]);
     } finally { await b.close(); ac.abort(); }
@@ -2280,11 +2300,17 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/connections`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
-      // Sources → Systems: the head's add is + Add connection (owner 2026-12-26: contextual)
-      await page.click('#connnew');
+      // the one add is + Connect a system (owner 2026-12-28); a system without a card there is stored as a connection from it
+      await page.click('.phd [data-add="#connect"]');
+      await page.click('[data-connect-other-link]');
       await page.waitForSelector('[data-provider=jenkins]');
       if (shot) await page.screenshot({ path: join(shot, 'connect.png'), fullPage: true });
-      await page.click('[data-provider=git]');
+      // Git over HTTPS has its card (GitLab), which takes a new token in its own step 1; its bare form is still there,
+      // as the old address of "Connect a service" leads (a connection stored under a name of its own)
+      expect(await page.locator('[data-provider=git]').count()).toBe(0);
+      await page.goto(`http://127.0.0.1:${port}/#connection/new/git/git`);
+      await page.waitForFunction(() => location.hash === '#connect/other/git/git');
+      await page.waitForSelector('#connsave');
       await page.fill('[data-field=host]', '127.0.0.1:1');       // nothing listens: the test fails, the value stays stored
       await page.fill('[data-field=username]', 'bot');
       await page.click('#connsave');
@@ -2307,20 +2333,20 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       if (shot) await page.screenshot({ path: join(shot, 'settings.png') });
       await page.setViewportSize({ width: 390, height: 800 });
       if (shot) await page.screenshot({ path: join(shot, 'phone.png') });
-      // the List of Sources → Systems does what Sources → Systems → List did: Edit opens its page, Test and Delete act in place
+      // All sign-ins → Stored by dop: Edit opens its page, Test and Delete act in place
       await page.setViewportSize({ width: 1280, height: 900 });
-      expect(page.url()).toMatch(/#sources\/systems\?view=list$/);
+      expect(page.url()).toMatch(/#connections\/sign-ins\/stored$/);
       expect(await page.textContent('[data-conn=git]')).toContain('token');
       await page.click('[data-conn=git] [data-conn-edit]');
       await page.waitForSelector('#conndel');
-      expect(await page.getAttribute('[data-conn-back]', 'href')).toBe('#sources/systems?view=list');
+      expect(await page.getAttribute('[data-conn-back]', 'href')).toBe('#connections/sign-ins/stored');
       await page.click('[data-conn-back]');
       await page.waitForSelector('[data-conn=git] [data-conn-test]');
       await page.click('[data-conn=git] [data-conn-test]');
       await page.waitForSelector('#toast.on:has-text("git")');
       await page.click('[data-conn-del=git]');
       await page.waitForSelector('[data-conn=git]', { state: 'detached' });
-      await page.waitForSelector('#connnew', { state: 'attached' });
+      await page.waitForSelector('[data-cred-filter=stored]', { state: 'attached' });
       expect(await page.locator('[data-conn]').count()).toBe(0);
       expect(errors).toEqual([]);
     } finally { await b.close(); ac.abort(); await done; }
@@ -2366,8 +2392,9 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/connections`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
-      // Sources → Systems: the head's add is + Add connection (owner 2026-12-26: contextual)
-      await page.click('#connnew');
+      // the one add is + Connect a system (owner 2026-12-28); a system without a card there is stored as a connection from it
+      await page.click('.phd [data-add="#connect"]');
+      await page.click('[data-connect-other-link]');
       await page.waitForSelector('h2:has-text("Monitoring (read-only, optional)")');
       for (const p of ['prometheus', 'loki', 'grafana']) await page.waitForSelector(`[data-provider=${p}]`);
       await page.click('[data-provider=prometheus]');
@@ -2402,6 +2429,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       if (shot) await page.screenshot({ path: join(shot, 'monitoring-evidence.png'), fullPage: true });
       // a finding: links into the monitoring with its rule, and Check now
       await page.goto(`http://127.0.0.1:${port}/#improve`);
+      await page.click('[data-blk=proposals] [data-fold-toggle=proposals]');   // folded at first (owner 2026-12-28)
       await page.waitForSelector('[data-finding-metrics] a');
       expect(await page.getAttribute('[data-finding-metrics] a', 'href')).toContain(`${promUrl}/graph?g0.expr=`);
       await page.click('[data-check-now]');
@@ -2427,7 +2455,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
     try {
       const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/connections`);
+      await page.goto(`http://127.0.0.1:${port}/#connections/reads`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
       await page.click('[data-conn-hyperhands]');
@@ -2436,6 +2464,15 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect(await page.isDisabled('#hhlink')).toBe(true);
       expect(await page.isDisabled('[data-link-form] input[data-scope=health]')).toBe(true);
       expect(await page.textContent('[data-never]')).toContain('secrets, credential values');
+      // compact (owner 2026-12-27): the code field as wide as a code, the two tick lists side by side, the boxes box-sized
+      const lay = await page.evaluate(() => {
+        const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+        return { code: r('[data-field=code]').width, sees: r('[data-hh-sees]'), sends: r('[data-hh-sends]'), box: r('[data-link-form] input[data-scope=tasks]').width };
+      });
+      expect(lay.code).toBeLessThan(320);
+      expect(lay.sends.left).toBeGreaterThan(lay.sees.right);
+      expect(Math.abs(lay.sends.top - lay.sees.top)).toBeLessThan(4);
+      expect(lay.box).toBeLessThan(24);
       await page.fill('[data-field=code]', 'HHL-0000-0000-0000');
       await page.fill('[data-field=url]', 'http://127.0.0.1:1');
       await page.check('[data-consent]');
@@ -2446,6 +2483,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // the old address of MCP lands on its Settings item
       await page.goto(`http://127.0.0.1:${port}/#mcp`);
       await page.waitForURL(/#settings\/access\/tokens\/mcp$/);
+      await page.click('[data-mcp-new]');
       await page.waitForSelector('#mcpmake');
       await page.fill('[data-field=name]', 'claude-laptop');
       await page.click('#mcpmake');
@@ -2822,6 +2860,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.waitForSelector('[data-knode-missing]');      // nothing known of it: no page of its own
       // Improve: each alert a finding with its labels, ready for "Create ticket"
       await page.goto(`http://127.0.0.1:${port}/#improve`);
+      await page.click('[data-blk=proposals] [data-fold-toggle=proposals]');   // folded at first (owner 2026-12-28)
       await page.waitForSelector('[data-finding="alert:prom:6f1c2a9d0e4b7a31"] [data-ticket]');
       expect(await page.textContent('[data-finding="alert:prom:6f1c2a9d0e4b7a31"]')).toContain('device=/dev/sda1');
       expect(await page.textContent('[data-finding="alert:prom:a2b3c4d5e6f70812"] .pill')).toContain('critical');
@@ -3193,6 +3232,8 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // Inbox → Findings: "Discuss" on the finding opens its chat in the Inbox's column, in place (no drawer, no other page)
       await page.click('nav a:has-text("Inbox")');
       await page.click('[data-itab="findings"]');
+      // Proposals start folded (owner 2026-12-28): open them first
+      await page.click('[data-blk=proposals] [data-fold-toggle=proposals]');
       await page.click(`[data-discuss="${alert.id}"]`);
       await page.waitForFunction(() => document.querySelector('.desk.withchat [data-chatpanel] [data-chattitle]')?.textContent === 'Approvals wait 9 h (median of 12)');
       expect(await page.locator('[data-chatpanel=drawer]').count()).toBe(0);
@@ -3759,7 +3800,8 @@ spec: { type: db-login, source: { store: orders-login } }
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
       // the login: Sources → Systems → List → Database login; the password is never shown again
-      await page.click('#connnew', { timeout: 30_000 });
+      await page.click('.phd [data-add="#connect"]', { timeout: 30_000 });
+      await page.click('[data-connect-other-link]');
       await page.waitForSelector('[data-provider=database]');
       await page.click('[data-provider=database]');
       await page.fill('[data-field=name]', 'orders-login');

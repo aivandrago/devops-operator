@@ -61,7 +61,6 @@ bell's own poll falls in or out of that window.
 | Alertmanager page | 500 firing rows; the tiles and By host counted only those 500 | 5,000 firing: tiles said 500 | Tiles and By host count every firing alert (`more` in the answer); rows 50 at a time; hosts 30 at a time | yes |
 | Patterns (findings) | Every open and filed finding as a card; `/api/findings` in full | 5,000 cards, ~10 MB | Cards 50 at a time (a tag or group filter picks from all; a link to one far down draws it); Settings reads `?limit=1` for its auto-filing line | yes |
 | Inbox | Capped lists by the server (decisions 500, work 100) | — | Left as it is (other work there) | n/a |
-| Canvas | Infra areas capped at 24 nodes | Fine | — | n/a |
 | TUI | Draws only the rows on screen, `/` searches; reads full lists every 60 s | Fine to draw, big reads | Servers and open findings read 500 at a time (`?limit`), the rest counted on a line | yes |
 
 ## Answers over ~1 MB at this scale

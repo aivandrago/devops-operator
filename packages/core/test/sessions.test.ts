@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { STATE_SCHEMA, SqliteStateStore } from '@devops-operator/state';
+import { ClusterError, STATE_SCHEMA, SqliteStateStore } from '@devops-operator/state';
 import {
   ApiServer, ApiTokens, Broker, Daemon, Operator, ScriptedModel, SessionLog, WorkerPool, makeRedactor, plainText,
   type ContainerSpec, type DockerPort, type ExecRequest, type KeyringPort, type Minter, type Script, type Broker as BrokerT,
@@ -455,6 +455,56 @@ describe('API: workers, sessions, the stream', () => {
     expect(body).toContain(`event: screen\ndata: {"task":"PLAT-1","seq":${seq}}`);
     expect(body).not.toContain('secret words');
     expect(body).not.toMatch(/id: \d+\nevent: screen/);
+  });
+
+  it('a store away for a while never ends core: the page\'s stream skips its turns and goes on; any other failure ends that stream only', async () => {
+    const w = await apiWorld();
+    w.store.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 'resize', state: 'Executing' });
+    const heads = w.store.sessionHeads.bind(w.store);
+    let away = true, calls = 0;
+    // the cluster away: every read of the tick fails as the cluster client fails (thrown out of a timer before)
+    (w.store as unknown as { sessionHeads: typeof heads }).sessionHeads = (after) => { calls++; if (away) throw new ClusterError('KURWA_DOWN', 'the cluster is away since 17:22:27 UTC (no answer in 3000 ms (getBodies))'); return heads(after); };
+    const got = w.stream('/api/events', (b) => b.includes('event: screen'));
+    await wait(300);
+    // the ticks wait (1 s, then longer) instead of asking every 20 ms
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThan(4);
+    away = false;
+    w.op.sessions.text('PLAT-1', 'plan', 'back');
+    const body = await got;
+    expect(body).toContain('event: screen\ndata: {"task":"PLAT-1"');
+    // the server still answers
+    expect((await w.get('/api/tasks/PLAT-1/session')).status).toBe(200);
+    // not the store being away: that stream ends, the server goes on
+    (w.store as unknown as { sessionHeads: typeof heads }).sessionHeads = () => { throw new Error('a broken row'); };
+    const ended = await new Promise<boolean>((resolve) => {
+      const req = http.get({ host: '127.0.0.1', port: w.port, path: '/api/events', headers: { Authorization: `Bearer ${w.lead}` } }, (res) => { res.resume(); res.on('end', () => resolve(true)); });
+      req.on('error', () => resolve(true));
+      setTimeout(() => { req.destroy(); resolve(false); }, 3000);
+    });
+    expect(ended).toBe(true);
+    expect((await w.get('/api/tasks/PLAT-1/session')).status).toBe(200);
+  });
+
+  it('the loop skips a turn while the store is away and goes on; another failure still ends it', async () => {
+    const { store } = log();
+    const said: string[] = [];
+    const d = new Daemon({ store, operator: { resumeAll: async () => undefined } as unknown as Operator, trackers: () => [], log: (x) => said.push(x) });
+    let n = 0;
+    const ac = new AbortController();
+    (d as unknown as { tick: () => Promise<unknown> }).tick = async () => {
+      n++;
+      if (n <= 2) throw new ClusterError('KURWA_TIMEOUT', 'the cluster did not answer getBodies in 3000 ms');
+      if (n === 4) ac.abort();
+      return {};
+    };
+    await d.serve(5, ac.signal);
+    expect(n).toBe(4);
+    expect(said.filter((x) => x.startsWith('store away'))).toHaveLength(1);
+    expect(said).toContain('store back after 2 skipped turns');
+    const d2 = new Daemon({ store, operator: { resumeAll: async () => undefined } as unknown as Operator, trackers: () => [], log: () => undefined });
+    (d2 as unknown as { tick: () => Promise<unknown> }).tick = async () => { throw new Error('a bug'); };
+    await expect(d2.serve(5, new AbortController().signal)).rejects.toThrow('a bug');
   });
 
   it('the loop applies the retention once an hour', async () => {

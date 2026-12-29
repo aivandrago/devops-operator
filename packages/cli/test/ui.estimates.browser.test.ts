@@ -2,7 +2,8 @@
  * Estimates (SPEC §5.10.18) in a real browser: the chip of a job row ("~12 min left", "≈ 25 min", "running long",
  * "took 31 min"), the progress line under the stage chips of a job's session (elapsed against the estimate, the
  * per-stage estimates, amber past p80), "waiting for you … the rest takes … after you answer" on Needs you, estimate
- * against actual in History, and Settings → AI → Estimates (accuracy per playbook); the phone at 390. A real serve with
+ * against actual in History, and the Estimates block of Settings → AI → Models (accuracy per playbook; its own page until
+ * 2026-12-27, the old address leads there); the phone at 390. A real serve with
  * a scripted model, sample data only.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the previews (1440 and 390, dusk).
  */
@@ -65,7 +66,7 @@ const ACCURACY = { last: 30, recent: [], playbooks: [
   { playbook: 'p4-cert', runs: 11, estimated: 10, medianRatio: 1.02, withinP80: 80, p50: 25 * MIN },
 ], all: { playbook: 'all', runs: 40, estimated: 35, medianRatio: 1.05, withinP80: 80, p50: 18 * MIN } };
 
-async function sample(page: Page, o: { accuracy?: boolean } = {}) {
+async function sample(page: Page, o: { accuracy?: boolean | object } = {}) {
   await page.route('**/api/tasks', safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     await r.fulfill({ json: SAMPLE_TASKS.map((t) => ({ workspace: 'acme', ...t })) });
@@ -76,7 +77,7 @@ async function sample(page: Page, o: { accuracy?: boolean } = {}) {
     j.approvals = [{ task: 'OPS-120', step: 'restart', title: 'Restart the stuck payment worker', tier: 'W1', env: 'prod-eu', since: now - 40 * MIN, does: 'kubectl rollout restart deploy/payment-worker' }];
     await r.fulfill({ json: j });
   }));
-  if (o.accuracy !== false) await page.route('**/api/estimates/accuracy', safeRoute((r) => r.fulfill({ json: ACCURACY })));
+  if (o.accuracy !== false) await page.route('**/api/estimates/accuracy', safeRoute((r) => r.fulfill({ json: typeof o.accuracy === 'object' ? o.accuracy : ACCURACY })));
   // the sample jobs are not in this serve's store: their chats are sample too (a real job's chat resolves its task)
   await page.route('**/api/chat/about?*', safeRoute(async (r) => {
     const ctx = new URL(r.request().url()).searchParams.get('context') ?? '';
@@ -109,7 +110,7 @@ describe.skipIf(!PW)('Estimates', () => {
     if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   }, 90_000);
   afterAll(async () => { await b?.close(); await w?.stop(); });
-  const fresh = async (width = 1440, height = 900, o: { accuracy?: boolean } = {}) => {
+  const fresh = async (width = 1440, height = 900, o: { accuracy?: boolean | object } = {}) => {
     const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page, o);
@@ -186,10 +187,19 @@ describe.skipIf(!PW)('Estimates', () => {
     await page.close();
   }, 120_000);
 
-  it('Settings → AI → Estimates: accuracy per playbook, a far-off ratio marked; with no finished task, one quiet line (the real endpoint)', async () => {
+  it('Settings → AI → Models → Estimates: accuracy per playbook, a far-off ratio marked; the old page leads there; with no finished task, one quiet line (the real endpoint)', async () => {
     const page = await fresh();
+    // the old address of the page lands on the block of Models
     await page.goto(`${w.url}/#settings/ai/estimates`);
-    await page.waitForSelector('[data-estimates="4"]');
+    await page.waitForFunction(() => location.hash === '#settings/ai/models/estimates');
+    await page.waitForSelector('[data-blk=estimates] [data-estimates="4"]');
+    expect(await page.isVisible('[data-models]')).toBe(true);
+    expect(await page.getAttribute('[data-set-item="ai/models"]', 'aria-current')).toBe('page');
+    // it opens scrolled to the block: its head near the top, or as far as the page scrolls with the block in view
+    expect(await page.locator('[data-blk=estimates]').evaluate((e) => {
+      const se = document.scrollingElement as HTMLElement; const top = e.getBoundingClientRect().top;
+      return top >= 0 && top < innerHeight - 40 && (top < 200 || se.scrollTop >= se.scrollHeight - se.clientHeight - 2);
+    })).toBe(true);
     expect(await page.$$eval('[data-est-row]', (xs) => xs.map((x) => x.getAttribute('data-est-row')))).toEqual(['p6-terraform-change', 'p2-restart-pod', 'p1-access', 'p4-cert', 'all']);
     expect(await page.textContent('[data-est-row="p6-terraform-change"]')).toBe('p6-terraform-change141223 min×1.0883%');
     expect(await page.$$eval('.esttab th', (xs) => xs.map((x) => x.textContent))).toEqual(['Playbook', 'Runs', 'Estimated', 'Usually', 'Actual / est.', 'On time']);
@@ -197,14 +207,58 @@ describe.skipIf(!PW)('Estimates', () => {
     expect(await page.textContent('[data-est-explain]')).toContain('Usually: the median run');
     expect(await page.getAttribute('[data-est-row="p1-access"] [data-est-ratio]', 'class')).toContain('badc');
     expect(await page.getAttribute('[data-est-row="p2-restart-pod"] [data-est-ratio]', 'class')).not.toContain('badc');
-    // the Settings sidebar lists it under AI, and its search finds it
-    expect(await page.isVisible('[data-set-item="ai/estimates"]')).toBe(true);
+    expect(await page.$('[data-est-none]')).toBeNull();
+    // the Settings sidebar has no Estimates item now; its search finds Models by the old words
+    expect(await page.$('[data-set-item="ai/estimates"]')).toBeNull();
+    await page.fill('[data-settings-search]', 'estimates');
+    expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['ai/models']);
+    await page.fill('[data-settings-search]', 'how long');
+    expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['ai/models']);
+    await page.fill('[data-settings-search]', '');
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'settings-estimates-1440-dusk.png') });
     const real = await fresh(1440, 900, { accuracy: false });
-    await real.goto(`${w.url}/#settings/ai/estimates`);
+    await real.goto(`${w.url}/#settings/ai/models`);
     await real.waitForSelector('[data-estimates="0"]');
     expect(await real.textContent('[data-estimates="0"]')).toContain('No task has finished yet');
+    expect(await real.isVisible('[data-models]')).toBe(true);
     await real.close();
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 120_000);
+
+  it('runs that failed are counted beside the done ones, and with no estimate yet the empty accuracy columns give way to one line that says why (live: 1 run, 0 estimated, – – for a playbook run 13 times)', async () => {
+    const row = (playbook: string, runs: number, ended: number, p50: number | null) => ({ playbook, runs, estimated: 0, medianRatio: null, withinP80: null, p50, ended, failed: ended - runs });
+    const live = { last: 30, recent: [], playbooks: [row('code-change', 1, 13, 213459), row('p6-terraform-change-gitea', 1, 6, 77313), row('(no playbook)', 0, 8, null)], all: row('all', 2, 27, 145386) };
+    const page = await fresh(1440, 900, { accuracy: live });
+    const consoleErrors: string[] = [];
+    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+    await page.goto(`${w.url}/#settings/ai/models/estimates`);
+    await page.waitForSelector('[data-estimates="3"]');
+    expect(await page.$$eval('.esttab th', (xs) => xs.map((x) => x.textContent))).toEqual(['Playbook', 'Runs', 'Usually']);
+    expect(await page.textContent('[data-est-row="code-change"]')).toBe('code-change1 +12 failed4 min');
+    expect(await page.getAttribute('[data-est-row="code-change"] [data-est-runs]', 'title')).toBe('1 done of 13 finished; 12 failed or stopped (they do not count)');
+    expect(await page.textContent('[data-est-row="(no playbook)"]')).toBe('(no playbook)0 +8 failed–');
+    expect(await page.$$eval('[data-est-ratio]', (xs) => xs.length)).toBe(0);
+    expect(await page.textContent('[data-est-none]')).toContain('No finished task had an estimate yet');
+    expect(await page.textContent('[data-est-none]')).toContain('2 so far');
+    expect(await page.textContent('[data-est-none]')).not.toContain('NaN');
+    expect(await page.textContent('[data-blk=estimates]')).not.toMatch(/NaN|undefined|null/);
+    expect(consoleErrors).toEqual([]);
+    if (SHOTS) {
+      // the previews in Haze, the look most people have: the whole Models page, then the phone opened at the block
+      await page.evaluate(() => localStorage.setItem('dop-theme', 'haze'));
+      await page.goto(`${w.url}/#settings/ai/models`);
+      await page.reload();
+      await page.waitForSelector('[data-estimates="3"]');
+      await page.screenshot({ path: join(SHOTS, 'models-estimates-1440-haze.png'), fullPage: true });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${w.url}/#settings/ai/models/estimates`);
+      await page.reload();
+      await page.waitForSelector('[data-estimates="3"]');
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: join(SHOTS, 'models-estimates-390-haze.png') });
+      await page.screenshot({ path: join(SHOTS, 'models-estimates-390-haze-full.png'), fullPage: true });
+    }
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);
@@ -228,7 +282,7 @@ describe.skipIf(!PW)('Estimates', () => {
     await page.waitForSelector('[data-need-eta="OPS-120"]');
     expect(await page.isVisible('[data-need-eta="OPS-120"]')).toBe(true);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'needs-you-390-dusk.png') });
-    await page.goto(`${w.url}/#settings/ai/estimates`);
+    await page.goto(`${w.url}/#settings/ai/models/estimates`);
     await page.waitForSelector('[data-estimates="4"]');
     expect(await page.locator('.esttab').evaluate((t) => t.scrollWidth <= (t.parentElement as HTMLElement).clientWidth + 1)).toBe(true);
     expect(await overflow(page)).toBeLessThanOrEqual(0);

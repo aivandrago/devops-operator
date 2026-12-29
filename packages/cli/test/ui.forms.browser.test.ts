@@ -61,21 +61,24 @@ describe.runIf(!!PW)('"new …" forms and discover by --send, in the browser', (
         if (SHOTS) await page.addStyleTag({ content: '#toast{display:none!important}' });
         expect(await page.evaluate(() => document.documentElement.dataset.theme ?? 'dark')).not.toBe('light');
 
-        // the connection types: a drawn mark on each, three lines of text, the whole text in the tip
-        await page.goto(`${w.url}/#connection/new`);
-        await page.waitForSelector('[data-provider=jira]');
+        // the connection types without a card of their own (Connect a system → Something else): a drawn mark on each,
+        // three lines of text, the whole text in the tip
+        await page.goto(`${w.url}/#connect/other`);
+        await page.waitForSelector('[data-provider=jenkins]');
         const tiles = await page.$$eval('[data-provider]', (els) => els.map((e) => ({ id: (e as HTMLElement).dataset.provider, glyph: e.querySelector('.mono')!.getAttribute('data-glyph'), svg: !!e.querySelector('.mono svg'), tip: e.getAttribute('title') })));
-        expect(tiles.length).toBeGreaterThan(15);
+        expect(tiles.length).toBeGreaterThan(8);
+        // a system with a card takes its token in its own step 1, not here
+        expect(tiles.map((t) => t.id)).not.toContain('gitea');
         expect(tiles.filter((t) => !t.svg).map((t) => t.id)).toEqual([]);
         expect(tiles.find((t) => t.id === 'database')!.glyph).toBe('db');
         expect(tiles.find((t) => t.id === 'jenkins')!.glyph).toBe('gear');
         expect(tiles.every((t) => !!t.tip)).toBe(true);
-        expect(await page.$eval('[data-provider=gitea] .clamp3', (e) => e.scrollHeight > e.clientHeight)).toBe(true);
+        expect(await page.$$eval('[data-provider] .clamp3', (xs) => xs.some((e) => e.scrollHeight > e.clientHeight))).toBe(true);
         expect(await fits(page)).toBe(true);
         await shot(page, 'connection-new', width);
 
         // the connection form: short things short, long things wide
-        await page.goto(`${w.url}/#connection/new/prometheus`);
+        await page.goto(`${w.url}/#connect/other/prometheus`);
         await page.waitForSelector('#connsave');
         const pf = await page.$$eval('.card.form label[data-size]', (els) => els.map((e) => ({ size: (e as HTMLElement).dataset.size, field: (e.querySelector('[data-field]') as HTMLElement).dataset.field, w: Math.round((e.querySelector('[data-field]') as HTMLElement).getBoundingClientRect().width) })));
         const by = (f: string) => pf.find((x) => x.field === f)!;

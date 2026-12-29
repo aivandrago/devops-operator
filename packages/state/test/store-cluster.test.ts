@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { auditChainRow } from '../src/store-mirror.js';
-import { ClusterError, ClusterKv, SetDigest, SqliteStateStore, clusterChainKeys, clusterConfig, setDigest, clusterDual, dualParts, isUnavailable, loadKurwa, namespaceOf, openWorkspaceState, storeDigest, type ClusterView, type KurwaStore, type MirrorCluster, type StoreMirror } from '../src/index.js';
+import { CLUSTER_TIMEOUT_MS, ClusterError, ClusterKv, SetDigest, SqliteStateStore, StateError, storeAway, clusterChainKeys, clusterConfig, setDigest, clusterDual, dualParts, isUnavailable, loadKurwa, namespaceOf, openWorkspaceState, storeDigest, type ClusterView, type KurwaStore, type MirrorCluster, type StoreMirror } from '../src/index.js';
 
 // The store cluster as the mirror (DOP_STORE=kurwa-cluster-dual). The mirror's own behaviour runs against a stand-in:
 // an embedded store behind a switch that makes it "away" (the codes the cluster client gives); the real cluster
@@ -26,12 +26,25 @@ describe('the cluster settings', () => {
     expect(() => clusterConfig({})).toThrow(/DOP_STORE_CLUSTER/);
     expect(() => clusterConfig({ DOP_STORE_CLUSTER: 'a:7700,b' })).toThrow(/not host:port: b/);
     const c = clusterConfig({ DOP_STORE_CLUSTER: 'kurwa-0.kurwa:7700, kurwa-1.kurwa:7700,[::1]:7700' });
-    expect(c).toMatchObject({ addrs: ['kurwa-0.kurwa:7700', 'kurwa-1.kurwa:7700', '[::1]:7700'], ns: 'profile', timeoutMs: 3000, statusMs: 5000, leaseMs: 30_000 });
+    expect(c).toMatchObject({ addrs: ['kurwa-0.kurwa:7700', 'kurwa-1.kurwa:7700', '[::1]:7700'], ns: 'profile', timeoutMs: 15_000, statusMs: 5000, leaseMs: 30_000 });
     expect(c.tls).toBeUndefined();
     expect(() => clusterConfig({ DOP_STORE_CLUSTER: 'a:1', DOP_STORE_CLUSTER_TIMEOUT_MS: '50' })).toThrow(/TIMEOUT_MS: a whole number of ms from 200/);
     expect(() => clusterConfig({ DOP_STORE_CLUSTER: 'a:1', DOP_STORE_CLUSTER_READ: 'fast' })).toThrow(/READ/);
     expect(() => clusterConfig({ DOP_STORE_CLUSTER: 'a:1', DOP_STORE_CLUSTER_NS: 'x' })).toThrow(/NS/);
     expect(clusterConfig({ DOP_STORE_CLUSTER: 'a:1', DOP_STORE_CLUSTER_READ: 'stale:500' }).read).toBe('stale:500');
+  });
+
+  it('waits 15 s for a call by default; away is a code of the cluster or the store\'s error that wraps one, nothing else', () => {
+    expect(CLUSTER_TIMEOUT_MS).toBe(15_000);
+    expect(clusterConfig({ DOP_STORE_CLUSTER: 'a:1', DOP_STORE_CLUSTER_TIMEOUT_MS: '4000' }).timeoutMs).toBe(4000);
+    for (const code of ['KURWA_TIMEOUT', 'KURWA_DOWN', 'KURWA_CONN', 'KURWA_NOT_LEADER', 'KURWA_LEASE']) expect(storeAway(new ClusterError(code, 'x'))).toBe(true);
+    expect(storeAway(new StateError('the store cannot be written: KURWA_DOWN: the cluster is away since 17:22:27 UTC (no answer in 3000 ms (getBodies))', 'io'))).toBe(true);
+    expect(storeAway(new StateError('the store cluster cannot be written: the writer lease of this namespace is not held', 'io'))).toBe(true);
+    expect(storeAway(new ClusterError('KURWA_INVALID', 'bad query'))).toBe(false);
+    expect(storeAway(new StateError('the store cannot be written: KURWA_INVALID: bad query', 'io'))).toBe(false);
+    expect(storeAway(new StateError('KURWA_DOWN in a title', 'invalid'))).toBe(false);
+    expect(storeAway(new Error('KURWA_DOWN'))).toBe(false);
+    expect(storeAway(undefined)).toBe(false);
   });
 
   it('mutual TLS from a client Secret or three files (paths: read again per connection), the token from its file', () => {

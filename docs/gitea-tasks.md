@@ -8,7 +8,7 @@ reviews and merges; dop never merges or deploys.
 
 1. A Gitea account for dop (for example `dop-bot`): not an admin, restricted, a collaborator with **Write** on only
    the repositories it works in. Its token has the scopes `write:repository` and `write:issue`, nothing else.
-2. In dop: Sources → Systems → List → Gitea, the server address and that token. Name the connection, for example
+2. In dop: Connections → All sign-ins → Gitea, the server address and that token. Name the connection, for example
    `gitea-dop`. The token is stored encrypted and never reaches an agent or a worker.
 3. Add from templates (Settings → Add):
    - a **Credential** `gitea-token` that names the connection and lists the repositories;

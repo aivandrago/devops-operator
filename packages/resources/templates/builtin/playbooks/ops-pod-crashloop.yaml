@@ -1,0 +1,25 @@
+# Built-in ops runbook (SPEC §7.3): a pod restarts in a loop (KubePodCrashLooping, CrashLoopBackOff, OOMKilled). Read
+# first; a restart, a rollback or a limit change is a step a person approves (W1). `agent: auto`: core gives it the agent
+# of this profile that has Kubernetes tools; without one it is not offered.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: ops-pod-crashloop }
+spec:
+  title: A pod is crash-looping (runbook)
+  match:
+    labels: [kubernetes, pod]
+    hints: ["KubePodCrashLooping", "CrashLoopBackOff", "crashloop", "crash loop", "OOMKilled", "restarting", "BackOff"]
+  providers: []
+  agent: auto
+  inputs:
+    - { name: namespace, required: false, about: "the namespace of the pod" }
+    - { name: pod, required: false, about: "the pod or the workload of the alert" }
+  steps:
+    - { id: describe, do: "read-only: describe the pod {{pod}} in {{namespace}} (its state, last state, exit code, reason, restarts), its logs and logs --previous, the events of the namespace, and the workload's last rollout", tier: R }
+    - { id: cause, do: "say why it crashes in one or two sentences with the log or event lines as evidence (an OOM, a failing probe, a missing config or secret, a bad image, a dependency down)", tier: R }
+    - { id: propose, do: "propose the fix with its risk: a rollback of the last rollout, a restart, a limit or probe change (and the repository it lives in), or what the owners must fix; nothing runs here", tier: R }
+    - { id: fix, do: "carry out the fix a person approved, one change at a time (W1); a person may skip this step", tier: W1 }
+    - { id: verify, do: "the pod's restarts and state again after a few minutes: say whether it is Running and Ready now", tier: R }
+  verify: ["the pod is Running and Ready without new restarts, or a person decided to leave it"]
+  rollback: "only changes a person approved ran; a rollout can be rolled back the same way"
+  manualMinutes: 30

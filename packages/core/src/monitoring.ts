@@ -1,7 +1,7 @@
 /**
  * Reading the team's own monitoring (SPEC §5.10.15): Prometheus-compatible servers (Prometheus, Thanos, VictoriaMetrics,
  * Mimir: the PromQL HTTP API), Loki (LogQL) and Grafana (its datasource proxy, dashboards and annotations). Optional:
- * nothing here runs until a monitoring connection is stored in Sources → Systems → List.
+ * nothing here runs until a monitoring connection is stored in Connections → All sign-ins.
  *
  * - Core makes every call and holds the sign-in; an agent gets numbers, never the password, token or key.
  * - Only GET requests to the query endpoints; nothing is written to the monitoring, so every call is tier R.
@@ -142,7 +142,7 @@ export function apiBase(provider: MonProvider, l: MonLogin, want: 'prometheus' |
   const url = l.url.replace(/\/+$/, '');
   if (provider === 'grafana') {
     const uid = want === 'prometheus' ? l.prometheusUid : l.lokiUid;
-    if (!uid) throw new MonError(`this Grafana connection names no ${want === 'prometheus' ? 'Prometheus' : 'Loki'} datasource (its uid): add it in Sources → Systems → List`);
+    if (!uid) throw new MonError(`this Grafana connection names no ${want === 'prometheus' ? 'Prometheus' : 'Loki'} datasource (its uid): add it in Connections → All sign-ins`);
     return `${url}/api/datasources/proxy/uid/${encodeURIComponent(uid)}`;
   }
   if (provider !== want) throw new MonError(`a ${provider} connection does not answer ${want === 'prometheus' ? 'PromQL' : 'LogQL'}`);
@@ -348,7 +348,7 @@ export class MonitoringService {
     }
     const hits = list.filter(fits);
     if (hits.length === 1) return hits[0]!;
-    if (!hits.length) throw new MonError(`no ${want === 'loki' ? 'Loki' : want === 'prometheus' ? 'Prometheus-compatible' : 'Grafana'} connection here: a person adds one in Sources → Systems → List`);
+    if (!hits.length) throw new MonError(`no ${want === 'loki' ? 'Loki' : want === 'prometheus' ? 'Prometheus-compatible' : 'Grafana'} connection here: a person adds one in Connections → All sign-ins`);
     throw new MonError(`say which connection: ${hits.map((x) => x.name).join(', ')}`);
   }
 

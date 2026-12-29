@@ -41,7 +41,7 @@ export async function sendScan(scan: unknown, target: string | undefined, io: Se
     const r = await remote.call<{ findings: number; dropped: number }>('POST', '/api/discover/upload', { scan });
     io.out(`Sent ${r.findings} finding${r.findings === 1 ? '' : 's'} (names only, no token, key or password) to ${remote.url} as ${remote.who.name}.`);
     if (r.dropped) io.out(`${r.dropped} dropped by dop: a value looked like a secret (the page lists which).`);
-    io.out(`Open ${remote.url}/#sources/discover to tick what to propose; nothing is in force until a person approves it.`);
+    io.out(`Open ${remote.url}/#connections/found to tick what to propose; nothing is in force until a person approves it.`);
     return 0;
   } catch (e) {
     if (e instanceof SignInNeeded) { io.err(`${e.message}\nrun: dop login ${remote.url}`); return 1; }

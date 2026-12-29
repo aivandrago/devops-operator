@@ -7,6 +7,7 @@
 import type { StateStore, StepOutput } from '@devops-operator/state';
 import type { AgentTool } from './model.js';
 import type { ProtectionDraft, PullRequestDraft, RepositoryDraft } from './vcs.js';
+import { newPlaceholders, newSecrets, REDACTED_MARK, secretRefusal } from './redact.js';
 
 export interface ExpiryDraft { who: string; what: string; until: number; removal: string }
 
@@ -78,6 +79,11 @@ export function draftTools(output: StepOutput, draft: Draft, o: {
   redact: (s: string) => string; now: () => number; allowed?: (repo: string) => string | undefined;
   /** A file of the task's checkout of `repo` (step checkout), for stage_file without content; undefined: no checkout. */
   checkedOut?: (repo: string, path: string) => Promise<string> | undefined;
+  /**
+   * A file of `repo` on branch `ref` as the host has it (undefined: no such file), so open_pull_request can tell the
+   * agent at once what core would refuse to write. Left out (a dry run): only core's check when it writes.
+   */
+  baseFile?: (repo: string, ref: string, path: string) => Promise<string | undefined>;
 }): AgentTool[] {
   const fail = (e: unknown) => ({ text: `refused: ${o.redact((e as Error).message)}`, isError: true });
   const repoOf = (v: string | undefined, what = 'repo') => {
@@ -118,7 +124,15 @@ export function draftTools(output: StepOutput, draft: Draft, o: {
               raw = await read;
               if (raw.includes('\u0000')) throw new Error(`${path} is a binary file: a pull request of a step holds text files only`);
             }
-            const content = o.redact(raw);
+            // the file goes as it is: redaction is for what the model and people read, never for the file core writes
+            // (it turned real code into placeholders, MCP-13). What it would hide is checked against the base instead:
+            // here a placeholder the checkout's own file does not have, and in open_pull_request and core's write the rest.
+            if (i.content !== undefined && REDACTED_MARK.test(raw)) {
+              const own = await o.checkedOut?.(repo, path)?.catch(() => undefined);
+              const lines = newPlaceholders(raw, own ?? '');
+              if (lines.length) throw new Error(secretRefusal(path, { placeholders: lines, secrets: [] })!.replace('then stage the file again', 'then stage it again without content (core takes the file from your checkout)'));
+            }
+            const content = raw;
             const hint = i.content === undefined ? '' : `: change it in your checkout and stage it without content (up to ${sizeText(MAX_CHANGE_FILE)})`;
             if (Buffer.byteLength(content) > max) throw new Error(`${path} is larger than ${sizeText(max)}${hint}`);
             const at = draft.files.findIndex((f) => f.path === path);
@@ -143,6 +157,16 @@ export function draftTools(output: StepOutput, draft: Draft, o: {
             if (!BRANCH.test(base)) throw new Error('base is a branch name');
             if (!BRANCH.test(branch)) throw new Error('branch is a branch name of letters, digits and . _ / -');
             if (branch === base) throw new Error('the new branch must differ from base: core never writes to the base branch');
+            if (o.baseFile) {
+              const why: string[] = [];
+              for (const f of draft.files) {
+                const before = await o.baseFile(repo, base, f.path).catch(() => null);
+                if (before === null) continue; // the host did not answer: core checks again when it writes
+                const no = secretRefusal(f.path, newSecrets(f.content, before ?? '', o.redact));
+                if (no) why.push(no);
+              }
+              if (why.length) throw new Error(`${why.join('. ')}. Nothing was drafted: fix the files and call open_pull_request again`);
+            }
             draft.pr = { repo, base, branch, title: text(i.title, 'the title', 200).split('\n')[0]!, body: text(i.body, 'the body', MAX_COMMENT) };
             return { text: `drafted: ${branch} → ${base} in ${repo}, ${draft.files.length} file(s); core opens it when the step ends` };
           } catch (e) { return fail(e); }

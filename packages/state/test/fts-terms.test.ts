@@ -24,7 +24,8 @@ function texts(): string[] {
   return out;
 }
 
-describe('FTS5 terms without SQLite', () => {
+// it walks the docs and the code and sweeps the code points: seconds on a shared CI runner, not milliseconds
+describe('FTS5 terms without SQLite', { timeout: 60_000 }, () => {
   const f = new FtsTerms();
   it('the table comes from the SQLite this runs on', () => {
     const v = (new DatabaseSync(':memory:').prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;

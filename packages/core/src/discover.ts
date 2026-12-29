@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseOne } from '@devops-operator/resources';
+import { connectHref } from './connect-system.js';
 import { secretKinds } from './redact.js';
 import { CONTAINER_ROOT, KNOWN_PATHS, claudeProjects, homePath, isDir, isFile, list, mountPlan, readText, seen, tilde, type HostLayout, type KnownPath, type Mount } from './discover-paths.js';
 
@@ -141,7 +142,7 @@ const API = 'dop.hypersurgery.dev/v1alpha1';
 const credential = (name: string, ref: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ apiVersion: API, kind: 'Credential', metadata: { name }, spec: { type: 'host-config', fromHostConfig: ref, ...extra } });
 
-const SIGN_IN_IN_DOP = (what: string) => ({ label: `Sign in inside dop once (${what})`, href: '#connection/new' });
+const SIGN_IN_IN_DOP = (what: string) => ({ label: `Sign in inside dop once (${what})`, href: '#connect' });
 
 // ---------------------------------------------------------------- the tools
 
@@ -250,7 +251,7 @@ function scanAws(l: HostLayout, out: Finding[], problems: string[]): void {
     // a role profile in a region: the same role as a read-only cloud account by federation, once its trust allows dop
     if (p.role_arn && acct && /^arn:aws:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_/-]{1,512}$/.test(p.role_arn) && p.region && /^[a-z]{2}-[a-z]+-[0-9]$/.test(p.region) && !admin) {
       const an = slug('aws', name, 'account');
-      drafts.push({ kind: 'CloudAccount', name: an, label: `CloudAccount ${an}: read-only by federation (the role must trust dop: Settings → Access → Credentials → Cloud accounts → templates)`, checked: false,
+      drafts.push({ kind: 'CloudAccount', name: an, label: `CloudAccount ${an}: read-only by federation (the role must trust dop: Connections → All sign-ins → Cloud accounts → templates)`, checked: false,
         doc: { apiVersion: API, kind: 'CloudAccount', metadata: { name: an }, spec: { provider: 'aws', title: `AWS ${name}`, mode: 'read-only', aws: { accountId: acct, roleArn: p.role_arn, region: p.region } } } });
     }
     out.push(finding({
@@ -317,10 +318,10 @@ function names(doc: unknown, path: string[] = [], out: { names: string[]; secret
 
 function scanOther(l: HostLayout, out: Finding[], problems: string[]): void {
   const others: { id: string; tool: string; title: string; group: DiscoverGroup; dir: string; files: string[]; href: string; what: string }[] = [
-    { id: 'bkt', tool: 'bkt', title: 'Bitbucket CLI', group: 'code', dir: '.config/bkt', files: ['config.yml', 'config.yaml', 'config.json', 'hosts.yml'], href: '#connection/new', what: 'Bitbucket' },
-    { id: 'jira', tool: 'jira-cli', title: 'jira-cli', group: 'trackers', dir: '.config/.jira', files: ['.config.yml'], href: '#connection/new', what: 'Jira' },
-    { id: 'glab', tool: 'glab', title: 'GitLab CLI', group: 'code', dir: '.config/glab-cli', files: ['config.yml'], href: '#connection/new', what: 'GitLab' },
-    { id: 'doctl', tool: 'doctl', title: 'DigitalOcean CLI', group: 'cloud', dir: '.config/doctl', files: ['config.yaml'], href: '#connection/new', what: 'DigitalOcean' },
+    { id: 'bkt', tool: 'bkt', title: 'Bitbucket CLI', group: 'code', dir: '.config/bkt', files: ['config.yml', 'config.yaml', 'config.json', 'hosts.yml'], href: connectHref('bitbucket'), what: 'Bitbucket' },
+    { id: 'jira', tool: 'jira-cli', title: 'jira-cli', group: 'trackers', dir: '.config/.jira', files: ['.config.yml'], href: connectHref('jira'), what: 'Jira' },
+    { id: 'glab', tool: 'glab', title: 'GitLab CLI', group: 'code', dir: '.config/glab-cli', files: ['config.yml'], href: connectHref('git'), what: 'GitLab' },
+    { id: 'doctl', tool: 'doctl', title: 'DigitalOcean CLI', group: 'cloud', dir: '.config/doctl', files: ['config.yaml'], href: '#connect/other', what: 'DigitalOcean' },
   ];
   for (const o of others) {
     const k = KNOWN_PATHS.find((x) => x.id === o.id);
@@ -442,7 +443,7 @@ function mcpFindings(l: HostLayout, file: string, servers: Record<string, McpEnt
     const plainEnv = Object.keys(e.env ?? {}).filter((k) => !secretEnv.some(([s]) => s === k) && !refEnv.includes(k));
     const secretHdr = Object.entries(e.headers ?? {}).filter(([k, v]) => typeof v === 'string' && (secretKey(k) || /^authorization$/i.test(k) || secretValue(v)) && !/\$\{/.test(v));
     if (plainEnv.length) facts.push(`settings ${plainEnv.join(', ')}`);
-    if (refEnv.length) { facts.push(`from your environment: ${refEnv.join(', ')}`); warnings.push({ code: 'env-ref', text: `${refEnv.join(', ')} come from your shell's environment, which dop does not see: add them as a connection in dop.`, action: { label: 'Add a connection', href: '#connection/new' } }); }
+    if (refEnv.length) { facts.push(`from your environment: ${refEnv.join(', ')}`); warnings.push({ code: 'env-ref', text: `${refEnv.join(', ')} come from your shell's environment, which dop does not see: add them as a connection in dop.`, action: { label: 'Add a connection', href: '#connect/other' } }); }
     let credName: string | undefined;
     const values: Record<string, JPath> = {};
     const keyOf = (k: string) => k.toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^([0-9])/, '_$1').slice(0, 128);
@@ -455,7 +456,7 @@ function mcpFindings(l: HostLayout, file: string, servers: Record<string, McpEnt
       warnings.push({ code: 'secret-in-file', text: `${tilde(l, file)} holds a secret for this server in plain text (${what}). Default: dop references this file and key and reads it at use time, never into its state. Or move it into dop's secret store: you paste it, and then remove it from the file.` });
       drafts.push({ kind: 'Credential', name: credName, label: `Credential ${credName}: reference ${tilde(l, file)} → ${what} (read at use time)`, checked: true,
         doc: credential(credName, { tool: 'file', file: tilde(l, file), values }),
-        alternative: { label: 'Move it to dop\'s secret store instead (you paste it)', href: '#connection/new' } });
+        alternative: { label: 'Move it to dop\'s secret store instead (you paste it)', href: '#connect/other' } });
     }
     const readTools = [{ name: 'get*', tier: 'R' }, { name: 'list*', tier: 'R' }, { name: 'search*', tier: 'R' }, { name: 'read*', tier: 'R' }, { name: 'describe*', tier: 'R' }, { name: '*', tier: 'W1' }];
     if (type === 'http' || type === 'sse' || e.url) {

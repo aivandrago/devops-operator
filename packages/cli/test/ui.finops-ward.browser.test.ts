@@ -1,8 +1,7 @@
 /**
  * FinOps Operator and Ward Operator as sources in a real browser: the Inbox's Security section (rank, new/changed,
  * Seen, a fix task for critical and high only), the cluster's Status tab with the score, its trend and the cost, both dashboards
- * (one panel per cluster), the Spend page's infrastructure cost kept apart from model spend (the Canvas's Cost layer is
- * in ui.canvas.browser.test.ts), and "poller · N checks today · $0" on Sources. The answers of
+ * (one panel per cluster), the Spend page's infrastructure cost kept apart from model spend, and "poller · N checks today · $0" on Sources. The answers of
  * core are stubbed with page.route in the shape core sends; the rest is a real serve. Sample data only.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>.
  */

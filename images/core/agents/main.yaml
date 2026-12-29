@@ -1,0 +1,31 @@
+# The base install: one profile and its rules, nothing else. No agent, tool server, playbook, intake, source or
+# credential is active until you add one (Settings: "Add from template", or your own folder mounted at /op/agents).
+# The built-in fallback playbooks (answer, investigate, ops-*) ship with dop itself and are not resources here.
+# The examples (examples/agents in the repository and the release kit) are a catalogue to copy from; core never
+# loads them by itself. Imported into config.db on the first start; from then on Settings is the place to change it.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Workspace
+metadata: { name: main }
+spec:
+  title: Main
+  keychainPrefix: devops-operator/main/
+  policy: default
+---
+# The strictest rules: plans only (dry-run), every write approved by two people. Raise them in Settings → Rules.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Policy
+metadata: { name: default, workspace: main }
+spec:
+  autonomy: dry-run
+  environments:
+    dev:     { W0: approve, W1: approve, fourEyes: true }
+    staging: { W0: approve, W1: approve, fourEyes: true }
+    prod:    { W0: approve, W1: approve, fourEyes: true }
+  approvers: { W1: ["platform-lead"] }
+  never:
+    - "delete account | project | cluster | database"
+    - "disable audit logging or MFA"
+    - "change the bot's own permissions"
+    - "force-push to a default branch"
+  budgets: { usdPerTask: 2, usdPerDay: 10 }
+  wip: 1

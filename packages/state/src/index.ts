@@ -7,7 +7,7 @@ export { renameInStateDb, renameInConfigDb, type RenameCounts, type ConfigRename
 export { KnowledgeStore, KnowledgeError, factOf, learnedOf, ftsQuery, searchWords, factHash, tokensOf, NODE as KNOWLEDGE_NODE, type Fact, type FactStatus, type FactSource, type FactTopic, FACT_TOPICS, type FactHistory, type DocChunk, type RepoSync, type KnowledgeHit, type KnowledgeIndex, type KnowledgeQuery, type LearnedItem, type LearnedInput, type LearnedOrigin, type LearnedStatus, type LearnedType, type LearnedHistory, type ItemSnap, type Combine } from './knowledge.js';
 export { KurwaKnowledgeStore, kurwaOn, loadKurwa, openKurwaFor, DRAFT_TTL, type KurwaStore, type KurwaModule, type KurwaChainRow } from './kurwa.js';
 export { StoreMirror, counterTargets, chainKeys, clusterChainKeys, dualParts, readParts, removeDual, chainHash, STORE_PARTS, type ChainKeys, type ChainHealth, type StorePart, type StoreHealth, type MigrationReport, type ClusterHealth } from './store-mirror.js';
-export { ClusterKv, ClusterError, CLUSTER_FEATURES, SetDigest, setDigest, clusterConfig, clusterDual, clusterClientPath, isUnavailable, namespaceOf, openClusterFor, storeDigest, type ClusterConfig, type ClusterView, type ReplicaView, type MirrorCluster } from './kurwa-cluster.js';
+export { ClusterKv, ClusterError, CLUSTER_FEATURES, SetDigest, setDigest, clusterConfig, clusterDual, clusterClientPath, isUnavailable, storeAway, CLUSTER_TIMEOUT_MS, namespaceOf, openClusterFor, storeDigest, type ClusterConfig, type ClusterView, type ReplicaView, type MirrorCluster } from './kurwa-cluster.js';
 export { DualKnowledgeStore } from './knowledge-dual.js';
 export { SEARCH_EVAL_QUERIES, FTS_TOKENIZE, FtsTerms, evalQueries, searchEval, type SearchEval, type EvalQuery } from './search-eval.js';
 export { PeopleStore, PeopleError, type Person } from './people.js';
@@ -16,7 +16,7 @@ export { RecordKnowledgeStore } from './record-knowledge.js';
 export { KindTimings, Sampler, Versus, SAMPLE_FIELDS, OP_KINDS, opKind, diskOf, snapshotFormat, addonSha, PART_COLLS, type StoreMetrics, type VersusRow, type Sample } from './store-metrics.js';
 export { RowMirror, ROW_PARTS, ROW_PREFIX, ROWS_FORMAT, FTS_REBUILD, rowParts, rowTables, tableRecords, hashId, exportRows, rowsDigest, removeRows, dirKey, type RowPart, type RowTable, type RowSchema, type RowsHealth, type RowsReport, type RowsVerify } from './store-rows.js';
 export { openProfileState, type ProfileState } from './profile-state.js';
-export { RecordProfile, recordMode, backupGate, ROW_USES, type RecordMode, type RecordHealth, type RecordBackup } from './record-profile.js';
+export { RecordProfile, recordMode, backupGate, backupThresholds, backupAge, liveBackup, recordCluster, recordStatus, ROW_USES, type RecordMode, type RecordHealth, type RecordBackup, type RecordCluster, type RecordMetrics } from './record-profile.js';
 export { RecordStateStore, registerRecordKnowledge } from './record-state.js';
 export { RecordDb, RecTable, Tx, affinity, cmp, type Row as RecordRow, type TableUse } from './record-db.js';
 export { RECORD_SCHEMA } from './record-schema.js';

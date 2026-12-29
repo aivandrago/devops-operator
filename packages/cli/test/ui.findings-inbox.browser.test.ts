@@ -119,6 +119,9 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
       // no stray "null" text in the list (replaceChildren writes a null as text)
       expect(await page.textContent('[data-fd-list]')).not.toContain('null');
       await shot('inbox-findings-proposals-by-problem-1440');
+      // the Proposals list starts folded (owner 2026-12-28); opened by hand it stays open on the next visits
+      expect(await page.getAttribute('[data-fold-toggle=proposals]', 'aria-expanded')).toBe('false');
+      await page.click('[data-fold-toggle=proposals]');
       // Discuss opens the chat column in place: no drawer, the same address
       await page.click('[data-findings] [data-discuss="101"]');
       await page.waitForTimeout(400);

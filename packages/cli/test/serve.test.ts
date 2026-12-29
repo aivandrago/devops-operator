@@ -3,9 +3,9 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { profileFile } from '@devops-operator/state';
+import { ClusterError, StateError, profileFile } from '@devops-operator/state';
 import { run } from '../src/main.js';
-import { defaultGateways, serve } from '../src/serve.js';
+import { defaultGateways, serve, strayGuard } from '../src/serve.js';
 import { localHost, stepAt, totp } from '@devops-operator/core';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -38,7 +38,7 @@ describe('sign-in by environment', () => {
   it('DOP_TOKEN signs in under its name and roles, is never printed or stored, and is not inherited by commands', async () => {
     const token = 'a'.repeat(20) + 'B'.repeat(20);
     const s = await up({ DOP_TOKEN: token, DOP_TOKEN_NAME: 'dana', DOP_TOKEN_ROLES: 'platform-lead, sre' });
-    expect(await s.me(token)).toEqual({ name: 'dana', roles: ['platform-lead', 'sre'], workspace: 'acme', build: expect.objectContaining({ version: expect.any(String) }), licence: { mode: 'off' }, solo: { on: false, owner: null, you: false }, approvals: { twoPerson: true, from: 'default', you: false, stepUp: false }, ui: { canvas: false }, prefs: false });
+    expect(await s.me(token)).toEqual({ name: 'dana', roles: ['platform-lead', 'sre'], workspace: 'acme', build: expect.objectContaining({ version: expect.any(String) }), licence: { mode: 'off' }, solo: { on: false, owner: null, you: false }, approvals: { twoPerson: true, from: 'default', you: false, stepUp: false }, prefs: false });
     expect(await s.me(`${token}x`)).toBe(401);
     expect((await fetch(`${s.url}/api/tasks`)).status).toBe(401);
     expect(s.err).toContain('the token in DOP_TOKEN, as dana');
@@ -343,5 +343,36 @@ describe('pollers in their own processes (DOP_POLLERS=external)', () => {
     expect(ls.out).toContain('edge (receiver)');
     expect(ls.out).not.toContain(a.out.split('\n')[0]!);
     expect((await cli('api', 'token', 'rm-poller', 'edge', '--agents', EXAMPLES, '--data', data)).code).toBe(0);
+  });
+});
+
+describe('the last guard of a serving core', () => {
+  it('a store away that slips out of a timer or a promise is logged once a minute and the process goes on; anything else ends it', async () => {
+    const said: string[] = [];
+    const exits: number[] = [];
+    // alone, as in a serving core: the test runner's own handlers out of the way while the events are sent
+    const own = { u: process.listeners('uncaughtException'), r: process.listeners('unhandledRejection') };
+    process.removeAllListeners('uncaughtException');
+    process.removeAllListeners('unhandledRejection');
+    const g = await strayGuard({ err: (x: string) => said.push(x) }, (c) => exits.push(c));
+    try {
+      process.emit('uncaughtException', new ClusterError('KURWA_DOWN', 'the cluster is away since 17:22:27 UTC (no answer in 3000 ms (getBodies))'), 'uncaughtException');
+      process.emit('uncaughtException', new StateError('the store cannot be written: KURWA_TIMEOUT: the cluster did not answer txn in 3000 ms', 'io'), 'uncaughtException');
+      process.emit('unhandledRejection', new ClusterError('KURWA_CONN', 'connection closed'), Promise.resolve());
+      expect(exits).toEqual([]);
+      expect(g.skipped()).toBe(3);
+      expect(said).toHaveLength(1);
+      expect(said[0]).toMatch(/^store away: a background step skipped \(KURWA_DOWN: .*\); 1 since start$/);
+      process.emit('uncaughtException', new TypeError('x is not a function'), 'uncaughtException');
+      expect(exits).toEqual([1]);
+      expect(said[1]).toContain('TypeError: x is not a function');
+      process.emit('unhandledRejection', new Error('a bug in a promise'), Promise.resolve());
+      expect(exits).toEqual([1, 1]);
+    } finally {
+      g.off();
+      for (const f of own.u) process.on('uncaughtException', f as (e: Error) => void);
+      for (const f of own.r) process.on('unhandledRejection', f as (r: unknown) => void);
+    }
+    expect(process.listenerCount('uncaughtException')).toBe(own.u.length);
   });
 });

@@ -865,7 +865,6 @@ EV.forEach(e=>{e.at=ago(e.a);e.ws=e.ws||"acme";e.op=e.op||"devops";});
 const HEALTH=[
  {n:"Jira + Slack intake",d:"last poll 12 s ago",s:"good",l:"OK"},
  {n:"State store",d:"SQLite · audit chain verified",s:"good",l:"OK"},
- {n:"kagent-prod-k8s",d:"agent card unreachable for 4 min",s:"warn",l:"Degraded"},
  {n:"globex / gcp-staging",d:"keychain item missing",s:"bad",l:"Invalid",ws:"globex"},
 ];
 const MEM=[
@@ -876,12 +875,11 @@ const MEM=[
 ];
 const CAT=[
  ["Agent","coordinator","Ready","Opus · triage and plans · spawns task agents"],
- ["Agent","task-default","Ready","Sonnet · GitHub, AWS read, kagent ask · $2 / 40 turns"],
+ ["Agent","task-default","Ready","Sonnet · GitHub, AWS read · $2 / 40 turns"],
  ["Agent","terraform-specialist","Ready","Sonnet · fmt, validate, plan, show · apply only through a W1 step"],
  ["ToolServer","aws-cli","Ready","describe/list/get read · other W1 · 3 commands never allowed"],
  ["ToolServer","terraform-cli","Ready","plan read · apply W1 · destroy and state rm never"],
  ["ToolServer","github-mcp","Ready","branch, PR, comment W0 · merge W1"],
- ["ToolServer","kagent-prod-k8s","Degraded","A2A · agent card unreachable for 4 min"],
  ["Source","skt-operator","Ready","read-only watch on TuningPolicy + TuningExperiment · patches only approved/rolloutApproved/abort"],
  ["Source","subnet-operator","Ready","read-only watch on HSSubnet, HSNet, NetworkScope"],
  ["Source","alert-operator","Ready","read-only watch on AlertRule findings"],

@@ -65,7 +65,8 @@ export interface McpBackend {
   /** A comment on a task by this actor (ticket.comment): the planner and the task page see it. */
   comment(actor: McpActor, task: string, text: string, kind: 'message' | 'plan'): { task: string; id: string };
   /** A new task through the intake (state New); the loop triages and plans it like any other. */
-  openTask(actor: McpActor, i: { title: string; body?: string }): { task: string; state: string };
+  /** `service`: the caller's explicit choice, checked against the profile's Services (else an error that lists them). */
+  openTask(actor: McpActor, i: { title: string; body?: string; service?: string }): { task: string; state: string; service?: string | null; say?: string };
   /** Why a write cannot be made now (licence read-only, kill switch), if it cannot. */
   writesBlocked(): string | undefined;
   audit(actor: string, kind: string, data: Record<string, unknown>, task?: string): void;
@@ -117,7 +118,7 @@ interface ToolDef {
 
 export class McpToolError extends Error {}
 
-const TASK_STATES = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying', 'Done', 'Blocked', 'Failed'];
+const TASK_STATES = ['New', 'Triaged', 'Clarifying', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying', 'Done', 'Blocked', 'Failed', 'NeedsPlaybook', 'Waiting'];
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const text = (a: Record<string, unknown>, k: string, max: number, required = true): string | undefined => {
   const v = a[k];
@@ -244,11 +245,12 @@ export const MCP_TOOLS: ToolDef[] = [
   },
   {
     name: 'open_task', title: 'Open a task', scope: 'tasks:open', tier: 'intake',
-    description: 'A new task through dop\'s intake, as if a ticket came in: dop triages it, plans it and works it under the Policy (dry-run, tiers, approvals by the profile\'s people).',
-    inputSchema: obj({ title: { type: 'string', description: 'what needs doing, up to 200 characters' }, body: { type: 'string', description: 'the details, up to 8000 characters' } }, ['title']),
+    description: 'A new task through dop\'s intake, as if a ticket came in: dop triages it, plans it and works it under the Policy (dry-run, tiers, approvals by the profile\'s people). service: the dop Service it is about (its docs, facts, runbooks and owners go to every step); a name that is not a Service of this profile is refused with the list.',
+    inputSchema: obj({ title: { type: 'string', description: 'what needs doing, up to 200 characters' }, body: { type: 'string', description: 'the details, up to 8000 characters' }, service: { type: 'string', maxLength: 63, description: 'optional: the Service of this profile the task is about, e.g. "dop"' } }, ['title']),
     run: (b, a, actor) => {
       const body = text(a, 'body', 8000, false);
-      return b.openTask(actor, { title: text(a, 'title', 200)!, ...(body ? { body } : {}) });
+      const service = text(a, 'service', 63, false);
+      return b.openTask(actor, { title: text(a, 'title', 200)!, ...(body ? { body } : {}), ...(service ? { service } : {}) });
     },
   },  {
     name: 'ask_decision', title: 'Ask the profile\'s people to decide', scope: 'decisions:ask', tier: 'decision',
@@ -406,13 +408,13 @@ export const MCP_TOOLS: ToolDef[] = [
   },
   {
     name: 'task_status', title: 'Status of a task', scope: 'tasks:read', tier: 'R',
-    description: 'For voice: where one task is, in a sentence or two. task: its key, its number ("28") or words of its title; when several fit, the answer asks which one.',
+    description: 'For voice: where one task is, in a sentence or two; a failed or blocked task also says why (its cause category and the evidence in a sentence). task: its key, its number ("28") or words of its title; when several fit, the answer asks which one.',
     inputSchema: obj({ task: { type: 'string', description: 'key, number or words of the title' } }, ['task']),
     run: (b, a, actor) => voiceOf(b).status(actor, text(a, 'task', 200)!),
   },
   {
-    name: 'explain', title: 'Why is it blocked', scope: 'tasks:read', tier: 'R',
-    description: 'For voice: why a task is blocked or waiting, and what would move it on.',
+    name: 'explain', title: 'Why is it blocked or failed', scope: 'tasks:read', tier: 'R',
+    description: 'For voice: why a task is blocked, waiting or failed ("why did MCP-14 fail"): the cause category (missing tool, missing permission, missing context, wrong plan, infrastructure, budget, a person, a dop bug), the evidence and what would fix it or move it on.',
     inputSchema: obj({ task: { type: 'string', description: 'key, number or words of the title' } }, ['task']),
     run: (b, a, actor) => voiceOf(b).explain(actor, text(a, 'task', 200)!),
   },
@@ -428,7 +430,7 @@ function controlTools(): ToolDef[] {
     run: (b, a, actor) => voiceOf(b).act(actor, name, a),
   });
   return [
-    def('answer_question', 'Answer dop\'s question', 'Answer what dop asked on a task that waits for its requester (state Clarifying).', { task, text: { type: 'string', description: 'the answer, up to 4000 characters' } }, ['task', 'text']),
+    def('answer_question', 'Answer dop\'s question', 'Answer what dop asked on a task that waits for its requester: a task in state Clarifying, or a plan step that waits for an answer (a running task). Several questions: number the answers "1. … 2. …"; leave out the number of one the person does not know (or write "?"): it is sent open, and dop decides it (states its assumption on the task) or asks it again later, as `open` says.', { task, text: { type: 'string', description: 'the answer, up to 4000 characters; for several questions numbered 1., 2., …, a missing number is an open question' }, open: { type: 'string', enum: ['decide', 'later'], description: 'what happens to the open questions: decide (default: dop decides and states its assumption; steps that change anything still wait for approval) or later (asked again later)' } }, ['task', 'text']),
     def('remember', 'Remember a fact', 'Keep a fact the person says in dop\'s knowledge, on the place the usual rules pick (or `place`, one of the choices an earlier answer offered). Secrets are never kept.', { text: { type: 'string', description: 'the fact, up to 2000 characters' }, task: { type: 'string', description: 'optional: the task it is about' }, place: { type: 'string', description: 'optional: a node id from the choices' } }, ['text']),
     def('confirm_fact', 'Confirm a proposed fact', 'Confirm a fact dop proposed (from whats_waiting or the knowledge review), by its number ("fact 12").', { fact: { type: 'integer', minimum: 1 } }, ['fact']),
     def('reject_fact', 'Reject a proposed fact', 'Reject (retire) a fact dop proposed, by its number.', { fact: { type: 'integer', minimum: 1 } }, ['fact']),
@@ -439,7 +441,7 @@ function controlTools(): ToolDef[] {
     def('run_server_check', 'Run the server check', 'Run the read-only server check (uptime, disks, memory, failed services, the last log lines) on one server over SSH.', { server: { type: 'string', description: 'the server name as dop shows it' } }, ['server']),
     def('mute_finding', 'Mute a finding', 'Mute a finding for 1, 7 or 30 days, until it changes, or forever, with the reason.', { finding: { type: 'integer', minimum: 1 }, reason: { type: 'string', maxLength: 200 }, for: { type: 'string', enum: ['1d', '7d', '30d', 'changed', 'forever'], description: 'default 7d' } }, ['finding', 'reason']),
     def('ticket_finding', 'File a ticket for a finding', 'File the finding\'s ticket in the repository dop picks for its service (W0: the Policy\'s W0 approvers).', { finding: { type: 'integer', minimum: 1 } }, ['finding']),
-    def('create_issue', 'Create an issue from the chat', 'Create an issue from the person\'s latest dop conversation, as the chat\'s Create issue form does: dop drafts the title and body (or use yours), the default tracker, W1 trackers wait for an approver. With take: true dop starts on it at once, as the form\'s "Create — dop takes it" (it adds the label the intake takes); refused where no intake of this profile reads the repository.', { title: { type: 'string', maxLength: 255 }, body: { type: 'string', maxLength: 20_000 }, target: { type: 'string', description: 'optional: the tracker id the form offers' }, take: { type: 'boolean', default: false, description: 'optional, default false: dop takes the new issue as a task at once (only when the person asks dop to work on it)' } }),
+    def('create_issue', 'Create an issue from the chat', 'Create an issue from the person\'s latest dop conversation, as the chat\'s Create issue form does: dop drafts the title and body (or use yours), the default tracker, W1 trackers wait for an approver. With take: true dop starts on it at once, as the form\'s "Create — dop takes it" (it adds the label the intake takes); refused where no intake of this profile reads the repository.', { title: { type: 'string', maxLength: 255 }, body: { type: 'string', maxLength: 20_000 }, target: { type: 'string', description: 'optional: the tracker id the form offers' }, take: { type: 'boolean', default: false, description: 'optional, default false: dop takes the new issue as a task at once (only when the person asks dop to work on it)' }, service: { type: 'string', maxLength: 63, description: 'optional, with take: the Service of this profile the task is about (default: the conversation\'s own); read back in the summary' } }),
     {
       name: 'kill_switch_on', title: 'Kill switch on', scope: 'control', tier: 'control',
       description: 'Stop everything in this profile at once: running steps stop, new commands and credentials are refused. Immediate, no confirmation. Turning it off is only in the dashboard.',

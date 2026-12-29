@@ -91,8 +91,8 @@ describe.runIf(!!PW)('the chat creates when you ask', () => {
       expect(w.g.closed).toEqual(['/repos/acme/infra/issues/41']);
       expect(await page.textContent('[data-chatpanel] [data-issue="acme/infra#41"] .pill')).toBe('Issue closed (undone)');
 
-      // Settings → Access → Rules & approvals: the person's own switch, on by default in a solo owner profile
-      await page.goto(`${url}/#settings/access/rules`);
+      // Settings → Access → Rules & approvals → Chat: the person's own switch, on by default in a solo owner profile
+      await page.goto(`${url}/#settings/access/rules/chat`);
       await page.waitForSelector('[data-direct-block] [data-direct-switch]');
       expect(await page.isChecked('[data-direct-block] [data-direct-switch]')).toBe(true);
       expect(await page.textContent('[data-direct-block] [data-direct-places]')).toContain('every place this profile can file in');

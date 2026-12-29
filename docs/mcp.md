@@ -15,7 +15,7 @@ What a client can do, and what it never can:
 | `knowledge_search` | `knowledge:read` | facts and imported docs |
 | `post_message` | `tasks:message` | a comment on a task; it answers a question dop asked |
 | `propose_plan` | `tasks:message` | a suggested plan, written on the task as a comment |
-| `open_task` | `tasks:open` | a new task (`MCP-<n>`) through the intake |
+| `open_task` | `tasks:open` | a new task (`MCP-<n>`) through the intake; optional `service`: a Service of the profile (an unknown name is refused with the list), read back in the answer and shown on the task page as set by the token |
 | `ask_decision` | `decisions:ask` | a question for the profile's people, shown in the Inbox; answered in the dashboard |
 | `list_decisions` | `decisions:read` | decisions with status, answer, who and when; `since` + `wait_seconds` wait for a change |
 | `get_decision` | `decisions:read` | one decision with `revision` and `history`; `wait_seconds` (≤ 50) waits until a person answers it (`after_revision`: until it changes) |
@@ -57,21 +57,22 @@ What you can say:
 - "Approve task 28." → Claude reads back "Approve step apply (W1) of task 28, Resize staging node group, in staging.
   Shall I? Say yes to confirm 4821." → "Yes."
 - "Reject step 2 of task 31, the window is closed." · "Retry task 28." · "Stop task 40."
-- "Tell task 33: use the eu-west bucket." (answers dop's question) · "Remember: backups of billing run at 02:00."
+- "Tell task 33: use the eu-west bucket." (answers dop's question, also the one a waiting step asks) · "Remember: backups of billing run at 02:00."
 - "Confirm fact 12." · "Mute finding 5 for a week, it's the known disk alert." · "File a ticket for finding 7."
 - "Run the check on web-1." · "Make an issue from my last dop chat." · "Make an issue of it, and you take it." (`take`)
+- "Why did task 14 fail?" (the cause, the evidence and the fix); "What's waiting?" and the daily brief name the open failures and the fixes to approve (Inbox → Needs you; the list: Jobs → Why tasks fail), and on Mondays last week's failures, what dop fixed and the top cause
 - "Kill switch on, something is wrong." (at once, no confirmation)
 
 | Tool | What it does by voice | What it never does |
 |---|---|---|
-| `whats_waiting`, `daily_brief`, `task_status`, `explain` | short spoken answers, the first sentence says it all | change anything |
-| `answer_question` | answers what dop asked on a task (state Clarifying), as the dashboard's answer form | answer a decision of the Inbox |
+| `whats_waiting`, `daily_brief`, `task_status`, `explain` | short spoken answers, the first sentence says it all; for a failed or blocked task the cause ("Why did MCP-14 fail?": missing tool, missing permission, missing context, wrong plan, infrastructure, budget, a person, a dop bug), and `explain` also the fix; `failure` in the structured answer; `daily_brief` also says what the knowledge re-checks after tasks found (`knowledgeAfter`) | change anything |
+| `answer_question` | answers what dop asks on a task: a task in Clarifying, or a plan step that waits for its requester's answer (a running task); the read-back names the step and its questions; several answers numbered "1. … 2. …"; a missing number (or "?") is an open question, sent as `open` says: `decide` (default: dop decides and states its assumption on the task) or `later` (asked again later); the same answer path as the task page | answer a decision of the Inbox; answer a question round that changed after the read-back |
 | `remember`, `confirm_fact`, `reject_fact` | keeps a fact where the chat's rules put it (or asks where); confirms or rejects a proposed fact | keep anything that looks like a secret |
 | `approve_step`, `reject_step` | decides the waiting step as you, under the same Policy as the dashboard | approve a production step (the answer is the link to finish it in dop), your own W1 change unless you are the solo owner, anything you could not approve in the dashboard |
 | `retry_task`, `stop_task` | Retry and Stop as in the dashboard | resume a stopped task; plan again (that needs a new approval in dop) |
 | `run_server_check` | the read-only server check | run any other command |
 | `mute_finding`, `ticket_finding` | mute with a reason and a span; file the ticket where dop proposes | fix |
-| `create_issue` | an issue from your latest dop conversation, as its Create issue form (a W1 tracker waits for an approver); `take: true` (default false) is "Create — dop takes it": the label its intake takes, and the read-back says "and dop takes it now" | add the label where no intake of this profile reads the repository (refused with the dashboard's reason, nothing created) |
+| `create_issue` | an issue from your latest dop conversation, as its Create issue form (a W1 tracker waits for an approver); `take: true` (default false) is "Create — dop takes it": the label its intake takes, and the read-back says "and dop takes it now"; with `take`, `service` (optional, checked against the Services, else the conversation's own) becomes the task's service and the read-back names it | add the label where no intake of this profile reads the repository (refused with the dashboard's reason, nothing created); set a service from the ticket's text |
 | `kill_switch_on` | stops everything at once | turn it off: only in the dashboard |
 | `confirm`, `cancel` | does or drops a prepared action (its id lives 2 minutes, works once, only for you) | |
 
@@ -91,7 +92,7 @@ redirect URIs to the Claude apps' and loopback ones; `DOP_MCP_OAUTH=off` turns t
 
 ## 1. Make a token
 
-In the dashboard: **Sources → Systems → List → MCP access**, a name, tick the scopes, **Make a token**. The token is
+In the dashboard: **Settings → Access → Tokens for dop → MCP clients**, **+ New token**, a name, tick the scopes, **Make the token**. The token is
 shown once. Or on the core host:
 
 ```sh

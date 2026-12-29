@@ -206,3 +206,51 @@ export function detectEngine(o: DetectOpts): Detected {
   if (p !== 'absent') return 'error' in p && d !== 'absent' ? { error: `${p.error}\n(Docker: ${d.error})` } : p;
   return d === 'absent' ? { error: MSG.noEngine(o.platform) } : d;
 }
+
+/**
+ * The engine of a native dop's workers (docs/laptop.md, Native): no compose, only the engine's API socket, for the
+ * user dop runs as. Rootless Podman first (a per-user engine, no root), then Docker when this user may use it (the
+ * docker group is as good as root on that machine: `warn` says so). --engine / DOP_CONTAINER_ENGINE pick one.
+ */
+export function workerEngine(o: DetectOpts): { name: EngineName; socket: string; rootless: boolean; label: string; warn?: string } | { error: string } {
+  const w = wantedEngine({ ...(o.flag !== undefined ? { flag: o.flag } : {}), env: o.env, ...(o.saved ? { saved: o.saved } : {}) });
+  if (typeof w === 'string') return { error: w };
+  const pod = (): ReturnType<typeof workerEngine> | 'absent' => {
+    const v = o.capture(['podman', 'version', '--format', '{{.Client.Version}}']);
+    if (v.code === 127) return 'absent';
+    const s = podmanSocket(o);
+    if ('error' in s) return s;
+    const ping = o.capture(['podman', 'info', '--format', '{{.Version.Version}}']);
+    if (ping.code !== 0) return { error: /permission denied/i.test(text(ping)) ? MSG.podmanSocketDenied(s.socket) : MSG.podmanDown(firstLine(ping)) };
+    return { name: 'podman', socket: s.socket, rootless: s.rootless, label: `Podman${s.rootless ? ' (rootless)' : ''} at ${s.socket}`, ...(s.rootless ? {} : { warn: 'Podman runs with root here: its containers are root on this machine; rootless Podman is safer' }) };
+  };
+  const dock = (): ReturnType<typeof workerEngine> | 'absent' => {
+    const v = o.capture(['docker', 'version', '--format', '{{.Server.Version}}']);
+    if (v.code === 127) return 'absent';
+    if (/podman/i.test(text(v)) && !/docker engine/i.test(text(v))) return 'absent';
+    if (v.code !== 0) {
+      const all = text(v), sock = socketOf(all);
+      const who = otherUsersPath(sock, o.home);
+      if (who) return { error: MSG.otherUsersDocker(o.platform, who, sock) };
+      if (/permission denied/i.test(all)) return { error: MSG.dockerDenied(o.platform, sock) };
+      return { error: MSG.dockerNotRunning(o.platform, firstLine(v)) };
+    }
+    const dh = o.env.DOCKER_HOST?.trim();
+    let socket = dh?.startsWith('unix://') ? dh.slice(7) : '';
+    if (!socket) {
+      const c = o.capture(['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']);
+      const h = c.code === 0 ? c.out.trim().split('\n')[0]!.trim() : '';
+      socket = h.startsWith('unix://') ? h.slice(7) : '/var/run/docker.sock';
+    }
+    const rootless = /\/run\/user\/\d+\/docker\.sock$|\/\.docker\/run\/docker\.sock$|\/\.orbstack\/run\/docker\.sock$/.test(socket);
+    return { name: 'docker', socket, rootless: false, label: `Docker at ${socket}`, ...(o.platform === 'linux' && !rootless ? { warn: 'Docker here is the system daemon: whoever may use its socket (the docker group) is as good as root on this machine; rootless Podman keeps dop to this user' } : {}) };
+  };
+  if (w.want === 'podman') { const p = pod(); return p === 'absent' ? { error: MSG.noPodman() } : p; }
+  if (w.want === 'docker') { const d = dock(); return d === 'absent' ? { error: MSG.noDocker() } : d; }
+  const p = pod();
+  if (p !== 'absent' && !('error' in p)) return p;
+  const d = dock();
+  if (d !== 'absent' && !('error' in d)) return d;
+  if (p === 'absent' && d === 'absent') return { error: MSG.noEngine(o.platform) };
+  return { error: [p !== 'absent' && 'error' in p ? `Podman: ${p.error}` : '', d !== 'absent' && 'error' in d ? `Docker: ${d.error}` : ''].filter(Boolean).join('\n') };
+}

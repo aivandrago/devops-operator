@@ -11,6 +11,8 @@ import { findingTicketDraft } from './flowscan.js';
 import type { Filer, Tracker, TicketDraft } from './tracker.js';
 import { findingLink } from './links.js';
 import { Outbox, OutboxError, outboxPolicy } from './outbox.js';
+import { KnowledgeTree } from './knowledge.js';
+import { routeFinding, ticketOwners, type Route } from './route-findings.js';
 
 const DAY = 86_400_000;
 export type Severity = 'low' | 'medium' | 'high';
@@ -73,7 +75,7 @@ export function autoFileRule(cat: Catalogue, workspace: string): { rule: AutoFil
  * The text of a ticket the rule files: the draft of "Create ticket", its severity, and why it was filed. `confirmed`:
  * a person sends it from Inbox → To send (the default); otherwise it goes out alone (`spec.outbox.auto: [new-ticket]`).
  */
-export function autoTicketDraft(f: Finding, policy: string, link?: string, confirmed = false): TicketDraft {
+export function autoTicketDraft(f: Finding, policy: string, link?: string, confirmed = false, route?: string): TicketDraft {
   const d = findingTicketDraft(f);
   return {
     summary: d.summary,
@@ -83,6 +85,7 @@ export function autoTicketDraft(f: Finding, policy: string, link?: string, confi
       confirmed
         ? `Proposed by the rule improve.autoFile of Policy ${policy}; a person of the team read it before it was filed.`
         : `Filed automatically by the rule improve.autoFile of Policy ${policy}; nobody confirmed this draft.`,
+      ...(route ? [`Where: ${route}.`] : []),
       ...(link ? [`Findings: ${link}`] : []),
     ].join('\n'),
   };
@@ -122,7 +125,7 @@ export class FindingFiler {
    * Take the finding, ask the tracker once, record the key. A refusal of the tracker gives the finding back
    * (`release`: always, for a person who sees the error; only a 4xx, for the rule, so a lost answer is never filed twice).
    */
-  async file(f: Finding, o: { filer: Filer; source: string; draft: TicketDraft; actor: string; auto?: boolean; release?: 'always' | 'refused'; forIntake?: boolean }): Promise<FileResult> {
+  async file(f: Finding, o: { filer: Filer; source: string; draft: TicketDraft; actor: string; auto?: boolean; release?: 'always' | 'refused'; forIntake?: boolean; route?: string }): Promise<FileResult> {
     if (this.busy.has(f.id) || !this.store.claimFindingTicket(f.id, this.owner)) return { ok: false, why: 'taken', finding: this.store.getFinding(f.id) ?? f };
     this.busy.add(f.id);
     const by = o.auto ? { by: 'auto' as const } : {};
@@ -137,7 +140,7 @@ export class FindingFiler {
       }
       // the intake must never take our own ticket back as work, unless it was filed for the intake (a finding's Ticket, SPEC §5.11.5)
       if (!o.forIntake) this.store.markSeen(o.source, made.key);
-      this.store.audit({ actor: o.actor, kind: 'finding.ticket', data: { id: f.id, key: f.key, ticket: made.key, tracker: o.source, ...(o.forIntake ? { forIntake: true } : {}), ...(made.url ? { url: made.url } : {}), ...(made.labels ? { labels: made.labels } : {}), ...(made.note ? { note: made.note } : {}), ...by } });
+      this.store.audit({ actor: o.actor, kind: 'finding.ticket', data: { id: f.id, key: f.key, ticket: made.key, tracker: o.source, ...(o.route ? { route: o.route } : {}), ...(o.forIntake ? { forIntake: true } : {}), ...(made.url ? { url: made.url } : {}), ...(made.labels ? { labels: made.labels } : {}), ...(made.note ? { note: made.note } : {}), ...by } });
       const done = this.store.ticketFinding(f.id, made.key, made.url, o.auto ? 'auto' : undefined);
       return { ok: true, finding: done ?? this.store.getFinding(f.id) ?? f, ticket: made.key, ...(made.url ? { url: made.url } : {}) };
     } finally { this.busy.delete(f.id); }
@@ -157,7 +160,7 @@ export interface AutoFileStatus {
   today: number;
   perDay: number;
   /** Open findings the rule takes and has not filed: what it files next, or would file when it is not on. */
-  next: { id: number; key: string; title: string; severity: Severity }[];
+  next: { id: number; key: string; title: string; severity: Severity; to?: string; fileIn?: string; why?: string; by?: Route['by'] }[];
   /** Findings whose filing a crash cut short: a person looks in the tracker. */
   interrupted: { id: number; key: string; title: string; since: number }[];
   /** Tickets the rule drafted or filed in the last 7 days, and the newest of them. */
@@ -182,6 +185,8 @@ export interface AutoFilerOptions {
   outbox?: Outbox;
   now?: () => number;
   log?: (s: string) => void;
+  /** The knowledge tree (with what the learn step knows), for routing by owner; built from the catalogue when left out. */
+  tree?: () => KnowledgeTree;
 }
 
 /** The auto-filing rule at work: after each flow scan and each operator read that adds findings (SPEC §5.11.3). */
@@ -206,11 +211,13 @@ export class AutoFiler {
         const f = d.finding !== undefined ? this.o.store.getFinding(d.finding) : undefined;
         if (!found || !f) throw new Error(found ? 'the finding is gone' : 'no rule: the Policy has no improve.autoFile');
         if (f.status !== 'open' || f.ticket) throw new Error(`the finding is ${f.status}${f.ticket ? ` (${f.ticket})` : ''}`);
-        const t = this.tracker(found.rule);
-        const b = this.blocked(found.rule, t);
+        // the tracker the draft was routed to (SPEC §5.20.3), else the rule's
+        const t = (d.where.source ? this.o.trackers().find((x) => x.source === d.where.source) : undefined) ?? this.tracker(found.rule);
+        const b = this.blocked(found.rule, t, t ? t.source.slice(t.source.indexOf(':') + 1) : found.rule.tracker);
         if ('why' in b) throw new Error(b.why);
         const auto = by === 'auto';
-        const r = await this.o.filer.file(f, { filer: b.filer, source: t!.source, draft: splitTicketText(text), actor: auto ? 'core' : by, auto, release: auto ? 'refused' : 'always' });
+        const route = typeof d.facts.route === 'string' ? d.facts.route : undefined;
+        const r = await this.o.filer.file(f, { filer: b.filer, source: t!.source, draft: splitTicketText(text), actor: auto ? 'core' : by, auto, release: auto ? 'refused' : 'always', ...(route ? { route } : {}) });
         if (!r.ok) throw Object.assign(new Error(r.why === 'taken' ? 'the finding is being filed already' : r.error), { why: r.why });
         this.o.log?.(`${auto ? 'auto-filed' : `filed (sent by ${by})`} ${r.ticket} for "${f.title}"`);
         return { ref: r.ticket, ...(r.url ? { url: r.url } : {}) };
@@ -229,7 +236,18 @@ export class AutoFiler {
   }
 
   private tracker(rule: AutoFile): Tracker | undefined {
-    return this.o.trackers().find((t) => t.source.slice(t.source.indexOf(':') + 1) === rule.tracker);
+    const all = this.o.trackers();
+    // an Intake that lists repositories: its first repository with the role tickets (routing by owner: SPEC §5.20.3)
+    return all.find((t) => t.source.slice(t.source.indexOf(':') + 1) === rule.tracker) ?? all.find((t) => t.via === rule.tracker);
+  }
+
+  /** Where the rule files each finding (SPEC §5.20.3): its rules, the owner up the tree, the default. */
+  private router(rule: AutoFile): (f: Finding) => Route {
+    const cat = this.o.catalogue();
+    const tree = this.o.tree?.() ?? new KnowledgeTree(cat, this.o.workspace);
+    const trackers = this.o.trackers();
+    const owners = ticketOwners(cat, this.o.workspace, tree);
+    return (f) => routeFinding(f, rule, { tree, trackers, owners, sourceType: this.sourceType });
   }
 
   /** The open findings the rule takes, most severe first, then as Improve lists them. */
@@ -241,14 +259,14 @@ export class AutoFiler {
   }
 
   /** What stops it from filing now, if anything. */
-  private blocked(rule: AutoFile, t: Tracker | undefined): { why: string; filer?: Filer } | { filer: Filer } {
+  private blocked(rule: AutoFile, t: Tracker | undefined, name = rule.tracker): { why: string; filer?: Filer } | { filer: Filer } {
     const filer = t?.filer?.({ ...(rule.project ? { project: rule.project } : {}), ...(rule.issueType ? { issueType: rule.issueType } : {}), ...(rule.labels?.length ? { labels: rule.labels } : {}) });
     const keep = filer ? { filer } : {};
     if (this.o.store.isDenied([`workspace:${this.o.workspace}`])) return { why: 'the kill switch is on', ...keep };
     if (!this.o.writes()) return { why: 'dry-run: the Policy autonomy writes nothing outside', ...keep };
-    if (!t) return { why: `intake ${rule.tracker} is not connected` };
-    if (!(t.enabled?.() ?? true)) return { why: `intake ${rule.tracker} is off`, ...keep };
-    if (!filer) return { why: `intake ${rule.tracker} cannot file with this rule` };
+    if (!t) return { why: `intake ${name} is not connected` };
+    if (!(t.enabled?.() ?? true)) return { why: `intake ${name} is off`, ...keep };
+    if (!filer) return { why: `intake ${name} cannot file with this rule` };
     return { filer };
   }
 
@@ -279,7 +297,11 @@ export class AutoFiler {
     const perDay = rule.perDay ?? 5;
     const t = this.tracker(rule);
     const b = this.blocked(rule, t);
-    const next = this.candidates(rule).filter((f) => !f.filing).map((f) => ({ id: f.id, key: f.key, title: f.title, severity: findingSeverity(f) }));
+    const route = this.router(rule);
+    const next = this.candidates(rule).filter((f) => !f.filing).map((f) => {
+      const r = route(f);
+      return { id: f.id, key: f.key, title: f.title, severity: findingSeverity(f), to: r.to, ...(r.tracker?.fileIn ? { fileIn: r.tracker.fileIn } : {}), why: r.why, by: r.by };
+    });
     return {
       on: !('why' in b), ...('why' in b ? { why: b.why } : {}), policy,
       rule: { ...rule, perDay, minSeverity: rule.minSeverity ?? 'medium' },
@@ -319,14 +341,20 @@ export class AutoFiler {
     const t = this.tracker(rule);
     const b = this.blocked(rule, t);
     const where = b.filer?.fileIn ?? t?.fileIn ?? `intake ${rule.tracker}`;
-    if ('why' in b) {
+    const route = this.router(rule);
+    // a kill switch or dry-run stops all of them; a routed repository that is off or cannot file stops only its own
+    const routing = rule.route === 'owner' || !!rule.rules?.length;
+    const global = 'why' in b && (!routing || this.o.store.isDenied([`workspace:${this.o.workspace}`]) || !this.o.writes());
+    if (global && 'why' in b) {
       // nothing is written outside; each finding it would file is audited once a day
       const told = new Set(this.today(['finding.autofile.dry-run']).map((d) => d.id));
       for (const f of list) {
         out.wouldFile.push(f.key);
         if (told.has(f.id)) continue;
-        this.o.store.audit({ actor: 'core', kind: 'finding.autofile.dry-run', data: { id: f.id, key: f.key, title: f.title, severity: findingSeverity(f), fileIn: where, why: b.why, by: 'auto' } });
-        this.o.log?.(`auto-filing (${b.why}): would file "${f.title}" in ${where}`);
+        const r = route(f);
+        const at = r.tracker?.fileIn ?? where;
+        this.o.store.audit({ actor: 'core', kind: 'finding.autofile.dry-run', data: { id: f.id, key: f.key, title: f.title, severity: findingSeverity(f), fileIn: at, why: b.why, route: r.why, by: 'auto' } });
+        this.o.log?.(`auto-filing (${b.why}): would file "${f.title}" in ${at}`);
       }
       return out;
     }
@@ -348,12 +376,22 @@ export class AutoFiler {
         if (!skippedToday.has(f.id)) this.o.store.audit({ actor: 'core', kind: 'finding.autofile.skipped', data: { id: f.id, key: f.key, reason: `over the cap: ${perDay} ticket(s) a day`, by: 'auto' } });
         continue;
       }
-      const draft = autoTicketDraft(f, policy, link(f), !this.outbox.isAuto('new-ticket'));
-      if (!known) { drafted.add(f.id); this.o.store.audit({ actor: 'core', kind: 'finding.autofile.drafted', data: { id: f.id, key: f.key, fileIn: where, by: 'auto' } }); }
+      const ro = route(f);
+      const ft = ro.tracker;
+      const fb = ft === t ? b : this.blocked(rule, ft, ro.to);
+      if ('why' in fb) {
+        // the repository it is routed to cannot take it now: it waits, told once a day
+        out.wouldFile.push(f.key);
+        if (!skippedToday.has(f.id)) this.o.store.audit({ actor: 'core', kind: 'finding.autofile.skipped', data: { id: f.id, key: f.key, reason: `${ro.why}, but ${fb.why}`, by: 'auto' } });
+        continue;
+      }
+      const at = fb.filer.fileIn;
+      const draft = autoTicketDraft(f, policy, link(f), !this.outbox.isAuto('new-ticket'), ro.by === 'default' && !rule.route && !rule.rules?.length ? undefined : ro.why);
+      if (!known) { drafted.add(f.id); this.o.store.audit({ actor: 'core', kind: 'finding.autofile.drafted', data: { id: f.id, key: f.key, fileIn: at, route: ro.why, by: 'auto' } }); }
       try {
         const r = await this.outbox.queue({
-          workspace: ws, once, target: t!.name.toLowerCase(), where: { via: 'file-ticket', source: t!.source, label: where }, kind: 'new-ticket', finding: f.id,
-          facts: { title: draft.summary, body: draft.description, severity: findingSeverity(f), finding: f.key }, author: 'improve', context: [draft.summary],
+          workspace: ws, once, target: ft!.name.toLowerCase(), where: { via: 'file-ticket', source: ft!.source, label: at }, kind: 'new-ticket', finding: f.id,
+          facts: { title: draft.summary, body: draft.description, severity: findingSeverity(f), finding: f.key, route: ro.why }, author: 'improve', context: [draft.summary],
         });
         if (r.sent) { const k = this.o.store.getFinding(f.id)?.ticket; if (k) out.filed.push(k); }
         else if (r.draft.status === 'draft') { out.drafted.push(f.key); if (!known) this.o.log?.(`auto-filing: "${f.title}" waits in To send`); }

@@ -1555,8 +1555,10 @@ export class RecordStateStore implements StateStore {
   storeHealth(): StoreHealthView {
     return { ...this.profile.health(), auditChain: this.sh.chainOn } as unknown as StoreHealthView;
   }
-  storeMetrics(): StoreMetricsView | undefined { return undefined; }
-  setStorePlacement(): void { /* the placement look is the double write's */ }
+  /** The store's page and its card in the record mode: Health's numbers, a status, the whole cluster view. */
+  storeMetrics(): StoreMetricsView { return this.profile.metrics(); }
+  /** Where the store cluster's pods run (core's look at DOP_STORE_CLUSTER_PODS): shown in Health. */
+  setStorePlacement(p: { pods: number; ready: number; nodes: number; error?: string }): void { this.profile.placement = p; }
 
   /** There is no state.db to copy in the record mode: the copy is the record's export (dop admin store export-sqlite). */
   backup(_path: string): void {

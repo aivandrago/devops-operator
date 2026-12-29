@@ -275,7 +275,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect(await page.textContent('[data-kpi=sources] .vtip.on')).toBe('1 failing');
     expect(await page.textContent('[data-kpi=sources] .kc')).toContain('1 failing · platform-jira');
     await fail.click();
-    await page.waitForFunction(() => location.hash === '#sources');
+    await page.waitForFunction(() => location.hash === '#connections/reads');
     await page.waitForSelector('#systems');
     expect(await page.locator('[data-feed-summary]').count()).toBe(0);
     expect(await page.$$eval('[data-feed]:not([hidden])', (xs) => xs.map((x) => x.getAttribute('data-feed-state')))).toContain('failing');
@@ -329,10 +329,10 @@ describe.skipIf(!PW)('calm control panel', () => {
     }
   }, 120_000);
 
-  it('a chart on Sources, All tasks and Knowledge; the pools of Workers; their tips; the theme choice; no sky and no Canvas by default', async () => {
+  it('a chart on Sources, All tasks and Knowledge; the pools of Workers; their tips; the theme choice; no sky by default; no Canvas (#canvas opens the Inbox)', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     await sample(page);
-    await signIn(page, w.url, w.token, '#sources');
+    await signIn(page, w.url, w.token, '#connections/reads');
     await page.waitForSelector('[data-sources-chart] [data-chart=sources-24h] .hit', { timeout: 20_000 });
     await page.focus('[data-chart=sources-24h] .hit[data-bucket="23"]');
     expect(await page.isVisible('[data-chart=sources-24h] .ctip.on')).toBe(true);
@@ -348,7 +348,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.waitForSelector('[data-theme-choice=dark]');
     expect(await page.isChecked('[data-bg-choice=plain]')).toBe(true);
     expect(await page.evaluate(() => document.documentElement.dataset.bg)).toBe('plain');
-    expect(await page.isChecked('[data-canvas-choice=default]')).toBe(true);
+    expect(await page.locator('[data-canvas-choice]').count()).toBe(0);
     // nothing chosen: haze (owner 2026-12-26), and Haze is the checked choice
     expect(await page.isChecked('[data-theme-choice=haze]')).toBe(true);
     expect(await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, getComputedStyle(document.body).fontFamily.split(',')[0]])).toEqual(['haze', 'rgb(183, 195, 197)', '"Golos Text"']);
@@ -357,6 +357,11 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect(await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('dop-theme'), getComputedStyle(document.body).backgroundColor])).toEqual(['dark', 'dark', 'rgb(71, 76, 82)']);
     await page.check('[data-theme-choice=light]');
     expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(228, 231, 234)');
+    // the Canvas is gone (owner 2026-12-29): an old #canvas address lands on the Inbox; the menu has no Canvas
+    await page.goto(`${w.url}/#canvas`);
+    await page.waitForFunction(() => location.hash.startsWith('#inbox'));
+    await page.waitForSelector('[data-istrip]');
+    expect(await page.locator('[data-canvas], a[href="#canvas"]').count()).toBe(0);
     await page.close();
   }, 90_000);
 
@@ -365,7 +370,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page);
-    await signIn(page, w.url, w.token, '#sources');
+    await signIn(page, w.url, w.token, '#connections/reads');
     await page.waitForSelector('[data-sources-chart] [data-kpi=src-read] [data-spk]', { timeout: 20_000 });
     const tiles = await page.$$eval('.srcctl > .kpi', (xs) => xs.map((x) => x.getAttribute('data-kpi')));
     expect(tiles).toEqual(['src-read', 'src-checks', 'src-settled', 'src-signal', 'src-health', 'src-errors']);
@@ -410,7 +415,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.waitForSelector('[data-kpi=src-read][data-flipped=true] [data-fb-list=src-read]');
     const rows = await page.$$eval('[data-kpi=src-read] [data-fb-list=src-read] li a', (xs) => xs.map((a) => [a.textContent, a.getAttribute('href')]));
     expect(rows.length).toBe(3);
-    expect(rows[0]![1]).toMatch(/^#settings\/infrastructure\/pollers\//);
+    expect(rows[0]![1]).toMatch(/^#connections\/reads\/pollers\//);
     expect(await page.$$eval('[data-kpi=src-read] [data-fb-days]', (xs) => xs.map((x) => x.textContent))).toEqual(['7 d', '14 d']);
     // the back fits the front's size (it scrolls inside, the row stays even)
     const hs = await page.$$eval('.srcctl > .kpi', (xs) => [...new Set(xs.map((x) => Math.round(x.getBoundingClientRect().height)))]);
@@ -430,7 +435,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.close();
   }, 90_000);
 
-  const PHONE_PAGES = [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#sources', '#systems'], ['infra', '#settings/infrastructure/servers', '[data-infra-table=places]'],
+  const PHONE_PAGES = [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#connections/reads', '#systems'], ['infra', '#settings/infrastructure/servers', '[data-infra-table=places]'],
     ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['patterns', '#inbox/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const;
 
   it('the phone header: two rows that never lie over the title, the menu one line that scrolls, Stop one tap away, 320 to 430 px on every page', async () => {
@@ -493,7 +498,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect(await page.evaluate(() => { const n = document.querySelector('.top nav')!; return [n.classList.contains('fl'), n.classList.contains('fr')]; })).toEqual([true, false]);
     // a desktop keeps its one row of 60 px
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${w.url}/#sources`);
+    await page.goto(`${w.url}/#connections/reads`);
     await page.waitForSelector('#systems');
     expect(await page.evaluate(() => Math.round(document.querySelector('.top')!.getBoundingClientRect().height))).toBe(60);
     expect(errors).toEqual([]);
@@ -503,7 +508,7 @@ describe.skipIf(!PW)('calm control panel', () => {
   it('the Items read chart: axis and legend text 12 px on the screen at 1024, 1440 and 1920', async () => {
     const page = await b.newPage({ viewport: { width: 1024, height: 900 } });
     await sample(page);
-    await signIn(page, w.url, w.token, '#sources');
+    await signIn(page, w.url, w.token, '#connections/reads');
     await page.waitForSelector('[data-chart=sources-24h] svg text', { timeout: 20_000 });
     const sizes: number[] = [];
     for (const width of [1024, 1440, 1920, 390]) {
@@ -544,7 +549,7 @@ describe.skipIf(!PW)('calm control panel', () => {
       }
     }
     await page.setViewportSize({ width: 1920, height: 1080 });
-    await page.goto(`${w.url}/#sources`);
+    await page.goto(`${w.url}/#connections/reads`);
     await page.reload();
     await page.waitForSelector('[data-kpi=src-read] [data-spk]', { timeout: 15_000 });
     await page.waitForTimeout(900);
@@ -556,14 +561,14 @@ describe.skipIf(!PW)('calm control panel', () => {
   it.runIf(!!SHOTS)('previews of the Sources panel: 1440 and 390, dusk and day, a back turned (sample data)', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     await sample(page);
-    await signIn(page, w.url, w.token, '#sources');
+    await signIn(page, w.url, w.token, '#connections/reads');
     await page.waitForSelector('[data-kpi=src-read]', { timeout: 20_000 });
     for (const theme of ['dark', 'light']) {
       const t = theme === 'dark' ? 'dusk' : 'day';
       for (const [width, height] of [[1440, 900], [390, 844]] as const) {
         await page.setViewportSize({ width, height });
         await page.evaluate((x) => { localStorage.setItem('dop-theme', x); localStorage.removeItem('dop-flip'); localStorage.setItem('dop-feed-filter', 'all'); }, theme);
-        await page.goto(`${w.url}/#sources`);
+        await page.goto(`${w.url}/#connections/reads`);
         await page.reload();
         await page.waitForSelector('[data-kpi=src-read] [data-spk]', { timeout: 15_000 });
         await page.waitForTimeout(900);
@@ -587,9 +592,9 @@ describe.skipIf(!PW)('calm control panel', () => {
       await sample(page);
       await signIn(page, w.url, w.token);
       await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
-      for (const theme of ['haze', 'light', 'dark']) {
-        await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
-        for (const [hash, ready] of [['#inbox/needs', '[data-needs-top]'], ['#sources', '#systems'], ['#settings/infrastructure/servers', '[data-infra-table=places]'], ['#settings/infrastructure/workers', '[data-infra-pools]'], ['#inbox/jobs', '[data-jobs-list] [data-job-row]'], ['#inbox/jobs?view=timeline', '[data-jobs-timeline] [data-blk=today]'],
+      for (const theme of ['haze', 'light', 'dark', 'slate', 'night', 'neon', 'forest', 'plum', 'paper']) {
+        await page.evaluate((t) => { localStorage.setItem('dop-theme', t); (window as any).applyTheme(t); }, theme);
+        for (const [hash, ready] of [['#inbox/needs', '[data-needs-top]'], ['#connections/reads', '#systems'], ['#settings/infrastructure/servers', '[data-infra-table=places]'], ['#settings/infrastructure/workers', '[data-infra-pools]'], ['#inbox/jobs', '[data-jobs-list] [data-job-row]'], ['#inbox/jobs?view=timeline', '[data-jobs-timeline] [data-blk=today]'],
           ['#knowledge', '[data-knowledge-tab]'], ['#inbox/findings', '[data-pattern-tiles]'], ['#settings', '[data-settings-tab]'], ['#settings/appearance', '[data-theme-choice]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.waitForSelector(ready, { timeout: 15_000 });
@@ -600,6 +605,103 @@ describe.skipIf(!PW)('calm control panel', () => {
       await page.close();
     }
     expect([...new Set(found)]).toEqual([]);
+  }, 600_000);
+
+  it('skins: each of the six is chosen in Settings → Appearance, sets the base theme and data-skin, stays after a reload, and a base choice clears it', async () => {
+    const skins: Record<string, string> = { slate: 'dark', night: 'dark', neon: 'dark', forest: 'dark', plum: 'dark', paper: 'haze' };
+    const page = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    await sample(page);
+    await signIn(page, w.url, w.token);
+    await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
+    const look = () => page.evaluate(() => [document.documentElement.dataset.theme, document.documentElement.dataset.skin ?? null]);
+    // Appearance… from the person's menu, as a person opens it
+    const openSheet = async () => {
+      await page.click('[data-user-menu] .um-btn');
+      await page.click('[data-user-appearance]');
+      await page.waitForSelector('dialog[data-appearance-sheet][open] [data-theme-choice]', { timeout: 15_000 });
+    };
+    for (const [id, base] of Object.entries(skins)) {
+      await openSheet();
+      await page.locator(`[data-theme-choice=${id}]`).check();
+      expect(await look(), id).toEqual([base, id]);
+      await page.reload();
+      await page.waitForSelector('[data-user-menu] .um-btn', { timeout: 15_000 });
+      expect(await look(), `${id} after reload`).toEqual([base, id]);
+    }
+    await openSheet();
+    expect(await page.isChecked('[data-theme-choice=paper]')).toBe(true);
+    await page.locator('[data-theme-choice=dark]').check();
+    expect(await look()).toEqual(['dark', null]);
+    // the four base choices as before the skins: data-theme haze|light|dark, never a skin
+    for (const [id, theme] of [['haze', 'haze'], ['light', 'light'], ['dark', 'dark']] as const) {
+      await page.locator(`[data-theme-choice=${id}]`).check();
+      expect(await look(), id).toEqual([theme, null]);
+    }
+    for (const [scheme, theme] of [['dark', 'dark'], ['light', 'haze']] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.locator('[data-theme-choice=system]').check();
+      // the computer's change while System is chosen follows at once (the radio is checked already the second time)
+      await expect.poll(look, { message: `system ${scheme}`, timeout: 5_000 }).toEqual([theme, null]);
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.evaluate(() => (window as any).applyTheme('pink'));
+    expect(await look()).toEqual(['haze', null]);
+    await page.evaluate(() => (window as any).applyTheme(null));
+    expect(await look()).toEqual(['haze', null]);
+    // the person's menu: Haze, Dusk, Day, System, and a skin only while it is the choice
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog[data-appearance-sheet]', { state: 'detached' });
+    await page.click('[data-user-menu] .um-btn');
+    expect(await page.$$eval('[data-user-panel] [data-um-theme]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System']);
+    await page.keyboard.press('Escape');
+    await openSheet();
+    await page.locator('[data-theme-choice=forest]').check();
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog[data-appearance-sheet]', { state: 'detached' });
+    await page.click('[data-user-menu] .um-btn');
+    expect(await page.$$eval('[data-user-panel] [data-um-theme]', (xs) => xs.map((x) => [x.textContent, x.getAttribute('aria-checked')]))).toEqual([['Haze', 'false'], ['Dusk', 'false'], ['Day', 'false'], ['System', 'false'], ['Forest', 'true']]);
+    // Dusk from the menu: the skin leaves it at once, the menu stays open
+    await page.click('[data-user-panel] [data-um-theme=dark]');
+    expect(await look()).toEqual(['dark', null]);
+    expect(await page.$$eval('[data-user-panel] [data-um-theme]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System']);
+    expect(await page.isVisible('[data-user-panel]')).toBe(true);
+    await page.close();
+  }, 120_000);
+
+  it('skins on a phone: the Appearance theme row wraps inside the sheet at 390, nothing sideways', async () => {
+    const page = await b.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+    await sample(page);
+    await signIn(page, w.url, w.token);
+    await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
+    await page.goto(`${w.url}/#settings/appearance`);
+    await page.waitForSelector('[data-ap-row=theme] [data-theme-choice]', { timeout: 15_000 });
+    const fit = await page.evaluate(() => {
+      const sheet = document.querySelector('[data-appearance-sheet]')!.getBoundingClientRect();
+      const seg = document.querySelector('[data-ap-row=theme] .ap-seg')!;
+      const labels = [...seg.querySelectorAll('label')].map((l) => l.getBoundingClientRect());
+      return { rows: new Set(labels.map((r) => Math.round(r.top))).size, out: labels.filter((r) => r.right > sheet.right + 0.5 || r.left < sheet.left - 0.5).length, n: labels.length, wide: document.documentElement.scrollWidth > innerWidth + 1 };
+    });
+    expect(fit).toMatchObject({ n: 10, out: 0, wide: false });
+    expect(fit.rows).toBeGreaterThan(1);
+    await page.close();
+  }, 60_000);
+
+  it.runIf(!!SHOTS)('previews of the skins: the Inbox at 1440 and the Appearance theme row at 390 in each of the six', async () => {
+    for (const id of ['haze', 'dark', 'light', 'slate', 'night', 'neon', 'forest', 'plum', 'paper']) {
+      const page = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      await page.addInitScript((t) => localStorage.setItem('dop-theme', t), id);
+      await sample(page);
+      await signIn(page, w.url, w.token);
+      await page.waitForSelector('[data-kpi=spend] [data-spk]', { timeout: 20_000 });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(SHOTS!, `skin-${id}-inbox-1440.png`) });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${w.url}/#settings/appearance`);
+      await page.waitForSelector('[data-ap-row=theme] [data-theme-choice]', { timeout: 15_000 });
+      await page.waitForTimeout(300);
+      await page.locator('[data-ap-row=theme]').screenshot({ path: join(SHOTS!, `skin-${id}-appearance-390.png`) });
+      await page.close();
+    }
   }, 300_000);
 
   it.runIf(!!SHOTS)('previews: Inbox, Sources, Servers & clusters, Knowledge, Settings at 1440 and 390, haze, day and dusk (sample data)', async () => {
@@ -615,7 +717,7 @@ describe.skipIf(!PW)('calm control panel', () => {
       for (const [width, height] of [[1440, 900], [390, 844]] as const) {
         await page.setViewportSize({ width, height });
         await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
-        for (const [name, hash, ready] of [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#sources', '[data-sources-chart]'], ['servers', '#settings/infrastructure/servers', '[data-infra-table=places]'], ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['knowledge-patterns', '#inbox/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const) {
+        for (const [name, hash, ready] of [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#connections/reads', '[data-sources-chart]'], ['servers', '#settings/infrastructure/servers', '[data-infra-table=places]'], ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['knowledge-patterns', '#inbox/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.reload();
           await page.waitForSelector(ready, { timeout: 15_000 });
@@ -765,7 +867,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
     for (const theme of ['light', 'dark']) {
       await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
-      for (const [hash, ready] of [['#inbox', '[data-kpi=spend]'], ['#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['#sources', '[data-kpi=src-read]']] as const) {
+      for (const [hash, ready] of [['#inbox', '[data-kpi=spend]'], ['#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['#connections/reads', '[data-kpi=src-read]']] as const) {
         await page.goto(`${w.url}/${hash}`);
         await page.waitForSelector(ready, { timeout: 15_000 });
         await page.evaluate(() => document.querySelectorAll('.flip').forEach((e) => (e as HTMLElement & { flip(v: boolean): void }).flip(true)));
@@ -804,7 +906,7 @@ describe.skipIf(!PW)('calm control panel', () => {
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(SHOTS!, `inbox-back-${width}-${t}.png`), fullPage: width === 390 });
         await page.evaluate(() => localStorage.removeItem('dop-flip'));
-        for (const [name, hash, ready] of [['servers', '#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['sources', '#sources', '[data-sources-chart]']] as const) {
+        for (const [name, hash, ready] of [['servers', '#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['sources', '#connections/reads', '[data-sources-chart]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.reload();
           await page.waitForSelector(ready, { timeout: 15_000 });

@@ -21,13 +21,40 @@ export const TierSchema = Type.Union([Type.Literal('R'), Type.Literal('W0'), Typ
 export type Tier = Static<typeof TierSchema>;
 const Strings = Type.Array(Type.String({ minLength: 1 }));
 /** Where a root secret is: an item of the OS keychain, or a connection stored encrypted in this profile's config.db. Exactly one. */
+const SOURCE_HOST = '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$';
+const CLI_SOURCE_NAMES = ['gh', 'glab'] as const;
 const SecretRef = Type.Object(
   {
     keychain: Type.Optional(Type.String({ minLength: 1, description: 'item name under the workspace keychainPrefix' })),
-    store: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'connection name (Sources → Systems → List)' })),
+    store: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'connection name (Connections → All sign-ins)' })),
+    // a reference to a sign-in of the person's own machine (docs/cli-credentials.md): dop keeps no copy, the host helper
+    // asks the CLI (or git, or ~/.netrc) for the value at use time, so a token rotated there is the one used here
+    cli: Type.Optional(Type.Union(CLI_SOURCE_NAMES.map((t) => Type.Literal(t)), { description: 'the CLI whose sign-in this is, asked at use time: gh (gh auth token) or glab (glab config get token)' })),
+    host: Type.Optional(Type.String({ pattern: SOURCE_HOST, description: 'cli: the host it is signed in to (gh: github.com by default, glab: gitlab.com by default)' })),
+    account: Type.Optional(Type.String({ pattern: '^[^\\s]{1,254}$', description: 'cli: the account, when the CLI has several for the host' })),
+    'git-credential': Type.Optional(Type.String({ pattern: SOURCE_HOST, description: 'git\'s own credential helper for this https host (git credential fill), asked at use time' })),
+    netrc: Type.Optional(Type.String({ pattern: SOURCE_HOST, description: 'the machine of ~/.netrc with this name, read at use time' })),
+    // an item of an encrypted credentials file (docs/cli-credentials.md, dop connect --export): the file is mounted
+    // read-only into core and unlocked with its password in the dashboard; the value lives in memory only
+    file: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', description: 'the name of an encrypted credentials file (dop connect --export) that core reads, unlocked with its password' })),
+    item: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9-]{0,63}$', description: 'file: the id of the item in that file (kept by dop connect --export --update)' })),
   },
   closed,
 );
+/** The CLIs a Credential's source may name (source.cli). */
+export const CLI_SOURCES = CLI_SOURCE_NAMES;
+export type SourceRef = Static<typeof SecretRef>;
+/** A source that names a sign-in of the person's machine instead of a stored value: which kind, or none. */
+export function referenceSource(s: SourceRef | undefined): 'cli' | 'git-credential' | 'netrc' | undefined {
+  if (!s) return undefined;
+  return s.cli ? 'cli' : s['git-credential'] ? 'git-credential' : s.netrc ? 'netrc' : undefined;
+}
+/** A source that names an item of an encrypted credentials file (`{ file, item }`): its value is in memory once unlocked. */
+export function fileSource(s: SourceRef | undefined): { file: string; item: string } | undefined {
+  return s?.file && s.item ? { file: s.file, item: s.item } : undefined;
+}
+/** A git credential that is read-only in git until a person lists the repositories to push to: by reference, or from a credentials file. */
+export function readOnlyGit(s: SourceRef | undefined): boolean { return !!referenceSource(s) || !!s?.file; }
 
 const Metadata = Type.Object(
   {
@@ -87,6 +114,13 @@ export const ChatSettingsSchema = Type.Object(
       },
       { ...closed, description: 'the chat creates an issue, a dop task or a new chat at once when the signed-in person explicitly asks for it in their latest message (W0, with Undo); otherwise a card' },
     )),
+    access: Type.Optional(Type.Object(
+      {
+        on: Type.Optional(Type.Boolean({ description: 'false: the chat never asks for rights in this profile, whatever a person switches. Unset: on for a solo owner profile, off for a team (each person may switch it for themselves)' })),
+        maxHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 72, description: 'the longest a right asked for in the chat holds before it is taken back by itself; default 72 (a card asks for 8 hours unless it says otherwise)' })),
+      },
+      { ...closed, description: 'the chat drafts the minimal right it misses (sudo for one command, a folder, a read rule) as a card; only the person\'s click applies it, through the normal W1 approval, and it is taken back when it expires (SPEC §5.10.18)' },
+    )),
   },
   { ...closed, description: 'the Inbox chat' },
 );
@@ -96,6 +130,7 @@ export type ChatSettings = Static<typeof ChatSettingsSchema>;
 export const ContextSettingsSchema = Type.Object(
   {
     knowledgeTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: 50_000, description: 'how many tokens of facts and documentation one step gets, about 4 characters a token; default 2000. 0: none, the agent can still search' })),
+    skillTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: 20_000, description: 'how many tokens of the team\'s skills (.dop/skills/ of its knowledge repository) one step gets; default 1500. 0: none (SPEC §5.20.4)' })),
     learning: Type.Optional(Type.Object(
       {
         enabled: Type.Optional(Type.Boolean({ description: 'learn from finished work (tasks, chats with tool use, the work board); default true' })),
@@ -105,6 +140,37 @@ export const ContextSettingsSchema = Type.Object(
         model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the learn step; default a small one' })),
       },
       { ...closed, description: 'the learn step after finished work (SPEC §5.6.5)' },
+    )),
+    failures: Type.Optional(Type.Object(
+      {
+        enabled: Type.Optional(Type.Boolean({ description: 'name the cause of every failed or blocked task from its record (rules, no model); default true' })),
+        explain: Type.Optional(Type.Boolean({ description: 'when the rules are not sure, one short model call writes the why and the fix; default true' })),
+        usdPerDay: Type.Optional(Type.Number({ minimum: 0, maximum: 10, description: 'what those model calls may spend in a day, in USD; default 0.05. 0: rules only' })),
+        usdPerItem: Type.Optional(Type.Number({ minimum: 0.001, maximum: 0.1, description: 'the most one call may cost, in USD; default 0.005' })),
+        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the explanation; default a small one' })),
+      },
+      { ...closed, description: 'why a task failed (SPEC §5.10.21)' },
+    )),
+    autofix: Type.Optional(Type.Object(
+      {
+        on: Type.Optional(Type.Boolean({ description: 'prepare a fix for every new failure and apply the safe ones (re-plan with the right base ref, one retry after an infrastructure error); default true' })),
+        retry: Type.Optional(Type.Boolean({ description: 'run a failed task again by itself when the fix is safe (R/W0, no new rights), once per task and cause; false: drafts and proposals only. Default true' })),
+        usdPerDay: Type.Optional(Type.Number({ minimum: 0, maximum: 100, description: 'what its model calls may spend in a day, in USD; default 3. 0: rules only' })),
+        usdPerFix: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one model call may cost, in USD; default 0.05' })),
+        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id; default a small one' })),
+        weekly: Type.Optional(Type.Union((['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'off'] as const).map((d) => Type.Literal(d)), { description: 'the day the daily brief says last week\'s failures, what dop fixed and the top cause; default monday. off: never' })),
+      },
+      { ...closed, description: 'fixing failures by itself (SPEC §5.10.22)' },
+    )),
+    recheck: Type.Optional(Type.Object(
+      {
+        on: Type.Optional(Type.Boolean({ description: 'after a task that changed something (and when its pull request is merged) check the facts it used and the facts about what it touched; default true' })),
+        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the check; default a small one' })),
+        usdPerCheck: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one check may cost (both calls), in USD; default 0.02' })),
+        usdPerDay: Type.Optional(Type.Number({ minimum: 0, maximum: 100, description: 'what the checks may spend in a day, in USD; default 1. 0: they stop' })),
+        staleDays: Type.Optional(Type.Integer({ minimum: 7, maximum: 3650, description: 'a fact neither changed nor found still true for this many days is marked "not checked for a while"; default 90' })),
+      },
+      { ...closed, description: 'knowledge after a task (SPEC §5.6.21): what the auto-apply policy does with its proposals is the policy\'s (SPEC §5.6.9)' },
     )),
     vacuum: Type.Optional(Type.Object(
       {
@@ -332,7 +398,7 @@ export const ToolServerSchema = kind(
       cluster: Type.Optional(Type.String({ pattern: '^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$', description: 'kubernetes: read this cluster through its DOP Cluster Agent (Fleet → Clusters → Add a cluster) instead of the cluster dop runs in' })),
       db: Type.Optional(DatabaseSchema),
       ssh: Type.Optional(SshSpecSchema),
-      monitoring: Type.Optional(Type.Object({ connections: Type.Optional(Type.Array(Name, { minItems: 1, uniqueItems: true, description: 'the stored monitoring connections (Sources → Systems → List) its tools may use; default all of this profile' })) }, { ...closed, description: 'monitoring: which connections (SPEC §5.10.15)' })),
+      monitoring: Type.Optional(Type.Object({ connections: Type.Optional(Type.Array(Name, { minItems: 1, uniqueItems: true, description: 'the stored monitoring connections (Connections → All sign-ins) its tools may use; default all of this profile' })) }, { ...closed, description: 'monitoring: which connections (SPEC §5.10.15)' })),
       runsIn: Type.Optional(Type.Union([Type.Literal('core'), Type.Literal('worker')])),
       egress: Type.Optional(Strings),
       shell: Type.Optional(Type.Boolean({ description: 'allow shell operators in commands (off by default)' })),
@@ -389,7 +455,7 @@ export const CredentialSchema = kind(
       installationId: Type.Optional(Type.Integer({ minimum: 1, description: 'github-app: the installation to mint for; optional when the App has one installation' })),
       sessionPolicy: Type.Optional(Type.String({ description: 'aws-sts: an IAM policy document (JSON) that narrows the session below the role' })),
       repositories: Type.Optional(Strings),
-      writeRepositories: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'gitea-token: the repositories (owner/name or owner/*, within repositories) whose issues and pull requests the gitea tools comment, close, reopen and label; none when left out' })),
+      writeRepositories: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'gitea-token: the repositories (owner/name or owner/*, within repositories) whose issues and pull requests the gitea tools comment, close, reopen and label; a git credential by reference (source cli, git-credential or netrc): the repositories git may push to; none when left out (read-only)' })),
       hosts: Type.Optional(Type.Array(Type.Object({ host: Type.String(), user: Type.String(), proxyJump: Type.Optional(Type.String()) }, closed), { minItems: 1 })),
       knownHosts: Type.Optional(Type.String()),
       lifetime: Type.Optional(Type.Union([Type.Literal('task'), Duration])),
@@ -403,6 +469,64 @@ export const CredentialSchema = kind(
 );
 
 // ---------------------------------------------------------------- Agent
+/** The days of a watch window, Monday first (agent schedules, SPEC §5.21). */
+export const WEEK_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+/** Where a page goes (SPEC §5.21.3): the dashboard's bell always; Slack, e-mail and Telegram where they are set up. */
+export const PAGE_CHANNELS = ['bell', 'slack', 'email', 'telegram'] as const;
+/** What an on-call round looks at (SPEC §5.21.2). */
+export const ROUND_WATCHES = ['alerts', 'health', 'failures', 'backups', 'certs'] as const;
+const ClockTime = Type.String({ pattern: '^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$', description: 'local time HH:MM (24:00 is the end of the day)' });
+export const ScheduleWindowSchema = Type.Object(
+  {
+    days: Type.Array(Type.Union(WEEK_DAYS.map((d) => Type.Literal(d))), { minItems: 1, uniqueItems: true, description: 'the days the window starts on' }),
+    from: ClockTime,
+    // the end: at or before `from` it ends the next day (19:00 to 09:00 is a night); 00:00 to 24:00 is the whole day
+    to: ClockTime,
+  },
+  closed,
+);
+export const AgentScheduleSchema = Type.Object(
+  {
+    timezone: Type.String({ pattern: '^(UTC|[A-Za-z]+(/[A-Za-z0-9_+-]+){1,2})$', description: 'the IANA time zone the windows are in, e.g. Europe/Amsterdam' }),
+    watch: Type.Array(ScheduleWindowSchema, { maxItems: 28, description: 'weekly windows the agent is on duty in, local time' }),
+    holidays: Type.Optional(Type.Object(
+      {
+        calendars: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Z]{2}$' }), { maxItems: 10, uniqueItems: true, description: 'public holidays of these countries (ISO codes, e.g. NL, RU), from the table bundled with dop: no network' })),
+        dates: Type.Optional(Type.Array(Type.String({ pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}(\\.\\.[0-9]{4}-[0-9]{2}-[0-9]{2})?$' }), { maxItems: 200, description: 'days of your own: YYYY-MM-DD or a range YYYY-MM-DD..YYYY-MM-DD' })),
+        allDay: Type.Optional(Type.Boolean({ description: 'true (the default): on duty the whole holiday; false: a holiday is watched like a Sunday' })),
+      },
+      closed,
+    )),
+    escalate: Type.Optional(Type.Array(Type.Object(
+      {
+        person: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9._-]{0,62}$', description: 'a person of the profile (People)' })),
+        role: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9._-]{0,62}$', description: 'or everyone with this role' })),
+        channels: Type.Array(Type.Union(PAGE_CHANNELS.map((c) => Type.Literal(c))), { minItems: 1, uniqueItems: true }),
+        slack: Type.Optional(Type.String({ pattern: '^[#@]?[A-Za-z0-9._-]{1,80}$', description: 'slack: the channel or user id the page is posted to (#oncall, U012ABC)' })),
+        telegram: Type.Optional(Type.String({ pattern: '^-?[0-9]{1,20}$', description: 'telegram: the chat id' })),
+      },
+      closed,
+    ), { maxItems: 10, description: 'who is paged, in this order: the next one when the one before does not acknowledge' })),
+    round: Type.Optional(Type.Object(
+      {
+        every: Type.Optional(Duration),
+        watch: Type.Optional(Type.Array(Type.Union(ROUND_WATCHES.map((w) => Type.Literal(w))), { minItems: 1, uniqueItems: true })),
+      },
+      { ...closed, description: 'the read-only round during the watch: how often (default 15m) and what it looks at (default all)' },
+    )),
+    paging: Type.Optional(Type.Object(
+      {
+        repeat: Type.Optional(Duration),
+        tries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: 'pages to one person before the next one is paged too (default 3)' })),
+        highAfter: Type.Optional(Duration),
+      },
+      { ...closed, description: 'critical pages at once and again every `repeat` (default 10m) until acknowledged; high pages when not resolved after `highAfter` (default 30m); lower goes into the morning report' },
+    )),
+  },
+  { ...closed, description: 'when the agent is on duty (SPEC §5.21): weekly windows, holidays, who it pages. Any agent may have one' },
+);
+export type AgentSchedule = Static<typeof AgentScheduleSchema>;
+
 export const AgentSchema = kind(
   'Agent',
   Type.Object(
@@ -410,7 +534,11 @@ export const AgentSchema = kind(
       role: Type.Union([Type.Literal('coordinator'), Type.Literal('task'), Type.Literal('specialist'), Type.Literal('chat'), Type.Literal('arbiter')]),
       model: Name,
       instructions: Type.String({ minLength: 1, description: 'a file of the resource folder with the instructions (prompts/task.md), or the instructions themselves when they take several lines' }),
-      tools: Type.Optional(Type.Array(Type.Object({ server: Name, allow: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }) }, closed))),
+      tools: Type.Optional(Type.Array(Type.Object({
+        server: Name,
+        allow: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+        repositories: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$' }), { minItems: 1, maxItems: 100, uniqueItems: true, description: 'only these repositories (owner/name, or a name as a GitHub App credential lists them), inside what the server\'s credential lists: core narrows the gitea tools and the GitHub App token of the worker to them. Default: every repository the credential allows' })),
+      }, closed))),
       credentials: Type.Optional(Type.Array(Name)),
       spawns: Type.Optional(Type.Array(Name)),
       memory: Type.Optional(Type.Object({ read: Type.Optional(Strings), propose: Type.Optional(Strings), review: Type.Optional(Type.Boolean()) }, closed)),
@@ -426,6 +554,7 @@ export const AgentSchema = kind(
         ),
       ),
       a2a: Type.Optional(Type.Object({ expose: Type.Boolean(), skills: Type.Optional(Strings) }, closed)),
+      schedule: Type.Optional(AgentScheduleSchema),
     },
     closed,
   ),
@@ -557,6 +686,12 @@ export const AutoFileSchema = Type.Object(
     labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10, uniqueItems: true, description: 'added to each ticket: Jira labels, Gitea labels by name (they must exist). Never one the intake reads by' })),
     project: Type.Optional(Type.String({ pattern: '^[A-Za-z][A-Za-z0-9_]*$', description: "jira: the project key, linear: the team key; default the Intake's project" })),
     issueType: Type.Optional(Type.String({ minLength: 1, description: "jira: the issue type; default the Intake's issueType, else Task" })),
+    route: Type.Optional(Type.Union([Type.Literal('fixed'), Type.Literal('owner')], { description: 'fixed (the default): every ticket goes to the tracker; owner: to the Tickets repository of the nearest owner of the finding\'s service up the knowledge tree, the tracker when there is none (SPEC §5.20.3)' })),
+    rules: Type.Optional(Type.Array(Type.Object({
+      kinds: Type.Optional(Type.Array(Type.Union(FINDING_KINDS.map((k) => Type.Literal(k))), { minItems: 1, uniqueItems: true, description: 'findings of one of these kinds' })),
+      words: Type.Optional(Type.Array(Type.String({ minLength: 2, maxLength: 60 }), { minItems: 1, maxItems: 10, description: 'all of these words (case ignored) in the title, subject, check or source' })),
+      to: Type.String({ pattern: Name.pattern!, description: 'the intake (a repository\'s name) the ticket goes to' }),
+    }, closed), { maxItems: 20, description: 'checked before the tree, in order; the first that matches wins' })),
   },
   closed,
 );
@@ -608,6 +743,49 @@ export const PermissionRuleSchema = Type.Object(
   closed,
 );
 export type PermissionRule = Static<typeof PermissionRuleSchema>;
+/** A wait such as 30m, 8h or 3d (SPEC §7.4). */
+const Wait = Type.String({ pattern: '^[1-9][0-9]{0,3}(m|h|d)$', description: 'a wait: minutes (m), hours (h) or days (d), e.g. 30m, 8h, 3d' });
+/**
+ * What happens to a question dop asked a person that nobody answers (SPEC §7.4): reminders, a second person, and the
+ * pause. A question never fails a task by itself.
+ */
+export const QuestionSettingsSchema = Type.Object(
+  {
+    remind: Type.Optional(Type.Array(Wait, { maxItems: 6, uniqueItems: true, description: 'when to remind, counted from the question; default 1h, 8h, 24h. [] never reminds' })),
+    escalate: Type.Optional(Type.Object({
+      after: Type.Optional(Wait),
+      to: Type.Array(Type.String({ minLength: 1, maxLength: 100 }), { minItems: 1, maxItems: 10, description: 'people or roles who are asked too' }),
+    }, { ...closed, description: 'ask a second person or role too after this long (default 24h); unset: nobody else is asked' })),
+    expire: Type.Optional(Type.Union([Wait, Type.Literal('never')], { description: 'after this long without an answer the task is paused (Waiting); an answer resumes it. Default 72h' })),
+  },
+  { ...closed, description: 'unanswered questions: reminders, escalation, and when the task pauses (SPEC §7.4)' },
+);
+/**
+ * A pre-approved night action (SPEC §5.21.5): one exact step of one playbook that an on-duty agent may let run without
+ * a person: a cluster change with its exact target, or fixed commands, nothing looser. Each run is audited and reported.
+ */
+export const NightActionSchema = Type.Object(
+  {
+    id: Name,
+    agent: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'only for this agent; any on-duty agent when left out' })),
+    playbook: Name,
+    step: Name,
+    change: Type.Optional(Type.Object(
+      {
+        action: Type.Union([Type.Literal('rollout-restart'), Type.Literal('scale'), Type.Literal('rollout-undo')]),
+        kind: Type.String({ minLength: 1 }),
+        namespace: Type.String({ minLength: 1 }),
+        name: Type.String({ minLength: 1 }),
+      },
+      { ...closed, description: 'the exact cluster change the step makes' },
+    )),
+    commands: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { minItems: 1, maxItems: 10, description: 'or the exact fixed commands of the step (run), in order' })),
+    why: Type.String({ minLength: 3, maxLength: 300 }),
+  },
+  closed,
+);
+export type NightAction = Static<typeof NightActionSchema>;
+
 export const PolicySchema = kind(
   'Policy',
   Type.Object(
@@ -627,18 +805,39 @@ export const PolicySchema = kind(
       budgets: Type.Optional(Type.Object({ usdPerTask: Type.Optional(Type.Number({ minimum: 0 })), usdPerDay: Type.Optional(Type.Number({ minimum: 0 })) }, closed)),
       hours: Type.Optional(Type.Object({ tz: Type.String(), W1: Type.Optional(Type.String()) }, closed)),
       wip: Type.Optional(Type.Integer({ minimum: 1 })),
+      questions: Type.Optional(QuestionSettingsSchema),
       improve: Type.Optional(Type.Object({ autoFile: Type.Optional(AutoFileSchema) }, { ...closed, description: 'Improve (SPEC §5.11): autoFile files matching findings as tickets by itself' })),
       outbox: Type.Optional(OutboxSettingsSchema),
       chat: Type.Optional(ChatSettingsSchema),
       context: Type.Optional(ContextSettingsSchema),
       models: Type.Optional(ModelsSettingsSchema),
       knowledge: Type.Optional(TaskKnowledgeSchema),
+      nightActions: Type.Optional(Type.Array(NightActionSchema, { maxItems: 50, description: 'exact runbook steps an on-duty agent may run without a person (SPEC §5.21.5); empty by default. Being in the Policy, adding one always waits for approval' })),
     },
     closed,
   ),
 );
 
 // ---------------------------------------------------------------- Intake
+/** The roles of a repository (SPEC §5.20.2): tickets (its issues are tasks, findings may be filed there), knowledge, skills. */
+export const REPO_ROLES = ['tickets', 'knowledge', 'skills'] as const;
+/** One repository of a gitea Intake that lists them (SPEC §5.20.1): what it leaves out it takes from the Intake. */
+export const IntakeRepositorySchema = Type.Object(
+  {
+    repository: Type.String({ pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$', description: 'owner/name' }),
+    as: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'the name its tickets and its Pollers row go by (an old intake\'s name keeps its tasks); default <intake>-<repository name>' })),
+    credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'only when this repository needs another gitea-token Credential than the intake\'s' })),
+    labels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'only issues with one of these labels; default the intake\'s' })),
+    playbooks: Type.Optional(Type.Array(Name, { minItems: 1, uniqueItems: true })),
+    environment: Type.Optional(Type.String({ minLength: 1, maxLength: 63 })),
+    coordinator: Type.Optional(Name),
+    doneStatus: Type.Optional(Type.String({ minLength: 1 })),
+    roles: Type.Optional(Type.Array(Type.Union(REPO_ROLES.map((r) => Type.Literal(r))), { minItems: 1, uniqueItems: true, description: 'tickets, knowledge, skills (several allowed); default tickets. Without tickets its issues are not read' })),
+    owner: Type.Optional(Type.String({ pattern: '^(org|service):[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$', description: 'the node of the knowledge tree it belongs to: org:<OrgUnit> or service:<Service>; default the Service that lists it, else the company' })),
+    enabled: Type.Optional(Type.Boolean({ description: 'false: this repository is not read; default the intake\'s' })),
+  },
+  closed,
+);
 export const IntakeSchema = kind(
   'Intake',
   Type.Object(
@@ -647,7 +846,8 @@ export const IntakeSchema = kind(
       credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'the core-held Credential it signs in with; without it, the one matching connection of this workspace' })),
       site: Type.Optional(Type.String({ pattern: '^https://' })),
       jql: Type.Optional(Type.String()),
-      repository: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$', description: 'gitea: the repository whose issues are read, owner/name' })),
+      repository: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$', description: 'gitea: the repository whose issues are read, owner/name (one repository; or list them in repositories)' })),
+      repositories: Type.Optional(Type.Array(IntakeRepositorySchema, { minItems: 1, maxItems: 100, description: 'gitea: every repository of the server this intake reads, each with its own overrides (SPEC §5.20); read as one intake per repository' })),
       teams: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'linear: team keys, e.g. OPS' })),
       labels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'linear, gitea: only issues with one of these labels' })),
       assignee: Type.Optional(Type.String({ minLength: 1, description: 'linear: "me" (the account of the key) or an e-mail' })),
@@ -739,6 +939,7 @@ export const ServiceSchema = kind(
       title: Type.String({ minLength: 1, maxLength: 120 }),
       team: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'the OrgUnit that owns it (a team, or a department or company)' })),
       description: Type.Optional(Type.String({ maxLength: 500 })),
+      aliases: Type.Optional(Type.Array(Type.String({ minLength: 2, maxLength: 60 }), { maxItems: 20, uniqueItems: true, description: 'other names people use for it ("billing api", "payments"); a task whose words name one is suggested this service' })),
       repos: Type.Optional(Type.Array(Type.Object({
         host: Type.Union([Type.Literal('gitea'), Type.Literal('github'), Type.Literal('bitbucket')]),
         credential: Type.String({ pattern: Name.pattern!, description: 'the Credential core reads it with (gitea-token, github-token or bitbucket-token)' }),

@@ -15,6 +15,7 @@ import { stepAt, totp } from '@devops-operator/core';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
+import { ddPick } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -118,7 +119,7 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       // Settings → AI: Agents and Models, no Playbooks item
       await page.goto(`${w.url}/#settings/ai`);
       await page.waitForSelector('[data-set-intro=ai]');
-      expect(await page.$$eval('.sg-main [data-set-card]', (xs) => xs.map((x) => x.getAttribute('data-set-card')))).toEqual(['ai/agents', 'ai/models', 'ai/knowledge', 'ai/estimates']);
+      expect(await page.$$eval('.sg-main [data-set-card]', (xs) => xs.map((x) => x.getAttribute('data-set-card')))).toEqual(['ai/agents', 'ai/models', 'ai/knowledge', 'ai/findings-tickets']);
       await page.goto(`${w.url}/#settings/ai/models`);
       await page.waitForSelector('[data-models]');
 
@@ -135,6 +136,29 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       expect(await page.textContent('[data-agent-card="ci-fixer"] b')).toBe('CI Fixer');
       // at most three recipe chips, then +N
       expect(await page.locator('[data-agent-card="task-default"] [data-recipe-chip]:visible').count()).toBeLessThanOrEqual(3);
+      // the cards are the Operators page's tiles (owner 2026-12-27): one grid, the tile's head (icon, name, state, role),
+      // the model chip, the facts, Open and the gear at the bottom
+      expect(await page.getAttribute('[data-agent-shelf]', 'class')).toContain('opgrid');
+      const ci = '[data-agent-card="ci-fixer"]';
+      expect(await page.getAttribute(ci, 'class')).toContain('optile');
+      expect(await page.getAttribute(`${ci} [data-agent-icon] .ob.xl`, 'data-k')).toBe('ag-task');
+      expect(await page.getAttribute(`${ci} [data-agent-open]`, 'href')).toBe('#settings/ai/agents/ci-fixer');
+      expect(await page.textContent(`${ci} [data-agent-status]`)).toBe('Idle');
+      expect(await page.textContent(`${ci} [data-agent-kind]`)).toBe('task agent · ci-fixer');
+      expect(await page.getAttribute(`${ci} [data-agent-model]`, 'data-agent-model')).toBe('sonnet-exec');
+      expect(await page.getAttribute(`${ci} [data-agent-tools-count]`, 'data-agent-tools-count')).toBe('2');
+      expect(await page.getAttribute(`${ci} [data-agent-playbooks]`, 'data-agent-playbooks')).toBe('1');
+      expect(await page.getAttribute(`${ci} [data-agent-openbtn]`, 'href')).toBe('#settings/ai/agents/ci-fixer');
+      expect(await page.getAttribute(`${ci} [data-agent-editbtn]`, 'href')).toBe('#config/Agent/ci-fixer/shared/edit');
+      expect(await page.getAttribute('[data-agent-card="coordinator"] [data-agent-icon] .ob', 'data-k')).toBe('ag-coordinator');
+      // every tile of a row one height, like the Operators tiles
+      const hs = await page.$$eval('[data-agent-shelf] [data-agent-card]', (xs) => xs.slice(0, 3).map((x) => Math.round(x.getBoundingClientRect().height)));
+      expect(new Set(hs).size).toBe(1);
+      // a click on the tile itself (not a link) opens the agent, as an operator tile opens its details
+      await page.click(`${ci} [data-access-line]`);
+      await expect.poll(() => page.url()).toMatch(/#settings\/ai\/agents\/ci-fixer$/);
+      await page.goBack();
+      await page.waitForSelector('[data-agent-shelf] [data-agent-card="ci-fixer"]');
       // describe the problem: the shelf filters by the recipes' hints and labels, the matching chip is marked
       await page.fill('[data-agent-search]', 'the certificate expires');
       expect(await visible()).toEqual(['cert-sentinel']);
@@ -153,7 +177,7 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       await shot(page, 'agents-shelf-search-1440-dusk');
       await page.fill('[data-agent-search]', '');
       await page.dispatchEvent('[data-agent-search]', 'input');
-      await page.selectOption('[data-unassigned-agent="rotate-keys"]', 'task-default');
+      await ddPick(page, '[data-unassigned-agent="rotate-keys"]', 'task-default');
       await page.click('[data-unassigned-fix="rotate-keys"]');
       await page.waitForSelector('[data-unassigned-item="rotate-keys"]', { state: 'detached' });
       expect(saved!.doc.spec.agent).toBe('task-default');
@@ -162,7 +186,10 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       await page.goto(`${w.url}/#settings/ai/agents/ci-fixer?recipe=p5-red-ci`);
       await page.waitForSelector('[data-agent-page="ci-fixer"]');
       expect(await page.textContent('[data-agent-head]')).toContain('sonnet-exec');
-      expect(await page.$$eval('[data-agent-access]', (xs) => xs.map((x) => x.getAttribute('data-agent-access')))).toEqual(['Credential/gh-app', 'ToolServer/github-cli', 'ToolServer/github-mcp']);
+      expect(await page.$$eval('[data-agent-access]', (xs) => xs.map((x) => x.getAttribute('data-agent-access')))).toEqual(['Credential/gh-app']);
+      // its tools as switch rows: the ones it holds first (picked tools: custom), then the rest of the profile
+      expect(await page.getAttribute('[data-tool-row="github-cli"]', 'data-level')).toBe('custom');
+      expect(await page.getAttribute('[data-tool-row="github-mcp"]', 'data-level')).toBe('custom');
       expect(await page.$$eval('.sg-main section.blk', (xs) => xs.map((x) => x.getAttribute('data-blk')))).toEqual(['access', 'problems', 'sources', 'instructions', 'stats']);
       // stats from the task history: no runs yet, nothing to judge
       expect(await page.textContent('[data-agent-stats] [data-stat=runs] b')).toBe('0');
@@ -185,23 +212,20 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       expect(pb.doc.spec.match.hints).toContain('pipeline');
       await page.click('[data-route-remove="Policy/default>p5-red-ci"]');
       await page.waitForSelector('[data-agent-source="Policy/default"][data-routed=no]');
-      // connect a tool server it does not have: more access, so it is a proposal and nothing changes yet
-      // one + Connect: new access through the access card, or one this profile has
+      // Advanced: connect single tools of a server it does not have: more access, so it is a proposal and nothing changes yet
       expect(await page.isVisible('[data-agent-connect-panel]')).toBe(false);
       await page.click('[data-agent-connect-open]');
-      await page.selectOption('[data-agent-connect-pick]', 'ToolServer/cluster');
+      await ddPick(page, '[data-agent-connect-pick]', 'ToolServer/cluster');
       await page.fill('[data-agent-connect-verbs]', 'get, logs');
       await page.click('[data-agent-connect]');
       await page.waitForSelector('.toast.on >> text=waits for approval');
-      expect(await page.locator('[data-agent-access="ToolServer/cluster"]').count()).toBe(0);
-      // access to something new: the access card says what it takes
-      await page.fill('[data-agent-new-target]', 'acme/api');
-      await page.click('[data-agent-new-go]');
-      await page.waitForSelector('[data-agent-new-access] [data-access-card]');
-      // take a tool server away: at once
-      page.once('dialog', (d) => d.accept());
-      await page.click('[data-agent-remove="ToolServer/github-mcp"]');
-      await page.waitForSelector('[data-agent-access="ToolServer/github-mcp"]', { state: 'detached' });
+      expect(await page.getAttribute('[data-tool-row="cluster"]', 'data-level')).toBe('off');
+      // access to something new is Connect a system, for this agent (owner 2026-12-28: no access is made on an agent's page)
+      expect(await page.locator('[data-agent-new-target]').count()).toBe(0);
+      expect(await page.getAttribute('[data-agent-new-connect] a', 'href')).toMatch(/^#connect\?agent=/);
+      // take a tool server away: its switch to Off, at once
+      await page.click('[data-tool-row="github-mcp"] [data-tool-level=off]');
+      await page.waitForSelector('[data-tool-row="github-mcp"][data-level=off]');
 
       // a store agent with its instructions in the resource: edit them, a new version is kept
       await page.goto(`${w.url}/#settings/ai/agents/cert-sentinel`);

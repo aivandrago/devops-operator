@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -15,16 +15,16 @@ describe('UI preferences', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-prefs-'));
     const p = new UiPrefs(join(dir, 'ui-prefs.json'));
     expect(p.get('anna', 'acme')).toEqual({ global: {}, profile: {}, stored: false });
-    p.put('anna', 'acme', { global: { theme: 'dark', 'tui.numbers': true }, profile: { canvas: 'on', folded: { services: false } } });
-    expect(p.get('anna', 'acme')).toEqual({ global: { theme: 'dark', 'tui.numbers': true }, profile: { canvas: 'on', folded: { services: false } }, stored: true });
+    p.put('anna', 'acme', { global: { theme: 'dark', 'tui.numbers': true }, profile: { days: '90', folded: { services: false } } });
+    expect(p.get('anna', 'acme')).toEqual({ global: { theme: 'dark', 'tui.numbers': true }, profile: { days: '90', folded: { services: false } }, stored: true });
     // another profile: the global ones only
     expect(p.get('anna', 'globex')).toMatchObject({ global: { theme: 'dark' }, profile: {} });
     // the browser's old choices on its first visit: the server wins
     // (an old browser's range of before, 1h, is kept as 24h)
-    expect(p.put('anna', 'acme', { global: { theme: 'light', bg: 'plain' }, profile: { canvas: 'off', range: '1h' } }, true))
-      .toMatchObject({ global: { theme: 'dark', bg: 'plain' }, profile: { canvas: 'on', range: '24h' } });
-    expect(p.put('anna', 'acme', { profile: { canvas: null } }).profile.canvas).toBeUndefined();
-    expect(() => p.put('anna', 'acme', { global: { canvas: 'on' } })).toThrow('profile preference');
+    expect(p.put('anna', 'acme', { global: { theme: 'light', bg: 'plain' }, profile: { days: '30', range: '1h' } }, true))
+      .toMatchObject({ global: { theme: 'dark', bg: 'plain' }, profile: { days: '90', range: '24h' } });
+    expect(p.put('anna', 'acme', { profile: { days: null } }).profile.days).toBeUndefined();
+    expect(() => p.put('anna', 'acme', { global: { days: '30' } })).toThrow('profile preference');
     expect(() => p.put('anna', 'acme', { global: { theme: 'pink' } })).toThrow('not a value');
     expect(() => p.put('anna', 'acme', { global: { token: 'x' } })).toThrow('unknown preference');
     expect(() => p.put('anna', 'acme', { profile: { feedFilter: 'a b c <script>' } })).toThrow('not a value');
@@ -33,6 +33,25 @@ describe('UI preferences', () => {
     expect(new UiPrefs(join(dir, 'ui-prefs.json')).get('anna', 'acme').global.theme).toBe('dark');
     expect(p.forget('anna')).toBe(true);
     expect(p.get('anna', 'acme').stored).toBe(false);
+  });
+});
+
+describe('UI preferences of a removed feature', () => {
+  it('the Canvas keys of before: a kept file still reads without them, an old browser that sends them is not refused', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dop-prefs-'));
+    const f = join(dir, 'ui-prefs.json');
+    writeFileSync(f, JSON.stringify({ v: 1, people: { anna: { global: { theme: 'dark' }, profiles: { acme: { canvas: 'on', canvasLayer: 'cost', canvasCostDays: 30, days: '90' }, globex: { canvas: 'off' } }, at: 1 } } }), { mode: 0o600 });
+    const p = new UiPrefs(f);
+    expect(p.get('anna', 'acme')).toEqual({ global: { theme: 'dark' }, profile: { days: '90' }, stored: true });
+    // an old page still sends them (also with a bad value or the wrong scope): dropped, the rest is kept
+    expect(p.put('anna', 'acme', { global: { canvas: 'on' }, profile: { canvas: 'maybe', canvasLayer: 'health', range: '7d' } }).profile).toEqual({ days: '90', range: '7d' });
+    const kept = JSON.parse(readFileSync(f, 'utf8')) as { people: Record<string, { global: Record<string, unknown>; profiles: Record<string, Record<string, unknown>> }> };
+    expect(Object.keys(kept.people.anna!.profiles.acme!).sort()).toEqual(['days', 'range']);
+    expect(kept.people.anna!.global).toEqual({ theme: 'dark' });
+    // only an old key kept for a person: nothing is stored, so the browser moves its own choices on its first visit
+    writeFileSync(f, JSON.stringify({ v: 1, people: { bob: { global: {}, profiles: { acme: { canvas: 'on' } }, at: 1 } } }), { mode: 0o600 });
+    expect(p.get('bob', 'acme')).toEqual({ global: {}, profile: {}, stored: false });
+    expect(p.put('bob', 'acme', { profile: { canvas: 'on', days: '30' } }, true).profile).toEqual({ days: '30' });
   });
 });
 
@@ -152,8 +171,8 @@ describe('preferences over the API', () => {
     const w = await served();
     const c = await w.signIn('anna');
     expect((await w.call('GET', '/api/me/prefs', { cookie: c })).json).toEqual({ global: {}, profile: {}, stored: false });
-    const put = await w.call('PUT', '/api/me/prefs', { cookie: c, body: { global: { theme: 'dark' }, profile: { canvas: 'on' } } });
-    expect(put.json).toMatchObject({ global: { theme: 'dark' }, profile: { canvas: 'on' }, stored: true });
+    const put = await w.call('PUT', '/api/me/prefs', { cookie: c, body: { global: { theme: 'dark' }, profile: { days: '90' } } });
+    expect(put.json).toMatchObject({ global: { theme: 'dark' }, profile: { days: '90' }, stored: true });
     const t = await w.device('anna');
     expect((await w.call('GET', '/api/me/prefs', { token: t })).json.global.theme).toBe('dark');
     expect((await w.call('PUT', '/api/me/prefs', { token: t, body: { global: { 'tui.numbers': true } } })).status).toBe(200);

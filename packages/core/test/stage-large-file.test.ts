@@ -1,5 +1,5 @@
 // #334: stage_file takes a file from the checkout of up to 4 MiB (a built page of a few MB); a content the agent writes
-// itself stays at 256 KiB. Redaction and the path rules run on the whole file. The files are built here.
+// itself stays at 256 KiB. The path rules run on the whole file; it is staged as it is (redaction-write-guard.test.ts). The files are built here.
 import { describe, expect, it } from 'vitest';
 import { makeRedactor } from '../src/index.js';
 import { draftTools, MAX_CHANGE_FILE, MAX_FILE, MAX_FILES, sizeText, type Draft } from '../src/outputs.js';
@@ -50,13 +50,12 @@ describe('stage_file size limits', () => {
     expect(s.draft.files.map((f) => f.path)).toEqual(['a.js']);
   });
 
-  it('redaction runs on the whole file from the checkout, also past its first MiB', async () => {
+  it('a file from the checkout is staged as it is, also past its first MiB: never redacted (MCP-13)', async () => {
     const key = `AKIA${'Z'.repeat(16)}`;
-    const s = setup({ 'dist/app.js': `${big(3 * MiB)}const k = "${key}";\n` });
+    const text = `${big(3 * MiB)}const k = "${key}";\n`;
+    const s = setup({ 'dist/app.js': text });
     expect((await s.stage({ path: 'dist/app.js' })).isError).toBeUndefined();
-    const staged = s.draft.files[0]!.content;
-    expect(staged).not.toContain(key);
-    expect(staged.startsWith(big(3 * MiB))).toBe(true);
+    expect(s.draft.files[0]!.content).toBe(text);
   });
 
   it('the path rules still hold for a large file from the checkout', async () => {

@@ -46,7 +46,7 @@ export interface SlackServiceOptions {
   pollers?: PollerSink;
 }
 
-interface Running { version: string; socket: SocketMode; intake: SlackIntake; replier: SlackReplier; judge: SlackJudge; refreshed: number }
+interface Running { version: string; web: SlackWeb; socket: SocketMode; intake: SlackIntake; replier: SlackReplier; judge: SlackJudge; refreshed: number }
 
 export class SlackService {
   private readonly on = new Map<string, Running>();
@@ -132,7 +132,7 @@ export class SlackService {
       try { await p; } finally { this.work.delete(p); }
     }, { onError: (e) => this.log(`slack ${l.name}: ${e.message}`), ...(this.o.ws ? { ws: this.o.ws } : {}) });
     await socket.start();
-    this.on.set(l.name, { version: l.version, socket, intake, replier, judge, refreshed: Date.now() });
+    this.on.set(l.name, { version: l.version, web, socket, intake, replier, judge, refreshed: Date.now() });
     this.log(`slack ${l.name}: reads ${r.channels.length} channel(s)${r.missingGroups.length ? `; no such group: ${r.missingGroups.join(', ')}` : ''}`);
   }
 
@@ -143,6 +143,19 @@ export class SlackService {
     if (r.kind === 'maybe') this.o.store.audit({ task: r.task, actor: `slack:${ev.user}`, kind: 'slack.maybe', data: { channel: ev.channel, ts: ev.ts, score: r.score, text: (ev.text ?? '').slice(0, 500) } });
     // no draft for a message the model could not even sort: it is away or over budget; a person can ask for one
     if (r.kind === 'ask' && r.created && r.why !== 'unsorted') await replier.handle(r.ask, { dm: ev.channel_type === 'im' });
+  }
+
+  /** Is a Slack bot connected that a page can be posted with (on call, SPEC §5.21.3)? */
+  canPage(): boolean { return this.on.size > 0; }
+  /** Posts a page to a channel (#oncall, or its id) or a person's id (a DM), with the first connected bot. Never in dry-run. */
+  async page(to: string, text: string): Promise<{ ok: boolean; note?: string }> {
+    if (!this.o.writes()) return { ok: false, note: 'dry-run: nothing is posted to Slack' };
+    const r = [...this.on.values()][0];
+    if (!r) return { ok: false, note: 'no Slack bot is connected' };
+    try {
+      await r.web.call('chat.postMessage', { channel: to.replace(/^@/, ''), text, unfurl_links: false });
+      return { ok: true };
+    } catch (e) { return { ok: false, note: (e as Error).message.slice(0, 160) }; }
   }
 
   /** The replier whose bot is in the ask's channel. */

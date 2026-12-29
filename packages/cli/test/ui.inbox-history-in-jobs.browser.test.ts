@@ -197,7 +197,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
     await page.waitForSelector('[data-jobs-list] [data-job-row]');
     // List by default; the timeline is no longer folded under the list
-    expect(await page.$$eval('.jtop [data-jobs-view]', (xs) => xs.map((x) => [x.getAttribute('data-jobs-view'), x.getAttribute('aria-pressed'), x.textContent]))).toEqual([['list', 'true', 'List'], ['timeline', 'false', 'Timeline']]);
+    expect(await page.$$eval('.jtop [data-jobs-view]', (xs) => xs.map((x) => [x.getAttribute('data-jobs-view'), x.getAttribute('aria-pressed'), x.textContent]))).toEqual([['list', 'true', 'List'], ['timeline', 'false', 'Timeline'], ['failures', 'false', 'Why tasks fail']]);
     expect(await page.getAttribute('.jvsw', 'role')).toBe('group');
     expect(await page.$('[data-jobs-timeline]')).toBeNull();
     expect(await page.evaluate(() => { const s = document.querySelector('.jvsw')!.getBoundingClientRect(), c = document.querySelector('.jfilt')!.getBoundingClientRect(); return Math.abs(s.top - c.top) < 8 && s.right <= c.left + 1; })).toBe(true);

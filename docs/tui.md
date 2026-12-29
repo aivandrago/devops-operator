@@ -85,7 +85,7 @@ next sign-in or refresh, so nothing has to be done. The `?` help of the app show
 
 ## Preferences
 
-The dashboard keeps each person's choices on the server (theme, Canvas, folded sections, filters…, per profile and
+The dashboard keeps each person's choices on the server (theme, folded sections, filters…, per profile and
 for all profiles), so they follow you to another browser. The app reads the ones it has: `tui.start` (the first
 screen when `--screen` is not given), `tui.numbers` (the exact numbers of `i`; pressing `i` saves it) and `tui.ascii`
 (ASCII when `DOP_ASCII` is not set). An older dop without them: the defaults. API and MCP tokens have no preferences.

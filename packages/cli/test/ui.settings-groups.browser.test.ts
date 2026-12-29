@@ -88,11 +88,12 @@ async function contrastIssues(page: Page, root = 'body'): Promise<string[]> {
 /** Every older address of a Settings page, and where it lands now. */
 const OLD: [string, RegExp][] = [
   ['#settings/profiles', /#settings\/workspace\/profiles$/], ['#settings/components', /#settings\/ai\/agents$/], ['#settings/knowledge', /#settings\/ai\/knowledge$/],
-  ['#settings/cloud', /#settings\/access\/credentials\/cloud$/], ['#settings/pollers', /#settings\/infrastructure\/pollers$/], ['#settings/tokens', /#settings\/finance\/spend$/],
-  ['#settings/devices', /#settings\/access\/devices$/], ['#settings/permissions', /#settings\/access\/permissions$/], ['#settings/health', /#settings\/infrastructure\/health$/],
-  ['#settings/appearance', /#settings\/workspace\/appearance$/], ['#settings/services', /#sources\/systems$/],
-  [`#settings/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#settings\/infrastructure\/pollers\/intake%3Ajira%3Aplatform-jira$/],
-  ['#usage', /#settings\/finance\/spend$/], ['#health', /#settings\/infrastructure\/health$/], ['#pollers', /#settings\/infrastructure\/pollers$/],
+  ['#settings/cloud', /#connections\/sign-ins\/cloud$/], ['#settings/pollers', /#connections\/reads\/pollers$/], ['#settings/infrastructure/pollers', /#connections\/reads\/pollers$/], ['#settings/deleted', /#settings\/workspace\/deleted$/], ['#settings/tokens', /#settings\/finance\/spend$/],
+  ['#settings/devices', /#settings\/access\/devices$/], ['#settings/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/access/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/health', /#settings\/infrastructure\/health$/],
+  ['#settings/appearance', /#settings\/workspace\/appearance$/], ['#settings/services', /#connections$/],
+  [`#settings/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/reads\/pollers\/intake%3Ajira%3Aplatform-jira$/],
+  [`#settings/infrastructure/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/reads\/pollers\/intake%3Ajira%3Aplatform-jira$/],
+  ['#usage', /#settings\/finance\/spend$/], ['#health', /#settings\/infrastructure\/health$/], ['#pollers', /#connections\/reads\/pollers$/],
   ['#mcp', /#settings\/access\/tokens\/mcp$/], ['#hyperhands', /#settings\/infrastructure\/hyperhands$/], ['#settings/finance', /#settings\/finance\/spend$/],
   ['#settings/security/rules', /#settings\/access\/rules$/], ['#settings/security', /#settings\/access\/rules$/],
   ['#settings/nothing-here', /#settings$/], ['#settings/access/nothing', /#settings\/access$/],
@@ -119,12 +120,12 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
         await page.goto(`${w.url}/${from}`);
         await expect.poll(() => page.url(), { message: from, timeout: 15_000 }).toMatch(to);
       }
-      // the old Appearance address opens the sheet over Workspace; closing it leaves Workspace
+      // the old Appearance address opens the sheet over the Settings start; closing it leaves the Settings start
       await page.goto(`${w.url}/#settings/appearance`);
       await page.waitForSelector('dialog[data-appearance-sheet][open]');
-      await page.waitForSelector('[data-set-intro=workspace]');
+      await page.waitForSelector('[data-set-over]', { state: 'attached' });
       await page.click('[data-appearance-close]');
-      await page.waitForURL(/#settings\/workspace$/);
+      await page.waitForURL(/#settings$/);
       expect(await page.locator('[data-appearance-sheet]').count()).toBe(0);
 
       // the sidebar: six groups with few items each, the item in view marked
@@ -139,7 +140,8 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       // a group's page: its items as compact cards (no intro line since 2026-12-26)
       await page.goto(`${w.url}/#settings/access`);
       await page.waitForSelector('[data-set-intro=access]');
-      expect(await page.locator('.sg-main [data-set-card]').count()).toBe(6);
+      // Connections is in the top bar: no card here (owner 2026-12-29)
+      expect(await page.locator('.sg-main [data-set-card]').count()).toBe(4);
       await shot(page, 'settings-access-1440-dusk');
       // the search: names and keywords; Enter opens the first; Escape shows all again
       await page.fill('[data-settings-search]', 'budget');
@@ -151,7 +153,14 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       expect(await page.isVisible('[data-set-none]')).toBe(true);
       await page.keyboard.press('Escape');
       expect(await page.inputValue('[data-settings-search]')).toBe('');
-      expect(await page.locator('[data-settings-side] li:not([hidden])').count()).toBe(21);
+      // Connections and Appearance have their places in the top bar and the person's menu: the search finds them, the list leaves them out
+      expect(await page.locator('[data-settings-side] li:not([hidden])').count()).toBe(17);
+      // Repositories is found by its words (SPEC §5.20.5)
+      for (const q of ['repo', 'skills', 'memory']) {
+        await page.fill('[data-settings-search]', q);
+        expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item'))), q).toContain('infrastructure/repositories');
+      }
+      await page.keyboard.press('Escape');
       await page.fill('[data-settings-search]', 'theme');
       expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['workspace/appearance']);
       await page.fill('[data-settings-search]', 'polic');
@@ -163,7 +172,7 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       // the person's menu: name and mode, the theme as four, Appearance…, Devices, Help, Sign out; no theme button in the bar
       expect(await page.locator('.top button[title=theme]').count()).toBe(0);
       await page.click('[data-user-menu] .um-btn');
-      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices', 'Help', 'Sign out']);
+      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices & sessions', 'Help', 'Sign out']);
       expect(await page.getAttribute('[data-um-theme=haze]', 'aria-checked')).toBe('true');
       await shot(page, 'user-menu-1440-haze');
       // Day: at once, kept on the server for the person, still after a reload
@@ -190,17 +199,20 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.click('[data-user-appearance]');
       await page.waitForSelector('dialog[data-appearance-sheet][open]');
       expect(await page.isVisible('[data-user-panel]')).toBe(false);
-      expect(await page.$$eval('[data-ap-row]', (xs) => xs.map((x) => x.getAttribute('data-ap-row')))).toEqual(['theme', 'bg', 'chat', 'canvas']);
+      expect(await page.$$eval('[data-ap-row]', (xs) => xs.map((x) => x.getAttribute('data-ap-row')))).toEqual(['theme', 'bg', 'chat', 'updates']);
       expect(await page.isChecked('[data-theme-choice=dark]')).toBe(true);
       expect(await page.getAttribute('[data-prefs-where]', 'data-prefs-where')).toBe('server');
       await shot(page, 'appearance-sheet-1440-dusk');
+      // the preview in Haze too (where the Canvas switch was until 2026-12-29); dusk again for what follows
+      if (SHOTS) { await page.check('[data-theme-choice=haze]'); await shot(page, 'appearance-sheet-1440-haze'); await page.check('[data-theme-choice=dark]'); }
       await page.check('[data-chat-choice=drawer]');
       expect(await page.evaluate(() => document.documentElement.dataset.chatpos)).toBe('drawer');
       await expect.poll(async () => (await (await ctx.request.get(`${w.url}/api/me/prefs`)).json()).global.chatPanel, { timeout: 10_000 }).toBe('drawer');
       await page.check('[data-chat-choice=side]');
       await page.keyboard.press('Escape');
       await page.waitForSelector('[data-appearance-sheet]', { state: 'detached' });
-      // the sidebar's Appearance opens the same sheet, the page stays
+      // the sidebar's Appearance (found by the search) opens the same sheet, the page stays
+      await page.fill('[data-settings-search]', 'theme');
       await page.click('[data-set-item="workspace/appearance"]');
       await page.waitForSelector('dialog[data-appearance-sheet][open]');
       expect(page.url()).toMatch(/#settings\/access\/rules$/);
@@ -208,12 +220,13 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.evaluate(() => { location.hash = '#settings/ai'; });
       await page.waitForSelector('[data-appearance-sheet]', { state: 'detached' });
       await page.waitForSelector('[data-set-intro=ai]');
+      await page.fill('[data-settings-search]', '');
 
       // contrast: Settings, a group, an item, the menu and the sheet, haze, day and dusk
       const found: string[] = [];
       for (const theme of ['haze', 'light', 'dark']) {
         await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
-        for (const [hash, ready] of [['#settings', '[data-set-over]'], ['#settings/access', '[data-set-intro]'], ['#settings/access/rules', '[data-q=rules]'], ['#settings/infrastructure/tools', '[data-kind=ToolServer]']] as const) {
+        for (const [hash, ready] of [['#settings', '[data-set-over]'], ['#settings/access', '[data-set-intro]'], ['#settings/access/rules', '[data-q=rules]'], ['#connections', '[data-cn-systems]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.waitForSelector(ready);
           await page.waitForTimeout(150);

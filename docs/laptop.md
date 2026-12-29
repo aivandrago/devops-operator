@@ -65,11 +65,15 @@ Check: `dop local admin doctor`. Every line is `ok` or says what to do; `solo` s
 ## 5. Sign in and connect your access
 
 1. Open http://127.0.0.1:8770 and sign in: your name and the 6 digits from the authenticator.
-2. **Sources → + Add → Found on this machine**: what dop found, by group (clouds, Kubernetes, code hosting, trackers,
+2. **Connections → Found on this machine**: what dop found, by group (clouds, Kubernetes, code hosting, trackers,
    SSH, registries, Claude Code MCP servers).
 3. Tick what you want → **Propose**. Safe items are ticked already. Admin-looking items are not: dop suggests a
    read-only one instead.
-4. **Inbox → Needs you**: approve your proposals with **Approve my own change**: one click, nothing to type (the
+4. The same Inbox card lists the sign-ins of your CLIs (gh, glab, git's credential helper, `~/.netrc`): **Connect
+   selected** makes credentials that refer to them, read-only until you allow write per repository
+   ([cli-credentials.md](cli-credentials.md)). dop under another user than you (a second account, Podman under a
+   service user): run `dop connect` in your own terminal instead.
+5. **Inbox → Needs you**: approve your proposals with **Approve my own change**: one click, nothing to type (the
    audit records a self-approval).
 
 The first task:
@@ -85,8 +89,9 @@ It shows in the Inbox. Everything starts in dry-run: dop reads and plans, and ch
 | | |
 |---|---|
 | start again (after a reboot, or with a new token) | `dop local up` |
-| a newer dop | install the new binary (step 1), then `dop local up` |
+| a newer dop | `dop local update` (`--check` first to read what changes; [upgrade.md](upgrade.md)) |
 | logs · containers | `dop local logs -f core` · `dop local ps` |
+| is it running | `dop local status` |
 | stop | `dop local down` |
 | remove everything, data too | `dop local down -v` |
 
@@ -97,7 +102,7 @@ Your own changes to the compose setup (more environment, another port mapping) g
 ## If something is wrong
 
 - **`gh` keeps its token in the system keychain** (marked "Keychain only"): a container cannot reach it. Sign in to
-  GitHub inside dop once (Sources → Systems), or switch gh to its own file: `gh auth login --insecure-storage`.
+  GitHub inside dop once (Connections), or switch gh to its own file: `gh auth login --insecure-storage`.
 - **MCP servers you signed in to with OAuth** (Atlassian, Slack, Linear…): sign in to them again in dop.
 - **macOS says the binary cannot be opened:** it is signed ad hoc, not notarized; the install script already removes
   the quarantine flag, a browser download needs `xattr -d com.apple.quarantine ~/.local/bin/dop` once.
@@ -106,6 +111,98 @@ Your own changes to the compose setup (more environment, another port mapping) g
 - **`dop local up` says what is missing** (no engine, no compose, the daemon or the Podman machine not running,
   another user's Docker) and the command that fixes it; see [Podman](#podman) for the second-user case.
 - More: [Discover](discover.md), [Install](install.md), [Sign-in](sign-in.md), [Settings](settings.md).
+
+## Native
+
+```sh
+dop local up --native
+```
+
+Core (and the dashboard) runs as a process of yours, with no core container. It reads your sign-ins straight from
+your home folder: a gh token that rotates is followed, and the keychain-only sign-ins work as well. The first start
+says it plainly: *native: dop core can read your home folder; only signed-in sources you tick are used.*
+
+- **Agents' commands still run only in containers**, the toolbox workers, in a container engine of your own user:
+  rootless Podman first (per user, no root), else Docker when your user has it. A native dop never runs a command on
+  this machine itself. With no engine core still starts: chat agents work, sandbox agents are off, and Settings →
+  Health and `dop local admin doctor` say why. `--engine docker|podman` picks one. The Docker group is as good as
+  root on Linux: whoever may use the system Docker's socket can become root, so rootless Podman is the better choice.
+- **It needs the full dop**, the npm package (or a checkout with `npm ci && npm run build`): the single binary has no
+  core, and says where to get it.
+- **The same folder.** Its data, the key of its stored connections, its log (`core.log`) and the copy of dop it runs
+  are under `native/` in `dop local dir`. `dop local status`, `logs [-f]`, `down`, `admin …`, `run …` and `update` work
+  the same as with containers. `dop local update` takes the new version from the full dop you run it with (update
+  that first): a backup, the swap, the check, and back by itself to the copy of before when the new one does not come
+  up, as with the containers.
+- **`--install`** starts it with your session: a systemd `--user` unit (Linux; put `CLAUDE_CODE_OAUTH_TOKEN=…` in
+  `~/.config/dop/claude.env`, mode 600) or a launchd agent (macOS). `--uninstall` removes it. `--container` goes back
+  to the container way; the native data stays.
+- macOS and Linux.
+
+`dop local up` with no flags says the one way that suits this machine: `--native` when dop runs as you; when it runs
+as another user or in Podman, an [encrypted credentials file](cli-credentials.md#an-encrypted-credentials-file) or
+your own [helper](cli-credentials.md#a-keep-as-a-reference-your-own-helper).
+
+### Local folders
+
+```sh
+dop local up --native --workspace-dir ~/src/infra --workspace-dir ~/notes:rw
+```
+
+Each folder is in every worker at `/work/local/<name>`, **read-only** unless you give `:rw` or tick **read-write** on
+Settings → Repositories (only for the folders the command line gave, the same rule as git repositories). In the
+worker the files are yours: Podman runs it with `--userns=keep-id` and relabels for SELinux (`:z`), Docker with
+`--user <your uid>:<your gid>`. dop refuses the home folder itself (see `--whole-home` below), a folder above it, a
+folder of another user, and anything outside your home folder unless you give `--outside-home`. A startup file inside
+a read-write folder stays read-only (see the list below).
+
+## dop under a second user on a laptop
+
+To keep dop away from your own account, give it a user of its own (`dop`) and run it there:
+
+```sh
+sudo useradd -m dop               # Linux; on macOS: System Settings → Users & Groups → a Standard user
+sudo -iu dop                      # or sign in as dop
+dop local up --native             # as dop: core and its workers belong to dop, nothing of yours is read
+```
+
+- The workers run in the container engine **of the user dop runs as**: rootless Podman of `dop` (Linux:
+  `loginctl enable-linger dop` and `systemctl --user enable --now podman.socket` as dop; macOS: its own Podman
+  machine, see [A second user of a Mac](#a-second-user-of-a-mac)), or Docker when that user has it.
+  `dop local admin doctor` checks that the engine answers for this uid.
+- Your sign-ins stay in your account: share them with `dop connect` in your own terminal, by reference through your
+  helper, or as an [encrypted credentials file](cli-credentials.md#an-encrypted-credentials-file).
+- Commands never run on the machine itself: without an engine sandbox agents are off (Health says why).
+
+### A dedicated dop user
+
+When the user dop runs as is **only** for dop, its whole home can be the agents' environment:
+
+```sh
+dop local up --native --whole-home [--whole-home-rw <subfolder>]…
+```
+
+- That home goes into every worker at `/work/home`, **read-only**, with its sign-ins: `~/.ssh`, `~/.config/gh`,
+  `~/.aws`, `~/.kube`, `~/.docker`, `~/.netrc` (the tools inside are pointed at them). A subfolder given with
+  `--whole-home-rw` is read-write; the home folder itself and `~/.ssh` never are.
+- The user is the boundary: give it **scoped** sign-ins only, a fine-grained GitHub token for the repositories it
+  needs, a read-only AWS role, a kube context with a narrow role. Nothing of the person's own account belongs there.
+- Before the first sandbox agent starts, the Inbox shows what agents will get: *GitHub (account, scopes), AWS
+  profiles, kube contexts, ssh keys (count and fingerprints)*. A person signed in with a code types the user's name
+  to confirm. When the set changes (a new sign-in, key or profile), it asks again and agents wait.
+- It warns, and still allows after the confirmation, when the home looks like a person's: browser profiles in it,
+  the first user of the machine (uid 1000 on Linux, 501 on macOS), or a member of sudo, admin or wheel.
+- Commands still go only through the tool servers' allow-lists, the approvals of W1 tools and the deny rules.
+- Always read-only, also inside a read-write subfolder: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`,
+  `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.zlogout`, `.pam_environment`, `.xprofile`,
+  `.xsessionrc`, `.xinitrc`, `.gitconfig`, `.config/git`, `.config/fish`, `.config/autostart`,
+  `.config/systemd/user`, `.config/environment.d`, `.local/share/systemd/user`, `Library/LaunchAgents`,
+  `.ssh/authorized_keys`, `.ssh/config`, `.ssh/rc`, `.ssh/environment`.
+- The audit says that the whole home was there for each task (`worker.whole-home`). **Which file a command read is
+  not recorded**: dop does not see file reads inside a worker. Count on every sign-in of that home being usable by
+  any sandbox agent.
+
+`--whole-home` is kept for the next `up`; `--no-whole-home` turns it off.
 
 ## Podman
 

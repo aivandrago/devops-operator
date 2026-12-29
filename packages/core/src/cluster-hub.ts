@@ -593,7 +593,7 @@ export class ClusterHub {
   }
 
   // ---------------------------------------------------------------- Fleet
-  /** The clusters for Fleet → Clusters and Canvas, in the shape of fleetClusters (fleet.ts). */
+  /** The clusters for Fleet → Clusters, in the shape of fleetClusters (fleet.ts). */
   fleet(): { name: string; title: string; read: boolean; state: 'ok' | 'attention' | 'fault' | 'unread'; why?: string; operators: never[]; nodes: { name: string; source: string; state: 'ok' | 'symptom' | 'error' | 'silent'; facts: [string, string][] }[]; scopes: never[]; hosts: string[]; agent: ClusterView & { workloads: AgentInventory['workloads']; notReady: AgentInventory['notReady']; warnings: AgentEvent[]; services: number; ingresses: string[]; pods: number; partial?: string[] } }[] {
     return this.list.filter((c) => !c.removed).map((c) => {
       const v = this.view(c);

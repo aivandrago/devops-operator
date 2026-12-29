@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELP, audit, get, migrateStore, schema, storeAdmin, validate, type Io } from './commands.js';
 import { task } from './task.js';
@@ -26,8 +27,10 @@ import { profile } from './tui/profile-cmd.js';
 import { knowledge } from './tui/knowledge-cmd.js';
 import { envFromFiles } from './env-files.js';
 import { migrateResources } from './migrate-resources.js';
-import { discover, hostHelperCmd, up } from './discover-cmd.js';
-import { local } from './local-kit.js';
+import { discover, hostHelperCmd } from './discover-cmd.js';
+import { connect, helper } from './connect-cmd.js';
+import { local, localUp } from './local-kit.js';
+import { selfUpdate } from './update.js';
 import { watch } from './watch.js';
 
 async function version(rest: string[], io: Io): Promise<number> {
@@ -49,15 +52,29 @@ export const SERVER: Record<string, Cmd> = {
 export const ADMIN: Record<string, Cmd> = {
   doctor, backup, restore, 'migrate-store': migrateStore, store: storeAdmin, 'migrate-resources': migrateResources, audit, secret, validate, schema, config, licence, mcp, api,
 };
-const localSub = (sub: string): Cmd => (rest, io) => local([sub, ...rest], { io });
+/**
+ * The full dop as `dop local up --native` starts it (native-kit.ts): this node and this main.js, the install folder
+ * (node_modules and packages/ in it) for the copy `dop local update` can go back to, and core's folder checks.
+ */
+export async function fullDop(): Promise<import('./native-kit.js').FullDop> {
+  const core = await import('@devops-operator/core');
+  const main = realpathSync(fileURLToPath(import.meta.url));
+  let root: string | undefined;
+  for (let d = dirname(main), i = 0; i < 6; d = dirname(d), i++) if (existsSync(join(d, 'node_modules', '@devops-operator', 'core')) && existsSync(join(d, 'packages', 'cli'))) { root = d; break; }
+  return { self: [process.execPath, join(dirname(main), 'main.js')], ...(root ? { root } : {}), version: core.buildInfo().version, dirProblem: (p, o) => core.dirProblem(p, o) };
+}
+const localSub = (sub: string): Cmd => async (rest, io) => local([sub, ...rest], { io, ...(sub === 'update' || sub === 'admin' || sub === 'run' ? { full: await fullDop() } : {}) });
 export const LOCAL: Record<string, Cmd> = {
-  up, down: localSub('down'), ps: localSub('ps'), logs: localSub('logs'), admin: localSub('admin'), run: localSub('run'), compose: localSub('compose'), dir: localSub('dir'),
+  up: async (rest, io) => localUp(rest, { io, full: await fullDop() }), status: localSub('status'), down: localSub('down'), ps: localSub('ps'), logs: localSub('logs'), admin: localSub('admin'), run: localSub('run'), compose: localSub('compose'), dir: localSub('dir'),
+  update: localSub('update'),
 };
 /** The flat forms that once existed (`dop up`); the newer `dop local …` commands have none. */
-const NO_FLAT = new Set(['down', 'ps', 'logs', 'admin', 'run', 'compose', 'dir']);
+const NO_FLAT = new Set(['down', 'status', 'ps', 'logs', 'admin', 'run', 'compose', 'dir', 'update']);
 export const TOP: Record<string, Cmd> = {
   // the terminal client of a remote dop (docs/tui.md); the same commands as the small `dop` binary
-  login, logout, whoami, tui, contexts, use, profile, knowledge, cluster, clusters: cluster, version, discover, watch,
+  login, logout, whoami, tui, contexts, use, profile, knowledge, cluster, clusters: cluster, version, discover, watch, connect, helper,
+  // the single binary replaces itself; the npm package and the image say how they are updated (docs/upgrade.md)
+  update: (rest, io) => selfUpdate(rest, { io }),
   // resources and work of a dop
   get, task, source, operators, kube, connection, findings,
 };

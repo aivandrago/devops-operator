@@ -4,13 +4,14 @@
  * `dop admin api token add|rm|ls`: personal API tokens; the name is who approves, retries and replies.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Io } from './commands.js';
-import type { KubeApi } from '@devops-operator/core';
+import type { AutofixConfig, KubeApi } from '@devops-operator/core';
 import { open, parse, profilesKnown } from './task.js';
 import { EXECUTION_HELP, executionConfig } from './execution.js';
+import { ReleaseCheck, type Feed } from './release-feed.js';
 
 export const SERVE_HELP = `dop server serve: run the core loop and the dashboard API
 
@@ -40,7 +41,7 @@ ${EXECUTION_HELP}
                                                   It never signs in and nothing it calls approves (docs/mcp.md)
   api token rm-mcp <name>
   DOP_MCP=off                                     no /api/mcp at all
-  DOP_HYPERHANDS=off                              the Hyperhands service cannot be linked (Sources → Systems → List)
+  DOP_HYPERHANDS=off                              the Hyperhands service cannot be linked (Connections → All sign-ins)
   DOP_HYPERHANDS_URL=<https://…>                  the service address offered when linking (default https://hyperhands.dev)
   pollers in their own pods (SPEC §11.1.1):
   DOP_POLLERS=inline|external                     inline (default): core runs every poller. external: poller pods run
@@ -80,9 +81,9 @@ ${EXECUTION_HELP}
                                                   previous.pem are published too (rotation with overlap). RSA, 2048+
   DOP_CLOUD=off                                   no cloud accounts and no cloud poller
   DOP_CLOUD_POLLER=off                            cloud accounts without the poller (Check access and Read now only)
-  DOP_CANVAS=all|<profile>,<profile>|off          the Canvas view (one map of the profile to pan and zoom) as the
-                                                  start page in these profiles, for people who did not choose
-                                                  themselves (Settings → Appearance). Default off
+  DOP_UPDATE_CHECK=off                            no "a new dop is out" line in the dashboard, and no call for it
+  DOP_AIR_GAPPED=1                                an air-gapped install: dop makes no call of its own to the release
+                                                  server (the update check); DOP_BASE=<url> reads the releases elsewhere
   source token <name>                             the webhook token of a pushed Alertmanager source (receive: true):
                                                   made and printed once; it may only POST that source's webhook
   source token <name> --rotate                    a new token; the old one stops working at once
@@ -107,21 +108,6 @@ function sameText(a: string, b: string): boolean {
   const x = createHash('sha256').update(a).digest();
   const y = createHash('sha256').update(b).digest();
   return timingSafeEqual(x, y);
-}
-
-/**
- * DOP_CANVAS: in which profiles the Canvas view is on for people who did not choose (SPEC §11.4). Empty, off, false, no,
- * 0: none; all, on, true, yes, 1: every profile; else a comma-separated list of profile names (an old name of a renamed
- * profile counts too). Anything else is an error.
- */
-export function parseCanvas(v: string | undefined): (ws: string, aliases?: string[]) => boolean {
-  const t = (v ?? '').trim().toLowerCase();
-  if (!t || ['off', 'false', 'no', '0'].includes(t)) return () => false;
-  if (['all', 'on', 'true', 'yes', '1'].includes(t)) return () => true;
-  const names = t.split(',').map((x) => x.trim()).filter(Boolean);
-  const bad = names.find((x) => !/^[a-z0-9][a-z0-9-]{0,62}$/.test(x));
-  if (bad !== undefined) throw new Error(`DOP_CANVAS is all, off, or profile names separated by commas: "${bad}" is not a profile name`);
-  return (ws, aliases = []) => names.includes(ws) || aliases.some((a) => names.includes(a));
 }
 
 /**
@@ -411,7 +397,27 @@ export function slackModel(cat: Cat, ws: string, use: 'sort' | 'reply', config?:
   return m ?? (use === 'sort' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5');
 }
 
-export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal; onListen?: (port: number) => void; kube?: KubeApi; sshRunner?: import('@devops-operator/core').SshRunner; /** Tests: how psql and mysql run, and where names resolve. */ db?: { exec?: import('@devops-operator/core').DbExec; resolve?: (host: string) => Promise<string[]> }; /** Tests: how cloud accounts reach their clouds (an emulator, or a refusal). */ cloudFetch?: import('@devops-operator/core').CloudFetch } = {}): Promise<number> {
+/**
+ * The credential checks with the sign-ins that are gone from the person's machine (docs/cli-credentials.md): a gone one
+ * is a failing line of its own until a later check of that credential passes.
+ */
+function withGone(probes: import('@devops-operator/core').CredentialProbe[], gone: { credential: string; at: number; why: string; kind?: 'gone' | 'offline' | 'stale' | 'locked' }[]): import('@devops-operator/core').CredentialProbe[] {
+  const out = probes.filter((p) => !gone.some((g) => g.credential === p.credential && p.at <= g.at));
+  const words = {
+    gone: { pre: 'source gone: ', cause: 'the sign-in this credential refers to is not on your machine any more', fix: 'sign in again with that CLI on your machine (the credential follows it), or remove the credential' },
+    offline: { pre: '', cause: 'this credential refers to a sign-in in a person\'s own account, through their dop helper, and the helper does not answer', fix: 'start it again in their terminal: dop helper (or dop helper --install, to start it with their session)' },
+    stale: { pre: '', cause: 'the copy of the sign-in stored in dop was refused, or its expiry passed', fix: 'run dop connect again in your own terminal: it stores the new sign-in in place of this one' },
+    locked: { pre: '', cause: 'this credential is an item of the encrypted credentials file, and the file is locked (at every start, after Lock now or the idle lock)', fix: 'enter the file\'s password in the Inbox (a person signed in with a code)' },
+  };
+  for (const g of gone) {
+    if (out.some((p) => p.credential === g.credential)) continue;
+    const w = words[g.kind ?? 'gone'];
+    out.push({ credential: g.credential, ok: false, checked: 'none', at: g.at, ms: 0, error: `${w.pre}${g.why}`, cause: w.cause, fix: w.fix });
+  }
+  return out.sort((a, b) => a.credential.localeCompare(b.credential));
+}
+
+export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal; onListen?: (port: number) => void; kube?: KubeApi; sshRunner?: import('@devops-operator/core').SshRunner; /** Tests: how psql and mysql run, and where names resolve. */ db?: { exec?: import('@devops-operator/core').DbExec; resolve?: (host: string) => Promise<string[]> }; /** Tests: how cloud accounts reach their clouds (an emulator, or a refusal). */ cloudFetch?: import('@devops-operator/core').CloudFetch; /** Tests: what the read-only reach calls of a CLI credential answer. */ cliFetch?: import('@devops-operator/core').ReachFetch; /** Tests: the release server of the update check, and its environment. */ release?: { feed?: Feed; env?: NodeJS.ProcessEnv; now?: () => number } } = {}): Promise<number> {
   const fl = parse(args);
   if (fl.pos[0] === 'help' || fl.f.help !== undefined) { io.out(SERVE_HELP); return 0; }
   let everyMs: number;
@@ -497,8 +503,6 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   }
   const cloudOff = process.env.DOP_CLOUD === 'off';
   const cloudPoll = process.env.DOP_CLOUD_POLLER !== 'off';
-  let canvasIn: (ws: string, aliases?: string[]) => boolean;
-  try { canvasIn = parseCanvas(process.env.DOP_CANVAS); } catch (e) { io.err((e as Error).message); return 2; }
   const { loadCatalogue } = await import('@devops-operator/resources');
   // in the core container (compose, not Kubernetes) the host's 127.0.0.1 port arrives from the default gateway
   let peers: string[] = [];
@@ -518,14 +522,18 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   let made: string | undefined;
   type Part = { w: Opened; daemon: InstanceType<typeof core.Daemon>; slack: InstanceType<typeof core.SlackService>; cloud?: InstanceType<typeof core.CloudService>; server: InstanceType<typeof core.ApiServer>; hyperhands: InstanceType<typeof core.HyperhandsLink>; ac: AbortController; done?: Promise<PromiseSettledResult<void>[]> };
   const parts: Part[] = [];
+  const credsStarted = new Set<object>();
   const ac = new AbortController();
   const stop = () => ac.abort();
   const agents = fl.f.agents ?? 'agents';
   const dataRoot = fl.f.data ?? 'data';
   // signed-in browsers, kept over a restart (hashed ids only); a code session lasts DOP_CODE_SESSION_DAYS (30) from its last use
   const sessions = new core.Sessions({ path: join(dataRoot, 'browser-sessions.json'), codeDays: core.codeSessionDays(process.env.DOP_CODE_SESSION_DAYS) });
-  // the people's own look (theme, Canvas, filters): one 600 file for every profile of this server (prefs.ts)
+  // the people's own look (theme, filters): one 600 file for every profile of this server (prefs.ts)
   const prefs = new core.UiPrefs(join(dataRoot, 'ui-prefs.json'));
+  // a newer dop for the dashboard's quiet line: one check for every profile of this server, at most once a day
+  const releaseCheck = new ReleaseCheck({ current: core.buildInfo().version, ...opts.release });
+  const release = () => releaseCheck.view();
   // the Claude connector (OAuth for /api/mcp, docs/mcp.md): one 600 file for every profile, hashes only; DOP_MCP=off or
   // DOP_MCP_OAUTH=off serves none. DOP_OAUTH_ISSUER pins the address; DOP_OAUTH_REDIRECTS adds allowed redirect URIs.
   const oauth = process.env.DOP_MCP === 'off' || process.env.DOP_MCP_OAUTH === 'off' ? undefined
@@ -636,15 +644,45 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const autoFiler = new core.AutoFiler({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, trackers: () => w.connections.trackers(), writes: () => policyWrites(w.settings.catalogue, w.ws), filer, outbox, log });
     // the docs import and the Knowledge page (SPEC §5.6): docs of the Service repositories, read with this profile's connections
     const docs = new core.DocsSync({ know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, hostFor: core.docsHostFor(w.connections), pollers: w.pollers, log });
-    const knowledge = new core.KnowledgeView({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, docs });
+    // a person's own documents (Knowledge → Import) are read with the learn step's model and budget: the learner is made just below
+    const knowledge = new core.KnowledgeView({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, docs, model: w.model, learn: () => learner });
     // the learn step (SPEC §5.6.5): finished tasks, chats with tool use and work items become knowledge (small model, own daily budget)
     const learner = new core.Learner({ store: w.store, know: w.knowledge, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, blocked, log });
+    // why tasks failed (SPEC §5.10.21): rules on every failed or blocked task, a small capped model call when they are not sure; the first turn classifies the old ones
+    const failures = new core.FailureAnalyzer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, blocked, log });
+    // fixing failures by itself (SPEC §5.10.22): safe re-runs once per task and cause, config fixes as W1 proposals
+    const autofix = new core.AutoFixer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, failures, ops: w.op, config: w.settings as unknown as AutofixConfig, model: w.model, blocked, track: (k, p) => runs.track(k, p), log });
+    const failuresLoop = { tick: async () => { const r = await failures.tick(); const a = await autofix.tick(); return { errors: [...r.errors, ...a.errors] }; } };
     const knowSources = new core.KnowledgeSources({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, hostFor: core.docsHostFor(w.connections), log });
     // recheck instead of asking (SPEC §5.6.19): the docs, the node's sources and, in a cluster, its Deployments; read only
     const recheckTree = () => new core.KnowledgeTree(w.settings.catalogue, w.ws, w.knowledge);
     const recheck = new core.Recheck({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, log,
       readers: [core.docsReader(w.knowledge), core.sourcesReader(knowSources), ...(kube ? [core.clusterReader(kube, (node) => { const m = /^service:([^/]+)$/.exec(node); return m ? recheckTree().services.get(m[1]!)?.namespaces ?? [] : []; })] : [])] });
-    const daemon = new core.Daemon({ paused: () => core.readOnlyReason(licence()), docs, learn: learner, vacuum: { tick: async () => { try { await vacuum.tick(); } finally { try { autoApply.tick(); second.tick(); } catch (e) { log(`auto-apply: ${(e as Error).message}`); } void knowSources.tick().catch((e) => log(`knowledge sources: ${(e as Error).message}`)); void recheck.tick().catch((e) => log(`recheck: ${(e as Error).message}`)); } } }, outbox, pollers: w.pollers, operator: w.op, store: w.store, sources, autoFile: autoFiler, watcher: w.watcher, flowScan: { workspace: w.ws, manualMinutes: core.playbookMinutes(() => w.settings.catalogue) }, deliverer: new core.Deliverer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, credential: (n, f) => w.connections.forAgent(n, f), ...(kube ? { kube } : {}) }), trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), runs, settleMs: 1000, taskLink: (k) => core.taskLink(w.settings.catalogue, w.ws, k), ...(w.exec?.broker ? { probes: { broker: w.exec.broker } } : {}), ...(hub ? { pollerHub: hub } : {}), log });
+    // knowledge after a task (SPEC §5.6.21): what a task used or touched, checked once it changed something and when its
+    // pull request is merged; read-only looks through the cluster's read tools (never a write) and the docs search
+    const lookTools = kube ? new Map(core.kubeTools({ server: 'cluster', kube, redact: core.makeRedactor() }).map((t) => [t.name, t])) : new Map();
+    const look = (name: string) => { const t = lookTools.get(name); return t ? async (i: Record<string, string>) => { const r = await t.run(i, new AbortController().signal); if (r.isError) throw new Error(r.text); return r.text; } : undefined; };
+    const afterTask = new core.AfterTask({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, blocked, log,
+      verifiers: Object.fromEntries((['k8s_list', 'k8s_get', 'k8s_describe', 'k8s_events'] as const).flatMap((n) => { const f = look(n); return f ? [[n, f]] : []; })),
+      prMerged: async (task, pr) => {
+        const t = w.connections.trackers().find((x) => x.ticketState && x.repository && x.repository.toLowerCase() === pr.repo.toLowerCase());
+        if (!t) return undefined;
+        try { return (await t.ticketState!(task, pr)) === 'merged'; } catch { return undefined; }
+      } });
+    // learned facts about a team with a knowledge repository go there as a pull request (SPEC §5.20.4)
+    const memoryPr = new core.MemoryProposer({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, writes: () => policyWrites(w.settings.catalogue, w.ws), log,
+      writer: (credential) => {
+        const g = w.connections.gitea(credential, 'learned facts pull request');
+        const site = g.url.replace(/\/+$/, '');
+        return { ...core.giteaWriter({ url: site, token: g.token }), async defaultBranch(repo: string) {
+          const r = await fetch(`${site}/api/v1/repos/${repo}`, { headers: { Authorization: `token ${g.token}`, Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+          if (!r.ok) throw new Error(`Gitea answered ${r.status} for ${repo}`);
+          return String(((await r.json()) as { default_branch?: string }).default_branch ?? 'main');
+        } };
+      } });
+    // the API server of this profile, made below: the daemon's on-call rounds, the chat and Hyperhands reach it late
+    let apiRef: InstanceType<typeof core.ApiServer> | undefined;
+    const daemon = new core.Daemon({ paused: () => core.readOnlyReason(licence()), oncall: { tick: () => apiRef?.oncall.tick() ?? Promise.resolve() }, docs, learn: learner, failures: failuresLoop, vacuum: { tick: async () => { try { await vacuum.tick(); } finally { try { autoApply.tick(); second.tick(); } catch (e) { log(`auto-apply: ${(e as Error).message}`); } try { chatAccess?.tick(); } catch (e) { log(`chat access: ${(e as Error).message}`); } try { chatAnswers.tick(); } catch (e) { log(`chat answers: ${(e as Error).message}`); } void knowSources.tick().catch((e) => log(`knowledge sources: ${(e as Error).message}`)); void recheck.tick().catch((e) => log(`recheck: ${(e as Error).message}`)); void afterTask.tick().catch((e) => log(`knowledge after a task: ${(e as Error).message}`)); void memoryPr.tick().catch((e) => log(`memory pull requests: ${(e as Error).message}`)); } } }, outbox, pollers: w.pollers, operator: w.op, store: w.store, sources, autoFile: autoFiler, watcher: w.watcher, flowScan: { workspace: w.ws, manualMinutes: core.playbookMinutes(() => w.settings.catalogue) }, deliverer: new core.Deliverer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, credential: (n, f) => w.connections.forAgent(n, f), ...(kube ? { kube } : {}) }), trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), runs, settleMs: 1000, taskLink: (k) => core.taskLink(w.settings.catalogue, w.ws, k), ...(w.exec?.broker ? { probes: { broker: w.exec.broker } } : {}), ...(hub ? { pollerHub: hub } : {}), log });
     hub?.connect({ intakes: daemon, sources, checks: w.watcher });
     if (hub) w.watcher.placedBy(hub);
     // the chat may propose a cluster change: a task that waits for approval, driven by the loop like any other
@@ -656,6 +694,10 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     let chatIssues: InstanceType<typeof core.ChatIssues> | undefined;
     // the chat creates when the person asks (chat-direct.ts): issues, dop tasks and new chats, with Undo
     let chatDirect: InstanceType<typeof core.ChatDirect> | undefined;
+    // rights from the chat (chat-access.ts): the minimal right as a card; the person's click, the normal W1 approval
+    let chatAccess: InstanceType<typeof core.ChatAccess> | undefined;
+    // answers from the chat (chat-answers.ts): the drafted answers a task waits for as a card; the person's click sends them
+    const chatAnswers = new core.ChatAnswers({ store: w.store, workspace: w.ws, log });
     // a conversation about a node of the knowledge tree (SPEC §5.6.12): answered from its facts and docs, fact changes only proposed
     // "remember: …" in any chat (SPEC §5.6.14): one confirmed fact of the person, Undo and Move on its card
     const memory = new core.ChatMemory({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
@@ -663,7 +705,11 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const branch = new core.BranchConfirm({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
     const answerKnowledge = new core.AnswerKnowledge({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, log });
     const knowledgeChat: InstanceType<typeof core.KnowledgeChat> = new core.KnowledgeChat({ store: w.store, know: w.knowledge, workspace: w.ws, view: () => knowledge, model: w.model, modelId: (): string => chat.modelOf() ?? core.LEARN_DEFAULTS.model });
-    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked(), direct: () => chatDirect });
+    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, onDuty: (ru) => apiRef?.oncall.whoWords(ru) ?? 'The on-call schedules are not read yet.', blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked(), direct: () => chatDirect, access: () => chatAccess, answers: () => chatAnswers });
+    chatAccess = new core.ChatAccess({
+      store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, settings: () => core.accessSettings(w.settings, w.store), log,
+      solo: () => !!apiRef?.solo().on, resume: (id, text) => { chat.resume(id, text); },
+    });
     chatIssues = new core.ChatIssues({
       store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, chat, outbox, model: w.model, blocked, log,
       writes: () => policyWrites(w.settings.catalogue, w.ws), trackers: () => w.connections.trackers(),
@@ -672,6 +718,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     chatDirect = new core.ChatDirect({
       store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, issues: () => chatIssues, log,
       solo: () => !!apiRef?.solo().on,
+      // a task made in the chat carries the conversation's service (its page, or the one the person named)
+      services: () => knowledge,
       tasks: {
         // as `dop task new`: CHAT-n, the loop picks it up
         open: (by, i) => {
@@ -722,7 +770,6 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     // MCP (SPEC §5.3 b): tokens of their own, with scopes; DOP_MCP=off serves no /api/mcp
     const mcpTokens = process.env.DOP_MCP === 'off' ? undefined : new core.ApiTokens(mcpTokensPath(fl, w.ws));
     // the Hyperhands service (SPEC §5.14): off until a person links it; DOP_HYPERHANDS=off keeps it off
-    let apiRef: InstanceType<typeof core.ApiServer> | undefined;
     const hyperhands = new core.HyperhandsLink({
       store: w.store, workspace: w.ws, connections: w.connections.rawStore, statePath: join(dataRoot, w.ws, 'hyperhands.json'),
       backend: () => apiRef!.mcpBackend(), version: core.buildInfo().version, disabled: process.env.DOP_HYPERHANDS === 'off', log,
@@ -736,21 +783,46 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const hostHelper = core.hostHelperFromEnv();
     // without a host helper (dop in a cluster or on a server) the person sends the scan from their own machine
     const discover = new core.DiscoverService({ workspace: w.ws, store: w.store, settings: () => w.settings, know: w.knowledge, helper: () => hostHelper, statePath: join(dataRoot, w.ws, 'discover.json') });
+    // the sign-ins of the person's own CLIs (docs/cli-credentials.md): asked at start where a host helper runs, offered
+    // once in the Inbox, connected by a person only, by reference; DOP_CLI_CREDS=off asks nothing
+    // dop under another user (a service account, Podman under it): the person's own helper (dop helper), DOP_PERSON_HELPER
+    const personHelper = core.personHelperFromEnv();
+    // the encrypted credentials file (dop local up --creds-file): one per core, locked at start, unlocked by a person
+    const credsFile = core.credsFileFromEnv({ statePath: join(dataRoot, 'creds-file.json'), log });
+    const credsCtx = { workspace: w.ws, settings: () => w.settings, store: w.store };
+    // a native dop (dop local up --native): its local folders and, with --whole-home, the consent gate of the workers
+    const native = core.nativeRuntime();
+    native?.configure(dataRoot, log);
+    const cliCreds = process.env.DOP_CLI_CREDS === 'off' ? undefined : new core.CliCredsService({
+      workspace: w.ws, store: w.store, settings: () => w.settings, helper: () => hostHelper, ...(personHelper ? { personHelper: () => personHelper } : {}), runAs: core.runContext(),
+      connections: w.connections, statePath: join(dataRoot, w.ws, 'cli-creds.json'), log,
+      ...(opts.cliFetch ? { fetch: opts.cliFetch } : {}),
+    });
     // cloud accounts by federation (SPEC §5.18): read-only, credentials in memory only; nothing minted without the issuer
     const cloud = cloudOff ? undefined : new core.CloudService({ workspace: w.ws, catalogue: () => w.settings.catalogue, ...(issuer ? { issuer } : {}), store: w.store, pollers: w.pollers, log, ...(opts.cloudFetch ? { fetch: opts.cloudFetch } : {}) });
     cloud?.register();
     const server = new core.ApiServer({
       ...(cloud ? { cloud } : {}), ...(issuer ? { issuer } : {}),
-      licence, hyperhands, prefs, transfer, discover, ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
+      licence, hyperhands, prefs, release, transfer, discover, ...(cliCreds ? { cliCreds } : {}), ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
       ...(w.model instanceof core.RoutedModel ? { models: w.model } : {}),
-      replier: (a) => slack.replier(a), sources, chat, chatIssues, chatDirect, knowledgeChat, memory, answerKnowledge, branch, knowSources, recheck, suggester, askSuggester, learner, reviewer, quick, autoApply, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
-      build: buildId(), store: w.store, operator: w.op, runs, wip, ...(w.exec?.pools ? { workerPools: w.exec.pools } : {}), sessions, catalogue: w.settings.catalogue, settings: w.settings, connections: w.connections, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}), ...(soloOwner ? { soloOwner } : {}), ...(twoPerson !== undefined ? { twoPerson } : {}), canvas: canvasIn(w.ws),
+      replier: (a) => slack.replier(a), sources, chat, chatIssues, chatDirect, chatAccess, chatAnswers, knowledgeChat, memory, answerKnowledge, branch, knowSources, recheck, afterTask, suggester, askSuggester, learner, failures, autofix, reviewer, quick, autoApply, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
+      build: buildId(), store: w.store, operator: w.op, runs, wip, ...(w.exec?.pools ? { workerPools: w.exec.pools } : {}), sessions, catalogue: w.settings.catalogue, settings: w.settings, connections: w.connections, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}), ...(soloOwner ? { soloOwner } : {}), ...(twoPerson !== undefined ? { twoPerson } : {}),
       trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), filer, autoFiler, outbox, profiles,
-      health: () => core.credentialHealth(w.store, w.ws, (n) => !!w.settings.catalogue.find('Credential', n, w.ws)?.resource), log, ui: (p) => uiFile(p),
+      health: () => withGone(core.credentialHealth(w.store, w.ws, (n) => !!w.settings.catalogue.find('Credential', n, w.ws)?.resource), [...(cliCreds?.health() ?? []), ...(credsFile?.health(credsCtx) ?? [])]), log, ui: (p) => uiFile(p),
+      ...(credsFile ? { credsFile } : {}), ...(native ? { native } : {}),
       // production health (SPEC §11.6): environments people set and first-seen times beside the profile's state
+      // on call (SPEC §5.21): a page leaves the bell through the connected Slack bot; e-mail and Telegram are not set up here
+      page: {
+        send: (channel, to, text) => (channel === 'slack' ? slack.page(to, text) : Promise.resolve({ ok: false, note: `no ${channel === 'email' ? 'e-mail' : 'Telegram'} sender in this install` })),
+        channels: () => ({ slack: slack.canPage(), email: false, telegram: false }),
+      },
       prod: { path: join(dataRoot, w.ws, 'prod.json'), facts: () => w.knowledge.listFacts({ status: ['confirmed'], limit: 3000 }).map((f) => ({ node: f.node, text: f.text })) },
     });
     apiRef = server;
+    cliCreds?.start();
+    // one timer for the file (the idle lock, end dates) and one scan of the home, whatever the number of profiles
+    if (credsFile && !credsStarted.has(credsFile)) { credsStarted.add(credsFile); credsFile.start(); }
+    if (native?.wholeHome && !credsStarted.has(native.wholeHome)) { credsStarted.add(native.wholeHome); native.wholeHome.start(); }
     if (soloOwner) { const st = server.solo(); log(`solo owner mode: ${st.on ? `on for ${st.owner}` : `off (${st.why})`}`); }
     { const tp = server.twoPerson(); if (!tp.on) log(`two-person rule: off in ${w.ws} (${tp.why}): any person signed in with a code approves any change, their own too`); }
     const x: Part = { w, daemon, slack, server, hyperhands, ...(cloud ? { cloud } : {}), ac: new AbortController() };
@@ -776,6 +848,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   opts.signal?.addEventListener('abort', stop, { once: true });
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+  const stray = await strayGuard(io);
   try {
     const a = await server.listen(port, host);
     io.out(`dop ${names.join(', ')}: API on http://${host}:${a.port}, loop every ${everyMs / 1000}s, up to ${wip} tickets at once${names.length > 1 ? ' in each profile' : ''}`);
@@ -793,9 +866,41 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    stray.off();
     await server.close();
     for (const x of parts.splice(0)) { await x.done; await closeOne(x.w); }
   }
+}
+
+/**
+ * The last guard of a serving core: a store that is away for now (its cluster busy, electing, a call over its budget)
+ * must never end the process, wherever the failure surfaces. Each part catches it itself (the loop, the streams, the
+ * requests); one that slips out of a timer or a promise nobody awaits is written to the log (at most once a minute)
+ * and the process goes on. Anything else ends the process as Node would (its stack, exit 1), unless another handler
+ * (a test runner) takes it.
+ */
+export async function strayGuard(io: Pick<Io, 'err'>, exit: (code: number) => void = (c) => process.exit(c)): Promise<{ off: () => void; skipped: () => number }> {
+  const { storeAway } = await import('@devops-operator/state');
+  let said = 0, skipped = 0;
+  const onError = (e: unknown) => {
+    if (storeAway(e)) {
+      skipped++;
+      if (Date.now() - said >= 60_000) { said = Date.now(); io.err(`store away: a background step skipped (${String((e as Error)?.message ?? e).split('\n')[0]!.slice(0, 200)}); ${skipped} since start`); }
+      return;
+    }
+    if (process.listenerCount('uncaughtException') > 1) return;
+    io.err(e instanceof Error ? (e.stack ?? e.message) : String(e));
+    exit(1);
+  };
+  const onRejection = (r: unknown) => {
+    if (storeAway(r)) return onError(r);
+    // as without a handler: an unhandled rejection is an uncaught exception
+    if (process.listenerCount('unhandledRejection') > 1) return;
+    onError(r);
+  };
+  process.on('uncaughtException', onError);
+  process.on('unhandledRejection', onRejection);
+  return { off: () => { process.off('uncaughtException', onError); process.off('unhandledRejection', onRejection); }, skipped: () => skipped };
 }
 
 /** DOP_POLLER_TOKENS_DIR: the file of each poller deployment, and what its token may do. */
@@ -850,5 +955,18 @@ async function profileNames(fl: { f: Record<string, string> }, io: Io): Promise<
   const no = want.filter((x) => !have.includes(x));
   if (no.length || !want.length) { io.err(`unknown workspace "${no.join(', ')}" (one of ${have.join(', ') || 'none'})`); return undefined; }
   for (const x of want) if (k.archived.includes(x)) io.err(`warning: profile ${x} is archived in Settings → Profiles; --ws serves it anyway`);
+  const left = leftProfiles(fl.f.data ?? 'data', [...have, ...k.archived, ...Object.keys(k.aliases)]);
+  if (left.length) io.err(`warning: ${left.join(', ')} ${left.length === 1 ? 'has' : 'have'} a config.db in ${fl.f.data ?? 'data'} but ${left.length === 1 ? 'is' : 'are'} not in the resource folder ${agents}, so ${left.length === 1 ? 'it is' : 'they are'} not served: mount the folder ${left.length === 1 ? 'it' : 'they'} came from at /op/agents (or --agents); the image's own folder starts empty since the examples left it (docs/upgrade.md)`);
   return { names: want, folder: want.filter((x) => k.folder.includes(x)), all: k.folder };
+}
+
+/**
+ * Profiles whose data is there (a config.db) but that neither the folder nor Settings → Profiles names: a profile of
+ * a folder that is no longer mounted, such as the examples the image once copied into /op/agents. Only said, never
+ * opened: the data stays as it is.
+ */
+export function leftProfiles(data: string, known: string[]): string[] {
+  let names: string[];
+  try { names = readdirSync(data, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch { return []; }
+  return names.filter((n) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(n) && !known.includes(n) && existsSync(join(data, n, 'config.db'))).sort();
 }

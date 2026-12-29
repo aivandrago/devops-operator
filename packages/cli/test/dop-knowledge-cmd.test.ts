@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CredStore } from '../src/tui/creds.js';
-import { knowledge, knowledgePlanLines, type KnowledgePlanView } from '../src/tui/knowledge-cmd.js';
+import { docsPlanLines, knowledge, knowledgePlanLines, type DocsPlanView, type KnowledgePlanView } from '../src/tui/knowledge-cmd.js';
 import type { ProfileIo } from '../src/tui/profile-cmd.js';
 
 const plan: KnowledgePlanView = {
@@ -24,6 +24,13 @@ const plan: KnowledgePlanView = {
   counts: { new: 2, changed: 1, same: 1, duplicate: 1, conflict: 0, invalid: 0, skipped: 0, masked: 1, create: 1, learned: 1 },
   masked: [{ ref: 'F6', field: 'text', kinds: ['github-token'] }],
 };
+const docsPlan = (extracted: boolean): DocsPlanView => ({
+  kind: 'documents', name: 'hs', file: 'DevOps KB.md', format: 'md', layout: 'folders', root: 'org:acme', rootTitle: 'Acme', nodes: [],
+  files: [{ path: 'DevOps KB.md', node: 'org:acme', action: 'use', sections: 3, encoding: 'windows-1251' }], skipped: [],
+  facts: extracted ? [{ ref: 'D1', node: 'org:acme', file: 'DevOps KB.md', heading: 'KB > Deploys', text: 'Deploys go through Argo CD.', plan: 'new' }] : [],
+  ai: { on: true, model: 'claude-haiku-5-5', calls: 1, estimateUsd: 0.02, capUsd: 0.5, extracted, unread: 0, ...(extracted ? { costUsd: 0.004 } : {}) },
+  counts: { files: 1, sections: 3, new: extracted ? 1 : 0, same: 0, duplicate: 0, invalid: 0, masked: 0, create: 0 },
+});
 const AGE = Buffer.concat([Buffer.from('age-encryption.org/v1\n-> scrypt c2FsdA 18\nbW9jaw\n--- aGVhZA\n'), Buffer.from([0, 1, 2, 250])]);
 
 function stand(o: { workspace?: string } = {}) {
@@ -42,6 +49,8 @@ function stand(o: { workspace?: string } = {}) {
       return Response.json({ name: 'hs', filename: 'hs.knowledge.json', file: file.toString('base64'), bytes: file.length, sha256: 'ab'.repeat(32), counts: { facts: 7, learned: 2, nodes: 5, ...(body.format === 'md' ? { files: 3 } : {}) }, masked: [{ ref: 'F1' }],
         ...(body.layout === 'files' ? { files: [{ path: 'README.md', text: '# hs\n' }, { path: 'acme/billing.md', text: '---\nnode: "service:billing"\n---\n' }] } : {}) });
     }
+    if (p === '/api/knowledge/import/plan' && /\.(md|txt)$/.test(body.name ?? '')) return Response.json(docsPlan(body.extract === true));
+    if (p === '/api/knowledge/import' && body.mode) return Response.json({ batch: { id: 'I5', counts: { facts: body.mode === 'facts' ? 1 : 0, confirmed: 0, learned: 0, nodes: 0, docs: 1 } }, failed: [] });
     if (p === '/api/knowledge/import/plan') return Response.json(body.keepStatus ? { ...plan, keepStatus: { asked: true, allowed: false, why: 'the file was exported by boris' } } : plan);
     if (p === '/api/knowledge/import') return Response.json({ batch: { id: 'I4', counts: { facts: 3, confirmed: 0, learned: 1, nodes: 1 } }, failed: [] });
     if (p === '/api/knowledge/imports') return Response.json({ imports: [{ id: 'I4', at: Date.parse('2026-12-25T11:00:00Z'), by: 'anna', from: 'hs', keepStatus: false, counts: { facts: 3 } }] });
@@ -129,9 +138,25 @@ describe('dop knowledge import', () => {
     mkdirSync(join(kb, 'acme'), { recursive: true });
     writeFileSync(join(kb, 'README.md'), '---\nschema: "dop.knowledge/v1"\n---\n');
     writeFileSync(join(kb, 'acme', 'billing.md'), '---\nnode: "service:billing"\n---\n');
-    writeFileSync(join(kb, 'notes.txt'), 'not markdown');
+    writeFileSync(join(kb, 'logo.png'), 'not text');
     expect(await knowledge(['import', 'hs', kb, '--yes'], s.io)).toBe(0);
     expect(s.sent.at(-1)!.body.files.map((f: { path: string }) => f.path).sort()).toEqual(['README.md', 'acme/billing.md']);
+  });
+
+  it('your own Markdown: the documents plan, documents only by default, --extract brings the facts in', async () => {
+    const s = stand();
+    const dir = mkdtempSync(join(tmpdir(), 'dop-kdoc-'));
+    writeFileSync(join(dir, 'DevOps KB.md'), '# KB\n\n## Deploys\n\nDeploys go through Argo CD.\n');
+    expect(await knowledge(['import', 'hs', join(dir, 'DevOps KB.md'), '--yes'], s.io)).toBe(0);
+    const text = s.out.join('\n');
+    expect(text).toContain('Your own Markdown (not a dop export): DevOps KB.md, into hs');
+    expect(text).toContain('read as windows-1251');
+    expect(text).toContain('--extract reads 1 part with claude-haiku-5-5: at most $0.02 (cap $0.5)');
+    expect(s.sent.at(-1)!.body).toMatchObject({ name: 'DevOps KB.md', mode: 'documents', extract: false });
+    expect(s.out.at(-2)).toBe('import I5: 1 document, 0 facts to review, 0 nodes created');
+    expect(await knowledge(['import', 'hs', join(dir, 'DevOps KB.md'), '--extract', '--one', '--node', 'payments', '--yes'], s.io)).toBe(0);
+    expect(s.sent.at(-1)!.body).toMatchObject({ mode: 'facts', extract: true, layout: 'one', root: 'payments' });
+    expect(docsPlanLines(docsPlan(true)).join('\n')).toContain('+ D1 new on org:acme: Deploys go through Argo CD.\n    DevOps KB.md › KB > Deploys');
   });
 
   it('an encrypted file asks its passphrase; imports and undo list and take back a batch', async () => {

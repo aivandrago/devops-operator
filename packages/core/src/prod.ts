@@ -79,11 +79,18 @@ export interface ProdInputs {
   /** A finding a person muted (finding actions): it raises no signal. */
   findingMuted?: (f: Finding) => boolean;
   tasks: { key: string; title: string; state: string; env?: string; updated: number }[];
+  /** dop's questions to a person that were reminded at least once (SPEC §7.4): the bell rings for a production or staging task. */
+  questions?: { task: string; title: string; env?: string; at: number; reminders: number }[];
   facts: { node: string; text: string }[];
   /** The SKT events of a machine since a time (machine_events). */
   machineEvents?: (source: string, node: string, since: number) => { at: number; reason: string; message: string }[];
   /** dop's own embedded store, when it is written beside SQLite: a failure, or side-by-side reads that differed. */
-  store?: { error?: string; diffs: number; lastDiffAt?: number; cluster?: string };
+  store?: { error?: string; diffs: number; lastDiffAt?: number; cluster?: string;
+    /**
+     * The record mode on the store cluster: its newest backup is late (older than the warning threshold, 26 h for the
+     * daily backup: a warning) or bad (older than the bad one, 50 h, or none: high).
+     */
+    backup?: { why: string; lastOkAt?: number; level?: 'late' | 'bad' } };
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -209,7 +216,7 @@ export function resolveEnvs(inp: ProdInputs, overrides: Record<string, EnvOverri
 
 // ---------------------------------------------------------------- signals
 export type ProdSeverity = 'critical' | 'high' | 'warning';
-export type SignalKind = 'alert' | 'probe' | 'silent' | 'source' | 'ward' | 'skt' | 'task' | 'store';
+export type SignalKind = 'alert' | 'probe' | 'silent' | 'source' | 'ward' | 'skt' | 'task' | 'store' | 'question';
 
 export interface ProdSignal {
   /** Stable while the problem lasts: the mute and the first-seen time hang on it. */
@@ -304,7 +311,7 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
     const env = envOf('source', s.name);
     if (!env || !WATCHED.has(env) || !s.enabled || s.ok === undefined || (s.ok && !s.stale)) continue;
     out.push({ id: `source:${s.name}`, kind: 'source', env, severity: 'high', title: s.stale ? `No push: ${s.stale}` : `Cannot read: ${s.note || 'it fails'}`.slice(0, 200),
-      where: `source ${s.name}`, subject: subjectKey('source', s.name), ...(s.at ? { since: s.at } : {}), link: s.kind === 'Intake' ? '#sources' : `#op/${enc(s.type)}/${enc(s.name)}`, source: s.name, fp: s.stale ? 'stale' : 'failing' });
+      where: `source ${s.name}`, subject: subjectKey('source', s.name), ...(s.at ? { since: s.at } : {}), link: s.kind === 'Intake' ? '#connections/reads' : `#op/${enc(s.type)}/${enc(s.name)}`, source: s.name, fp: s.stale ? 'stale' : 'failing' });
   }
   // a new (or changed, not seen yet) critical or high Ward finding on a production cluster
   for (const f of inp.findings) {
@@ -339,11 +346,28 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
           link: '#settings/health', since: inp.store.lastDiffAt!, fp: String(inp.store.diffs) });
     }
   }
+  // the record mode on the store cluster: the newest backup is late or bad (the gate Health shows); cleared when one is fresh
+  if (inp.store?.backup && !inp.store.error) {
+    const env = envOf('cluster', inp.store.cluster) ?? 'production';
+    if (WATCHED.has(env)) {
+      const b = inp.store.backup;
+      const bad = b.level !== 'late';
+      out.push({ id: 'store:backup', kind: 'store', env, severity: bad ? 'high' : 'warning', title: `dop's store cluster: ${b.why}`.slice(0, 200), where: 'dop itself',
+        link: '#settings/health', ...(b.lastOkAt ? { since: b.lastOkAt } : {}), fp: `${b.lastOkAt ? String(b.lastOkAt) : 'none'}${bad ? ':bad' : ''}` });
+    }
+  }
   // a dop task that worked on production and failed in the last 24 hours
   for (const t of inp.tasks) {
     const env = normEnv(t.env);
     if (t.state !== 'Failed' || !env || !WATCHED.has(env) || now - t.updated > 24 * HOUR) continue;
     out.push({ id: `task:${t.key}`, kind: 'task', env, severity: 'high', title: `dop task failed: ${t.title}`.slice(0, 200), where: `task ${t.key}`, since: t.updated, link: `#task/${enc(t.key)}`, task: t.key, fp: 'failed' });
+  }
+  // a question of a production or staging task that waits past its first reminder: each reminder rings again (fp)
+  for (const q of inp.questions ?? []) {
+    const env = normEnv(q.env);
+    if (!env || !WATCHED.has(env) || q.reminders < 1) continue;
+    const h = Math.max(1, Math.round((now - q.at) / HOUR));
+    out.push({ id: `question:${q.task}`, kind: 'question', env, severity: 'warning', title: `dop's question waits ${h} h for an answer: ${q.title}`.slice(0, 200), where: `task ${q.task}`, since: q.at, link: `#task/${enc(q.task)}`, task: q.task, fp: `r${q.reminders}` });
   }
   return out;
 }

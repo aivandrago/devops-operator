@@ -284,6 +284,45 @@ describe('auto-filing: the engine', () => {
     expect(w.auto.status()).toMatchObject({ on: false, why: expect.stringContaining('no rule') });
   });
 
+  it('names a gitea intake that lists repositories: its first repository files (SPEC §5.20)', async () => {
+    const list = { apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Intake', metadata: { name: 'gitea', workspace: 'acme' }, spec: { type: 'gitea', labels: ['devops'], coordinator: 'coordinator', repositories: [{ repository: 'acme/ops', as: 'gitea-ops' }, { repository: 'acme/two', as: 'gitea-two' }] } };
+    const cat = catalogue({ tracker: 'gitea', kinds: ['source'] }, [{ kind: 'Intake', name: 'gitea', workspace: 'acme', doc: list, label: 'test' }]);
+    expect(cat.entries.find((x) => x.kind === 'Policy' && x.name === 'default')!.errors).toEqual([]);
+    const two = fake('Gitea', 'gitea-two', ['acme/two#1']);
+    const ops = fake('Gitea', 'gitea-ops', ['acme/ops#1']);
+    two.via = 'gitea'; ops.via = 'gitea';
+    const w = world({ cat, trackers: [ops, two] });
+    w.store.upsertFinding(finding({ kind: 'source', key: 'source:alert-prom-staging:gap', data: { source: 'alert-prom-staging' } }));
+    expect((await w.auto.run()).filed).toEqual(['acme/ops#1']);
+    expect([ops.filed.length, two.filed.length]).toEqual([1, 0]);
+    expect(w.auto.status().tracker).toMatchObject({ intake: 'gitea', fileIn: 'Gitea gitea-ops' });
+  });
+
+  it('route owner: the ticket goes to the Tickets repository of the service\'s team, the default without one; audited with why (SPEC §5.20.3)', async () => {
+    const V = 'dop.hypersurgery.dev/v1alpha1';
+    const list = { apiVersion: V, kind: 'Intake', metadata: { name: 'gitea', workspace: 'acme' }, spec: { type: 'gitea', labels: ['devops'], coordinator: 'coordinator', repositories: [{ repository: 'acme/ops', as: 'gitea-ops' }, { repository: 'acme/two', as: 'gitea-two', owner: 'org:platform' }] } };
+    const co = { apiVersion: V, kind: 'OrgUnit', metadata: { name: 'acme-co', workspace: 'acme' }, spec: { level: 'company' } };
+    const team = { apiVersion: V, kind: 'OrgUnit', metadata: { name: 'platform', workspace: 'acme' }, spec: { level: 'team', parent: 'acme-co' } };
+    const svc = { apiVersion: V, kind: 'Service', metadata: { name: 'billing', workspace: 'acme' }, spec: { team: 'platform', namespaces: ['billing'] } };
+    const cat = catalogue({ tracker: 'gitea-ops', kinds: ['source'], route: 'owner' }, [
+      { kind: 'Intake', name: 'gitea', workspace: 'acme', doc: list, label: 'test' }, { kind: 'OrgUnit', name: 'acme-co', workspace: 'acme', doc: co, label: 'test' },
+      { kind: 'OrgUnit', name: 'platform', workspace: 'acme', doc: team, label: 'test' }, { kind: 'Service', name: 'billing', workspace: 'acme', doc: svc, label: 'test' },
+    ]);
+    expect(cat.invalid.map((x) => `${x.kind} ${x.name}: ${x.errors.join()}`)).toEqual([]);
+    const two = fake('Gitea', 'gitea-two', ['acme/two#1']);
+    const ops = fake('Gitea', 'gitea-ops', ['acme/ops#1']);
+    two.via = 'gitea'; ops.via = 'gitea';
+    const w = world({ cat, trackers: [ops, two] });
+    w.store.upsertFinding(finding({ kind: 'source', key: 'source:alert-prom-staging:gap', title: 'billing alerts may never fire', data: { source: 'alert-prom-staging', namespace: 'billing' } }));
+    w.store.upsertFinding(finding({ kind: 'source', key: 'source:alert-prom-staging:noise', title: 'node-7 kernel limits', data: { source: 'alert-prom-staging' } }));
+    expect(w.auto.status().next.map((n) => [n.key, n.to, n.by])).toEqual([['source:alert-prom-staging:gap', 'gitea-two', 'owner'], ['source:alert-prom-staging:noise', 'gitea-ops', 'default']]);
+    expect((await w.auto.run()).filed.sort()).toEqual(['acme/ops#1', 'acme/two#1']);
+    expect([ops.filed.length, two.filed.length]).toEqual([1, 1]);
+    expect(two.filed[0]!.description).toContain('Where: goes to acme/two because service billing belongs to team platform.');
+    const audit = w.store.auditOf(['finding.ticket']).map((a) => a.data.route);
+    expect(audit).toContain('goes to acme/two because service billing belongs to team platform');
+  });
+
   it('the loop runs it after a flow scan and after a read that adds findings', async () => {
     const t = fake('Gitea', 'gitea-sandbox', ['a/b#1', 'a/b#2']);
     const w = world({ autoFile: { tracker: 'gitea-sandbox', kinds: ['source'] }, trackers: [t] });

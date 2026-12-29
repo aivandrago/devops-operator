@@ -34,7 +34,7 @@ services:
     command: [
       "server", "docker-proxy", "--listen", "/run/dop-docker/docker.sock",
       "--image", "${DOP_TOOLBOX:-registry.example.com/dop/dop-toolbox:latest}",
-      "--workspace", "${DOP_WS:-acme}",
+      "--workspace", "${DOP_WS:-main}",
       "--network", "dop-workers",
       "--db-image", "${DOP_DB_RUNNER:-registry.example.com/dop/dop-db-runner:latest}",
       "--db-network", "bridge",

@@ -1,7 +1,7 @@
 /**
  * Settings regrouped (owner 2026-12-22): Access is People · Permissions · Devices & sessions · Credentials (dop → others:
  * stored tokens and keys, keyless cloud accounts) · Tokens for dop (others → dop: MCP, webhooks); auto-filing is
- * Infrastructure → Findings → tickets beside Pollers; Workspace has one Profiles item, the current profile first and open
+ * AI → Findings → tickets (Infrastructure until 2026-12-27), Infrastructure → Repositories; Workspace has one Profiles item, the current profile first and open
  * with its settings. Every old address lands on the new page.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the previews (1440, dusk).
  */
@@ -14,6 +14,7 @@ import { stepAt, totp } from '@devops-operator/core';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
+import { ddPick, ddValue, ddText } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -50,10 +51,10 @@ async function world() {
   return { url: `http://127.0.0.1:${port}`, code, stop: async () => { ac.abort(); await done; } };
 }
 
-const PAGES = ['workspace/profile', 'workspace/profiles', 'access/permissions', 'access/people', 'access/credentials', 'access/cloud', 'access/sign-ins', 'access/mcp', 'access/webhooks', 'access/tokens', 'ai/autofile', 'infrastructure/findings-tickets'];
+const PAGES = ['workspace/profile', 'workspace/profiles', 'access/permissions', 'access/people', 'access/credentials', 'access/cloud', 'access/sign-ins', 'access/mcp', 'access/webhooks', 'access/tokens', 'ai/autofile', 'infrastructure/findings-tickets', 'ai/findings-tickets', 'infrastructure/repositories'];
 
 describe.runIf(!!PW)('Settings regrouped', () => {
-  it('Access by direction, Findings → tickets beside Pollers, one Profiles item; old addresses land', async () => {
+  it('Access by direction, Findings → tickets in AI, Repositories, one Profiles item; old addresses land', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -74,12 +75,18 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       // Access: by who and by direction
       await page.goto(`${w.url}/#settings/access`);
       await page.waitForSelector('[data-set-intro=access]');
-      expect(await page.$$eval('[data-settings-side] [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/permissions', 'access/rules', 'access/devices', 'access/credentials', 'access/tokens']);
-      expect(await page.$$eval('[data-settings-side] [data-set-item^="infrastructure/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/tools', 'infrastructure/pollers', 'infrastructure/findings-tickets', 'infrastructure/health', 'infrastructure/hyperhands']);
-      expect(await page.$$eval('[data-settings-side] [data-set-item^="workspace/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['workspace/profiles', 'workspace/appearance']);
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/devices', 'access/tokens']);
+      expect(await page.$$eval('[data-settings-side] [data-set-item^="infrastructure/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/pollers', 'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands']);
+      expect(await page.$$eval('[data-settings-side] [data-set-item^="ai/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['ai/agents', 'ai/models', 'ai/knowledge', 'ai/findings-tickets']);
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="workspace/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['workspace/profiles', 'workspace/deleted']);
       // the old addresses land
-      for (const [from, to] of [['access/sign-ins', 'access/credentials'], ['access/sign-ins/cloud', 'access/credentials/cloud'], ['access/cloud', 'access/credentials/cloud'], ['access/mcp', 'access/tokens/mcp'], ['access/webhooks', 'access/tokens/webhooks'],
-        ['ai/autofile', 'infrastructure/findings-tickets'], ['workspace/profile', 'workspace/profiles']] as const) {
+      // the sign-ins are Connections → All sign-ins now (owner 2026-12-28)
+      for (const [from, to] of [['access/sign-ins', '#connections/sign-ins'], ['access/sign-ins/cloud', '#connections/sign-ins/cloud'], ['access/cloud', '#connections/sign-ins/cloud'], ['access/credentials', '#connections/sign-ins']] as const) {
+        await page.goto(`${w.url}/#settings/${from}`);
+        await page.waitForFunction((t) => location.hash === t, to);
+      }
+      for (const [from, to] of [['access/mcp', 'access/tokens/mcp'], ['access/webhooks', 'access/tokens/webhooks'],
+        ['ai/autofile', 'ai/findings-tickets'], ['infrastructure/findings-tickets', 'ai/findings-tickets'], ['workspace/profile', 'workspace/profiles'], ['access/permissions', 'access/rules/permissions']] as const) {
         await page.goto(`${w.url}/#settings/${from}`);
         await page.waitForFunction((t) => location.hash === t, `#settings/${to}`);
       }
@@ -91,7 +98,7 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       await page.goto(`${w.url}/#settings/access/permissions`);
       await page.waitForSelector('[data-perm-people] a[href="#settings/access/people"]');
       // Credentials (Sign-ins until 2026-12-26): dop → others, two kinds with their badges; every credential says who uses it or that nobody does
-      await page.goto(`${w.url}/#settings/access/credentials`);
+      await page.goto(`${w.url}/#connections/sign-ins`);
       await page.waitForSelector('[data-sign-group=cloud]');
       expect(await page.getAttribute('[data-direction]', 'data-direction')).toBe('out');
       expect(await page.textContent('[data-sign-group=keys] [data-sign-badge]')).toBe('stored secret');
@@ -106,14 +113,14 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       expect(await page.getAttribute('[data-direction]', 'data-direction')).toBe('in');
       expect(await page.locator('[data-sign-group=mcp]').count()).toBe(1);
       // Findings → tickets: plain words, an example, per source, what it would file
-      await page.goto(`${w.url}/#settings/infrastructure/findings-tickets`);
+      await page.goto(`${w.url}/#settings/ai/findings-tickets`);
       // one switch, four plain fields, From as checkboxes, one line of what it did; no Policy words on the page
       await page.waitForSelector('[data-ft-card=on]');
       expect(await page.isChecked('[data-ft-switch]')).toBe(true);
       expect(await page.textContent('[data-ft-state]')).toMatch(/^On, but dop may not create tickets in Jira yet \(it is set to read-only\)\. Allow it in Rules/);
-      expect(await page.getAttribute('[data-ft-allow]', 'href')).toBe('#settings/access/rules');
-      expect(await page.textContent('[data-ft-where] option:checked')).toBe('platform-jira · PLAT');
-      expect(await page.inputValue('[data-ft-where]')).toBe('platform-jira');
+      expect(await page.getAttribute('[data-ft-allow]', 'href')).toBe('#settings/access/rules/may-do');
+      expect(await ddText(page, '[data-ft-where]')).toBe('platform-jira · PLAT');
+      expect(await ddValue(page, '[data-ft-where]')).toBe('platform-jira');
       expect(await page.inputValue('[data-ft-label]')).toBe('ci-red');
       expect(await page.isChecked('[data-ft-from=theme]')).toBe(true);
       expect(await page.isChecked('[data-ft-from=source]')).toBe(true);
@@ -122,7 +129,7 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       for (const w of ['improve.autoFile', 'Policy default', 'dry-run', 'autonomy', 'triage']) expect(words).not.toContain(w);
       await shot(page, 'findings-tickets-on-1440-dusk');
       // edited here, saved through the normal save: severity and per day change
-      await page.selectOption('[data-ft-severity]', 'high');
+      await ddPick(page, '[data-ft-severity]', 'high');
       await page.fill('[data-ft-perday]', '3');
       await page.click('[data-ft-save]');
       await page.waitForSelector('#toast.on');

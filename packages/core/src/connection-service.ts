@@ -1,5 +1,5 @@
 /**
- * Sources → Systems → List (SPEC §9.1.5): the credentials of this work profile, as core uses them and the dashboard
+ * Connections → All sign-ins (SPEC §9.1.5): the credentials of this work profile, as core uses them and the dashboard
  * shows them. A value goes in and is never shown again; what comes out of here is names, public fields and test results.
  *
  * - Only someone who may approve W1 changes stores, replaces, tests or deletes a connection; each is audited by name.
@@ -116,7 +116,7 @@ export class ConnectionService implements ConnectionSecrets {
     this.allow(by, roles);
     const c = this.o.connections.get(name);
     if (!c) throw new Error(`no connection "${name}"`);
-    if (c.provider === 'hyperhands') throw new Error('the Hyperhands service is disconnected on its own page (Sources → Systems → List → Hyperhands service)');
+    if (c.provider === 'hyperhands') throw new Error('the Hyperhands service is disconnected on its own page (Connections → All sign-ins → Hyperhands service)');
     const creds = this.credentialsOf(name);
     if (creds.length) throw new Error(`${name} is used by ${creds.map((x) => `Credential ${x}`).join(', ')}: delete or change that first`);
     this.o.connections.remove(name);
@@ -152,7 +152,7 @@ export class ConnectionService implements ConnectionSecrets {
   private entries(kind: 'Credential' | 'Intake'): Entry[] {
     const listed = (this.o.catalogue().find('Workspace', this.o.workspace)?.resource as Workspace | undefined)?.spec.intake ?? [];
     // a shared intake is this workspace's only when it lists it: two jobs never read one queue by accident
-    return this.o.catalogue().ofKind(kind).filter((e) => e.resource && (e.workspace === this.o.workspace || (!e.workspace && (kind !== 'Intake' || listed.includes(e.name)))));
+    return this.o.catalogue().ofKind(kind).filter((e) => e.resource && (e.workspace === this.o.workspace || (!e.workspace && (kind !== 'Intake' || listed.includes(e.name) || (!!e.via && listed.includes(e.via))))));
   }
 
   private credentialsOf(connection: string): string[] {
@@ -276,7 +276,8 @@ export class ConnectionService implements ConnectionSecrets {
         ...(s.doneStatus ? { doneStatus: s.doneStatus } : {}), ...(s.pollEvery ? { everyMs: parseDuration(s.pollEvery) } : {}),
         enabled: () => off() === undefined,
         off,
-        settings: `#config/Intake/${encodeURIComponent(e.name)}${e.workspace ? '' : '/shared'}`,
+        settings: `#config/Intake/${encodeURIComponent(e.via ?? e.name)}${e.workspace ? '' : '/shared'}`,
+        ...(e.via ? { via: e.via } : {}),
       };
       const t = intakeTracker(s, auth, common, fetchLike);
       // a poller pod (DOP_POLLERS=external) gets the spec and the secret of this intake only, when core hands it over
@@ -371,12 +372,37 @@ export class ConnectionService implements ConnectionSecrets {
     return new GiteaIssues({ repository: repo, auth: async () => { const g = this.gitea(cred.name, `an issue in ${repo}`); return JSON.stringify({ url: g.url, token: g.token }); }, ...http });
   }
 
+  /**
+   * The repositories the token of a gitea-token credential can see (Gitea `/user/repos`, names only), each marked
+   * whether the credential's list holds it: only those can be read (SPEC §5.20.1). At most 1 000.
+   */
+  async giteaAvailable(credential: string): Promise<{ credential: string; repos: { repo: string; private: boolean; allowed: boolean }[]; more: boolean }> {
+    const g = this.gitea(credential, 'the repository list');
+    const base = g.url.replace(/\/$/, '');
+    const out: { repo: string; private: boolean; allowed: boolean }[] = [];
+    let more = false;
+    for (let page = 1; page <= 20; page++) {
+      const r = await this.fetch(`${base}/api/v1/user/repos?limit=50&page=${page}`, { headers: { Authorization: `token ${g.token}`, Accept: 'application/json' }, redirect: 'manual' });
+      if (r.status !== 200) throw new Error(`Gitea /user/repos: HTTP ${r.status}${r.status === 403 ? ' (the token needs read:user, or name the repositories by hand)' : ''}`);
+      const got = (await r.json()) as { full_name?: unknown; private?: unknown }[];
+      for (const x of Array.isArray(got) ? got : []) {
+        const name = typeof x.full_name === 'string' ? x.full_name : '';
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(name) || name.split('/').some((x) => /^\.+$/.test(x))) continue;
+        const low = name.toLowerCase();
+        out.push({ repo: name, private: x.private === true, allowed: g.repositories.some((p) => { const a = p.toLowerCase(); return a.endsWith('/*') ? low.startsWith(a.slice(0, -1)) : a === low; }) });
+      }
+      if (!Array.isArray(got) || got.length < 50) break;
+      if (page === 20) more = true;
+    }
+    return { credential, repos: out.sort((a, b) => a.repo.localeCompare(b.repo)), more };
+  }
+
   /** The address, token and repository list of a gitea-token credential of this workspace. */
   gitea(credential: string, usedFor: string): { url: string; token: string; repositories: string[]; writeRepositories?: string[] } {
     const c = this.entries('Credential').find((e) => e.name === credential && e.workspace === this.o.workspace)?.resource as Credential | undefined;
     const name = c?.spec.source?.store;
     if (!c || !name || c.spec.type !== 'gitea-token') throw new Error(`${credential}: no gitea-token credential with a stored connection in workspace ${this.o.workspace}`);
-    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins`);
     return { ...(JSON.parse(this.secret(name, 'gitea-token', usedFor)) as { url: string; token: string }), repositories: c.spec.repositories ?? [], ...(c.spec.writeRepositories ? { writeRepositories: c.spec.writeRepositories } : {}) };
   }
 
@@ -385,7 +411,7 @@ export class ConnectionService implements ConnectionSecrets {
     const c = this.entries('Credential').find((e) => e.name === credential && e.workspace === this.o.workspace)?.resource as Credential | undefined;
     const name = c?.spec.source?.store;
     if (!c || !name || c.spec.type !== 'db-login') throw new Error(`${credential}: no db-login credential with a stored connection in workspace ${this.o.workspace}`);
-    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins`);
     return JSON.parse(this.secret(name, 'db-login', usedFor)) as DbLogin;
   }
 
@@ -405,7 +431,7 @@ export class ConnectionService implements ConnectionSecrets {
     const c = this.entries('Credential').find((e) => e.name === credential && (e.workspace === this.o.workspace || !e.workspace))?.resource as Credential | undefined;
     const name = c?.spec.source?.store;
     if (!c || !name || c.spec.type !== 'alertmanager-auth') throw new Error(`${credential}: no alertmanager-auth credential with a stored connection in workspace ${this.o.workspace}`);
-    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins`);
     return JSON.parse(this.secret(name, 'alertmanager-auth', usedFor)) as { url: string; user?: string; password?: string; token?: string };
   }
 
@@ -430,7 +456,7 @@ export class ConnectionService implements ConnectionSecrets {
     const c = this.entries('Credential').find((e) => e.name === credential && (e.workspace === this.o.workspace || !e.workspace))?.resource as Credential | undefined;
     const name = c?.spec.source?.store;
     if (!c || !name || c.spec.type !== 'model-api') throw new Error(`${credential}: no model-api credential with a stored connection in workspace ${this.o.workspace}`);
-    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Sources → Systems → List`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins`);
     return this.secret(name, 'model-api', usedFor);
   }
 
@@ -449,7 +475,14 @@ export class ConnectionService implements ConnectionSecrets {
  * The tracker of one ticket Intake (Jira, Linear, Gitea) with its sign-in. Core builds it with its stored connection;
  * a poller pod builds the same one from what core hands it (only to read: it never comments or moves a ticket).
  */
-export function intakeTracker(s: Intake['spec'], auth: () => Promise<string>, common: { source: string; once: OncePort; doneStatus?: string; everyMs?: number; enabled?: () => boolean; off?: () => string | undefined; settings?: string }, fetchLike?: FetchLike): Tracker {
+export function intakeTracker(s: Intake['spec'], auth: () => Promise<string>, c: { source: string; once: OncePort; doneStatus?: string; everyMs?: number; enabled?: () => boolean; off?: () => string | undefined; settings?: string; via?: string }, fetchLike?: FetchLike): Tracker {
+  const { via, ...common } = c;
+  const t = intakeTrackerOf(s, auth, common, fetchLike);
+  if (via) t.via = via;
+  return t;
+}
+
+function intakeTrackerOf(s: Intake['spec'], auth: () => Promise<string>, common: { source: string; once: OncePort; doneStatus?: string; everyMs?: number; enabled?: () => boolean; off?: () => string | undefined; settings?: string }, fetchLike?: FetchLike): Tracker {
   const http = { auth, ...(fetchLike ? { fetch: fetchLike } : {}) };
   if (s.type === 'jira') return jiraTracker(new JiraClient({ site: s.site!, ...http }), { ...common, jql: s.jql!, ...(s.project ? { project: s.project } : {}), ...(s.issueType ? { issueType: s.issueType } : {}) });
   if (s.type === 'gitea') return giteaTracker(new GiteaIssues({ repository: s.repository!, auth, ...(fetchLike ? { fetch: fetchLike as unknown as GiteaHttp } : {}) }), { ...common, labels: s.labels ?? [] });

@@ -215,6 +215,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write   # the keyless signature of SHA256SUMS
     steps:
       - uses: actions/checkout@v4
         with:
@@ -231,6 +232,14 @@ jobs:
             echo "${{ needs.host-helper.outputs.ref }}"
           } > dist/images.digests
           cat dist/images.digests
+      - name: The digests and the changelog in SHA256SUMS, and SHA256SUMS signed (dop local update checks both)
+        run: |
+          set -euo pipefail
+          cp CHANGELOG.md dist/CHANGELOG.md
+          (cd dist && sha256sum images.digests CHANGELOG.md >> SHA256SUMS && cat SHA256SUMS)
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign SHA256SUMS (keyless)
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
       - name: Release notes (this version's part of CHANGELOG.md)
         env:
           V: ${{ needs.version.outputs.version }}
@@ -257,5 +266,5 @@ jobs:
         run: |
           set -euo pipefail
           cd dist && sha256sum -c SHA256SUMS && cd ..
-          gh release create "$TAG" dist/dop-* dist/install.sh dist/SHA256SUMS dist/VERSION dist/images.digests \
+          gh release create "$TAG" dist/dop-* dist/install.sh dist/SHA256SUMS dist/SHA256SUMS.sigstore.json dist/VERSION dist/images.digests dist/CHANGELOG.md \
             --title "dop ${TAG#v}" --notes-file notes.md --verify-tag

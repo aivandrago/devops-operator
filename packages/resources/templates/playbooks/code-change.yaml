@@ -12,7 +12,7 @@ spec:
   inputs:
     - { name: repo,   required: true, about: "owner/name: the repository the issue belongs to" }
     - { name: change, required: true, about: "what the issue asks for, in one or two sentences" }
-    - { name: ref,    required: false, about: "the branch to start from; the default branch otherwise" }
+    - { name: ref,    required: false, about: "a branch, tag or commit the ticket names word for word to start the work from (not the branch the pull request goes into); leave it out for the default branch" }
   steps:
     - id: read
       do: "read the checkout (repo/) and the issue; find the files the change touches (find_in_files, then read_file from_line for a large file), the tests that cover them and the project's own rules (README, CONTRIBUTING, docs)"

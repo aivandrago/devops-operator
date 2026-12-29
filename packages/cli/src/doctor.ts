@@ -18,7 +18,7 @@ DOP_TOKEN, solo owner mode), the model route and its credentials, secrets, intak
 docker-proxy, or pods), the egress proxy, the keyring bridge (it must answer), autonomy.
 
 --online also makes one read-only call over HTTPS to: every stored connection (Jira, Linear, Slack, GitHub,
-Gitea, AWS, …: the same call as "Test" in Sources → Systems → List, recorded the same way), Jira and Slack
+Gitea, AWS, …: the same call as "Test" in Connections → All sign-ins, recorded the same way), Jira and Slack
 intakes read from the keychain, the Claude API of the model route, and A2A tool servers.
 
 common flags: --agents <dir> --data <dir> --ws <name>`;
@@ -253,7 +253,7 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     else say('ok', 'secrets', `${secrets.length} secret(s) set`);
 
     // ticket intakes: is there a credential to read them with
-    for (const i of w.connections.intakes()) if (i.type !== 'slack') say(i.connected ? 'ok' : 'warn', 'intake', `${i.name} (${i.type}): ${i.connected ? i.note : `not read yet, ${i.note} (Sources → Systems → List)`}`);
+    for (const i of w.connections.intakes()) if (i.type !== 'slack') say(i.connected ? 'ok' : 'warn', 'intake', `${i.name} (${i.type}): ${i.connected ? i.note : `not read yet, ${i.note} (Connections → All sign-ins)`}`);
 
     // pollers: in core, or in poller pods; the last time core changed who runs them (a fallback is never silent)
     const pmode = env.DOP_POLLERS || 'inline';
@@ -290,10 +290,19 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
       if (x.kubernetes) {
         for (const [level, what, text] of await podWorkerChecks(x.kubernetes.namespace, x.kubernetes.pull, x.toolbox, x.egress?.url, env, undefined, x.dbRunner?.image)) say(level, what, text);
         if (!x.toolbox.includes('@sha256:')) say('warn', 'toolbox', `${x.toolbox} is not pinned by digest: pin it (DOP_TOOLBOX=…@sha256:…) so every worker runs the image you checked`);
-      } else if (!x.docker) say('warn', 'workers', 'none: commands run on this host with no credentials; dry-run and development only (compose.workers.yaml, --docker, or --workers kubernetes in a cluster)');
+      } else if (!x.docker && env.DOP_NATIVE === '1') say('fail', 'native', `no container engine for uid ${process.getuid?.() ?? '?'}: sandbox agents are off (chat agents still work); a native dop never runs commands on this host. ${env.DOP_WORKER_ENGINE_PROBLEM ?? 'Start rootless Podman (systemctl --user enable --now podman.socket) or Docker for this user, then dop local up --native'}`);
+      else if (!x.docker) say('warn', 'workers', 'none: commands run on this host with no credentials; dry-run and development only (compose.workers.yaml, --docker, or --workers kubernetes in a cluster)');
       else {
         const up = await dockerPing(x.docker);
         say(up ? 'ok' : 'fail', 'workers', `${x.docker}${up ? `, image ${x.toolbox}, network ${x.network}` : ': Docker does not answer'}`);
+        if (env.DOP_NATIVE === '1') {
+          // a native dop: the engine of this user, its folders checked as core mounts them
+          say(up ? 'ok' : 'fail', 'native', `${env.DOP_WORKER_ENGINE === 'podman' ? `Podman${env.DOP_WORKER_ROOTLESS === '1' ? ' (rootless)' : ''}` : 'Docker'} ${up ? 'answers' : 'does not answer'} for uid ${process.getuid?.() ?? '?'}${up ? '' : ': sandbox agents fail until it runs'}`);
+          const core = await import('@devops-operator/core');
+          const home = env.DOP_HOST_HOME || (await import('node:os')).homedir();
+          for (const d of core.parseDirs(env.DOP_WORKSPACE_DIRS)) { const pr = core.dirProblem(d.path, { home, ...(process.getuid ? { uid: process.getuid() } : {}), ...(env.DOP_WORKSPACE_OUTSIDE_HOME === '1' ? { outside: true } : {}) }); say(pr ? 'fail' : 'ok', 'folders', pr ?? `${d.path} ${d.rw ? 'read-write' : 'read-only'}`); }
+          if (env.DOP_WHOLE_HOME === '1') say('warn', 'folders', `the whole home ${home} read-only in each worker (--whole-home), after a person confirms what agents get`);
+        }
         if (!x.toolbox.includes('@sha256:')) say('warn', 'toolbox', `${x.toolbox} is not pinned by digest: pin it (DOP_TOOLBOX=…@sha256:…) so every worker runs the image you checked`);
         if (x.network === 'none') say('warn', 'egress', 'workers on network "none" reach nothing outside: give them the internal workers network and the egress proxy');
         else if (!x.egress) say('warn', 'egress', `workers on ${x.network} without the egress proxy: give --egress and --egress-url`);
@@ -320,7 +329,7 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
 
     // --online: the services the enabled intakes use
     if (fl.f.online !== undefined) {
-      // the stored connections: the same read-only call as Test in Sources → Systems → List
+      // the stored connections: the same read-only call as Test in Connections → All sign-ins
       for (const c of w.connections.list()) {
         const r = await w.connections.check(c.name, 'doctor');
         // a test that cannot be made (a subscription token, git without a test repository) is not a failure

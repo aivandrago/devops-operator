@@ -16,6 +16,7 @@ import { repoAllowed } from './gitea.js';
 import { parseBitbucketRoot } from './minters.js';
 import { KnowledgeTree, repoKey } from './knowledge.js';
 import type { PollerSink } from './pollers.js';
+import { teamChunks, teamPrefixes, teamRepos } from './team-repos.js';
 
 export type RepoSpec = NonNullable<Service['spec']['repos']>[number];
 export type DocsFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -184,7 +185,13 @@ export function chunkMarkdown(md: string, o: { min?: number; max?: number } = {}
 export interface SyncLimits { maxFiles: number; maxFileKb: number }
 
 /** Import the docs of one repository of a service: only what changed since the last import. */
-export async function syncRepo(o: { know: KnowledgeStore; service: string; spec: RepoSpec; host: DocsHost; limits: SyncLimits; now: () => number; force?: boolean; redact?: (s: string) => string }): Promise<RepoSync> {
+export async function syncRepo(o: {
+  know: KnowledgeStore; service: string; spec: RepoSpec; host: DocsHost; limits: SyncLimits; now: () => number; force?: boolean; redact?: (s: string) => string;
+  /** Only files under these folders (a team repository's .dop/memory/ and .dop/skills/); default the docs folder. */
+  prefixes?: string[];
+  /** How a file becomes chunks; default cut by its headings. A note is shown with the file, as a skip is. */
+  chunker?: (path: string, text: string) => { chunks: { heading: string; text: string; node?: string }[]; note?: string };
+}): Promise<RepoSync> {
   const repo = repoKey(o.spec.host, o.spec.repo);
   const prev = o.know.repos(o.service).find((r) => r.repo === repo);
   const redact = o.redact ?? makeRedactor();
@@ -208,7 +215,8 @@ export async function syncRepo(o: { know: KnowledgeStore; service: string; spec:
     return s;
   }
   const skipped: RepoSync['skipped'] = [];
-  const md = listed.filter((x) => x.path.startsWith(prefix) && /\.(md|markdown)$/i.test(x.path)).sort((a, b) => a.path.localeCompare(b.path));
+  const under = o.prefixes ?? [prefix];
+  const md = listed.filter((x) => under.some((p) => x.path.startsWith(p)) && /\.(md|markdown)$/i.test(x.path)).sort((a, b) => a.path.localeCompare(b.path));
   const keep: DocsFile[] = [];
   for (const x of md) {
     if (SECRET_FILE.test(x.path)) skipped.push({ path: x.path, why: 'looks like a file with credentials' });
@@ -228,7 +236,9 @@ export async function syncRepo(o: { know: KnowledgeStore; service: string; spec:
       const text = redact(raw.toString('utf8'));
       const sha = f.sha ?? sha256(text);
       if (!f.sha && old?.sha === sha) continue;
-      o.know.putFile({ service: o.service, repo, path: f.path, sha, commit, bytes: raw.length, chunks: chunkMarkdown(text) });
+      const cut: { chunks: { heading: string; text: string; node?: string }[]; note?: string } = o.chunker ? o.chunker(f.path, text) : { chunks: chunkMarkdown(text) };
+      if (cut.note) skipped.push({ path: f.path, why: cut.note });
+      o.know.putFile({ service: o.service, repo, path: f.path, sha, commit, bytes: raw.length, chunks: cut.chunks });
     } catch (e) { errors.push(`${f.path}: ${redact((e as Error).message)}`); }
   }
   const kept = new Set(keep.map((f) => f.path));
@@ -259,10 +269,13 @@ export class DocsSync {
   /** The code host of a Service repository, signed in with this profile's credential: read only (also for Suggest with AI). */
   host(spec: RepoSpec): DocsHost { return this.o.hostFor(spec); }
 
-  /** The repositories of this profile's services: service, spec, limits, interval. */
-  repos(): { service: string; spec: RepoSpec; limits: SyncLimits; everyMs: number }[] {
+  /** The repositories of this profile's services, and its teams' knowledge and skills repositories (SPEC §5.20.4). */
+  repos(): { service: string; spec: RepoSpec; limits: SyncLimits; everyMs: number; team?: { owner?: string; roles: string[] } }[] {
     const tree = new KnowledgeTree(this.o.catalogue(), this.o.workspace);
-    const out: { service: string; spec: RepoSpec; limits: SyncLimits; everyMs: number }[] = [];
+    const out: { service: string; spec: RepoSpec; limits: SyncLimits; everyMs: number; team?: { owner?: string; roles: string[] } }[] = [];
+    for (const t of teamRepos(this.o.catalogue(), this.o.workspace, tree, { maxFiles: DOCS_DEFAULTS.maxFiles, maxFileKb: DOCS_DEFAULTS.maxFileKb })) {
+      out.push({ service: t.key, spec: t.spec, limits: t.limits, everyMs: DOCS_DEFAULTS.everyMs, team: { ...(t.owner ? { owner: t.owner } : {}), roles: t.roles } });
+    }
     for (const [service, s] of tree.services) {
       for (const spec of s.repos ?? []) {
         if (spec.sync === false) continue;
@@ -278,7 +291,7 @@ export class DocsSync {
     this.o.pollers?.register({
       id: 'sync:docs', name: 'Docs import', service: 'code hosts', kind: 'sync', unit: 'file', everyMs: DOCS_DEFAULTS.everyMs, every: 'per service (spec.docs.every, 1 h by default); one look at the branch when nothing changed',
       link: { href: '#knowledge', label: 'Knowledge' }, perItem: 'none', perRun: 'look',
-      state: () => (n ? { on: true } : { on: false, why: 'no Service lists a repository' }),
+      state: () => (n ? { on: true } : { on: false, why: 'no Service lists a repository, and no repository has the role knowledge or skills' }),
       does: "Reads the Markdown files of each Service repository's docs folder and cuts them into chunks on the service's node of the knowledge tree. Only files whose content changed are read again.",
       saves: 'An agent would read the docs folder with tools in every task; here a step gets only the chunks that fit its ticket.',
       calls: [{ method: 'GET', path: '/repos/{owner}/{repo}/commits?sha={ref}', note: 'the head commit, every interval' }, { method: 'GET', path: '/repos/{owner}/{repo}/git/trees/{commit}?recursive', note: 'only when the commit changed' }, { method: 'GET', path: '/repos/{owner}/{repo}/git/blobs/{sha}', note: 'only the files that changed' }],
@@ -310,7 +323,12 @@ export class DocsSync {
           this.o.pollers?.report('sync:docs', { ok: false, error: `${r.spec.repo}: ${s.errors[0]}` });
           continue;
         }
-        const s = await syncRepo({ know: this.o.know, service: r.service, spec: r.spec, host, limits: r.limits, now: () => this.now, ...(o.force ? { force: true } : {}) });
+        const team = r.team;
+        const tree = team ? new KnowledgeTree(this.o.catalogue(), this.o.workspace) : undefined;
+        const s = await syncRepo({
+          know: this.o.know, service: r.service, spec: r.spec, host, limits: r.limits, now: () => this.now, ...(o.force ? { force: true } : {}),
+          ...(team ? { prefixes: teamPrefixes(team.roles), chunker: (path: string, text: string) => teamChunks(path, text, team.owner, (n) => tree!.has(n)) } : {}),
+        });
         out.synced.push(s);
         if (!s.ok) out.errors.push(`${r.service} ${r.spec.repo}: ${s.errors[0]}`);
         this.o.pollers?.report('sync:docs', { ok: s.ok, read: s.files, byCode: s.files, ms: this.now - t0, ...(s.ok ? {} : { error: `${r.spec.repo}: ${s.errors[0]}` }) });

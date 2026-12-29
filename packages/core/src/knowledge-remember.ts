@@ -142,7 +142,7 @@ export class ChatMemory {
     const refuse = (why: string, say: string) => { audit('knowledge.remember.refused', { why }); return { text: say, card: { ...base, state: 'refused' as const, why } }; };
     if (o.person === false || isSeat(by)) return refuse('not a person', 'Not remembered: only a person signed in to the dashboard keeps facts this way, never an API or MCP token, an agent or a Hyperhands seat.');
     if (text.length < 3) return refuse('empty', 'Not remembered: there is nothing to remember. Write it after "remember:".');
-    if (/\[REDACTED/.test(text) || this.redact(text) !== text) return refuse('secret', 'Not remembered: it looks like it holds a secret, and facts never hold secrets. Keep secrets in the secret form (Sources → Systems → List); rotate this one if it was real.');
+    if (/\[REDACTED/.test(text) || this.redact(text) !== text) return refuse('secret', 'Not remembered: it looks like it holds a secret, and facts never hold secrets. Keep secrets in the secret form (Connections → All sign-ins); rotate this one if it was real.');
     const tree = this.tree();
     let node = o.node;
     let why = 'chosen by the person';

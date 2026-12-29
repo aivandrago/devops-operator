@@ -3,7 +3,7 @@
  *
  * - FinOps: a CostReport (cluster-scoped, `status`) is the cluster's cost in its own currency: monthly-equivalent rate,
  *   idle share, per namespace and per group, how many nodes have a price. Findings: nodes without a price, a large idle
- *   share, savings candidates. The Spend page, the Canvas's Cost layer and Fleet use the figures as they are: never
+ *   share, savings candidates. The Spend page and Fleet use the figures as they are: never
  *   converted, never mixed with model spend.
  * - Ward: one SecurityReport `cluster` (`report`: score 0-100, counts) and one SecurityFinding per weakness (`report`:
  *   check, severity, subject, rank, remediation). Findings of severity medium and up become dop findings, each with a
@@ -279,7 +279,7 @@ export function fwSetup(type: 'finops' | 'ward', l: FwLists): string | undefined
   return undefined;
 }
 
-// ---------------------------------------------------------------- views for the Spend page, the Canvas and Fleet
+// ---------------------------------------------------------------- views for the Spend page and Fleet
 export interface InfraCluster { source: string; cluster: string; own: boolean; at: number; currency: string; priced: boolean; monthly: number; idle: number; period: number; coverage: ClusterCost['coverage']; namespaces: CostLine[]; fxSource: string | null; usageSource: string | null; lastSample: number | null }
 export interface InfraService { service: string; cluster: string; currency: string; monthly: number; namespaces: string[] }
 export interface InfraCost {

@@ -173,7 +173,7 @@ export function stopHost(store: StateStore, workspace: string, server: string, h
 }
 
 /** Run one decided command: the key for it only, output redacted and cut, the screen, the audit. The text for the model. */
-export async function runSshCommand(d: SshServerDeps, server: string, d0: Decision, why: string, signal?: AbortSignal): Promise<{ text: string; isError?: boolean; code: number | null; out?: string }> {
+export async function runSshCommand(d: SshServerDeps, server: string, d0: Decision, why: string, signal?: AbortSignal, onOutput?: SshRunRequest['onOutput']): Promise<{ text: string; isError?: boolean; code: number | null; out?: string }> {
   const spec = d.servers[server];
   const host = spec?.ssh?.hosts.find((h) => h.name === d0.host);
   if (!spec || !host || !d0.argv) return { text: 'refused: the host is not known any more', isError: true, code: null };
@@ -197,7 +197,7 @@ export async function runSshCommand(d: SshServerDeps, server: string, d0: Decisi
   }
   let r: SshRunResult;
   try {
-    r = await d.runner.run({ host, ...(jump ? { jump } : {}), argv: d0.argv, key, timeoutMs, maxBytes, ...(signal ? { signal } : {}), ...(screen ? { onOutput: (s, c) => screen.out(s, c) } : {}) });
+    r = await d.runner.run({ host, ...(jump ? { jump } : {}), argv: d0.argv, key, timeoutMs, maxBytes, ...(signal ? { signal } : {}), ...(screen || onOutput ? { onOutput: (s, c) => { screen?.out(s, c); onOutput?.(s, c); } } : {}) });
   } catch (e) {
     const error = d.redact((e as Error).message);
     screen?.end({ code: null, error });
@@ -223,7 +223,7 @@ export interface SshToolOptions extends Omit<SshServerDeps, 'servers'> {
   servers: Record<string, ToolServer['spec']>;
   gate: Gate;
   /** A command that needs a person: the chat posts an approval card and returns what the model is told. Without it: refused. */
-  ask?: (server: string, d: Decision, why: string) => string;
+  ask?: (server: string, d: Decision, why: string, more?: { risk?: string; estimate?: string }) => string;
 }
 
 /** `ssh_run` for an agent granted one or more ssh ToolServers; none when it has none. */
@@ -263,6 +263,8 @@ export function sshTools(o: SshToolOptions): AgentTool[] {
         host: s(`the host by name${granted.length > 1 ? ', as server/host' : ''}`),
         argv: s('the command as a JSON list of strings, e.g. ["systemctl","status","nginx","--no-pager"]'),
         why: s('why you run it, in one sentence, for the person who approves'),
+        risk: s('optional, for a change: low, medium or high, then one short sentence of what could go wrong'),
+        estimate: s('optional, for a change: how long it takes and what it touches, e.g. "~5 s, frees ~2 GB"'),
         ...(granted.length > 1 ? { server: s('the ssh tool server, when the host name is ambiguous') } : {}),
       },
       required: ['host', 'argv', 'why'],
@@ -282,7 +284,9 @@ export function sshTools(o: SshToolOptions): AgentTool[] {
       if (d.verdict === 'ask') {
         if (!why) return { text: 'refused: a change needs "why" for the person who approves it', isError: true };
         if (!o.ask) return { text: `refused: needs a human approval (${d.reason}); propose it as a plan step instead`, isError: true };
-        return { text: o.ask(call.server, d, why) };
+        const risk = String(i.risk ?? '').trim().slice(0, 200);
+        const estimate = String(i.estimate ?? '').trim().slice(0, 120);
+        return { text: o.ask(call.server, d, why, { ...(risk ? { risk } : {}), ...(estimate ? { estimate } : {}) }) };
       }
       const { out: _out, ...r } = await runSshCommand(o, call.server, d, why || '(read)', signal);
       return r;

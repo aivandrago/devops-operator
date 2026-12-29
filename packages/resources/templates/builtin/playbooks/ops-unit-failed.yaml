@@ -1,0 +1,25 @@
+# Built-in ops runbook (SPEC §7.3): a systemd unit failed (UnitFailed, NodeSystemdUnitFailed, "<unit>.service failed").
+# Read first; a restart or a fix is one exact command a person approves as a card in the task chat (W1).
+# `agent: auto`: core gives it the agent of this profile that has ssh tools; without one it is not offered.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Playbook
+metadata: { name: ops-unit-failed }
+spec:
+  title: A systemd unit failed (runbook)
+  match:
+    labels: [systemd]
+    hints: ["UnitFailed", "NodeSystemdUnitFailed", "systemd", ".service failed", "unit failed", "failed unit", "timer failed"]
+  providers: []
+  agent: auto
+  inputs:
+    - { name: host, required: false, about: "the server of the alert" }
+    - { name: unit, required: false, about: "the unit that failed, e.g. backup.service" }
+  steps:
+    - { id: status, do: "on {{host}}, read-only: systemctl status {{unit}}, systemctl list-timers if it has a timer, journalctl -u {{unit}} -n 200 --no-pager, the last successful run (journalctl -u {{unit}} with its exit lines), systemctl cat {{unit}} and what changed in its config lately; is it still failing now or was it a past run?", tier: R }
+    - { id: cause, do: "say why it failed in one or two sentences with the log lines as evidence; if it recovered since (later runs ended with status 0), say so and that nothing needs to be done", tier: R }
+    - { id: propose, do: "propose the fix, each change one exact command with its risk (systemctl reset-failed, systemctl restart {{unit}}, a config fix and where it lives); nothing runs here", tier: R }
+    - { id: fix, do: "on {{host}}, one proposed command at a time with ssh_run: each is a card a person approves in the task chat (W1); check the unit after each; a person may skip this step when it recovered", tier: W1 }
+    - { id: verify, do: "systemctl is-failed {{unit}} and the newest journal lines: say whether it runs cleanly now", tier: R }
+  verify: ["the unit is active or its last run ended with status 0, or a person decided to leave it"]
+  rollback: "only commands a person approved ran; each was shown with its effect first"
+  manualMinutes: 25

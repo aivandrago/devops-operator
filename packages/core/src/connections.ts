@@ -229,12 +229,13 @@ export const PROVIDERS: Provider[] = [
     what: 'An Atlassian API token with Bitbucket scopes (give the e-mail), or a repository / workspace access token (leave the e-mail empty). Agents get it for the step.',
     fields: [
       { name: 'workspace', label: 'Workspace', placeholder: 'acme' }, { name: 'email', label: 'Atlassian e-mail', optional: true, help: 'only for an API token' },
+      { name: 'username', label: 'User name', optional: true, help: 'only for an app password (instead of the e-mail)' },
       { name: 'token', label: 'Token', secret: true },
     ],
     check: (f) => (/^[A-Za-z0-9_.-]+$/.test(f.workspace!) ? undefined : 'the workspace is the first part of the repository address'),
-    root: (f) => JSON.stringify({ ...(f.email ? { email: f.email } : {}), token: f.token }),
+    root: (f) => JSON.stringify({ ...(f.email ? { email: f.email } : f.username ? { username: f.username } : {}), token: f.token }),
     async test(f, fetch) {
-      await call(fetch, `https://api.bitbucket.org/2.0/repositories/${f.workspace}?pagelen=1`, { headers: { Authorization: f.email ? basic(f.email, f.token!) : `Bearer ${f.token}`, Accept: 'application/json' } }, 'Bitbucket');
+      await call(fetch, `https://api.bitbucket.org/2.0/repositories/${f.workspace}?pagelen=1`, { headers: { Authorization: f.email ? basic(f.email, f.token!) : f.username ? basic(f.username, f.token!) : `Bearer ${f.token}`, Accept: 'application/json' } }, 'Bitbucket');
       return `workspace ${f.workspace}`;
     },
   },

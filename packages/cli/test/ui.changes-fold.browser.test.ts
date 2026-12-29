@@ -2,7 +2,7 @@
  * Settings → Security → Changes folded away (owner 2026-12-22): nothing it showed is lost.
  * - what waits for approval: Inbox → Needs you (the same proposals, the same card);
  * - drift (the YAML folder differs from what is in force): a line on Health & build, "Review ▸" opens a drawer;
- * - deleted resources and Restore: "Recently deleted (N) ▸" at the bottom of the Settings start, and each one's own page
+ * - deleted resources and Restore: Settings → Workspace → Recently deleted (it was a link at the bottom of the Settings start), and each one's own page
  *   (deleted, Restore, its History).
  * The old addresses open the drift drawer when something drifted, else Recently deleted.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the previews (1440, dusk).
@@ -101,7 +101,7 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
 
       // nothing drifted, nothing deleted: the old address lands on Recently deleted, empty; Health has no drift line
       await page.goto(`${w.url}/#settings/security/changes`);
-      await page.waitForFunction(() => location.hash === '#settings/deleted');
+      await page.waitForFunction(() => location.hash === '#settings/workspace/deleted');
       await page.waitForSelector('[data-no-deleted]');
       await page.goto(`${w.url}/#settings/infrastructure/health`);
       await page.waitForSelector('[data-health-creds]');
@@ -109,13 +109,15 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       await page.goto(`${w.url}/#settings/infrastructure/health/drift`);
       await page.waitForFunction(() => location.hash === '#settings/infrastructure/health');
 
-      // the Changes item is gone, and the Security group with it: Rules & approvals is in Access, right after Permissions
+      // the Changes item is gone, and the Security group with it: Rules & approvals is in Access, right after People (Permissions is one of its tabs)
       await page.goto(`${w.url}/#settings`);
       await page.waitForSelector('[data-set-over]');
       expect(await page.locator('[data-set-item="security/changes"], [data-set-card="security/changes"]').count()).toBe(0);
-      expect(await page.textContent('[data-recently-deleted]')).toBe('Recently deleted (0) ▸');
+      // Recently deleted is an item of Workspace (owner 2026-12-29), no link at the foot of the start any more
+      expect(await page.locator('[data-recently-deleted]').count()).toBe(0);
+      expect(await page.getAttribute('[data-set-card="workspace/deleted"]', 'href')).toBe('#settings/workspace/deleted');
       expect(await page.locator('[data-set-group=security]').count()).toBe(0);
-      expect(await page.$$eval('[data-settings-side] [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/permissions', 'access/rules', 'access/devices', 'access/credentials', 'access/tokens']);
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/devices', 'access/tokens']);
       await page.goto(`${w.url}/#settings/security`);
       await page.waitForFunction(() => location.hash === '#settings/access/rules');
       await page.goto(`${w.url}/#settings/security/rules`);
@@ -152,11 +154,13 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       await page.click('[data-drift-close]');
       await page.waitForSelector('[data-drift-drawer]', { state: 'detached' });
 
-      // deleted: the Settings start links to Recently deleted; its own page says so, with Restore and History
+      // deleted: Settings → Workspace → Recently deleted (the old address lands there) says so, with Restore and History
       await page.goto(`${w.url}/#settings`);
-      await page.waitForSelector('[data-recently-deleted="1"]');
-      await page.click('[data-recently-deleted]');
+      await page.waitForSelector('[data-set-card="workspace/deleted"]');
+      await page.click('[data-set-card="workspace/deleted"]');
       await page.waitForSelector('[data-deleted-list] [data-deleted="Source/subnet-aws-org"]');
+      expect(await page.getAttribute('[data-deleted-count]', 'data-deleted-count')).toBe('1');
+      expect(await page.textContent('[data-set-title]')).toBe('Recently deleted');
       expect(await page.textContent('[data-deleted="Source/subnet-aws-org"]')).toContain('not watched any more');
       await page.click('[data-deleted="Source/subnet-aws-org"] [data-deleted-page]');
       await page.waitForSelector('[data-deleted-page="Source/subnet-aws-org"]');
@@ -167,6 +171,7 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       await page.waitForSelector('#edsave');
       expect(await page.locator('[data-deleted-page]').count()).toBe(0);
       await page.goto(`${w.url}/#settings/deleted`);
+      await page.waitForFunction(() => location.hash === '#settings/workspace/deleted');
       await page.waitForSelector('[data-no-deleted]');
 
       // deleting from its page leads to that page, deleted, with Restore

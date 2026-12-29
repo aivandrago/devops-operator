@@ -212,12 +212,117 @@ export function serviceOf(tree: KnowledgeTree, sig: TaskSignals): ServiceMatch {
   return { service: cands[0]!.service, why: cands[0]!.why.join('; '), candidates: cands };
 }
 
-/** The service recorded on a task (the last `task.service` row), and who set it. */
-export function taskService(store: StateStore, key: string): { service?: string; by: string; why: string } | undefined {
+/** The service recorded on a task (the last `task.service` row), who set it, when and how (dashboard, chat, mcp, api). */
+export function taskService(store: StateStore, key: string): { service?: string; by: string; why: string; at: number; via?: string } | undefined {
   const r = store.auditOf(['task.service'], { task: key }).at(-1);
   if (!r) return undefined;
-  const d = r.data as { service?: string | null; why?: string };
-  return { ...(d.service ? { service: d.service } : {}), by: r.actor, why: d.why ?? '' };
+  const d = r.data as { service?: string | null; why?: string; via?: string };
+  return { ...(d.service ? { service: d.service } : {}), by: r.actor, why: d.why ?? '', at: r.at, ...(d.via ? { via: d.via } : {}) };
+}
+
+/** Where a person's (or a caller's explicit) choice of a task's service came from. */
+export type ServiceVia = 'dashboard' | 'suggestion' | 'chat' | 'mcp' | 'api';
+
+/**
+ * Record a service a person or an explicit caller field chose (never core, never ticket text): a new `task.service`
+ * row with who, how and why; core never overwrites it. The task may not exist yet (an issue dop will take).
+ */
+export function recordTaskService(store: StateStore, o: { task: string; by: string; service: string | null; via: ServiceVia; why?: string; from?: string | null }): void {
+  const why = o.why ?? (o.via === 'suggestion' ? `dop's suggestion, accepted by ${o.by}` : o.via === 'dashboard' ? `set by ${o.by}` : `set by ${o.by} at creation (${o.via})`);
+  store.audit({ task: o.task, actor: o.by, kind: 'task.service', data: { service: o.service, why, via: o.via, ...(o.from !== undefined ? { from: o.from } : {}) } });
+}
+
+// ---------------------------------------------------------------- a suggestion when no rule matches
+export interface ServiceSuggestion {
+  service: string;
+  title: string;
+  /** high: clearly this one; medium: likely; low: a guess a person should check. */
+  confidence: 'high' | 'medium' | 'low';
+  score: number;
+  /** One short line for people: "mentions mcp, server, dop". */
+  why: string;
+  words: string[];
+  /** The next best, for "Pick another". */
+  others: { service: string; score: number }[];
+}
+
+const STOP = new Set(('the and for are but not you all any can had her was one our out has have this that with from they will would there their what when where which who why how about into than then them these those your just also only some such very more most other over under again once here been being does doing done each few its itself same both off too yes per via use used using get got make made need needs should could please new now one two see show shows like want still after before while because between through during without within upon onto across able task tasks ticket issue thing things way work works working run runs running '
+  + 'это как что для или при без над под про его еще ещё уже так там тут все всё она они оно мне нам вам надо нужно можно есть был была было были будет').split(/\s+/));
+const WORDS = /[\p{L}\p{N}]+/gu;
+const plainWords = (s: string) => (s.toLowerCase().match(WORDS) ?? []).filter((w) => w.length >= 3 && !STOP.has(w) && !/^\d+$/.test(w));
+const asWord = (s: string) => new RegExp(`(?<![\\p{L}\\p{N}_.-])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu');
+
+/** What a task says in words: its title, its body and its comments; dop's own "From the dop chat …" line left out. */
+export function taskText(store: StateStore, key: string): string {
+  const t = (store.auditOf(['ticket'], { task: key }).at(0)?.data ?? {}) as { title?: string; body?: string };
+  const title = t.title ?? store.getTask(key)?.title ?? '';
+  const comments = store.auditOf(['ticket.comment'], { task: key }).slice(-20).map((r) => String((r.data as { text?: string }).text ?? ''));
+  return [title, t.body ?? '', ...comments].join('\n').replace(/^From the dop chat .*$/gm, '').slice(0, 20_000);
+}
+
+/** The words a service is known by: its name, its aliases and its repositories (whole names), and its other words. */
+function vocabOf(name: string, s: Service['spec'] | undefined, repos: string[]): { names: string[]; words: Set<string> } {
+  const names = [...new Set([name, ...(s?.aliases ?? []), ...repos, ...repos.map((r) => r.split('/')[1]!)].map((x) => x.toLowerCase()).filter((x) => x.length >= 2))];
+  const words = new Set(plainWords([name.replace(/[-_]/g, ' '), s?.title ?? '', s?.description ?? '', ...(s?.aliases ?? []), ...(s?.match?.labels ?? []), ...(s?.namespaces ?? []), ...repos.map((r) => r.replace(/[/_.-]/g, ' '))].join(' ')));
+  return { names, words };
+}
+
+/**
+ * When no rule names a task's service: the service its words fit best, plain code, no model. Its name, an alias or a
+ * repository named in the text counts 3; each other word of its title, description, aliases, labels, namespaces and
+ * repositories counts by how rare it is among the services (a word only one service has counts most); the knowledge
+ * index's best hits (facts and docs of the service, BM25, or the store's own ranking) add 2 for the first, 1 for a second. Never
+ * applied by itself: a person uses it with one click.
+ */
+export function suggestService(tree: KnowledgeTree, text: string, know?: Pick<KnowledgeStore, 'search'>): ServiceSuggestion | undefined {
+  const lower = text.toLowerCase();
+  const have = new Set(plainWords(text));
+  if (!have.size) return undefined;
+  const all = tree.allServices();
+  const vocab = new Map(all.map((n) => [n, vocabOf(n, tree.services.get(n), [...(tree.services.get(n)?.repos ?? []).map((r) => r.repo), ...(tree.learnedServices.get(n)?.repos ?? []).map((r) => r.repo)])]));
+  const df = new Map<string, number>();
+  for (const v of vocab.values()) for (const w of v.words) df.set(w, (df.get(w) ?? 0) + 1);
+  const scored = new Map<string, { score: number; words: string[]; docs: number }>();
+  for (const [n, v] of vocab) {
+    let score = 0;
+    const named = v.names.filter((x) => asWord(x).test(lower)).slice(0, 2);
+    score += 3 * named.length;
+    const own = [...v.words].filter((w) => have.has(w) && !named.some((x) => x === w));
+    for (const w of own) score += Math.log(1 + all.length / (df.get(w) ?? 1));
+    if (score > 0) scored.set(n, { score, words: [...own.slice(0, 4), ...named], docs: 0 });
+  }
+  // the knowledge index: what the services' facts and docs say about these words (cheap, local)
+  if (know) {
+    const nodes = all.flatMap((n) => tree.subtree(serviceNode(n)));
+    const query = [...have].slice(0, 40).join(' ');
+    let hits: KnowledgeHit[] = [];
+    try { hits = nodes.length ? know.search({ text: query, nodes, limit: 10 }) : []; } catch { hits = []; }
+    for (const h of hits) {
+      const svc = tree.nodes.get(h.node)?.service;
+      if (!svc) continue;
+      const s = scored.get(svc) ?? { score: 0, words: [], docs: 0 };
+      if (s.docs >= 2) continue;
+      s.score += s.docs ? 1 : 2; s.docs++;
+      scored.set(svc, s);
+    }
+  }
+  const ranked = [...scored.entries()].map(([service, s]) => ({ service, ...s, score: Math.round(s.score * 10) / 10 })).sort((a, b) => b.score - a.score || a.service.localeCompare(b.service));
+  const top = ranked[0];
+  if (!top || top.score < 2) return undefined;
+  const next = ranked[1]?.score ?? 0;
+  const confidence = top.score >= 5 && top.score >= 2 * next ? 'high' : top.score >= 3 && top.score > 1.3 * next ? 'medium' : 'low';
+  const why = [top.words.length ? `mentions ${top.words.join(', ')}` : '', top.docs ? `its ${top.docs === 1 ? 'knowledge has a match' : 'knowledge matches'}` : ''].filter(Boolean).join('; ');
+  return { service: top.service, title: tree.nodes.get(serviceNode(top.service))?.title ?? top.service, confidence, score: top.score, why, words: top.words, others: ranked.slice(1, 4).map((r) => ({ service: r.service, score: r.score })) };
+}
+
+/** Do the words of a person (their own messages) name this service: its name, an alias or a repository? */
+export function serviceNamedIn(tree: KnowledgeTree, service: string, text: string): boolean {
+  const s = tree.services.get(service);
+  const repos = [...(s?.repos ?? []).map((r) => r.repo), ...(tree.learnedServices.get(service)?.repos ?? []).map((r) => r.repo)];
+  const { names } = vocabOf(service, s, repos);
+  const title = s?.title?.trim().toLowerCase();
+  const lower = text.toLowerCase();
+  return names.some((x) => asWord(x).test(lower)) || (!!title && title.length >= 3 && asWord(title).test(lower));
 }
 
 /**
@@ -338,6 +443,7 @@ export function assembleKnowledge(o: { tree: KnowledgeTree; know: KnowledgeStore
     search(scopes.deps, 3, 'dependency', 0.6);
     for (const h of hits.sort((a, b) => b.rank - a.rank)) {
       if (h.kind === 'fact') fact(h, h.why, false, h.score);
+      else if (h.path?.startsWith('.dop/skills/')) continue;   // a team's skills have their own budget (SPEC §5.20.4)
       else add({ ref: `D${h.id}`, kind: 'chunk', id: h.id, node: h.node, why: h.why, score: h.score, label: `${h.repo?.replace(/^[a-z]+:/, '')} ${h.path}${h.heading ? ` › ${h.heading}` : ''}` }, chunkLine(h), false);
     }
   }
