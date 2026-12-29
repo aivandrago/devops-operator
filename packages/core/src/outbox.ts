@@ -217,6 +217,20 @@ export interface QueueInput {
   ids?: string[];
   /** A person's own text (an issue they edited in the chat): kept as they wrote it, no model and no template. */
   text?: string;
+  /**
+   * The conversation this message belongs to (a question of a task and its step): while a draft of the same thread to
+   * the same place is still unsent, this message updates that draft instead of making another one. One open question
+   * per task and step, however often it is asked again or reminded.
+   */
+  thread?: string;
+}
+
+/** Facts the outbox keeps for itself: not for the writer, not for the dashboard. */
+export const OUTBOX_OWN_FACTS = ['ids', 'link', 'thread', 'merged'] as const;
+export function writerFacts(f: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...f };
+  for (const k of OUTBOX_OWN_FACTS) delete out[k];
+  return out;
 }
 
 export class OutboxError extends Error {
@@ -263,14 +277,40 @@ export class Outbox {
   async queue(q: QueueInput): Promise<{ draft: OutboxDraft; sent: boolean }> {
     const known = this.o.store.outboxByOnce(q.once);
     if (known) return this.maybeAuto(known);
+    const open = q.thread ? this.openInThread(q) : undefined;
+    if (open) return this.maybeAuto(await this.update(open, q));
     const lang = detectLang(...(q.context ?? []));
     const w = q.text?.trim() ? { text: q.text.trim(), source: 'person' as const } : await this.write({ kind: q.kind, facts: q.facts, lang, target: q.target }, q.ids, q.task);
     const { draft, created } = this.o.store.addOutbox({
-      workspace: q.workspace, once: q.once, target: q.target, where: q.where, kind: q.kind, facts: { ...q.facts, ...(q.ids?.length ? { ids: q.ids } : {}) },
+      workspace: q.workspace, once: q.once, target: q.target, where: q.where, kind: q.kind, facts: { ...q.facts, ...(q.ids?.length ? { ids: q.ids } : {}), ...(q.thread ? { thread: q.thread } : {}) },
       text: w.text, lang, source: w.source, author: q.author, ...(q.task ? { task: q.task } : {}), ...(q.finding !== undefined ? { finding: q.finding } : {}),
     });
     if (created) this.o.store.audit({ ...(q.task ? { task: q.task } : {}), actor: q.author, kind: 'outbox.drafted', data: { id: draft.id, once: q.once, kind: q.kind, target: q.target, where: q.where.label, source: w.source, lang } });
     return this.maybeAuto(draft);
+  }
+
+  /** The unsent draft of the same thread to the same place, if there is one. */
+  private openInThread(q: QueueInput): OutboxDraft | undefined {
+    if (!q.task) return undefined;
+    return this.o.store.listOutbox({ workspace: q.workspace, status: 'draft', task: q.task })
+      .filter((d) => d.facts.thread === q.thread && d.kind === q.kind && d.target === q.target && d.where.via === q.where.via && d.where.label === q.where.label).at(-1);
+  }
+
+  /**
+   * The thread asked again: the open draft takes the newest facts and text (the earlier texts stay in its versions);
+   * a text a person wrote is kept as it is. A message merged before (the same once key) changes nothing.
+   */
+  private async update(d: OutboxDraft, q: QueueInput): Promise<OutboxDraft> {
+    const merged = Array.isArray(d.facts.merged) ? (d.facts.merged as string[]) : [];
+    if (merged.includes(q.once)) return d;
+    const facts = { ...q.facts, ...(q.ids?.length ? { ids: q.ids } : {}), thread: q.thread, merged: [...merged, q.once].slice(-20) };
+    const lang: Lang = d.lang === 'ru' ? 'ru' : 'en';
+    const w = d.source === 'person' ? { text: d.text, source: 'person' as const } : await this.write({ kind: q.kind, facts, lang, target: q.target, previous: d.text }, q.ids, q.task);
+    const versions = w.text === d.text ? d.versions : [...d.versions, { text: w.text, by: q.author, source: w.source, at: this.now() }];
+    const out = this.o.store.setOutboxText(d.id, { text: w.text, source: w.source, versions, facts });
+    if (!out) return d;
+    this.o.store.audit({ ...(q.task ? { task: q.task } : {}), actor: q.author, kind: 'outbox.updated', data: { id: d.id, once: q.once, kind: q.kind, target: q.target, where: q.where.label, source: w.source } });
+    return out;
   }
 
   private async maybeAuto(d: OutboxDraft): Promise<{ draft: OutboxDraft; sent: boolean }> {
@@ -370,7 +410,7 @@ export class Outbox {
     // a new ticket is the finding's own draft, in words already: the model only rewrites it on a person's request
     const own = r.kind === 'new-ticket';
     if (!this.o.model || !this.o.modelId || this.o.blocked?.() || (own && !r.instruction)) return fallback();
-    const { link: _l, ids: _i, ...facts } = r.facts;
+    const facts = writerFacts(r.facts);
     const prompt = [
       `Write: ${KIND_WORDS[r.kind]}.`,
       `Where it goes: ${r.target === 'slack' ? 'a Slack thread (Slack mrkdwn, no headings)' : `a comment on a ${r.target} ticket (plain text)`}.`,

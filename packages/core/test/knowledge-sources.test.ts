@@ -101,6 +101,22 @@ describe('knowledge sources', () => {
     expect(s.list()).toEqual([]);
   });
 
+  it('the quote is a ground of the fact: in doubt when the page drops it, cleared when it is back, kept on a person\'s word', async () => {
+    const { s, know, w } = world();
+    const F = { text: 'Roll billing back with argocd app rollback billing.', quote: 'Rollback: run `argocd app rollback billing`.' };
+    w.facts = [F];
+    const src = await (await s.add('dana', { node: 'service:billing', kind: 'url', url: 'https://docs.example.org/billing/runbook' })).read;
+    const id = know.listFacts({ nodes: ['service:billing'] })[0]!.id;
+    expect(know.getFact(id)!.source.claim).toMatchObject({ basis: [{ kind: 'source', source: src.id, ok: true }] });
+    know.decideFact(id, 'confirmed', 'dana');
+    const day = async (page: string, facts: typeof w.facts) => { w.page = page; w.facts = facts; w.now += 86_400_000; await s.tick(); return know.getFact(id)!; };
+    expect(await day(PAGE2, [])).toMatchObject({ status: 'confirmed', source: { claim: { doubt: { why: 'docs.example.org/billing/runbook does not say it any more' } } } });
+    expect((await day(PAGE1, [F])).source.claim!.doubt).toBeUndefined();
+    expect((await day(PAGE2, [])).source.claim!.doubt).toBeDefined();
+    s.gone('dana', src.id, { fact: id, action: 'keep' });
+    expect(know.getFact(id)!.source.claim).toEqual({ basis: [], sure: { at: w.now, by: 'dana' } });
+  });
+
   it('a repository file and an upload; a failed read is said; the model off is said', async () => {
     const { s, know, w } = world();
     w.facts = [{ text: 'Billing deploys only on Tuesdays and Thursdays, 10:00-12:00 UTC.', quote: 'Deploy window: Tuesdays and Thursdays 10:00-12:00 UTC.' }];

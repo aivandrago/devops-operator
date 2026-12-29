@@ -5,11 +5,11 @@
 type Page = import('playwright-core').Page;
 
 /** Opens the dropdown at `sel` and picks the option with this value (what page.selectOption did). */
-export async function ddPick(page: Page, sel: string, value: string) {
+export async function ddPick(page: Page, sel: string, value: string, timeout?: number) {
   const host = page.locator(sel).first();
   await host.locator('.dd-btn').click();
   const list = await host.locator('.dd-btn').getAttribute('aria-controls');
-  await page.locator(`#${list} [role=option][data-value="${value.replace(/["\\]/g, '\\$&')}"]`).click();
+  await page.locator(`#${list} [role=option][data-value="${value.replace(/["\\]/g, '\\$&')}"]`).click(timeout ? { timeout } : {});
   await host.locator('.dd-btn[aria-expanded=false]').waitFor({ timeout: 5000 }).catch(() => undefined); // several values: it stays open
 }
 

@@ -1,0 +1,26 @@
+#!/bin/sh
+# dop, the full package (install.sh --full, docs/laptop.md): runs this folder's dop with the Node of this machine.
+# Node 22.13 or newer; DOP_NODE=<path> picks another node than the one on PATH.
+set -eu
+self=$0
+# ~/.local/bin/dop -> <dir>/current/bin/dop: follow the links to this file, then the folder's real path
+while [ -L "$self" ]; do
+  l=$(readlink "$self")
+  case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac
+done
+root=$(cd "$(dirname "$self")/.." && pwd -P)
+node=${DOP_NODE:-node}
+if ! command -v "$node" >/dev/null 2>&1; then
+  echo "dop: the full dop runs on Node.js 22.13 or newer, and there is no node here." >&2
+  echo "     Install it (https://nodejs.org, brew install node, or your package manager), then run dop again;" >&2
+  echo "     or use the single binary, which needs no Node: curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh" >&2
+  exit 127
+fi
+v=$("$node" -e 'process.stdout.write(process.versions.node)' 2>/dev/null || echo 0.0.0)
+major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}
+case "$major$minor" in *[!0-9]*|'') major=0; minor=0 ;; esac
+if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 13 ]; }; then
+  echo "dop: the full dop runs on Node.js 22.13 or newer; $node is $v. Update Node (https://nodejs.org), then run dop again." >&2
+  exit 1
+fi
+exec "$node" "$root/packages/cli/dist/main.js" "$@"

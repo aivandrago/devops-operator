@@ -37,6 +37,8 @@ async function world() {
   return { url, anna, call, data: join(dir, 'data'), stop: async () => { ac.abort(); await done; } };
 }
 
+/** Details keeps its tools (Accept all recommended's preview, the batches) in the list's drawer: opened once, kept open. */
+const openAll = async (p: Page) => { await p.waitForSelector('[data-rv-all]'); if (await p.isHidden('[data-rv-drawer]')) await p.click('[data-rv-all]'); };
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }); };
 const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 
@@ -122,8 +124,9 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
       page.on('pageerror', (e) => errors.push(e.message));
       await signIn(page, w);
-      await page.goto(`${w.url}/#knowledge/review`);
-      await page.waitForSelector('[data-quick-card]');
+      // the preview list of Accept all recommended is on Details (the List has its own one-click Accept all, knowledge-desk)
+      await page.goto(`${w.url}/#knowledge/review/details`);
+      await openAll(page);
       await page.waitForSelector('[data-accept-all]');
       expect(await page.textContent('[data-accept-all]')).toBe('Accept all recommended (6)');
       expect(await page.textContent('[data-auto-pending]')).toMatch(/Auto-apply: off/);
@@ -161,17 +164,16 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       // Undo all: everything waits again
       await page.click('[data-batch-undo]');
       await expect.poll(async () => (await w.call('GET', '/api/knowledge/quick/recommended')).body.total, { timeout: 5000 }).toBe(6);
-      // again, this time from the Inbox line: its Accept all opens the list right there (not the review page), then one item alone
-      await page.goto(`${w.url}/#inbox/needs`);
-      await page.waitForSelector('[data-inbox-accept-all]');
-      await page.click('[data-inbox-accept-all]');
+      // again, then one item alone
+      await page.waitForSelector('[data-accept-all="6"]');
+      await page.click('[data-accept-all]');
       await page.waitForSelector('[data-accept-dialog]');
       expect(await page.$$eval('[data-accept-item]', (xs) => xs.length)).toBe(6);
-      expect(await page.evaluate(() => location.hash)).toMatch(/^#inbox/);
       await page.click('[data-accept-confirm]');
       await page.waitForSelector('#toast.on');
       await expect.poll(async () => (await w.call('GET', '/api/knowledge/quick/recommended')).body.total, { timeout: 5000 }).toBe(0);
-      await page.goto(`${w.url}/#knowledge/review`);
+      await page.goto(`${w.url}/#knowledge/review/details`);
+      await openAll(page);
       await page.waitForSelector('[data-batches-fold] > summary');
       const batches = (await w.call('GET', '/api/knowledge/quick/recommended')).body.batches;
       const last = batches[0];
@@ -207,7 +209,7 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       // the second opinion: the strip and a card with Keep / Apply correction / Discuss
       opine(w.data, last.id, last.decisions.find((d: { id: string }) => d.id === `F${id.batch[0]}`).key.split('/')[1] * 1);
       await page.goto(`${w.url}/#knowledge/review/details`);
-      await page.click('[data-rv-all]'); // the tools are in the list's drawer
+      await openAll(page); // the tools are in the list's drawer
       await page.waitForSelector('[data-second-opinion]');
       // one line, folded: the question card comes first
       expect(await page.textContent('[data-so-summary]')).toBe('Second opinion: 1 disagrees — see ▸Ask the arbiter for all 1');
@@ -236,7 +238,8 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       expect(await dusk.textContent(`[data-rv-say="${sRef}"]`)).toMatch(/dop's second opinion disagrees with “.+: .+”$/);
       expect(await dusk.textContent('[data-rv-item] [data-rv-so-why]')).toBe('Task globex/billing#25 says the cache moved to /srv/cache.');
       expect(await dusk.$$eval('[data-rv-item] [data-rv-act]', (xs) => xs.map((x) => x.textContent))).toEqual(['Keep my decision', 'Apply correction', 'Discuss']);
-      expect(await dusk.getAttribute('[data-rv-all]', 'data-rv-all')).toBe(await dusk.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'data-review-n'));
+      // the tab's number is the list's (To review), the same as core's
+      expect(await dusk.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'data-review-n')).toBe(String((await w.call('GET', '/api/knowledge/desk')).body.total));
       expect(await dusk.getAttribute('[data-rv-row="' + sRef + '"]', 'data-kind')).toBe('second');
       // Check again (C): Checking… while it looks; a minute's limit says so; still disagrees → the new reason, checked just now
       const key = `${last.id}/${nOf}`;
@@ -311,7 +314,8 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       dusk2.on('pageerror', (e) => errors.push(e.message));
       await dusk2.addInitScript(() => localStorage.setItem('dop-theme', 'dark'));
       await signIn(dusk2, w);
-      await dusk2.goto(`${w.url}/#knowledge/review`);
+      await dusk2.goto(`${w.url}/#knowledge/review/details`);
+      await openAll(dusk2);
       await dusk2.waitForSelector(`[data-accept-all="${rec.total}"]`);
       expect(await dusk2.getAttribute('[data-accept-all]', 'title')).toMatch(/1 second-opinion correction\. A list of them first; untick what to skip, then confirm once\.$/);
       await dusk2.click('[data-accept-all]');
@@ -366,10 +370,11 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       expect(fix.body.entries.find((e: { id: string }) => e.id === fixId).question).toMatch(/ · 2 of 3 agree$/);
       await shot(dusk3, 'arbiter-item-1440-dusk');
       // the header: one button; its title says what N holds
-      await dusk3.goto(`${w.url}/#knowledge/review`);
+      await dusk3.goto(`${w.url}/#knowledge/review/details`);
+      await openAll(dusk3);
       await dusk3.waitForSelector('[data-accept-all]');
-      await shot(dusk3, 'quick-answers-folded-1440-dusk');
-      // one number on Quick answers too: the tab = the menu = the desk's All N (the open disagreement counted)
+      await shot(dusk3, 'review-details-1440-dusk');
+      // one number: the tab = the menu = the list's (the open disagreement counted)
       await dusk3.waitForSelector('[data-knowledge-tab=review] [data-review-n]');
       const quickN = await dusk3.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'data-review-n');
       expect(await dusk3.textContent('nav a[href="#knowledge"] .n')).toBe(quickN);
@@ -401,8 +406,10 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       await dusk3.close();
       setOpinion(w.data, last.id, nOf, { arbiter: undefined });
 
-      // the Inbox: one line for what the policy applied, with Undo (on Overview)
+      // the Inbox: one line for what the policy applied, with Undo, in the Answered automatically fold (owner 2026-12-29)
       await page.goto(`${w.url}/#inbox/needs`);
+      await page.waitForSelector('[data-fold-toggle=answered-auto]');
+      if (await page.isHidden('[data-inbox-auto]')) await page.click('[data-fold-toggle=answered-auto]');
       await page.waitForSelector('[data-inbox-auto]');
       expect(await page.textContent('[data-inbox-auto] a')).toMatch(/^Knowledge: auto-applied \S+ recommendations →$/);
       await shot(page, 'inbox-auto-1440-light');

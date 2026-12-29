@@ -342,11 +342,11 @@ export const PROVIDERS: Provider[] = [
   },
   {
     id: 'model-endpoint', title: 'Own model endpoint', usedBy: 'core', types: ['model-api'],
-    what: 'The API key or bearer token of your own model server (vLLM --api-key, LiteLLM, an OpenAI-compatible gateway). Its address and models are in a ModelProvider (Settings → Agents & models); a server without sign-in needs no connection.',
+    what: 'The API key or bearer token of your own model server (vLLM --api-key, LiteLLM, an OpenAI-compatible gateway). Its address and models are in a ModelProvider (Settings → AI → Models); a server without sign-in needs no connection.',
     fields: [{ name: 'key', label: 'API key or bearer token', secret: true }],
     check: (f) => (/^[\x21-\x7e]{8,4096}$/.test(f.key!) ? undefined : 'the key is 8 or more printable characters, no spaces'),
     root: (f) => f.key!,
-    async test() { return 'stored; Settings → Agents & models → Check tests it against its ModelProvider'; },
+    async test() { return 'stored; Settings → AI → Models → Check tests it against its ModelProvider'; },
   },
   {
     id: 'ssh', title: 'SSH key', usedBy: 'core', types: ['ssh-key', 'ssh-ca'],

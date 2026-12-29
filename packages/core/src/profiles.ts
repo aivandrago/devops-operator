@@ -820,7 +820,7 @@ export class ProfileManager {
       else if (typeof patch.description !== 'string' || patch.description.length > 300) throw new ProfileError(400, 'description: at most 300 characters');
       else s.description = patch.description.trim();
     }
-    try { h.settings.save({ doc: d }, actor.name, 'title, colour or description in Settings → Profiles'); } catch (x) {
+    try { h.settings.save({ doc: d }, actor.name, 'title, colour or description in Settings → Workspace → Profiles'); } catch (x) {
       if (!/nothing changed/.test((x as Error).message)) throw new ProfileError(400, (x as Error).message);
     }
     this.registry.update((f) => {

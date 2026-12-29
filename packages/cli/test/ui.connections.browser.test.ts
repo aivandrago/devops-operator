@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { toolsWorld } from './agent-tools-world.js';
+import { ddPick } from './dd.js';
 
 const PW = process.env.DOP_PLAYWRIGHT;
 const SHOTS = process.env.DOP_SHOTS;
@@ -31,7 +32,7 @@ spec:
 describe.runIf(!!PW)('Connections', () => {
   it('one card per system, its tabs, one add that opens the flow everywhere, the sign-in it has offered first, old addresses, views', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
-    const w = await toolsWorld(EXTRA);
+    const w = await toolsWorld(EXTRA, { toolGrants: 'propose' });
     const b = await chromium.launch();
     const errors: string[] = [];
     try {
@@ -76,7 +77,7 @@ describe.runIf(!!PW)('Connections', () => {
       expect(await page.locator('main a.btn[href="#connect"]').count()).toBe(1);
       expect(await page.textContent('[data-cn-head] [data-connect-open]')).toBe('+ Connect a system');
       // the views: All systems is on
-      expect(await page.$$eval('[data-cn-view]', (xs) => xs.map((x) => `${x.getAttribute('data-cn-view')}:${x.getAttribute('aria-pressed')}`))).toEqual(['systems:true', 'sign-ins:false', 'reads:false', 'found:false']);
+      expect(await page.$$eval('[data-cn-view]', (xs) => xs.map((x) => `${x.getAttribute('data-cn-view')}:${x.getAttribute('aria-pressed')}`))).toEqual(['systems:true', 'sign-ins:false', 'reads:false', 'repositories:false', 'found:false']);
       await shot('connections-systems-1440-haze');
 
       // a system's page, in tabs
@@ -105,6 +106,8 @@ describe.runIf(!!PW)('Connections', () => {
       // Taking away is at once
       await page.waitForSelector('[data-cn-tool-agent="gh-tools/reviewer"] [data-cn-level="off"]:not([disabled])');
       await page.click('[data-cn-tool-agent="gh-tools/reviewer"] [data-cn-level="off"]');
+      // reviewer's last GitHub tool: Off asks once
+      await page.click('[data-tool-off-yes="reviewer/gh-tools"]');
       await expect.poll(async () => ((await get('/api/agents/reviewer/tools')) as { rows: { server: string; level: string }[] }).rows.find((r) => r.server === 'gh-tools')?.level).toBe('off');
       // Checks: each sign-in with its history; Advanced: every part in its own editor
       await page.click('[data-cn-tab="checks"]');
@@ -155,12 +158,18 @@ describe.runIf(!!PW)('Connections', () => {
       await page.waitForSelector('.phd [data-infra-add=server]');
       expect(await page.getAttribute('.phd [data-infra-add=server]', 'href')).toBe('#connect/ssh');
       await page.goto(`${w.url}/#settings/ai/agents/fixer`);
-      await page.waitForSelector('[data-tool-row="gh-mcp"]');
+      await page.waitForSelector('[data-agent-tools-list]');
       expect(await page.getAttribute('[data-agent-connect-system] a', 'href')).toBe('#connect?agent=fixer');
+      // the agent page lists the connections it has; one to add is picked from what is connected (a draft until Save)
+      await ddPick(page, '[data-conn-add]', 'gh-mcp');
+      await page.waitForSelector('[data-tool-row="gh-mcp"]');
+      if (!(await page.locator('[data-tool-row="gh-tools"]').count())) for (let i = 0; ; i++) { try { await ddPick(page, '[data-conn-add]', 'gh-tools', 4000); break; } catch (e) { if (i >= 3) throw e; await page.keyboard.press('Escape'); await page.waitForTimeout(300); } }
+      await page.waitForSelector('[data-tool-row="gh-tools"]');
       expect(await page.getAttribute('[data-tool-row="gh-mcp"] [data-tool-signin-connect]', 'href')).toBe('#connect/github?agent=fixer');
       expect(await page.locator('[data-tool-signin-machine], [data-tool-signin-token], [data-agent-new-target]').count()).toBe(0);
       expect(await page.getAttribute('[data-tool-row="gh-tools"] [data-tool-connection]', 'href')).toBe('#connections/github');
 
+      await page.click('[data-agent-discard]');
       // the old addresses land on their new places; the raw editor stays
       await lands('#sources', /^#connections\/reads$/, '[data-cn-view="reads"][aria-pressed=true]');
       await lands('#sources/discover', /^#connections\/found$/, '[data-cn-view="found"][aria-pressed=true]');

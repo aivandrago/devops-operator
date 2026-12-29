@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore, type OutboxKind } from '@devops-operator/state';
 import {
-  ApiServer, ApiTokens, Daemon, DEFAULT_STYLE, Operator, Outbox, ScriptedModel, detectLang, jargonIn, outboxPolicy, templateText,
+  ApiServer, ApiTokens, Daemon, DEFAULT_STYLE, Operator, Outbox, ScriptedModel, detectLang, jargonIn, outboxPolicy, templateText, writerFacts,
   type OutboxPolicy, type SlackThreads, type StructuredRequest, type Tracker,
 } from '../src/index.js';
 
@@ -138,6 +138,64 @@ describe('the outbox: every writer goes through it', () => {
     expect((await d.flush()).errors).toEqual([]);   // the loop goes on from the same row
     expect(posted).toHaveLength(1);
     expect(outbox.list({ status: 'sent' })).toHaveLength(1);
+  });
+});
+
+describe('the outbox: one open question per task and step', () => {
+  it('a question, its reminders and its second person update one unsent draft per place; after Send the next one is new', async () => {
+    const store = world();
+    const { t, posted } = tracker();
+    const sl = slack();
+    const outbox = new Outbox({ store, workspace: 'acme', policy: policy({}) });
+    const d = new Daemon({ operator: {} as never, store, trackers: [t], slack: { threads: sl.threads }, outbox });
+    const ask = { at: 1, kind: 'clarify', questions: ['Which instance type do you need?'] };
+    store.audit({ task: 'PLAT-3', actor: 'coordinator', kind: 'question', data: { questions: ask.questions } });
+    // as #357 had it: the same reminder written on two ticks, then the next reminders and the second person
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'question.reminder', data: { ...ask, n: 3, after: '24h' } });
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'question.reminder', data: { ...ask, n: 3, after: '24h' } });
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'question.escalated', data: { ...ask, to: ['platform-lead'], after: '24h' } });
+    expect((await d.flush()).errors).toEqual([]);
+    const open = (via: string) => outbox.list({ status: 'draft' }).filter((x) => x.where.via === via);
+    expect(open('comment')).toHaveLength(1);
+    expect(open('slack-thread')).toHaveLength(1);
+    const q = open('comment')[0]!;
+    expect(q.once).toMatch(/^PLAT-3:question:\d+$/);          // Send still posts with the first row's key
+    expect(q.facts).toMatchObject({ thread: 'question:', alsoAsked: ['platform lead'] });
+    expect(q.facts.merged).toHaveLength(3);
+    expect(q.versions.length).toBeGreaterThan(1);              // the earlier texts stay in the versions
+    expect(q.text).toContain('platform lead');
+    expect(store.auditOf(['outbox.updated'])).toHaveLength(6);
+    // the dashboard and the writer never see the outbox's own facts
+    for (const x of open('comment')) expect(Object.keys(writerFacts(x.facts))).not.toEqual(expect.arrayContaining(['thread']));
+    expect(Object.keys(writerFacts(q.facts))).toEqual(expect.not.arrayContaining(['thread', 'merged', 'ids', 'link']));
+    // a flush again changes nothing
+    await d.flush();
+    expect(outbox.list()).toHaveLength(2);
+    // a person's own text is kept when the question is asked again
+    outbox.edit(q.id, 'ann', 'Which instance type, please?');
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'question.reminder', data: { ...ask, n: 4, after: '48h' } });
+    await d.flush();
+    expect(outbox.get(q.id)).toMatchObject({ text: 'Which instance type, please?', source: 'person', facts: { reminder: 4 } });
+    // sent: the next reminder is a new draft (a new comment), and only one again
+    await outbox.send(q.id, 'ann');
+    expect(posted).toHaveLength(1);
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'question.reminder', data: { ...ask, n: 5, after: '72h' } });
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'question.reminder', data: { ...ask, n: 5, after: '72h' } });
+    await d.flush();
+    expect(open('comment')).toHaveLength(1);
+    expect(open('comment')[0]!.id).not.toBe(q.id);
+  });
+
+  it('a question of another step, or another kind of message, is its own draft', async () => {
+    const store = world();
+    const { t } = tracker();
+    const outbox = new Outbox({ store, workspace: 'acme', policy: policy({}) });
+    const d = new Daemon({ operator: {} as never, store, trackers: [t], outbox });
+    store.audit({ task: 'PLAT-3', actor: 'coordinator', kind: 'question', data: { questions: ['Which instance type?'] } });
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'question.reminder', data: { at: 1, kind: 'step', ask: 5, step: 'apply-tf', questions: ['Which account?'], n: 1, after: '1h' } });
+    store.audit({ task: 'PLAT-3', actor: 'core', kind: 'step.blocked', data: ROWS[3]![1] });
+    await d.flush();
+    expect(outbox.list({ status: 'draft' }).map((x) => [x.kind, x.facts.thread ?? null])).toEqual([['question', 'question:'], ['question', 'question:apply-tf'], ['status-note', null]]);
   });
 });
 

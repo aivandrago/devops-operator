@@ -15,7 +15,7 @@ export const TRANSITIONS: Record<TaskState, TaskState[]> = {
   Triaged: ['Planned', 'Clarifying', 'Blocked', 'NeedsPlaybook', 'Failed'],
   Clarifying: ['Triaged', 'Blocked', 'NeedsPlaybook', 'Waiting', 'Failed'],
   Planned: ['AwaitingApproval', 'Executing', 'Blocked', 'Failed', 'Planned'],
-  AwaitingApproval: ['Executing', 'Planned', 'Blocked', 'Failed'],
+  AwaitingApproval: ['Executing', 'Planned', 'Blocked', 'Failed', 'Triaged'], // Triaged: a person changed the playbook before any change ran
   Executing: ['AwaitingApproval', 'Verifying', 'Planned', 'Blocked', 'Failed'],
   Verifying: ['Done', 'Executing', 'Blocked', 'Failed'],
   Done: [],

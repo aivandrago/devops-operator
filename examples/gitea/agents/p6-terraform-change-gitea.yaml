@@ -10,7 +10,7 @@ kind: Credential
 metadata: { name: gitea-sandbox, workspace: acme }
 spec:
   type: gitea-token
-  source: { store: gitea-sandbox }          # Sources → Systems → List → Gitea: the address and a token with read + write on the repository
+  source: { store: gitea-sandbox }          # Connections → Gitea → Sign-in: the address and a token with read + write on the repository
   repositories: ["acme/dop-sandbox"]        # core reads and writes nothing else with it
 ---
 apiVersion: dop.hypersurgery.dev/v1alpha1

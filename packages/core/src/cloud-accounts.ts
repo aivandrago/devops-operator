@@ -804,6 +804,8 @@ export class CloudService {
       id: `cloud:${name}`, name: `Cloud account ${name}`, service: spec.provider === 'aws' ? 'AWS APIs (STS, IAM, EC2, EKS, RDS)' : 'Google Cloud APIs (STS, Resource Manager, Service Usage, GKE, Compute)',
       kind: 'operator-read' as const, unit: 'resource', everyMs: durMs(spec.pollEvery, 15 * 60_000),
       link: { href: '#settings/cloud', label: `Cloud account ${name}` }, perRun: 'look' as const, perItem: 'object' as const,
+      // Run now: due at once, and the poller's minute sleep ends
+      runNow: () => { this.nextAt.delete(name); this.nudge?.(); },
       does: `Signs a five-minute token as ${subjectOf(this.o.workspace, name)}, trades it for read-only credentials of 15 minutes (kept in memory only) and counts what runs there: ${spec.provider === 'aws' ? 'account aliases, EC2 instances, EKS clusters and RDS databases per region' : 'the project, its enabled services, GKE clusters and Compute instances'}. Nothing is written in the cloud.`,
       saves: 'Code reads the cloud APIs and counts; no answer is summarised for a model.',
       calls: spec.provider === 'aws' ? [
@@ -841,11 +843,19 @@ export class CloudService {
     for (const n of [...this.cache.keys(), ...this.inv.keys(), ...this.checks.keys()]) if (!names.has(n)) { this.cache.delete(n); this.inv.delete(n); this.checks.delete(n); this.readErr.delete(n); this.nextAt.delete(n); }
   }
 
-  /** The poller's loop: a look every minute for accounts that are due, until the signal ends. */
+  /** Ends the poller's sleep (Run now); unset while it reads. */
+  private nudge?: () => void;
+
+  /** The poller's loop: a look every minute for accounts that are due (at once after a Run now), until the signal ends. */
   async run(signal: AbortSignal, everyMs = 60_000): Promise<void> {
     while (!signal.aborted) {
       try { await this.tick(); } catch (e) { this.o.log?.(`cloud poller: ${this.clean(e)}`); }
-      await new Promise<void>((r) => { const t = setTimeout(r, everyMs); signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+      await new Promise<void>((r) => {
+        const end = () => { clearTimeout(t); this.nudge = undefined; r(); };
+        const t = setTimeout(end, everyMs);
+        signal.addEventListener('abort', end, { once: true });
+        this.nudge = end;
+      });
     }
     this.cache.clear();
   }

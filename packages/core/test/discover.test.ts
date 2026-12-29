@@ -104,7 +104,7 @@ describe('discover: Claude Code', () => {
     expect(i.warnings.map((w) => w.code)).toEqual(['secret-in-file']);
     const cred = i.drafts.find((x) => x.kind === 'Credential')!;
     expect(cred.doc).toMatchObject({ spec: { type: 'host-config', fromHostConfig: { tool: 'file', file: '~/.claude.json', values: { AUTHORIZATION: ['mcpServers', 'internal', 'headers', 'Authorization'] } } } });
-    expect(cred.alternative).toMatchObject({ href: '#connect/other' });
+    expect(cred.alternative).toMatchObject({ href: '#connect' });
     expect(i.drafts.find((x) => x.kind === 'ToolServer')!.doc).toMatchObject({ spec: { credential: 'mcp-internal-secret' } });
     // tools: reads at R first, everything else W1
     expect((a.drafts[0]!.doc.spec as { tools: { name: string; tier: string }[] }).tools.at(-1)).toEqual({ name: '*', tier: 'W1' });

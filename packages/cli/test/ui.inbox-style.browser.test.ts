@@ -100,6 +100,8 @@ async function sample(page: Page, jobs = 9) {
       const res = await route.fetch();
       const j = await res.json();
       j.knowledgeQuick = 3;
+      // the list (knowledge-desk): three without a task, one dashed row in Needs you
+      j.knowledgeDesk = { total: 3, recommended: 0, tasks: [], other: { n: 3, rec: 0, parts: { proposed: 3 } } };
       await route.fulfill({ response: res, json: j });
     } catch (e) { if (!/disposed|closed/i.test(String(e))) throw e; }
   }));

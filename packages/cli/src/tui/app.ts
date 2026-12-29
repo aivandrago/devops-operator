@@ -1658,7 +1658,7 @@ export class App {
       k('s e u', 'skip for 7 days · edit the item in the web (the address is shown) · undo the last answer'),
       k('← →  Esc', 'other screens · back to the Inbox (the answer that waits is sent)'),
       '', p.fg('mute', ' Everything here is done as you, with the same rules as the dashboard. Your own W1 change (solo owner)'),
-      p.fg('mute', ' needs the typed name and a fresh one-time code. End this terminal in Settings → Devices, or: dop logout.'),
+      p.fg('mute', ' needs the typed name and a fresh one-time code. End this terminal in Settings → Access → Devices & sessions, or: dop logout.'),
       '', p.fg('mute', ' ↑ ↓ and Space scroll this help; any other key closes it.'),
     ];
   }

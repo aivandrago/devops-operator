@@ -34,7 +34,9 @@ export interface AgentToolRow {
   /** Only these repositories (the grant's), and what can be picked: inside what the credential allows. */
   scope?: { credential: string; allows: string[]; only: string[] | null; choices: string[] };
   /** A proposal of this agent (or of the server to add) waits: its id and the level it gives. */
-  pending?: { id: number; level: ToolLevel; allow?: string[]; repositories?: string[] };
+  pending?: { id: number; level: ToolLevel; allow?: string[]; repositories?: string[]; from?: ToolLevel; mayApprove?: boolean; stale?: boolean };
+  /** No write tools on this server, but other servers of the same system have some: their names (owner 2026-12-29). */
+  writeIn?: string[];
 }
 
 const SIGN_IN: Record<SignInKind, { label: string; cli?: string; connect: string }> = {
@@ -166,7 +168,7 @@ export interface RowsInput {
   creds: Map<string, Credential['spec']>;
   /** The state of a credential (Settings → Access), from the services view. */
   credState: (name: string) => { state: string; reason?: string } | undefined;
-  /** Repositories the profile works with (Settings → Repositories), by host kind. */
+  /** Repositories the profile works with (Connections → Repositories), by host kind. */
   repos?: { repo: string; host: string }[];
   /** A pending proposal of this agent: its tool grants. */
   pending?: { id: number; tools: Agent['spec']['tools'] };
@@ -216,6 +218,13 @@ export function agentToolRows(i: RowsInput): AgentToolRow[] {
     return r;
   };
   for (const [name, spec] of i.servers) rows.push(row(name, spec, false));
+  // a server without write tools says where the write tools of the same system are (gitea-dop reads, gitea comments)
+  const sysOf = (r: AgentToolRow) => r.signIn?.kind ?? r.type;
+  for (const r of rows) {
+    if (r.write.length) continue;
+    const w = rows.filter((x) => x !== r && x.write.length && sysOf(x) === sysOf(r)).map((x) => x.server);
+    if (w.length) r.writeIn = w;
+  }
   rows.sort((a, b) => Number(b.level !== 'off') - Number(a.level !== 'off') || a.title.localeCompare(b.title));
   const has = (f: (s: ToolServer['spec']) => boolean) => [...i.servers.values()].some(f);
   for (const b of builtinServers()) {
@@ -242,16 +251,27 @@ export function builtinSpec(name: string, i: Pick<RowsInput, 'creds' | 'credStat
  * takes the grant away. A worker-run server's credential joins the agent's credentials (gh needs its token in the
  * worker); Off takes it away again when no other granted server uses it.
  */
+/** Server types core runs itself: an agent has one server of each (refs.ts), switching on another one swaps them. */
+export const ONE_PER_AGENT = new Set<ToolServer['spec']['type']>(['kubernetes', 'gitea', 'monitoring']);
+
+/** The agent's other server of the same core-run type as `spec` (one per agent), which switching it on replaces. */
+export function swappedBy(agent: Agent['spec'], server: string, spec: ToolServer['spec'], servers: Map<string, ToolServer['spec']>): string | undefined {
+  if (!ONE_PER_AGENT.has(spec.type)) return undefined;
+  return (agent.tools ?? []).find((t) => t.server !== server && servers.get(t.server)?.type === spec.type)?.server;
+}
+
 export function withLevel(doc: { spec: Agent['spec'] }, server: string, level: 'off' | 'read' | 'write', spec: ToolServer['spec'], creds: Map<string, Credential['spec']>, servers: Map<string, ToolServer['spec']>, repositories?: string[] | null): void {
   const s = doc.spec;
-  const tools = (s.tools ?? []).filter((t) => t.server !== server);
+  // one gitea (kubernetes, monitoring) server per agent: switching this one on takes the other one's place
+  const other = level === 'off' ? undefined : swappedBy(s, server, spec, servers);
+  const tools = (s.tools ?? []).filter((t) => t.server !== server && t.server !== other);
   const cur = (s.tools ?? []).find((t) => t.server === server);
   const allow = allowOf(level, spec);
   if (allow && !allow.length) throw new Error(`${server} has no ${level === 'read' ? 'read-only' : ''} tools to give`);
   const scope = repositories === undefined ? cur?.repositories : repositories && repositories.length ? repositories : undefined;
   if (allow) {
     const g: NonNullable<Agent['spec']['tools']>[number] = { server, allow, ...(scope?.length ? { repositories: scope } : {}) };
-    const at = (s.tools ?? []).findIndex((t) => t.server === server);
+    const at = (s.tools ?? []).filter((t) => t.server !== other).findIndex((t) => t.server === server);
     if (at >= 0) tools.splice(at, 0, g); else tools.push(g);
   }
   if (tools.length) s.tools = tools; else delete s.tools;

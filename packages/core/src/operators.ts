@@ -485,6 +485,8 @@ export class SourceReader {
   private readonly states = new Map<string, SourceState>();
   private next = 0;
   private nextMachines = 0;
+  /** Run now (SPEC §11.1.2): sources read at the next tick whatever their interval. */
+  private readonly forced = new Set<string>();
   /** What the last cluster read of an SKT source with machines found, kept between two cluster reads. */
   private readonly clusterPoints = new Map<string, MapPoint[]>();
   private seen = '';
@@ -643,6 +645,8 @@ export class SourceReader {
           ...(spec.machines ? [{ method: 'SQL', path: 'the last report of every machine in state.db', note: 'skt-agent sends them to core; nothing is asked' }] : []),
           ...(op?.agent ? (spec.clusters ?? []).flatMap((c) => op.plurals.map((p) => ({ method: 'GET', path: `/apis/${op.group}/${op.version}/${p}?limit=500`, note: `in cluster ${c}, through its DOP Cluster Agent` }))) : []),
         ],
+        // a pushed source has nothing to ask; the others are read at the next tick (or by their pod, at its next heartbeat)
+        ...(push ? {} : { runNow: () => { this.forced.add(e.name); } }),
         state: () => {
           const now = this.o.catalogue().operatorsOf(this.o.workspace).find((x) => x.kind === 'Source' && x.name === e.name);
           if (!now || this.o.catalogue().isOff(now)) return { on: false, why: 'switched off in Settings' };
@@ -660,8 +664,12 @@ export class SourceReader {
     const machinesDue = due || this.now() >= this.nextMachines;
     // a pushed source reads nothing: each tick only says whether its pushes stopped, and forgets old resolved alerts
     for (const s of sources) if (!s.off && pushed(s.spec)) this.pushState(s.name, s.spec.alertmanager, true);
-    const am = sources.filter((s) => !s.off && s.spec.type === 'alertmanager' && !pushed(s.spec) && (changed || this.now() >= (this.amNext.get(s.name) ?? 0)));
-    if (!machinesDue && !am.length) return [];
+    // Run now: these are read in this tick whatever their interval
+    const forced = new Set([...this.forced].filter((n) => sources.some((s) => s.name === n && !s.off)));
+    this.forced.clear();
+    const am = sources.filter((s) => !s.off && s.spec.type === 'alertmanager' && !pushed(s.spec) && (changed || forced.has(s.name) || this.now() >= (this.amNext.get(s.name) ?? 0)));
+    const forcedRead = sources.some((s) => forced.has(s.name) && s.spec.type !== 'alertmanager');
+    if (!machinesDue && !am.length && !forcedRead) return [];
     this.seen = mark;
     const errors: string[] = [];
     const { store, workspace } = this.o;
@@ -672,9 +680,9 @@ export class SourceReader {
       for (const f of [...store.listFindings({ workspace, status: 'open' }), ...store.listFindings({ workspace, status: 'resolved' })]) if (f.kind === 'alert' && !amLive.has(String(f.data.source))) store.closeFinding(f.id);
     }
     for (const s of am) await this.readAlertmanager(s.name, s.spec, errors);
-    if (!machinesDue) return errors;
+    if (!machinesDue && !forcedRead) return errors;
     if (due) this.next = this.now() + (this.o.everyMs ?? 5 * 60_000);
-    this.nextMachines = this.now() + 60_000;
+    if (machinesDue) this.nextMachines = this.now() + 60_000;
     const viaAgent = (spec: Source['spec']) => !!operatorOf(spec.type)?.agent && !!spec.clusters?.length;
     const live = new Set(sources.filter((s) => !s.off && (s.spec.inCluster || s.spec.machines || viaAgent(s.spec))).map((s) => s.name));
     // a source that is off or gone takes its open findings with it
@@ -682,8 +690,10 @@ export class SourceReader {
     for (const s of sources) {
       if (s.off || s.spec.type === 'alertmanager') continue;
       const op = OPERATORS.find((x) => x.type === s.spec.type);
-      if (!due && !s.spec.machines) continue;
-      if (op?.type === 'skt' && s.spec.machines) { await this.readMachines(s.name, s.spec, due, errors); continue; }
+      const go = due || forced.has(s.name);
+      if (!machinesDue && !go) continue;
+      if (!go && !s.spec.machines) continue;
+      if (op?.type === 'skt' && s.spec.machines) { await this.readMachines(s.name, s.spec, go, errors); continue; }
       if (op && !s.spec.inCluster && viaAgent(s.spec)) continue;   // read below, through the agents only
       if (!op || !s.spec.inCluster) { this.states.set(s.name, { ok: false, at: this.now(), objects: 0, findings: 0, note: 'not read yet: only operators in the cluster core runs in can be read (inCluster: true)', points: op ? unreadClusters(s) : [] }); continue; }
       if (this.external(s.name, s.spec)) continue;
@@ -700,7 +710,7 @@ export class SourceReader {
     // FinOps and Ward in other clusters: through the DOP Cluster Agent of each cluster the source names
     for (const s of sources) {
       const op = operatorOf(s.spec.type);
-      if (s.off || !due || !op?.agent || !viaAgent(s.spec)) continue;
+      if (s.off || !(due || forced.has(s.name)) || !op?.agent || !viaAgent(s.spec)) continue;
       await this.readRemote(s.name, s.spec, op, errors);
       this.mergeRemote(s.name, s.spec);
       if (s.spec.type === 'finops') this.placement(s.name);

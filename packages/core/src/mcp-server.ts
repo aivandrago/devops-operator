@@ -61,6 +61,8 @@ export interface McpBackend {
   findings(status: string): unknown[];
   approvals(): unknown;
   health(): unknown;
+  /** The pods of the cluster core runs in (all namespaces, or one): counts and names, never a spec, env or labels. */
+  pods(namespace?: string): Promise<unknown>;
   knowledge(query: string, limit: number): unknown[];
   /** A comment on a task by this actor (ticket.comment): the planner and the task page see it. */
   comment(actor: McpActor, task: string, text: string, kind: 'message' | 'plan'): { task: string; id: string };
@@ -184,7 +186,7 @@ export const MCP_TOOLS: ToolDef[] = [
   },
   {
     name: 'get_task', title: 'Get a task', scope: 'tasks:read', tier: 'R',
-    description: 'One task: its plan with the tier of every step, where each step is, who approved what, the comments, and why it is blocked if it is.',
+    description: 'One task: its plan with the tier of every step, where each step is, who approved what, the comments, and why it is blocked if it is. `why` (a task that has not ended): who it waits on (person, dop, external, nothing), the reason in a sentence, since when, the next action with its link and who may press it, when dop expects it to move, and whether it stalled.',
     inputSchema: obj({ key: { type: 'string', description: 'the task key, e.g. PLAT-12 or owner/repo#7' } }, ['key']),
     run: (b, a) => {
       const key = text(a, 'key', 200)!;
@@ -214,6 +216,12 @@ export const MCP_TOOLS: ToolDef[] = [
     description: 'Is this dop well: version, dry-run, kill switch, licence, pollers, credential checks (names and results, never values), tasks by state.',
     inputSchema: obj({}),
     run: (b) => b.health(),
+  },
+  {
+    name: 'list_pods', title: 'Pods', scope: 'health:read', tier: 'R',
+    description: 'Pods of the cluster dop runs in: how many run, per namespace, and which are not ready. Read only; never logs, env or Secrets.',
+    inputSchema: obj({ namespace: { type: 'string', description: 'only the pods of this namespace (default: all namespaces)' } }),
+    run: (b, a) => b.pods(text(a, 'namespace', 63, false)),
   },
   {
     name: 'knowledge_search', title: 'Search the knowledge', scope: 'knowledge:read', tier: 'R',
@@ -408,7 +416,7 @@ export const MCP_TOOLS: ToolDef[] = [
   },
   {
     name: 'task_status', title: 'Status of a task', scope: 'tasks:read', tier: 'R',
-    description: 'For voice: where one task is, in a sentence or two; a failed or blocked task also says why (its cause category and the evidence in a sentence). task: its key, its number ("28") or words of its title; when several fit, the answer asks which one.',
+    description: 'For voice: where one task is, in a sentence or two; a failed or blocked task also says why (its cause category and the evidence in a sentence); a task that has not ended says why it is not moving ("stopped because …, press …", or that dop works or waits on a lock or a check). task: its key, its number ("28") or words of its title; when several fit, the answer asks which one.',
     inputSchema: obj({ task: { type: 'string', description: 'key, number or words of the title' } }, ['task']),
     run: (b, a, actor) => voiceOf(b).status(actor, text(a, 'task', 200)!),
   },

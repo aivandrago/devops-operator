@@ -317,6 +317,9 @@ describe.skipIf(!ADDON)('record specifics (embedded store)', () => {
     expect(a.created).toBe(true);
     expect(s.addOutbox({ ...input, text: 'other' })).toMatchObject({ created: false, draft: { id: a.draft.id, text: 'Done.' } });
     expect(s.setOutboxText(a.draft.id, { text: 'Done, thanks.', source: 'person', versions: [{ text: 'Done.', by: 'core', source: 'template', at: 1000 }] })).toMatchObject({ text: 'Done, thanks.', source: 'person' });
+    // facts change only when given (a question asked again updates its open draft)
+    expect(s.getOutbox(a.draft.id)!.facts).toEqual({ summary: 'done' });
+    expect(s.setOutboxText(a.draft.id, { text: 'Done, thanks.', source: 'person', versions: [{ text: 'Done.', by: 'core', source: 'template', at: 1000 }], facts: { summary: 'done again' } })!.facts).toEqual({ summary: 'done again' });
     expect(s.claimOutbox(a.draft.id)).toBe(true);
     expect(s.claimOutbox(a.draft.id)).toBe(false);
     expect(s.settleOutbox(a.draft.id, { status: 'discarded', by: 'ann' })).toBeUndefined();

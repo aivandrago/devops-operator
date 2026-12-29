@@ -1,6 +1,6 @@
 /**
  * What a native dop (`dop local up --native`: core as a process of the person's own user, docs/laptop.md) adds to
- * core, from its environment: the local folders of its workers and, with --whole-home, the consent gate. One per
+ * core, from its environment: the local folders of its workers and, with --whole-home, what agents get from the home (and the opt-in gate). One per
  * process; undefined when DOP_NATIVE is not 1.
  *
  * In a native dop commands never run on the host: without a working container engine (DOP_DOCKER) sandbox agents are

@@ -321,7 +321,7 @@ function scanOther(l: HostLayout, out: Finding[], problems: string[]): void {
     { id: 'bkt', tool: 'bkt', title: 'Bitbucket CLI', group: 'code', dir: '.config/bkt', files: ['config.yml', 'config.yaml', 'config.json', 'hosts.yml'], href: connectHref('bitbucket'), what: 'Bitbucket' },
     { id: 'jira', tool: 'jira-cli', title: 'jira-cli', group: 'trackers', dir: '.config/.jira', files: ['.config.yml'], href: connectHref('jira'), what: 'Jira' },
     { id: 'glab', tool: 'glab', title: 'GitLab CLI', group: 'code', dir: '.config/glab-cli', files: ['config.yml'], href: connectHref('git'), what: 'GitLab' },
-    { id: 'doctl', tool: 'doctl', title: 'DigitalOcean CLI', group: 'cloud', dir: '.config/doctl', files: ['config.yaml'], href: '#connect/other', what: 'DigitalOcean' },
+    { id: 'doctl', tool: 'doctl', title: 'DigitalOcean CLI', group: 'cloud', dir: '.config/doctl', files: ['config.yaml'], href: '#connect', what: 'DigitalOcean' },
   ];
   for (const o of others) {
     const k = KNOWN_PATHS.find((x) => x.id === o.id);
@@ -443,7 +443,7 @@ function mcpFindings(l: HostLayout, file: string, servers: Record<string, McpEnt
     const plainEnv = Object.keys(e.env ?? {}).filter((k) => !secretEnv.some(([s]) => s === k) && !refEnv.includes(k));
     const secretHdr = Object.entries(e.headers ?? {}).filter(([k, v]) => typeof v === 'string' && (secretKey(k) || /^authorization$/i.test(k) || secretValue(v)) && !/\$\{/.test(v));
     if (plainEnv.length) facts.push(`settings ${plainEnv.join(', ')}`);
-    if (refEnv.length) { facts.push(`from your environment: ${refEnv.join(', ')}`); warnings.push({ code: 'env-ref', text: `${refEnv.join(', ')} come from your shell's environment, which dop does not see: add them as a connection in dop.`, action: { label: 'Add a connection', href: '#connect/other' } }); }
+    if (refEnv.length) { facts.push(`from your environment: ${refEnv.join(', ')}`); warnings.push({ code: 'env-ref', text: `${refEnv.join(', ')} come from your shell's environment, which dop does not see: add them as a connection in dop.`, action: { label: 'Add a connection', href: '#connect' } }); }
     let credName: string | undefined;
     const values: Record<string, JPath> = {};
     const keyOf = (k: string) => k.toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^([0-9])/, '_$1').slice(0, 128);
@@ -456,7 +456,7 @@ function mcpFindings(l: HostLayout, file: string, servers: Record<string, McpEnt
       warnings.push({ code: 'secret-in-file', text: `${tilde(l, file)} holds a secret for this server in plain text (${what}). Default: dop references this file and key and reads it at use time, never into its state. Or move it into dop's secret store: you paste it, and then remove it from the file.` });
       drafts.push({ kind: 'Credential', name: credName, label: `Credential ${credName}: reference ${tilde(l, file)} → ${what} (read at use time)`, checked: true,
         doc: credential(credName, { tool: 'file', file: tilde(l, file), values }),
-        alternative: { label: 'Move it to dop\'s secret store instead (you paste it)', href: '#connect/other' } });
+        alternative: { label: 'Move it to dop\'s secret store instead (you paste it)', href: '#connect' } });
     }
     const readTools = [{ name: 'get*', tier: 'R' }, { name: 'list*', tier: 'R' }, { name: 'search*', tier: 'R' }, { name: 'read*', tier: 'R' }, { name: 'describe*', tier: 'R' }, { name: '*', tier: 'W1' }];
     if (type === 'http' || type === 'sse' || e.url) {

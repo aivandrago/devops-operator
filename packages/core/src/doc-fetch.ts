@@ -64,7 +64,7 @@ export function checkDocUrl(raw: string, sites: string[]): { url: URL } | { refu
   // the raw text: URL() resolves "/%2e%2e/" and "/../" away before the path is seen
   const rawPath = s.replace(/^https:\/\/[^/?#]*/i, '').split(/[?#]/)[0]!;
   if (/%2e|%2f|%5c/i.test(rawPath) || rawPath.split('/').some((x) => x === '..' || x === '.')) return { refused: 'a path with encoded or relative parts' };
-  if (!sites.length) return { refused: 'no doc site is allowed in this profile (Settings → Knowledge → Allowed doc sites)' };
+  if (!sites.length) return { refused: 'no doc site is allowed in this profile (Settings → AI → Knowledge settings → Allowed doc sites)' };
   if (!sites.some((x) => siteCovers(x, host, u.pathname))) return { refused: `${host}${u.pathname} is not on the allowed doc sites (${sites.join(', ')})` };
   u.hash = '';
   return { url: u };

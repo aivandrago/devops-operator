@@ -30,7 +30,7 @@ spec:
 describe.runIf(!!PW)('Connect a system', () => {
   it('one save, one proposal for the bundle, cards grouped by sign-in, Remove keeps a shared credential, Tools in AI, the chat card', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
-    const w = await toolsWorld(EXTRA);
+    const w = await toolsWorld(EXTRA, { toolGrants: 'propose' });
     const b = await chromium.launch();
     const errors: string[] = [];
     try {

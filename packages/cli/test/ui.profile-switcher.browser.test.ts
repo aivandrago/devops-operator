@@ -248,7 +248,7 @@ describe.runIf(!!PW)('profile switcher', () => {
       await expect.poll(() => page.isVisible('[data-user-panel]')).toBe(false);
       await btn.click();
       await page.click('[data-user-devices]');
-      await page.waitForURL(/#settings\/access\/devices$/);
+      await page.waitForURL(/#settings\/access\/people\?devices$/);
       await page.click('[data-user-menu] .um-btn');
       await page.click('[data-sign-out]');
       await page.waitForSelector('input[aria-label="API token"]');

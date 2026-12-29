@@ -262,6 +262,8 @@ export type DocsHostFor = (spec: RepoSpec) => DocsHost;
  */
 export class DocsSync {
   private running = false;
+  /** Run now (SPEC §11.1.2): the next tick looks at every repository. */
+  private forceNext = false;
   constructor(private readonly o: { know: KnowledgeStore; catalogue: () => Catalogue; workspace: string; hostFor: DocsHostFor; pollers?: PollerSink; now?: () => number; log?: (s: string) => void }) {}
 
   private get now(): number { return (this.o.now ?? Date.now)(); }
@@ -291,6 +293,8 @@ export class DocsSync {
     this.o.pollers?.register({
       id: 'sync:docs', name: 'Docs import', service: 'code hosts', kind: 'sync', unit: 'file', everyMs: DOCS_DEFAULTS.everyMs, every: 'per service (spec.docs.every, 1 h by default); one look at the branch when nothing changed',
       link: { href: '#knowledge', label: 'Knowledge' }, perItem: 'none', perRun: 'look',
+      // Run now: every repository is looked at in the next tick, whatever its interval
+      runNow: () => { this.forceNext = true; },
       state: () => (n ? { on: true } : { on: false, why: 'no Service lists a repository, and no repository has the role knowledge or skills' }),
       does: "Reads the Markdown files of each Service repository's docs folder and cuts them into chunks on the service's node of the knowledge tree. Only files whose content changed are read again.",
       saves: 'An agent would read the docs folder with tools in every task; here a step gets only the chunks that fit its ticket.',
@@ -304,11 +308,13 @@ export class DocsSync {
     this.register(all.length);
     if (this.running) return { synced: [], errors: [] };
     this.running = true;
+    if (this.forceNext) { this.forceNext = false; o = { ...o, force: true }; }
     const out = { synced: [] as RepoSync[], errors: [] as string[] };
     try {
       // forget the repositories no Service lists any more
       const live = new Set(all.map((r) => `${r.service}\n${repoKey(r.spec.host, r.spec.repo)}`));
-      for (const r of this.o.know.repos()) if (!live.has(`${r.service}\n${r.repo}`)) this.o.know.dropRepo(r.service, r.repo);
+      // (a knowledge base's files are its own sync's: knowledge-repos.ts forgets them)
+      for (const r of this.o.know.repos()) if (!r.service.startsWith('.kb:') && !live.has(`${r.service}\n${r.repo}`)) this.o.know.dropRepo(r.service, r.repo);
       const last = new Map(this.o.know.repos().map((r) => [`${r.service}\n${r.repo}`, r.at]));
       for (const r of all) {
         if (o.service && r.service !== o.service) continue;

@@ -200,48 +200,54 @@ export class AgentSdkModel implements ModelPort {
     req.signal?.addEventListener('abort', () => abort.abort(), { once: true });
 
     let result: ResultLike | undefined;
-    for await (const m of query({
-      prompt: req.prompt,
-      options: {
-        ...this.base(),
-        model: req.model,
-        systemPrompt: req.system,
-        mcpServers: { [SERVER]: server },
-        permissionMode: 'default',
-        abortController: abort,
-        ...(req.maxTurns ? { maxTurns: req.maxTurns } : {}),
-        ...(req.maxBudgetUsd !== undefined ? { maxBudgetUsd: req.maxBudgetUsd } : {}),
-        ...(req.resume ? { resume: req.resume } : {}),
-        // first gate
-        hooks: {
-          PreToolUse: [
-            {
-              hooks: [
-                async (input: unknown) => {
-                  const i = input as { tool_name?: string; tool_input?: unknown; hook_event_name?: string };
-                  const why = gateToolCall(req.tools, req.gate, i.tool_name ?? '', i.tool_input);
-                  if (!why) return {};
-                  deny(i.tool_name ?? '?', why);
-                  return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: why } };
-                },
-              ],
-            },
-          ],
+    // the SDK throws "Claude Code returned an error result: …" after it gave the result (a reply at its budget, its
+    // turns): that result is the answer, its subtype says why; only a throw without one is an error
+    try {
+      for await (const m of query({
+        prompt: req.prompt,
+        options: {
+          ...this.base(),
+          model: req.model,
+          systemPrompt: req.system,
+          mcpServers: { [SERVER]: server },
+          permissionMode: 'default',
+          abortController: abort,
+          ...(req.maxTurns ? { maxTurns: req.maxTurns } : {}),
+          ...(req.maxBudgetUsd !== undefined ? { maxBudgetUsd: req.maxBudgetUsd } : {}),
+          ...(req.resume ? { resume: req.resume } : {}),
+          // first gate
+          hooks: {
+            PreToolUse: [
+              {
+                hooks: [
+                  async (input: unknown) => {
+                    const i = input as { tool_name?: string; tool_input?: unknown; hook_event_name?: string };
+                    const why = gateToolCall(req.tools, req.gate, i.tool_name ?? '', i.tool_input);
+                    if (!why) return {};
+                    deny(i.tool_name ?? '?', why);
+                    return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: why } };
+                  },
+                ],
+              },
+            ],
+          },
+          // second gate
+          canUseTool: async (toolName: string, input: Record<string, unknown>) => {
+            const why = gateToolCall(req.tools, req.gate, toolName, input);
+            return why ? { behavior: 'deny' as const, message: deny(toolName, why) } : { behavior: 'allow' as const, updatedInput: input };
+          },
         },
-        // second gate
-        canUseTool: async (toolName: string, input: Record<string, unknown>) => {
-          const why = gateToolCall(req.tools, req.gate, toolName, input);
-          return why ? { behavior: 'deny' as const, message: deny(toolName, why) } : { behavior: 'allow' as const, updatedInput: input };
-        },
-      },
-    })) {
-      if ((m as { type: string }).type === 'result') result = m as unknown as ResultLike;
-      // the model's visible text, turn by turn (thinking blocks are not shown)
-      else if ((m as { type: string }).type === 'assistant' && req.onEvent) {
-        const content = (m as { message?: { content?: unknown } }).message?.content;
-        const text = Array.isArray(content) ? content.filter((b): b is { type: 'text'; text: string } => !!b && (b as { type?: string }).type === 'text' && typeof (b as { text?: unknown }).text === 'string').map((b) => b.text).join('\n') : '';
-        if (text.trim()) try { req.onEvent({ kind: 'text', text }); } catch { /* the screen only */ }
+      })) {
+        if ((m as { type: string }).type === 'result') result = m as unknown as ResultLike;
+        // the model's visible text, turn by turn (thinking blocks are not shown)
+        else if ((m as { type: string }).type === 'assistant' && req.onEvent) {
+          const content = (m as { message?: { content?: unknown } }).message?.content;
+          const text = Array.isArray(content) ? content.filter((b): b is { type: 'text'; text: string } => !!b && (b as { type?: string }).type === 'text' && typeof (b as { text?: unknown }).text === 'string').map((b) => b.text).join('\n') : '';
+          if (text.trim()) try { req.onEvent({ kind: 'text', text }); } catch { /* the screen only */ }
+        }
       }
+    } catch (e) {
+      if (!result || result.subtype === 'success') throw e;
     }
     if (abort.signal.aborted) return { ok: false, text: '', usage: usageOf(result, req.model), denied, error: 'aborted' };
     const r = AgentSdkModel.finish(result);

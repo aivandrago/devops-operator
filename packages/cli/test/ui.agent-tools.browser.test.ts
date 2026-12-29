@@ -21,7 +21,7 @@ type Page = import('playwright-core').Page;
 describe.runIf(!!PW)('Agents: tools as switches', () => {
   it('Read without typing, Read + write and its W1 note, a missing sign-in, repositories, Off, Advanced, tiles, the chat card', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
-    const w = await toolsWorld();
+    const w = await toolsWorld('', { toolGrants: 'propose' });
     const b = await chromium.launch();
     const errors: string[] = [];
     try {
@@ -38,7 +38,10 @@ describe.runIf(!!PW)('Agents: tools as switches', () => {
       type Row = { server: string; level: string; pending?: { id: number; level: string; allow: string[]; repositories?: string[] } };
       const pendingOf = async (n: string, s: string) => ((await get(`/api/agents/${n}/tools`)) as { rows: Row[] }).rows.find((r) => r.server === s)!.pending;
       const agentDoc = async (n: string) => ((await get(`/api/config/resources/Agent/${n}?workspace=acme`)) as { doc: { spec: { tools?: { server: string; allow: string[]; repositories?: string[] }[]; credentials?: string[] } } }).doc.spec;
-      const open = async (n: string) => { await page.goto(`${w.url}/#settings/ai/agents/${n}`); await page.waitForSelector(`[data-agent-page="${n}"] ~ [data-blk=access] [data-tool-row="gh-tools"]`); };
+      const open = async (n: string) => { await page.goto(`${w.url}/#settings/ai/agents`); await page.waitForSelector('[data-agent-shelf]'); await page.goto(`${w.url}/#settings/ai/agents/${n}`); await page.waitForSelector(`[data-agent-page="${n}"] ~ [data-blk=access] [data-agent-tools-list]`); };
+      // a pick redraws the page: a list opened on the draw before is gone, so pick again on the new one
+      const addConn = async (server: string) => { for (let i = 0; ; i++) { try { await ddPick(page, '[data-conn-add]', server, 4000); break; } catch (e) { if (i >= 3) throw e; await page.keyboard.press('Escape'); await page.waitForTimeout(300); } } await page.waitForSelector(`[data-tool-row="${server}"][data-changed]`); };
+      const saveNote = async (tier: string) => { await page.waitForSelector(`[data-agent-save-bar] [data-agent-save-tier=${tier}]`); return page.textContent('[data-agent-save-note]'); };
       const row = (s: string) => `[data-tool-row="${s}"]`;
       const shot = async (name: string) => {
         if (!SHOTS) return;
@@ -47,68 +50,83 @@ describe.runIf(!!PW)('Agents: tools as switches', () => {
       };
 
       if (SHOTS) { await page.goto(`${w.url}/#settings/ai/agents`); await page.evaluate(() => localStorage.setItem('dop-theme', 'haze')); }
-      // the agent without tools: every server of the profile is a row with a plain line and a switch, the own cluster built in
+      // one Agent page (owner 2026-12-29): the agent without tools has no connection rows; Add a connection lists every
+      // server of the profile (the own cluster built in) by its title, and picking one is a draft at Read
       await open('fixer');
-      expect(await page.$$eval('[data-tool-row]', (xs) => xs.map((x) => `${x.getAttribute('data-tool-row')}:${x.getAttribute('data-level')}`))).toEqual(['gh-mcp:off', 'gh-tools:off', 'cluster:off']);
-      expect(await page.textContent(`${row('gh-tools')} [data-tool-line]`)).toBe('GitHub CLI: read pull requests, issues, CI runs and logs · in Connections →');
-      expect(await page.locator(`${row('cluster')}[data-builtin]`).count()).toBe(1);
-      expect(await page.getAttribute(`${row('gh-tools')} [data-tool-level=off]`, 'aria-pressed')).toBe('true');
-      // no free-text target as the first thing: the old form is folded under Advanced
-      expect(await page.locator('[data-agent-new-target]').count()).toBe(0);
+      expect(await page.locator('[data-tool-row]').count()).toBe(0);
+      await page.locator('[data-conn-add] .dd-btn').click();
+      const list = await page.locator('[data-conn-add] .dd-btn').getAttribute('aria-controls');
+      expect(await page.$$eval(`#${list} [role=option]`, (xs) => xs.map((x) => x.getAttribute('data-value')).filter(Boolean))).toEqual(['gh-mcp', 'gh-tools', 'cluster']);
+      await page.keyboard.press('Escape');
       // the MCP server has no sign-in: the row links to Connect a system for GitHub and this agent; no access is made here
+      await addConn('gh-mcp');
       expect(await page.textContent(`${row('gh-mcp')} [data-tool-signin=missing]`)).toContain('Needs a GitHub sign-in');
       expect(await page.getAttribute(`${row('gh-mcp')} [data-tool-signin-connect]`, 'href')).toBe('#connect/github?agent=fixer');
       expect(await page.textContent(`${row('gh-mcp')} [data-tool-signin-connect]`)).toBe('Connect GitHub');
       expect(await page.locator('[data-tool-signin-machine], [data-tool-signin-token]').count()).toBe(0);
-      expect(await page.locator(`${row('gh-tools')} [data-tool-signin]`).count()).toBe(0);
-      // each row says which connection it is in
-      expect(await page.getAttribute(`${row('gh-tools')} [data-tool-connection]`, 'href')).toBe('#connections/github');
-      await shot('agent-tools-1440-haze');
+      await page.click('[data-agent-discard]');
+      await page.waitForSelector(row('gh-mcp'), { state: 'detached' });
+      expect(await page.locator('[data-agent-save-bar][data-unsaved]').count()).toBe(0);
 
-      // Read: one click, nothing typed; more access, so a proposal with exactly the read tools and the worker's sign-in
-      await page.click(`${row('gh-tools')} [data-tool-level=read]`);
+      // Read: picked, nothing typed; Save says it is one proposal (more access) and makes exactly that
+      await addConn('gh-tools');
+      expect(await page.textContent(`${row('gh-tools')} [data-tool-line]`)).toBe('GitHub CLI: read pull requests, issues, CI runs and logs · in Connections →');
+      expect(await page.getAttribute(`${row('gh-tools')} [data-tool-connection]`, 'href')).toBe('#connections/github');
+      expect(await page.getAttribute(`${row('gh-tools')} [data-tool-level=read]`, 'aria-pressed')).toBe('true');
+      expect(await saveNote('W1')).toContain('One proposal: more access waits for Approve');
+      await shot('agent-tools-1440-haze');
+      await page.click('[data-agent-save]');
       await page.waitForSelector('.toast.on >> text=waits for approval');
       await page.waitForSelector(`${row('gh-tools')} [data-tool-pending]`);
-      expect(await page.textContent(`${row('gh-tools')} [data-tool-pending]`)).toContain('Proposed — waits for approval');
-      expect(await page.getAttribute(`${row('gh-tools')} [data-tool-pending-link]`, 'href')).toBe('#inbox/config');
       let ps = await proposals();
       expect(ps.map((p) => `${p.kind}/${p.name}`)).toEqual(['Agent/fixer']);
-      expect(await pendingOf('fixer', 'gh-tools')).toEqual({ id: ps[0]!.id, level: 'read', allow: ['read', 'inspect'] });
+      expect(await pendingOf('fixer', 'gh-tools')).toEqual({ id: ps[0]!.id, level: 'read', allow: ['read', 'inspect'], mayApprove: true, stale: false });
       expect(JSON.stringify(ps[0]!.diff)).toMatch(/credentials[\s\S]*gh-app/);
       expect((await agentDoc('fixer')).tools).toBeUndefined();
-      expect((await post(`/api/settings/proposals/${ps[0]!.id}/reject`, { comment: 'next: read + write' })).status()).toBe(200);
+      expect((await post(`/api/settings/proposals/${ps[0]!.id}/reject`, { comment: 'next: W1-ask' })).status()).toBe(200);
 
-      // Read + write: the write tools too, and the row says they still wait for approval (W1 for a person)
+      // W1-ask: every tool, the row says W1 waits for a person each time; approved, the row is at W1-ask
       await open('fixer');
+      await addConn('gh-tools');
       await page.click(`${row('gh-tools')} [data-tool-level=write]`);
+      await page.waitForSelector(`${row('gh-tools')}[data-level=write]`);
+      expect(await page.textContent(`${row('gh-tools')} [data-conn-tools]`)).toContain('W1 waits for a person each time');
+      expect(await page.textContent(`${row('gh-tools')} [data-conn-tools]`)).toContain('merge');
+      await saveNote('W1');
+      await page.click('[data-agent-save]');
       await page.waitForSelector(`${row('gh-tools')} [data-tool-pending]`);
-      expect(await page.isVisible(`${row('gh-tools')} [data-tool-w1=on]`)).toBe(true);
-      expect(await page.textContent(`${row('gh-tools')} [data-tool-w1]`)).toContain('Writes still go through approval steps');
-      expect(await page.textContent(`${row('gh-tools')} [data-tool-w1]`)).toContain('merge W1');
       ps = await proposals();
       expect(await pendingOf('fixer', 'gh-tools')).toMatchObject({ level: 'write', allow: ['read', 'inspect', 'push', 'merge'] });
-      // two-person rule off here: approved, in force
       expect((await post(`/api/settings/proposals/${ps[0]!.id}/approve`, {})).status()).toBe(200);
       await open('fixer');
-      await page.waitForSelector(`${row('gh-tools')}[data-level=write] [data-tool-w1=on]`);
+      await page.waitForSelector(`${row('gh-tools')}[data-level=write]`);
       expect(await page.getAttribute(`${row('gh-tools')} [data-tool-level=write]`, 'aria-pressed')).toBe('true');
 
-      // only these repositories: chips from the credential, none picked = all it allows; pick one and save
-      const scope = `${row('gh-tools')} [data-tool-scope]`;
-      expect(await page.$$eval(`${scope} [data-scope-repo]`, (xs) => xs.map((x) => x.getAttribute('data-scope-repo')))).toEqual(['acme/api', 'acme/ops', 'acme/web']);
-      expect(await page.textContent(`${scope} [data-scope-note]`)).toContain('every repository gh-app allows');
-      await page.click(`${scope} [data-scope-repo="acme/web"]`);
-      await page.click(`${scope} [data-scope-save]`);
-      await page.waitForSelector('.toast.on');
-      await expect.poll(async () => (await pendingOf('fixer', 'gh-tools'))?.repositories ?? (await agentDoc('fixer')).tools?.[0]?.repositories ?? null).toEqual(['acme/web']);
-      for (const p of (await proposals()).filter((x) => x.name === 'fixer')) await post(`/api/settings/proposals/${p.id}/approve`, {});
-      await open('fixer');
-      await page.waitForSelector(`${scope} [data-scope-repo="acme/web"][aria-pressed=true]`);
+      // what it may read: the sign-in's list as chips (shared with the agents that use it); a change is the
+      // credential's, saved like any credential change (owner 2026-12-18: no approval), with Undo
+      const reads = `${row('gh-tools')} [data-conn-read]`;
+      await page.waitForSelector(`${reads} [data-repo]`);
+      expect(await page.$$eval(`${reads} [data-repo]`, (xs) => xs.map((x) => x.getAttribute('data-repo')))).toEqual(['acme/api', 'acme/web', 'acme/ops']);
+      expect(await page.textContent(`${row('gh-tools')} [data-conn-shared]`)).toContain('shared with reviewer');
+      await page.fill(`${reads} [data-repo-add]`, 'acme/docs');
+      await page.click(`${reads} [data-repo-add-btn]`);
+      await page.waitForSelector(`${reads} [data-repo="acme/docs"]`);
+      expect(await saveNote('now')).toBe('In force at once');
       if (SHOTS) await shot('agent-tools-on-1440-haze');
+      await page.click('[data-agent-save]');
+      await page.waitForSelector('[data-agent-undo-bar]');
+      const credOf = async () => ((await get('/api/config/resources/Credential/gh-app?workspace=acme')) as { doc: { spec: { repositories: string[] } } }).doc.spec.repositories;
+      expect(await credOf()).toEqual(['acme/api', 'acme/web', 'acme/ops', 'acme/docs']);
+      await page.click('[data-agent-undo]');
+      await expect.poll(credOf).toEqual(['acme/api', 'acme/web', 'acme/ops']);
+      expect(await proposals()).toEqual([]);
 
-      // Off: at once, the grant and the credential only it used are gone
+      // Off: taking away is in force at once: the grant and the credential only it used are gone
+      await open('fixer');
       await page.click(`${row('gh-tools')} [data-tool-level=off]`);
-      await page.waitForSelector(`${row('gh-tools')}[data-level=off]`);
+      expect(await saveNote('now')).toBe('In force at once');
+      await page.click('[data-agent-save]');
+      await page.waitForSelector('[data-agent-undo-bar]');
       const after = await agentDoc('fixer');
       expect(after.tools).toBeUndefined();
       expect(after.credentials).toBeUndefined();

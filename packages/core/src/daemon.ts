@@ -91,6 +91,8 @@ export interface DaemonOptions {
 }
 
 const OUTBOX = new Set(['question', 'question.reminder', 'question.escalated', 'question.expired', 'approval.requested', 'report', 'task.stopped', 'step.diagnosis', 'step.blocked', 'ticket.note']);
+/** Audit rows that ask the task's open question (again): one open draft per task and step (Outbox `thread`). */
+const QUESTION_ROWS = new Set(['question', 'question.reminder', 'question.escalated']);
 const ACTIVE: TaskState[] = ['New', 'Triaged', 'Planned', 'AwaitingApproval', 'Executing', 'Verifying'];
 
 /** Comments are looked for from a little before the last look: clocks differ, and a tracker's index lags. */
@@ -133,6 +135,8 @@ export class Daemon {
         await this.o.slack.threads.reply({ key: d.task, title: t?.title ?? d.task, state: t?.state ?? '' }, once, text, step ? retryBlocks(text, d.task, step) : undefined);
       },
     });
+    // Run now (SPEC §11.1.2): the loop wakes from its sleep; the poller asked is due already
+    o.pollers?.onRun?.(() => this.wake());
     const j = o.jira;
     if (j) this.jira = jiraTracker(j.client, { source: j.source, jql: j.jql, once: o.store, poster: j.poster, ...(j.doneStatus ? { doneStatus: j.doneStatus } : {}), ...(j.enabled ? { enabled: j.enabled } : {}) });
   }
@@ -274,6 +278,7 @@ export class Daemon {
       const every = t.everyMs ?? this.loopMs;
       defs.push({
         id: `intake:${t.source}`, name: `${t.name} intake ${name}`, service: t.name, kind: 'intake', unit: 'ticket', everyMs: every, state, perRun: 'look', perItem: 'ticket', ...(link ? { link } : {}),
+        runNow: () => { this.nextPoll.delete(t.source); },
         does: `Asks ${t.name} for the tickets this intake selects. A ticket that already has a task here is left alone; only a new one goes on to triage, where the model reads it once.`,
         saves: 'Without it an agent would look at the tracker in a loop: one model turn per look, and every ticket\'s text read again to tell new from known.',
         calls: t.api?.poll ?? [],
@@ -290,6 +295,9 @@ export class Daemon {
         does: `Reads new and edited comments on the open tickets of this intake. Core's own comments and ones seen already are dropped by code; a new one from a person is passed to its task (an answer, an approval, a change of mind).`,
         saves: 'The model never reads comments to find out they are its own or old: it reads a comment only when a person wrote something new.',
         calls: t.api?.comments ?? [],
+        // comments are read with their intake: one look at both; none while no ticket of it is open
+        runNow: () => { this.nextPoll.delete(t.source); },
+        runNowBlocked: () => (listening().why === 'no ticket of it is open' ? 'no ticket of this intake is open: comments are read only while one is' : undefined),
       });
     }
     p.replaceGroup('trackers', defs);
@@ -298,6 +306,7 @@ export class Daemon {
       does: 'Once a day (and on a click of Scan now in Inbox → Findings) goes through the history of every ticket of this profile: where work waited, what came back, which work repeats. What it finds becomes a finding in Inbox → Findings.',
       saves: 'The scan is arithmetic over the state: no ticket history is sent to a model to look for bottlenecks.',
       calls: [{ method: 'SQL', path: 'tasks, steps, approvals and audit of this profile in state.db', note: 'no network call' }],
+      runNow: () => { this.nextScan = 1; },
     });
     if (this.o.probes) p.register({
       id: 'probe:credentials', name: 'Credential checks', service: 'cloud and tracker APIs', kind: 'probe', unit: 'credential', everyMs: this.o.probes.everyMs ?? 30 * 60_000, link: { href: '#health', label: 'Health' }, perItem: 'credential',
@@ -307,6 +316,7 @@ export class Daemon {
         { method: 'MINT', path: 'the minter of its type: AWS STS AssumeRole, a GitHub App installation token, a scoped Bitbucket or Git token', note: 'one per credential' },
         { method: 'REVOKE', path: 'the same minter', note: 'right after, so nothing stays valid' },
       ],
+      runNow: () => { this.nextProbe = 0; },
     });
     if (this.o.deliverer) {
       const d = this.o.deliverer;
@@ -486,7 +496,9 @@ export class Daemon {
     const tracker = origin ? this.trackers().find((x) => x.source === origin) ?? (origin === 'jira' ? this.jira : undefined) : undefined;
     const t = this.o.store.getTask(task);
     const link = this.o.taskLink?.(task);
-    const base = { workspace: t?.workspace ?? this.outbox.workspace ?? '', task, kind: m.kind, author: r.actor, context: context(this.o.store, task), ids: m.ids };
+    // a question, its reminders and its second person are one thread: while its draft is unsent, they update it
+    const thread = QUESTION_ROWS.has(r.kind) ? `question:${typeof (r.data as { step?: unknown }).step === 'string' ? (r.data as { step: string }).step : ''}` : undefined;
+    const base = { workspace: t?.workspace ?? this.outbox.workspace ?? '', task, kind: m.kind, author: r.actor, context: context(this.o.store, task), ids: m.ids, ...(thread ? { thread } : {}) };
     const facts = { ...m.facts, ...(t?.title ? { ticket: t.title } : {}), ...(link ? { link } : {}) };
     const approvals = this.outbox.policy().notifyApprovals;
     // dry-run writes nothing to the trackers: the plan is in the dashboard only (SPEC §12), so no draft either
@@ -515,12 +527,23 @@ export class Daemon {
     return did ? onceKey : undefined;
   }
 
+  /** Asked to run again at once (Run now) while it ticked or slept: the next sleep is skipped or ended. */
+  private woken = false;
+  private wakeUp?: () => void;
+
+  /** Run now (SPEC §11.1.2): the loop's sleep ends at once; a wake during a tick skips the next sleep. */
+  wake(): void {
+    this.woken = true;
+    this.wakeUp?.();
+  }
+
   /** Start: resume what was running, then tick every `everyMs` until the signal aborts. */
   async serve(everyMs: number, signal: AbortSignal): Promise<void> {
     this.loopMs = everyMs;
     await this.o.operator.resumeAll();
     let away = 0;
     while (!signal.aborted) {
+      this.woken = false;
       // the store away for now (its cluster busy or electing): this turn is skipped, the loop goes on; anything else
       // still ends it (and the server with it), as before
       try { await this.tick(); if (away) { this.log(`store back after ${away} skipped turn${away === 1 ? '' : 's'}`); away = 0; } } catch (e) {
@@ -528,11 +551,12 @@ export class Daemon {
         if (!away++) this.log(`store away, this turn skipped: ${String((e as Error).message).split('\n')[0]!.slice(0, 200)}`);
       }
       await new Promise<void>((r) => {
-        // stopped during the tick: the abort event is already over
-        if (signal.aborted) return r();
-        const end = () => { clearTimeout(t); signal.removeEventListener('abort', end); r(); };
+        // stopped during the tick: the abort event is already over; asked to run during the tick: no sleep
+        if (signal.aborted || this.woken) return r();
+        const end = () => { clearTimeout(t); signal.removeEventListener('abort', end); this.wakeUp = undefined; r(); };
         const t = setTimeout(end, everyMs);
         signal.addEventListener('abort', end);
+        this.wakeUp = end;
       });
     }
   }

@@ -4,8 +4,10 @@
  * facts here (confirmed at once); agents only propose. Everything is of this profile only.
  */
 import { TO_FILL, type Agent, type Catalogue, type Intake, type Playbook, type Policy, type Workspace } from '@devops-operator/resources';
-import { FACT_TOPICS, KnowledgeError, tokensOf, type Fact, type FactTopic, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
+import { FACT_TOPICS, KnowledgeError, isDay, tokensOf, type Fact, type FactTopic, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
 import { KnowledgeTree, assembleKnowledge, defaultNode, knowledgeBudget, knownNode, narrowAgent, recordTaskService, scopesOf, serviceNamedIn, serviceOf, serviceNode, signalsOf, suggestService, taskNode, taskService, taskText, type ServiceVia } from './knowledge.js';
+import { answerClaim, claimNote, newClaim } from './knowledge-claim.js';
+import { agentReadsInternal } from './knowledge-repos.js';
 import { findingService } from './finding-actions.js';
 import type { DocsSync } from './docs-sync.js';
 import { makeRedactor } from './redact.js';
@@ -38,7 +40,7 @@ export class KnowledgeView {
     model?: ModelPort; learn?: () => { blocked(): string | undefined; settings(): { model: string; usdPerItem: number; usdPerDay: number }; spentToday?(): number } | undefined }) {}
 
   tree(): KnowledgeTree { return new KnowledgeTree(this.o.catalogue(), this.o.workspace, this.o.know); }
-  /** The docs import's record of each repository (Settings → Repositories: last read). */
+  /** The docs import's record of each repository (Connections → Repositories: last read). */
   repoStates(): ReturnType<KnowledgeStore['repos']> { return this.o.know.repos(); }
   private xfer?: KnowledgeTransfer;
   /** Knowledge export and import of this profile (knowledge-transfer.ts). */
@@ -54,9 +56,23 @@ export class KnowledgeView {
     const tree = this.tree();
     const hits = this.o.know.search({ text, nodes: [...tree.nodes.keys()], limit });
     return hits.map((h) => ({
-      ref: `${h.kind === 'fact' ? 'F' : 'D'}${h.id}`, kind: h.kind, where: tree.labelOf(h.node), text: this.redact(h.text.slice(0, 1200)),
+      ref: `${h.kind === 'fact' ? 'F' : 'D'}${h.id}`, kind: h.kind, where: tree.labelOf(h.node), text: this.redact(h.text.slice(0, 1200)), ...(h.kind === 'fact' ? this.claimField(h.id) : {}),
       ...(h.heading ? { heading: h.heading } : {}), ...(h.repo ? { repo: h.repo.replace(/^[a-z]+:/, '') } : {}), ...(h.path ? { path: h.path } : {}),
     }));
+  }
+
+  private claimField(id: number): { claim?: string } {
+    const claim = this.redact(claimNote(this.o.know.getFact(id), true).trim());
+    return claim ? { claim } : {};
+  }
+
+  /** The facts held true on a day (SPEC §5.6.22): what was over since, too. */
+  asOf(day: string, text: string, limit = 20) {
+    if (!isDay(day)) throw new KnowledgeError(400, 'day: as 2026-12-31');
+    if (!text.trim()) throw new KnowledgeError(400, 'q: words to look for');
+    const tree = this.tree();
+    const hits = this.o.know.search({ text, nodes: [...tree.nodes.keys()], limit, kinds: ['fact'], asOf: day });
+    return { day, facts: hits.map((h) => this.factView(this.o.know.getFact(h.id)!, tree)) };
   }
 
   /** The tree with counts, the review queue, and the budget. */
@@ -229,8 +245,8 @@ export class KnowledgeView {
     return nodeView({ store: this.o.store, know: this.o.know, tree: this.tree(), workspace: this.o.workspace, now: this.now }, kind, id, q);
   }
 
-  chunks(o: { service: string; repo?: string; path?: string; offset?: number }) {
-    return this.o.know.chunks({ service: o.service, ...(o.repo ? { repo: o.repo } : {}), ...(o.path ? { path: o.path } : {}), limit: 50, offset: o.offset ?? 0 });
+  chunks(o: { service: string; repo?: string; path?: string; offset?: number; internal?: boolean }) {
+    return this.o.know.chunks({ service: o.service, ...(o.repo ? { repo: o.repo } : {}), ...(o.path ? { path: o.path } : {}), limit: 50, offset: o.offset ?? 0, ...(o.internal ? { internal: true } : {}) });
   }
 
   history(id: number) { return this.o.know.history(id); }
@@ -240,7 +256,7 @@ export class KnowledgeView {
    * secret is refused, and so is one with a `[to fill: …]` part (that is a placeholder, not a fact). `topic` is what it is
    * about (rule, where things live, contact, how-to), optional.
    */
-  add(by: string, i: { node?: string; text?: string; always?: boolean; expires?: number; task?: string; topic?: string; origin?: LearnedOrigin }): Fact {
+  add(by: string, i: { node?: string; text?: string; always?: boolean; expires?: number; task?: string; topic?: string; origin?: LearnedOrigin; said?: unknown; from?: unknown; to?: unknown; basis?: unknown }): Fact {
     const tree = this.tree();
     const svc = i.task ? taskService(this.o.store, i.task)?.service : undefined;
     const node = i.node || defaultNode(tree, { ...(i.task ? { task: i.task } : {}), ...(svc ? { service: svc } : {}) });
@@ -249,7 +265,9 @@ export class KnowledgeView {
     const text = String(i.text ?? '').trim();
     if (this.redact(text) !== text) throw new KnowledgeError(400, 'it looks like it holds a secret: facts never hold secrets');
     if (TO_FILL.test(text)) throw new KnowledgeError(400, 'a fact a person adds has no [to fill: …] part: write the real answer');
-    const f = this.o.know.addFact({ node, text, status: 'confirmed', source: { kind: 'person', by, ...(i.topic ? { topic: i.topic as FactTopic } : {}), ...(i.origin ? { origin: i.origin } : {}) }, ...(i.always ? { always: true } : {}), ...(i.expires ? { expires: i.expires } : {}) });
+    const { claim, expires } = newClaim(this.o.know, i, this.now);
+    if (expires !== undefined) i = { ...i, expires };
+    const f = this.o.know.addFact({ node, text, status: 'confirmed', source: { kind: 'person', by, ...(claim ? { claim } : {}), ...(i.topic ? { topic: i.topic as FactTopic } : {}), ...(i.origin ? { origin: i.origin } : {}) }, ...(i.always ? { always: true } : {}), ...(i.expires ? { expires: i.expires } : {}) });
     this.o.store.audit({ ...(i.task ? { task: i.task } : {}), actor: by, kind: 'knowledge.added', data: { id: f.id, node: f.node, ...(i.topic ? { topic: i.topic } : {}), ...(i.origin ? { from: `${i.origin.kind}:${i.origin.ref}` } : {}) } });
     return f;
   }
@@ -357,7 +375,7 @@ export class KnowledgeView {
   }
 
   /** Edit, confirm, reject or retire a fact. */
-  act(by: string, id: number, b: { action?: string; text?: string; node?: string; always?: boolean; expires?: number | null; service?: string; task?: string }): Fact {
+  act(by: string, id: number, b: { action?: string; text?: string; node?: string; always?: boolean; expires?: number | null; service?: string; task?: string; day?: string }): Fact {
     const tree = this.tree();
     let f: Fact;
     if (b.action === 'confirm') {
@@ -366,6 +384,7 @@ export class KnowledgeView {
       f = this.o.know.decideFact(id, 'confirmed', by);
     }
     else if (b.action === 'reject' || b.action === 'retire') f = this.o.know.decideFact(id, 'retired', by);
+    else if (b.action === 'still' || b.action === 'ended' || b.action === 'never') f = answerClaim(this.o.know, by, id, b.action, b.day, this.now);
     else if (b.action === 'edit') {
       if (b.node && !knownNode(tree, b.node)) throw new KnowledgeError(400, `${b.node} is not a node of this profile's knowledge tree`);
       if (b.text !== undefined && this.redact(b.text.trim()) !== b.text.trim()) throw new KnowledgeError(400, 'it looks like it holds a secret: facts never hold secrets');
@@ -393,7 +412,7 @@ export class KnowledgeView {
       }
       this.o.store.audit({ ...(b.task ? { task: b.task } : {}), actor: by, kind: 'knowledge.pin', data: { id, node, ...(f.id !== id ? { copy: f.id } : {}) } });
       return f;
-    } else throw new KnowledgeError(400, 'action: edit, confirm, reject, retire, wrong or pin');
+    } else throw new KnowledgeError(400, 'action: edit, confirm, reject, retire, still, ended, never, wrong or pin');
     this.o.store.audit({ actor: by, kind: `knowledge.${b.action}`, data: { id, node: f.node } });
     return f;
   }
@@ -471,7 +490,7 @@ export class KnowledgeView {
    * "What would this task get": per call (triage, plan, each agent step of its playbook) the knowledge that would go in
    * now and the tools its agent keeps, in tokens. Nothing is counted as read and nothing is recorded.
    */
-  preview(task: string) {
+  preview(task: string, o: { internal?: boolean } = {}) {
     const cat = this.o.catalogue();
     const t = this.o.store.getTask(task);
     if (!t) throw new KnowledgeError(404, `no task ${task}`);
@@ -481,7 +500,9 @@ export class KnowledgeView {
     const budget = knowledgeBudget(cat, this.o.workspace);
     const agentOf = (n: string) => cat.find('Agent', n, this.o.workspace)?.resource as Agent | undefined;
     const one = (label: string, query: string, agent: Agent | undefined, step = false) => {
-      const a = assembleKnowledge({ tree, know: this.o.know, scopes: scopesOf(tree, task, svc, agent?.spec.memory?.read), query, budget, count: false, keepDropped: true });
+      // internal files only when the agent may be given them and the person looking may read them
+      const scopes = { ...scopesOf(tree, task, svc, agent?.spec.memory?.read), internal: !!o.internal && agentReadsInternal(cat, this.o.workspace, agent?.metadata.name) };
+      const a = assembleKnowledge({ tree, know: this.o.know, scopes, query, budget, count: false, keepDropped: true });
       // only agent steps call tools; triage and the plan answer in a fixed form
       const n = agent && step ? narrowAgent(agent.spec, svc ? tree.services.get(svc) : undefined) : undefined;
       return { call: label, agent: agent?.metadata.name ?? null, knowledge: { tokens: a.tokens, budget: a.budget, over: a.over, dropped: a.dropped, items: a.items.map(more), excluded: (a.excluded ?? []).map(more), text: a.text },
@@ -502,7 +523,7 @@ export class KnowledgeView {
         const f = this.o.know.getFact(i.id);
         return { ...i, ...(f ? { text: f.text, status: f.status, always: f.always, updated: f.updated, source: f.source.kind, confidence: f.source.confidence ?? null, reads: f.reads } : {}) };
       }
-      const c = this.o.know.getChunk(i.id);
+      const c = this.o.know.getChunk(i.id, { internal: !!o.internal });
       return { ...i, ...(c ? { service: c.service, repo: c.repo, path: c.path, heading: c.heading } : {}) };
     };
     const base = `${ticket.title ?? t.title}\n${ticket.body ?? ''}`;

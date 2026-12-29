@@ -1,10 +1,14 @@
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
 import { ApiServer, ApiTokens, DopMcpServer, MCP_TOOLS, Operator, ScriptedModel, SeatError, isSeat, refuseSeat, type LicenceState, type McpBackend, type Runner, type Script } from '../src/index.js';
+
+/** The cluster core runs in, for list_pods: none unless a test sets `get`. */
+const cluster = vi.hoisted(() => ({ get: undefined as ((path: string) => Promise<{ status: number; body: unknown }>) | undefined }));
+vi.mock('../src/k8s.js', () => ({ inCluster: () => (cluster.get ? { get: cluster.get } : undefined) }));
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
@@ -19,7 +23,7 @@ const script: Script = {
 };
 
 let api: ApiServer | undefined;
-afterEach(async () => { await api?.close(); api = undefined; });
+afterEach(async () => { await api?.close(); api = undefined; cluster.get = undefined; });
 
 /** The examples, with a Policy that lists the seats as W1 approvers: they must still never approve. */
 function examplesListingSeats(): string {
@@ -67,7 +71,7 @@ describe('dop as an MCP server (SPEC §5.3 b)', () => {
     expect((await w.post(w.reader, { jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBe(202);
     expect((await w.rpc(w.reader, 'ping')).result).toEqual({});
     const names = ((await w.rpc(w.reader, 'tools/list')).result!.tools as { name: string; annotations: { readOnlyHint: boolean } }[]);
-    expect(names.map((t) => t.name).sort()).toEqual(['get_task', 'health', 'knowledge_search', 'list_approvals', 'list_findings', 'list_tasks']);
+    expect(names.map((t) => t.name).sort()).toEqual(['get_task', 'health', 'knowledge_search', 'list_approvals', 'list_findings', 'list_pods', 'list_tasks']);
     expect(names.every((t) => t.annotations.readOnlyHint)).toBe(true);
     const wnames = ((await w.rpc(w.writer, 'tools/list')).result!.tools as { name: string }[]).map((t) => t.name).sort();
     expect(wnames).toEqual(['get_task', 'list_tasks', 'open_task', 'post_message', 'propose_plan']);
@@ -201,10 +205,84 @@ describe('dop as an MCP server (SPEC §5.3 b)', () => {
     expect(JSON.stringify(list.json)).not.toContain(String(made.json.token));
     expect((await call('POST', '/api/settings/mcp/laptop', { action: 'make', scopes: ['secrets:read'] })).status).toBe(400);
     const tools = ((await w.rpc(String(made.json.token), 'tools/list')).result!.tools as { name: string }[]).map((t) => t.name).sort();
-    expect(tools).toEqual(['get_task', 'health', 'list_tasks']);
+    expect(tools).toEqual(['get_task', 'health', 'list_pods', 'list_tasks']);
     expect((await call('POST', '/api/settings/mcp/laptop', { action: 'revoke' })).status).toBe(200);
     expect((await w.post(String(made.json.token), { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(401);
     expect(w.store.auditOf(['mcp.token']).map((r) => (r.data as { change: string }).change)).toEqual(['made', 'revoked']);
+  });
+});
+
+describe('list_pods', () => {
+  /** A pod as the Kubernetes API answers it, with the parts that must never leave. */
+  const pod = (namespace: string, name: string, phase: string, ready: boolean, status: Record<string, unknown> = {}) => ({
+    metadata: { namespace, name, labels: { app: 'label-canary' }, annotations: { note: 'annotation-canary' } },
+    spec: { nodeName: 'node-canary', containers: [{ name: 'c', image: 'image-canary', env: [{ name: 'ENV_CANARY', value: 'env-canary' }] }] },
+    status: { phase, conditions: [{ type: 'Ready', status: ready ? 'True' : 'False', ...(ready ? {} : { reason: 'ContainersNotReady' }) }], containerStatuses: [{ name: 'c', image: 'image-canary', restartCount: 0, state: {} }], ...status },
+  });
+  const serve = (answer: (path: string) => { status?: number; body: unknown }) => {
+    const paths: string[] = [];
+    cluster.get = async (path) => { paths.push(path); return { status: 200, ...answer(path) }; };
+    return paths;
+  };
+
+  it('counts by namespace over the pages; a finished pod apart; why a pod is not ready; no spec, env, annotations, images or labels', async () => {
+    const w = await world();
+    const waiting = { waiting: { reason: 'CrashLoopBackOff', message: 'back-off image-canary' } };
+    const paths = serve((path) => path.includes('continue=') ? { body: { metadata: {}, items: [
+      pod('web', 'api-2', 'Running', false, { containerStatuses: [{ restartCount: 3, state: waiting }, { restartCount: 2, state: { running: {} } }] }),
+      pod('web', 'api-3', 'Pending', false, { conditions: [{ type: 'PodScheduled', status: 'False', reason: 'Unschedulable' }], containerStatuses: undefined }),
+      pod('web', 'api-4', 'Failed', false, { reason: 'Evicted' }),
+      pod('web', 'api-5', 'Pending', false, { initContainerStatuses: [{ restartCount: 0, state: { terminated: { reason: 'Completed' } } }, { restartCount: 4, state: { waiting: { reason: 'ImagePullBackOff' } } }], containerStatuses: [{ restartCount: 0, state: { waiting: { reason: 'PodInitializing' } } }] }),
+    ] } } : { body: { metadata: { continue: 'a+b/c=' }, items: [pod('db', 'pg-0', 'Running', true), pod('jobs', 'backup-1', 'Succeeded', false), pod('web', 'api-1', 'Running', true)] } });
+    const r = await w.tool(w.reader, 'list_pods');
+    expect(r.isError).toBeUndefined();
+    expect(r.data).toEqual({
+      say: '3 pods run in 2 namespaces, 4 are not ready', total: 6, running: 3, finished: 1,
+      namespaces: [{ name: 'db', running: 1, total: 1 }, { name: 'web', running: 2, total: 5 }],
+      notReady: [
+        { namespace: 'web', name: 'api-2', phase: 'Running', reason: 'CrashLoopBackOff', restarts: 5 },
+        { namespace: 'web', name: 'api-3', phase: 'Pending', reason: 'Unschedulable', restarts: 0 },
+        { namespace: 'web', name: 'api-4', phase: 'Failed', reason: 'Evicted', restarts: 0 },
+        { namespace: 'web', name: 'api-5', phase: 'Pending', reason: 'ImagePullBackOff', restarts: 4 },
+      ],
+    });
+    expect(paths).toEqual(['/api/v1/pods?limit=500', '/api/v1/pods?limit=500&continue=a%2Bb%2Fc%3D']);
+    expect(r.text).not.toMatch(/canary/i);
+  });
+
+  it('one namespace; a bad one is refused before the cluster is asked', async () => {
+    const w = await world();
+    const paths = serve(() => ({ body: { metadata: {}, items: [pod('web', 'api-1', 'Running', true)] } }));
+    expect((await w.tool(w.reader, 'list_pods', { namespace: 'web' })).data).toMatchObject({ say: '1 pod runs in web, all are ready', total: 1, running: 1, finished: 0, notReady: [] });
+    expect(paths).toEqual(['/api/v1/namespaces/web/pods?limit=500']);
+    for (const namespace of ['../secrets', 'Web', 'a/b', 'web?x=1', 'x'.repeat(64), 7]) {
+      const r = await w.tool(w.reader, 'list_pods', { namespace });
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^namespace is /);
+    }
+    expect(paths).toHaveLength(1);
+  });
+
+  it('at most 20 pods that are not ready and 20 pages: say has the whole number and that it is partial', async () => {
+    const w = await world();
+    const paths = serve(() => ({ body: { metadata: { continue: 'more' }, items: [pod('web', 'a', 'Running', false), pod('web', 'b', 'Running', false)] } }));
+    const r = await w.tool(w.reader, 'list_pods');
+    expect(paths).toHaveLength(20);
+    expect(r.data!.notReady).toHaveLength(20);
+    expect(r.data).toMatchObject({ total: 40, running: 40 });
+    expect(r.data!.say).toMatch(/^40 pods run in 1 namespace, 40 are not ready; the numbers are partial/);
+  });
+
+  it('errors in plain words: not in a cluster, 403, another status, no connection; never the body of the answer', async () => {
+    const w = await world();
+    const text = async () => { const r = await w.tool(w.reader, 'list_pods'); expect(r.isError).toBe(true); return r.text; };
+    expect(await text()).toContain('core does not run in a Kubernetes cluster');
+    serve(() => ({ status: 403, body: { message: 'body-canary' } }));
+    expect(await text()).toBe('dop may not list pods: apply the read rights with dop operators access cluster');
+    serve(() => ({ status: 500, body: { message: 'body-canary' } }));
+    expect(await text()).toBe('the pods cannot be read (HTTP 500)');
+    cluster.get = async () => { throw new Error('the Kubernetes API did not answer in 20 s'); };
+    expect(await text()).toBe('the pods cannot be read (the Kubernetes API did not answer in 20 s)');
   });
 });
 

@@ -5,7 +5,7 @@
  * for the tiles, and ALL its facts grouped, filtered and paged. Read-only: no model call, nothing counted as read.
  */
 import { DOCS_SERVICE } from './knowledge-doc-import.js';
-import { KnowledgeError, type Fact, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
+import { groundText, KnowledgeError, type Fact, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
 import { type KnowledgeTree, type NodeKind, serviceNode } from './knowledge.js';
 import type { StepContext } from './operator.js';
 
@@ -23,7 +23,7 @@ export const FACT_GROUPS = [
   ['learned', 'Learned from tasks'],
 ] as const;
 export type FactGroup = (typeof FACT_GROUPS)[number][0];
-export const FACT_FILTERS = ['all', 'confirmed', 'proposed', 'learned', 'stale'] as const;
+export const FACT_FILTERS = ['all', 'confirmed', 'proposed', 'learned', 'stale', 'doubt'] as const;
 export type FactFilter = (typeof FACT_FILTERS)[number];
 /** A fact neither changed nor found still true for this long is "not checked for a while" (the filter `stale`, a mark on its row). */
 export const STALE_MS = 90 * 86_400_000;
@@ -73,6 +73,15 @@ export interface NodeQuery {
   verified?: Map<number, number>;
   /** How long a fact may go neither changed nor found still true before it is "not checked for a while"; default 90 days. */
   staleMs?: number;
+}
+
+/** The answers of a claim for the page: grounds in words, each with whether it holds. */
+function claimView(f: Fact) {
+  const c = f.source.claim!;
+  return {
+    ...(c.said ? { said: c.said } : {}), ...(c.from ? { from: c.from } : {}), ...(c.doubt ? { doubt: c.doubt } : {}), ...(c.sure ? { sure: c.sure } : {}),
+    basis: (c.basis ?? []).map((g) => ({ kind: g.kind, text: groundText(g), ...('ok' in g ? { ok: g.ok } : {}) })),
+  };
 }
 
 export interface NodeRef { id: string; kind: NodeKind; name: string; title: string }
@@ -147,14 +156,15 @@ export function nodeView(o: { store: StateStore; know: KnowledgeStore; tree: Kno
       // who stands behind it: the person who confirmed it, or the person who wrote it (a person's fact counts at once)
       confirmedBy: f.status === 'confirmed' ? (f.decidedBy ?? (learned ? null : f.by)) : null,
       learned, confidence: typeof f.source.confidence === 'number' ? f.source.confidence : null,
-      created: f.created, updated: f.updated, reads: f.reads, stale: now - Math.max(f.updated, q.verified?.get(f.id) ?? 0) > (q.staleMs ?? STALE_MS),
+      created: f.created, updated: f.updated, reads: f.reads, stale: now - Math.max(f.updated, q.verified?.get(f.id) ?? 0, f.source.claim?.sure?.at ?? 0) > (q.staleMs ?? STALE_MS),
+      ...(f.source.claim ? { claim: claimView(f) } : {}),
       ...(f.expires && now > f.expires ? { expired: true } : {}),
       ...(f.status === 'proposed' && inPr.has(f.id) ? { pr: inPr.get(f.id) } : {}),
     };
   });
   const filter = q.filter ?? 'all';
   const words = (q.q ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const kept = rows.filter((f) => (filter === 'all' || (filter === 'confirmed' && f.status === 'confirmed') || (filter === 'proposed' && f.status === 'proposed') || (filter === 'learned' && f.learned) || (filter === 'stale' && f.stale))
+  const kept = rows.filter((f) => (filter === 'all' || (filter === 'confirmed' && f.status === 'confirmed') || (filter === 'proposed' && f.status === 'proposed') || (filter === 'learned' && f.learned) || (filter === 'stale' && f.stale) || (filter === 'doubt' && !!f.claim?.doubt))
     && (!q.env || f.envs.includes(q.env)) && words.every((w) => `${f.text} ${f.where} F${f.id}`.toLowerCase().includes(w)));
   const order = FACT_GROUPS.map((g) => g[0]) as FactGroup[];
   const groups = FACT_GROUPS.map(([key, label]) => ({ key, label, count: kept.filter((f) => f.group === key).length }));

@@ -117,7 +117,7 @@ export async function profileChecks(agents: string, data: string, say: (l: Level
   if (lost.length) say('warn', 'profiles', `${lost.join(', ')} in ${file} without a config.db in ${data}: not served`);
   const mode = statSync(file).mode & 0o777;
   if (mode & 0o077) say('warn', 'profiles', `${file} is readable by others (${mode.toString(8)}): chmod 600 ${file}`);
-  if (!both.length && !lost.length) say('ok', 'profiles', `${k.folder.length} in the folder, ${k.made.length} made in Settings → Profiles${k.archived.length ? `, ${k.archived.length} archived` : ''}`);
+  if (!both.length && !lost.length) say('ok', 'profiles', `${k.folder.length} in the folder, ${k.made.length} made in Settings → Workspace → Profiles${k.archived.length ? `, ${k.archived.length} archived` : ''}`);
 }
 
 /** Paths that are not writable by this process (missing ones are not listed: the store creates them). */
@@ -301,7 +301,7 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
           const core = await import('@devops-operator/core');
           const home = env.DOP_HOST_HOME || (await import('node:os')).homedir();
           for (const d of core.parseDirs(env.DOP_WORKSPACE_DIRS)) { const pr = core.dirProblem(d.path, { home, ...(process.getuid ? { uid: process.getuid() } : {}), ...(env.DOP_WORKSPACE_OUTSIDE_HOME === '1' ? { outside: true } : {}) }); say(pr ? 'fail' : 'ok', 'folders', pr ?? `${d.path} ${d.rw ? 'read-write' : 'read-only'}`); }
-          if (env.DOP_WHOLE_HOME === '1') say('warn', 'folders', `the whole home ${home} read-only in each worker (--whole-home), after a person confirms what agents get`);
+          if (env.DOP_WHOLE_HOME === '1') say('warn', 'folders', `the whole home ${home} read-only in each worker (--whole-home); the Inbox and Health show what agents get`);
         }
         if (!x.toolbox.includes('@sha256:')) say('warn', 'toolbox', `${x.toolbox} is not pinned by digest: pin it (DOP_TOOLBOX=…@sha256:…) so every worker runs the image you checked`);
         if (x.network === 'none') say('warn', 'egress', 'workers on network "none" reach nothing outside: give them the internal workers network and the egress proxy');

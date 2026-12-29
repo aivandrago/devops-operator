@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
 import {
-  ApiServer, ApiTokens, Daemon, Operator, Pollers, ScriptedModel, TOKEN_ESTIMATES, Watcher, recentOf, savedTokens,
-  type Probe, type Runner, type Script, type Tracker,
+  ApiServer, ApiTokens, Daemon, Operator, Pollers, RunRefused, ScriptedModel, TOKEN_ESTIMATES, Watcher, recentOf, savedTokens,
+  type PollerDef, type Probe, type Runner, type Script, type Tracker,
 } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -274,5 +274,112 @@ describe('GET /api/pollers', () => {
     expect(dv.runs).toEqual([expect.objectContaining({ ok: true, read: 3, byCode: 2, byModel: 1, run: true })]);
     expect((await fetch(`http://127.0.0.1:${port}/api/pollers/nope`, auth)).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${port}/api/pollers/intake:jira:platform-jira`)).status).toBe(401);
+  });
+});
+
+describe('Run now (SPEC §11.1.2)', () => {
+  const refused = (p: Pollers, id: string): [number, string, number?] | null => {
+    try { p.run(id, 'anna'); } catch (e) { const r = e as RunRefused; return r.retryAfterS ? [r.status, r.message, r.retryAfterS] : [r.status, r.message]; }
+    return null;
+  };
+
+  it('the registry: refusals in words, once in 30 s (also across a restart), the audit and the hooks; the row says whether it can run', () => {
+    const { clock, store, pollers } = world();
+    let ran = 0;
+    const told: string[] = [];
+    pollers.onRun((id) => told.push(id));
+    const jira: PollerDef = { id: 'intake:jira:x', name: 'Jira intake x', service: 'Jira', kind: 'intake', unit: 'ticket', everyMs: 60_000, perRun: 'look', perItem: 'ticket', runNow: () => { ran++; } };
+    pollers.register(jira);
+    pollers.register({ id: 'slack:s', name: 'Slack intake s', service: 'Slack', kind: 'filter', unit: 'message', every: 'pushed by Slack (Socket Mode)', perItem: 'message' });
+    pollers.register({ id: 'sync:deliver', name: 'Credential delivery', service: 'Kubernetes API', kind: 'sync', unit: 'Secret', perItem: 'none' });
+    pollers.register({ id: 'source:off', name: 'SKT off', service: 'Kubernetes API', kind: 'operator-read', unit: 'object', perItem: 'object', state: () => ({ on: false, why: 'switched off in Settings' }), runNow: () => { ran += 100; } });
+    pollers.register({ id: 'watch:http', name: 'Watch: HTTP answer', service: 'HTTP', kind: 'watch', unit: 'look', perItem: 'check', runNow: () => 'nothing of this kind waits' });
+    pollers.report('intake:jira:x', { ok: true, read: 2 });
+    const row = (id: string) => pollers.view().components.find((c) => c.id === id)!;
+    expect(row('intake:jira:x')).toMatchObject({ next: T0 + 60_000, run: { can: true, why: null, asked: null } });
+    expect(row('slack:s')).toMatchObject({ next: null, run: { can: false, why: expect.stringContaining('pushed to dop') } });
+    expect(row('sync:deliver').run.why).toContain('every loop tick');
+    expect(row('source:off').run).toEqual({ can: false, why: 'it is off: switched off in Settings', asked: null });
+    expect(refused(pollers, 'nope')).toEqual([404, 'no poller nope']);
+    expect(refused(pollers, 'slack:s')).toEqual([409, expect.stringMatching(/^Slack intake s cannot be run now: it is pushed to dop/)]);
+    expect(refused(pollers, 'source:off')).toEqual([409, 'SKT off cannot be run now: it is off: switched off in Settings']);
+    expect(refused(pollers, 'watch:http')).toEqual([409, 'Watch: HTTP answer cannot be run now: nothing of this kind waits']);
+    expect([ran, told, store.auditOf(['pollers.run'])]).toEqual([0, [], []]);
+    expect(pollers.run('intake:jira:x', 'anna')).toEqual({ poller: 'intake:jira:x', name: 'Jira intake x', at: T0, where: { at: 'inline' }, said: 'core runs it now' });
+    expect([ran, told]).toEqual([1, ['intake:jira:x']]);
+    expect(store.auditOf(['pollers.run']).map((x) => [x.actor, x.data])).toEqual([['anna', { poller: 'intake:jira:x', where: 'core' }]]);
+    expect(row('intake:jira:x').run.asked).toBe(T0);
+    clock.t += 10_000;
+    expect(refused(pollers, 'intake:jira:x')).toEqual([429, 'Jira intake x was asked to run 10 s ago: once in 30 s, again in 20 s', 20]);
+    // core started again within the 30 s: the audit still holds the request
+    const again = new Pollers({ store, now: () => clock.t });
+    again.register(jira);
+    expect(refused(again, 'intake:jira:x')).toEqual([429, expect.stringContaining('again in 20 s'), 20]);
+    clock.t += 20_000;
+    expect(pollers.run('intake:jira:x', 'bob').at).toBe(T0 + 30_000);
+    expect(ran).toBe(2);
+  });
+
+  it('the loop: an intake asked to run is polled in the next tick and the loop\'s sleep ends; comments with no open ticket say why; the flow scan runs again', async () => {
+    const { clock, store, pollers } = world();
+    const catalogue = loadCatalogue(EXAMPLES);
+    const operator = new Operator({ store, catalogue, model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'pollers-test' });
+    let polls = 0;
+    const t: Tracker = {
+      source: 'jira:platform-jira', name: 'Jira', everyMs: 3_600_000,
+      poll: async () => { polls++; return []; },
+      comment: async () => 'posted', transition: async () => 'moved', comments: async () => [],
+    };
+    const d = new Daemon({ operator, store, trackers: [t], pollers, now: () => clock.t, settleMs: 0, flowScan: { workspace: 'acme' } });
+    await d.tick();
+    expect(polls).toBe(1);
+    clock.t += 60_000;
+    await d.tick();
+    expect(polls).toBe(1);                                                   // an hour's interval: not due
+    expect(refused(pollers, 'comments:jira:platform-jira')).toEqual([409, 'Jira comments platform-jira cannot be run now: no ticket of this intake is open: comments are read only while one is']);
+    pollers.run('intake:jira:platform-jira', 'anna');
+    await d.tick();
+    expect(polls).toBe(2);
+    expect(pollers.view().components.find((c) => c.id === 'intake:jira:platform-jira')!.today.runs).toBe(2);
+    // the flow scan ran once in the first tick; asked, it runs again in the next one
+    const scans = () => store.auditOf(['flow.scan']).length;
+    expect(scans()).toBe(1);
+    pollers.run('scan:flow', 'anna');
+    await d.tick();
+    expect(scans()).toBe(2);
+    await d.tick();
+    expect(scans()).toBe(2);
+    // serving: a request ends the loop's minute sleep at once
+    const ac = new AbortController();
+    const served = d.serve(60_000, ac.signal);
+    const until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); return f(); };
+    expect(await until(() => polls === 3)).toBe(false);                      // the first tick of serve: not due, nothing polled
+    clock.t += 31_000;
+    pollers.run('intake:jira:platform-jira', 'anna');
+    expect(await until(() => polls === 3)).toBe(true);
+    ac.abort();
+    await served;
+    await d.runs.idle();
+  });
+
+  it('a watch kind asked to run: every wait of it is due now, its backoff goes on from there; a clock wait cannot be run', async () => {
+    const { clock, store, pollers } = world();
+    let looks = 0;
+    const probe: Probe<{ t: string }> = { kind: 'github-checks', parse: (t) => ({ t }), describe: () => 'CI', check: async () => { looks++; return { state: 'pending', summary: 'running' }; } };
+    const until: Probe<{ t: string }> = { kind: 'until', parse: (t) => ({ t }), describe: () => 'a time', check: async () => ({ state: 'pending', summary: 'not yet' }) };
+    const w = new Watcher({ store, deps: { fetch: async () => new Response('{}') }, notify: () => undefined, probes: [probe, until], now: () => clock.t, pollers });
+    expect(refused(pollers, 'watch:github-checks')).toEqual([409, expect.stringContaining('nothing of this kind waits')]);
+    expect(pollers.view().components.find((c) => c.id === 'watch:github-checks')!.run).toMatchObject({ can: false, why: expect.stringContaining('nothing of this kind waits') });
+    expect(refused(pollers, 'watch:until')).toEqual([409, expect.stringContaining('a clock wait')]);
+    store.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 't', state: 'Executing' });
+    const x = w.add('PLAT-1', 'ci', 'github-checks', 'acme/infra#1', '1h', clock.t + 600_000);
+    await w.tick();
+    expect(looks).toBe(0);                                                   // its first look is in ten minutes
+    expect(pollers.view().components.find((c) => c.id === 'watch:github-checks')!.run.can).toBe(true);
+    pollers.run('watch:github-checks', 'anna');
+    expect(store.getWatch(x.id)!.nextAt).toBe(clock.t);
+    await w.tick();
+    expect(looks).toBe(1);
+    expect(store.getWatch(x.id)!.nextAt).toBeGreaterThan(clock.t);          // the backoff after this look
   });
 });

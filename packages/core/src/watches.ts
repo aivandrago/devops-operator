@@ -280,6 +280,8 @@ export class Watcher {
         ...(probe.does ? { does: `${probe.does} An agent sets a watch with the wait_for tool and ends its turn; this code looks for it.` } : {}),
         saves: 'An agent that waited itself would spend one model turn on every look, resending the task\'s context each time. Here every look that keeps waiting is plain code; the model reads one short line when the wait ends.',
         calls: probe.calls ?? [],
+        // a clock-only wait (until, a person's answer) is not looked at: it ends at its time
+        ...(LOCAL_PROBES.has(kind) ? { noRunNow: 'a clock wait (a time, a person\'s answer) is not looked at: it ends at its time' } : { runNow: () => this.lookNow(kind), runNowBlocked: () => this.nothingWaits(kind) }),
         state: () => { const n = o.store.listWatches({ status: 'active' }).filter((w) => w.kind === kind).length; return { on: true, why: n ? `${n} waiting` : 'nothing waits' }; },
         waits: () => {
           const all = o.store.listWatches().filter((w) => w.kind === kind);
@@ -293,6 +295,24 @@ export class Watcher {
   }
 
   kinds(): string[] { return [...this.probes.keys()]; }
+
+  /**
+   * Run now (SPEC §11.1.2): every wait of this kind is due at once (core's next tick, or a checks pod's next heartbeat,
+   * looks); its backoff goes on from there. Why not, when nothing of this kind waits.
+   */
+  lookNow(kind: string): string | undefined {
+    const now = this.now();
+    const active = this.o.store.listWatches({ status: 'active' }).filter((w) => w.kind === kind && w.deadline > now);
+    if (!active.length) return 'nothing of this kind waits: a watch looks only while a wait is set';
+    for (const w of active) if (w.nextAt > now) this.o.store.updateWatch(w.id, { nextAt: now });
+    return undefined;
+  }
+
+  /** Why a watch kind has nothing to look at now, or undefined. */
+  private nothingWaits(kind: string): string | undefined {
+    const now = this.now();
+    return this.o.store.listWatches({ status: 'active' }).some((w) => w.kind === kind && w.deadline > now) ? undefined : 'nothing of this kind waits: a watch looks only while a wait is set';
+  }
 
   add(task: string, step: string | undefined, kind: string, target: string, timeout?: string, firstCheckAt?: number): Watch {
     const probe = this.probes.get(kind);

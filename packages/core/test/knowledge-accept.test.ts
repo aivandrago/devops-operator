@@ -11,7 +11,7 @@ import { loadCatalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
 import {
   ARBITER_SYSTEM, Arbiter, AUTO_DEFAULTS, ApiServer, ApiTokens, AutoApply, CORRECT_MIN, KnowledgeView, Learner, Operator, QUICK_SYSTEM, QuickReview, Reviewer, SECOND_RUN_USD, SECOND_SYSTEM, ScriptedModel, SecondOpinion,
-  eligible, parseOpinions, parsePolicy, planOf, usageView, type RecEntry, type StructuredRequest,
+  NEEDS_ROWS, RECOMMENDED_MIN, eligible, parseOpinions, parsePolicy, planOf, recommendedWhy, usageView, type RecEntry, type StructuredRequest,
 } from '../src/index.js';
 import { makeRedactor } from '../src/redact.js';
 
@@ -427,6 +427,136 @@ describe('the second opinion', () => {
   });
 });
 
+describe('recommended: one click in Needs you, and the auto mode (owner 2026-12-29)', () => {
+  const e = (x: Partial<RecEntry>): RecEntry => ({ id: 'F1', stamp: 's', scope: 'facts', group: 'accept', question: '', answer: 'accept', label: '', action: 'accept', refs: ['F1'], confidence: 0.9, why: 'Learned from task #25.', person: false, alternatives: [], ...x });
+
+  it('is defined in one place: a sure accept of a learned item only, never a person\'s fact, a correction, a drop, a merge or a disputed item; the reason says why', () => {
+    expect(RECOMMENDED_MIN).toBe(0.8);
+    expect(recommendedWhy(e({}))).toMatch(/^90% sure \(recommended from 80%\) · no possible duplicate · touches no fact a person wrote · Learned from task #25\.$/);
+    expect(recommendedWhy(e({ check: 'accept' }))).toMatch(/dop's review: good as drafted/);
+    expect(recommendedWhy(e({ confidence: 0.8 }))).not.toBeNull();
+    expect(recommendedWhy(e({ confidence: 0.79 }))).toBeNull();
+    expect(recommendedWhy(e({ confidence: null }))).toBeNull();
+    expect(recommendedWhy(e({ person: true }))).toBeNull();
+    expect(recommendedWhy(e({ replaces: 'F7' }))).toBeNull();
+    expect(recommendedWhy(e({ check: 'edit' }))).toBeNull();
+    expect(recommendedWhy(e({ check: 'reject' }))).toBeNull();
+    expect(recommendedWhy(e({ group: 'reject', action: 'reject', answer: 'reject' }))).toBeNull();
+    expect(recommendedWhy(e({ scope: 'duplicates', group: 'merge', action: 'merge' }))).toBeNull();
+    expect(recommendedWhy(e({ scope: 'conflicts', group: 'conflict', action: 'keep' }))).toBeNull();
+    expect(recommendedWhy(e({ scope: 'archive', group: 'archive', action: 'archive' }))).toBeNull();
+    expect(recommendedWhy(e({ scope: 'corrections', group: 'correction', action: 'correct' }))).toBeNull();
+    expect(recommendedWhy(e({}), new Set(['F1']))).toBeNull();
+  });
+
+  it('Needs you: the first questions as rows with Accept and Reject, which are recommended and why, the ids to accept them all; Accept all recommended in one batch, Undo of the batch', () => {
+    const w = world();
+    const s = sample(w);
+    const v = w.auto.needsView();
+    expect(v.total).toBe(w.quick.questions().questions.length);
+    expect(v.rows.length).toBeLessThanOrEqual(NEEDS_ROWS);
+    // the three sure learned facts of task #25 are recommended (one row: a batch); the conflict, the person's duplicate and the unsure one are not
+    expect(v.recommended.items.map((x) => x.id).sort()).toEqual(s.sure.map((f) => `F${f.id}`).sort());
+    expect(v.recommended.n).toBe(3);
+    const batch = v.rows.find((r) => r.kind === 'batch')!;
+    expect(batch.recommended).toMatch(/^All 3 are recommended: 92% sure/);
+    expect(batch.accept).toMatchObject({ answer: 'accept' });
+    expect(batch.reject).toMatchObject({ answer: 'reject' });
+    const conflict = v.rows.find((r) => r.kind === 'conflict')!;
+    expect(conflict.recommended).toBeNull();
+    expect(conflict.accept!.answer).toBe(`keep-F${s.ciB.id}`);
+    expect(conflict.reject).toBeNull();
+    const dup = v.rows.find((r) => r.kind === 'duplicate')!;
+    expect(dup).toMatchObject({ recommended: null, accept: { answer: 'merge' }, reject: { answer: 'distinct' } });
+    const low = v.rows.find((r) => r.id === `F${s.unsure.id}`)!;
+    expect(low).toMatchObject({ recommended: null, accept: { answer: 'accept' }, reject: { answer: 'reject' }, suggests: { action: 'reject' } });
+    // Accept all recommended: exactly those, one batch; the rest still wait
+    const b = w.auto.acceptAll('anna', { items: v.recommended.items });
+    expect(b.decisions.map((d) => d.id).sort()).toEqual(s.sure.map((f) => `F${f.id}`).sort());
+    for (const f of s.sure) expect(w.know.getFact(f.id)!.status).toBe('confirmed');
+    expect(w.know.getFact(s.unsure.id)!.status).toBe('proposed');
+    expect(w.know.getFact(s.ciA.id)!.status).toBe('confirmed');
+    const after = w.auto.needsView();
+    expect(after.recommended.n).toBe(0);
+    expect(after.rows.some((r) => r.kind === 'batch')).toBe(false);
+    // Undo the whole batch: back where they were, recommended again
+    expect(w.auto.undo('anna', { batch: b.id }).done).toHaveLength(3);
+    for (const f of s.sure) expect(w.know.getFact(f.id)!.status).toBe('proposed');
+    expect(w.auto.needsView().recommended.n).toBe(3);
+    // one click on a row: a hand answer, its own batch to undo
+    const one = w.auto.answer('anna', { id: low.id, answer: low.reject!.answer, stamp: low.stamp }) as { batch: string };
+    expect(w.know.getFact(s.unsure.id)!.status).toBe('retired');
+    w.auto.undo('anna', { batch: one.batch });
+    expect(w.know.getFact(s.unsure.id)!.status).toBe('proposed');
+  });
+
+  it('a second opinion that doubts an item keeps it out of recommended', () => {
+    const w = world();
+    const a = w.learned('Billing deploys from the main branch.', 0.95);
+    const b = w.auto.acceptAll('anna', { items: items(w.auto.plan()) });
+    w.auto.update(`${b.id}/1`, (d) => { d.opinion = { verdict: 'doubt', reason: 'not sure', score: 0.5, evidence: [], model: 'm', costUsd: 0, at: w.clock.t, state: 'open' }; });
+    w.auto.undo('anna', { decision: `${b.id}/1` });
+    // undone: the decision's opinion is no longer counted (its item waits again, recommended)
+    expect(w.auto.needsView().recommended.items.map((x) => x.id)).toEqual([`F${a.id}`]);
+    const c = w.learned('Billing keeps 14 days of logs.', 0.95);
+    const b2 = w.auto.acceptAll('anna', { items: items(w.auto.plan().filter((x) => x.id === `F${a.id}`)) });
+    w.auto.update(`${b2.id}/1`, (d) => { d.opinion = { verdict: 'disagree', reason: 'no', score: 0.2, evidence: [], model: 'm', costUsd: 0, at: w.clock.t, state: 'open' }; d.refs = [`F${c.id}`]; });
+    expect(w.auto.needsView().recommended.items.map((x) => x.id)).not.toContain(`F${c.id}`);
+  });
+
+  it('the auto mode: off by default; a person switches it on and the recommended are accepted at once, marked auto; the rest wait; Undo; the kill switch, dry-run and the day\'s cap stop it', () => {
+    let dry = false;
+    const w = world();
+    const auto = new AutoApply({ store: w.store, know: w.know, workspace: 'acme', quick: w.quick, reviewer: w.reviewer, now: () => w.clock.t, dryRun: () => dry });
+    expect(AUTO_DEFAULTS.recommended).toBe(false);
+    expect(() => parsePolicy({ recommended: 'yes' }, AUTO_DEFAULTS)).toThrow(/true or false/);
+    expect(() => parsePolicy({ perDay: 0 }, AUTO_DEFAULTS)).toThrow(/perDay is 1 to 500/);
+    const s = sample(w);
+    expect(auto.tick(true)).toBeUndefined();
+    expect(auto.needsView().auto).toMatchObject({ on: false, blocked: null });
+    // switched on: at once, no delay, as the person who switched it on
+    auto.setPolicy('anna', { recommended: true });
+    expect(audits(w, 'knowledge.autoapply.policy').at(-1)).toMatchObject({ actor: 'anna', data: { standing: true, recommended: true, perDay: 50 } });
+    for (const f of s.sure) expect(w.know.getFact(f.id)).toMatchObject({ status: 'confirmed', decidedBy: 'anna' });
+    const batch = auto.batches().find((b) => b.mode === 'auto' && b.rec)!;
+    expect(batch.decisions).toHaveLength(3);
+    expect(audits(w, 'knowledge.autoapply.batch').at(-1)!.data).toMatchObject({ mode: 'auto', applied: 3 });
+    // the rest still wait for a person
+    expect(w.know.getFact(s.unsure.id)!.status).toBe('proposed');
+    expect(w.know.getFact(s.ciB.id)!.status).toBe('proposed');
+    expect(w.know.getFact(s.d2.id)!.status).toBe('proposed');
+    expect(auto.digest()).toMatchObject({ n: 3, recommended: 3, batches: [batch.id] });
+    expect(auto.needsView().auto).toMatchObject({ on: true, by: 'anna', today: 3, perDay: 50, blocked: null });
+    // Undo the batch (the Answered automatically fold): they wait again
+    auto.undo('anna', { batches: auto.digest()!.batches });
+    for (const f of s.sure) expect(w.know.getFact(f.id)!.status).toBe('proposed');
+    // the kill switch stops it
+    w.store.addDeny('workspace:acme', 'stop');
+    expect(auto.applyRecommended()).toBeUndefined();
+    expect(auto.needsView().auto.blocked).toMatch(/kill switch/);
+    w.store.removeDeny('workspace:acme');
+    // dry-run: nothing is accepted, it says so
+    dry = true;
+    expect(auto.applyRecommended()).toBeUndefined();
+    expect(auto.recBlocked()).toMatch(/dry-run/);
+    dry = false;
+    // the day's cap: 3 accepted today already (undone ones count); a cap of 4 lets one more through
+    auto.setPolicy('anna', { perDay: 4 });
+    const fresh = w.learned('Billing alerts go to #billing-oncall.', 0.95);
+    const b2 = auto.tick(true);
+    expect(auto.batches().filter((b) => b.rec).flatMap((b) => b.decisions).length).toBe(4);
+    expect(auto.recBlocked()).toMatch(/cap of 4/);
+    expect(b2 === undefined || b2.mode === 'auto').toBe(true);
+    void fresh;
+    // switched off: nothing more
+    auto.setPolicy('anna', { recommended: false, perDay: 50 });
+    const later = w.learned('Billing uses Postgres 16.', 0.95);
+    w.clock.t += 60_000;
+    auto.tick(true);
+    expect(w.know.getFact(later.id)!.status).toBe('proposed');
+  });
+});
+
 describe('accept all: the API', () => {
   let api: ApiServer | undefined;
   afterEach(async () => { await api?.close(); api = undefined; });
@@ -456,5 +586,11 @@ describe('accept all: the API', () => {
     expect(w.know.getFact(a.id)!.status).toBe('proposed');
     expect(w.auto.policy().on).toBe(false);
     expect((await call('GET', '/api/inbox')).body.knowledgeAuto).toBeNull();
+    // the auto mode is a person's switch too: an API token never turns it on
+    expect((await call('POST', '/api/knowledge/quick/policy', { recommended: true })).status).toBe(403);
+    expect(w.auto.policy().recommended).toBe(false);
+    const ib = (await call('GET', '/api/inbox')).body;
+    expect(ib.knowledgeNeeds).toMatchObject({ total: 1, auto: { on: false } });
+    expect(ib.needOrder.groups).toEqual(['approve', 'answer', 'other', 'knowledge']);
   });
 });

@@ -104,6 +104,16 @@ export interface PollerDef {
   calls?: PollerCall[];
   /** Watches: the waits of this kind now, and the last ones that ended. */
   waits?: () => { active: PollerWait[]; ended: PollerWait[] };
+  /**
+   * Run now (SPEC §11.1.2): make it due at once in core (the loop that runs it is woken by `onRun`). A string: why it
+   * cannot run now (nothing to read), nothing is asked. Unset: it cannot be run on demand (pushed to core, or it runs
+   * on every loop tick anyway).
+   */
+  runNow?: () => string | void;
+  /** Without runNow: why it cannot be run on demand, in words (default: by `every`, pushed or every loop tick). */
+  noRunNow?: string;
+  /** With runNow: why it cannot run just now (nothing to read), or undefined; the row's button is off then. */
+  runNowBlocked?: () => string | undefined;
 }
 
 export interface PollerRun {
@@ -142,7 +152,22 @@ export interface PollerRow {
   recent: { medianMs: number | null; timed: number; lastErrorAt: number | null };
   /** Where it runs: in core (inline) or in a poller pod, with that pod's last heartbeat (DOP_POLLERS=external). */
   where: { at: 'inline' | 'pod'; pod?: string; beat?: number; note?: string };
+  /** When it looks next by its interval (its last look + its interval); null without an interval or a look. */
+  next: number | null;
+  /** Run now (SPEC §11.1.2): may it be asked now, why not, and when it was last asked (this process). */
+  run: { can: boolean; why: string | null; asked: number | null };
 }
+
+/** Run now is asked at most once in this many ms per poller (SPEC §11.1.2). */
+export const RUN_NOW_GAP_MS = 30_000;
+
+/** Run now refused: the HTTP status and the reason in words; `retryAfterS` for a request inside the gap. */
+export class RunRefused extends Error {
+  constructor(readonly status: number, message: string, readonly retryAfterS?: number) { super(message); }
+}
+
+/** What Run now answers: when it was asked and who runs it now. */
+export interface RunAsked { poller: string; name: string; at: number; where: PollerRow['where']; said: string }
 
 /** The poller pods core knows (DOP_POLLERS=external), for the Pollers page. */
 export interface PollerPods {
@@ -199,7 +224,11 @@ export class Pollers {
   private readonly redact: Redactor;
   private readonly now: () => number;
 
-  constructor(private readonly o: { store: StateStore; now?: () => number; redact?: Redactor }) {
+  /** Run now: when each poller was last asked (this process; the audit keeps every request). */
+  private readonly asked = new Map<string, number>();
+  private readonly runHooks: ((id: string) => void)[] = [];
+
+  constructor(private readonly o: { store: StateStore; now?: () => number; redact?: Redactor; workspace?: string }) {
     this.redact = o.redact ?? makeRedactor();
     this.now = o.now ?? Date.now;
   }
@@ -218,6 +247,55 @@ export class Pollers {
   }
 
   has(id: string): boolean { return this.defs.has(id); }
+
+  /** Told of every Run now that was taken: the loop that runs the poller wakes, the poller hub hands it to its pod. */
+  onRun(fn: (id: string) => void): void { this.runHooks.push(fn); }
+
+  /** Why a component cannot be run now, or undefined when it can (the gap is checked by `run`). */
+  private cannot(d: PollerDef): string | undefined {
+    if (!d.runNow) return d.noRunNow ?? (d.every && /pushed/i.test(d.every) ? `it is pushed to dop (${d.every}): there is nothing to ask` : 'it runs on every loop tick: there is nothing to run sooner');
+    const st = safeState(d);
+    if (!st.on) return `it is off${st.why ? `: ${st.why}` : ''}`;
+    try { return d.runNowBlocked?.(); } catch { return undefined; }
+  }
+
+  /** When this poller was last asked to run: this process, else the audit (a restart within the gap). */
+  private lastAsked(id: string, now: number): number | undefined {
+    const had = this.asked.get(id);
+    if (had !== undefined) return had;
+    try {
+      const r = this.o.store.auditOf(['pollers.run'], { sinceMs: now - RUN_NOW_GAP_MS }).filter((x) => (x.data as { poller?: string } | undefined)?.poller === id).pop();
+      if (r) { this.asked.set(id, r.at); return r.at; }
+    } catch { /* no audit: the gap holds for this process only */ }
+    return undefined;
+  }
+
+  /**
+   * Run now (SPEC §11.1.2): the poller is made due at once, its loop (or its poller pod, at its next heartbeat) runs it,
+   * and the request is in the audit (`pollers.run`). Refused (RunRefused) for an unknown poller (404), one that cannot
+   * run now (409), and inside the gap of RUN_NOW_GAP_MS after the last request (429). Who may ask is the API's.
+   */
+  run(id: string, by: string): RunAsked {
+    const d = this.defs.get(id);
+    if (!d) throw new RunRefused(404, `no poller ${id}`);
+    const no = this.cannot(d);
+    if (no) throw new RunRefused(409, `${d.name} cannot be run now: ${no}`);
+    const now = this.now();
+    const last = this.lastAsked(id, now);
+    if (last !== undefined && now - last < RUN_NOW_GAP_MS) {
+      const left = Math.ceil((RUN_NOW_GAP_MS - (now - last)) / 1000);
+      throw new RunRefused(429, `${d.name} was asked to run ${Math.max(1, Math.round((now - last) / 1000))} s ago: once in ${RUN_NOW_GAP_MS / 1000} s, again in ${left} s`, left);
+    }
+    let why: string | void;
+    try { why = d.runNow!(); } catch (e) { why = (e as Error).message; }
+    if (typeof why === 'string' && why) throw new RunRefused(409, `${d.name} cannot be run now: ${why}`);
+    this.asked.set(id, now);
+    const where = this.where?.of(d) ?? { at: 'inline' as const };
+    try { this.o.store.audit({ actor: by, kind: 'pollers.run', data: { poller: id, where: where.at === 'pod' ? `pod:${where.pod}` : 'core', ...(this.o.workspace ? { workspace: this.o.workspace } : {}) } }); } catch { /* the store is closing */ }
+    for (const f of this.runHooks) { try { f(id); } catch { /* one hook never stops the others */ } }
+    const said = where.at === 'pod' ? `poller pod ${where.pod} runs it at its next heartbeat` : 'core runs it now';
+    return { poller: id, name: d.name, at: now, where, said };
+  }
 
   /** One run. Never throws: counting must not stop the work it counts. */
   report(id: string, r: PollerRun): void {
@@ -311,6 +389,8 @@ export class Pollers {
         estimate: { perRun, perItem },
         recent: recentOf(this.o.store.pollerRuns(d.id)),
         where: this.where?.of(d) ?? { at: 'inline' },
+        next: s && d.everyMs ? s.last.at + d.everyMs : null,
+        run: (() => { const no = this.cannot(d); return { can: !no, why: no ?? null, asked: this.asked.get(d.id) ?? null }; })(),
       };
     });
     const order: PollerKind[] = ['intake', 'comments', 'filter', 'watch', 'operator-read', 'scan', 'probe', 'sync'];
@@ -325,6 +405,11 @@ export function recentOf(runs: { at: number; ms?: number; ok: boolean; run?: boo
   const m = ms.length;
   const fail = runs.find((r) => !r.ok);
   return { medianMs: m ? (m % 2 ? ms[(m - 1) / 2]! : Math.round((ms[m / 2 - 1]! + ms[m / 2]!) / 2)) : null, timed: m, lastErrorAt: fail ? fail.at : null };
+}
+
+/** A component's on or off; a state function that throws is taken as on (as before, without one). */
+function safeState(d: PollerDef): { on: boolean; why?: string; warn?: boolean } {
+  try { return d.state?.() ?? { on: true }; } catch { return { on: true }; }
 }
 
 /** The waits of a watch component; a failing store never breaks the page. */
@@ -349,4 +434,4 @@ export const WATCH_NAMES: Record<string, [string, string]> = {
 };
 
 /** Optional sink: components work the same without one (tests, CLI commands). */
-export type PollerSink = Pick<Pollers, 'register' | 'replaceGroup' | 'report'>;
+export type PollerSink = Pick<Pollers, 'register' | 'replaceGroup' | 'report'> & Partial<Pick<Pollers, 'onRun'>>;

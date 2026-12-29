@@ -117,7 +117,7 @@ export function renameProfileData(o: ProfileRenameOptions): ProfileRenameResult 
       }
       for (const p of f.profiles) if (p.from === from) p.from = to;
     });
-  } catch (e) { o.log?.(`rename ${from} → ${to}: Settings → Profiles proposals keep the old name (${(e as Error).message})`); }
+  } catch (e) { o.log?.(`rename ${from} → ${to}: Settings → Workspace → Profiles proposals keep the old name (${(e as Error).message})`); }
   o.log?.(`profile ${from} renamed to ${to}: data moved to ${b} (a link ${a} → ${to} stays); copies before: ${backups.join(', ') || 'none'}`);
   return { from, to, state, config, backups };
 }

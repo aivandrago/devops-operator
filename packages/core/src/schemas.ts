@@ -20,16 +20,25 @@ export interface TriageAnswer {
   tags: string[];
   /** What it chose for the questions a person left to dop ("dop decides", SPEC §5.6.20): "<question>: <choice, why>". */
   assumptions?: string[];
+  /**
+   * Why this playbook fits the ticket better than the others offered (for "none": why none fits), one sentence. Core
+   * redacts it and keeps 200 characters; the task page and MCP show it. Optional: older answers have none.
+   */
+  why?: string;
 }
+
+/** The longest triage `why` kept (one sentence on the task page). */
+export const TRIAGE_WHY_MAX = 200;
 
 export function triageSchema(playbooks: string[], environments: string[], themes?: readonly string[]): object {
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['summary', 'playbook', 'environment', 'inputs', 'questions', 'tags'],
+    required: ['summary', 'playbook', 'why', 'environment', 'inputs', 'questions', 'tags'],
     properties: {
       summary: str('one or two plain sentences: what is asked and why'),
       playbook: str('the playbook that fits, or "none"', { enum: [...playbooks, 'none'] }),
+      why: str('one short sentence (at most 200 characters): why this playbook fits the ticket better than the others in the list; for "none", why none fits. No secrets, no values from the ticket that look like credentials'),
       environment: str('the environment the change touches, or "unknown"', { enum: [...environments, 'unknown'] }),
       inputs: {
         type: 'array',

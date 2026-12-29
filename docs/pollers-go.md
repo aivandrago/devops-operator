@@ -36,7 +36,8 @@ operator sources, about 670 objects a round; every poller once a minute; 10 minu
   one process. Three pods of a few MB each cost less than one Node pod did.
 - **Kinds.** intakes: Gitea, Jira, Linear (tickets, and the comments core asks for with each heartbeat). sources:
   Alertmanager (pull) and the operators in the cluster (Alert, SKT, Subnet, FinOps, Ward Operator objects, all pages,
-  optional kinds left out). checks: github-checks, jira-status, http, dns. Every message core may show (a refused
+  optional kinds left out). checks: github-checks, jira-status, http, dns. **Run now** (SPEC §11.1.2): the ids in
+  the assignment's `now` are run in that round whatever their interval, as the Node runner does (fixture `run-now`). Every message core may show (a refused
   token, a redirect, an answer that is not JSON, a missing operator) is the same text as the Node pollers'.
 - **Same safety.** Read only: GET on the Kubernetes API, only reads on the trackers (a pod never comments or moves a
   ticket). Secrets come only in the assignment and stay in memory; every error and log line passes the same redactor

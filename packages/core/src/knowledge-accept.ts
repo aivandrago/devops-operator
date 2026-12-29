@@ -43,9 +43,16 @@ export const REC_SCOPES: PolicyScope[] = ['facts', 'duplicates', 'conflicts', 'a
 export const UNDO_MS = 7 * 86_400_000;
 /** At most this many in one batch. */
 export const BATCH_MAX = 500;
+/** The auto mode accepts at most this many a day by default (the policy's `perDay`). */
+export const RECOMMENDED_PER_DAY = 50;
 /** Batches are kept this long (the second opinion's trend reads them). */
 const KEEP_MS = 30 * 86_400_000;
 const TICK_MS = 5 * 60_000;
+/** The auto mode looks this often (the daemon's loop is about as often). */
+const REC_TICK_MS = 30_000;
+/** Needs you shows this many knowledge questions as rows; the rest are on Knowledge → To review. */
+export const NEEDS_ROWS = 8;
+const NEEDS_CACHE_MS = 10_000;
 const POLICY_KEY = 'P:auto-apply';
 const SEEN_KEY = 'W:auto-seen';
 
@@ -70,6 +77,10 @@ export interface RecEntry {
   alternatives: RecAlt[];
   /** A second opinion's disagreement the arbiter settled: 2 of 3 agree. */
   via?: 'arbiter';
+  /** dop's review of the item: its verdict (accept: good as drafted). */
+  check?: 'accept' | 'edit' | 'reject';
+  /** A fact that replaces another (a correction). */
+  replaces?: string;
 }
 
 export interface Opinion {
@@ -130,6 +141,8 @@ export interface Batch {
   standing?: number;
   /** correction: by the second opinion under the policy (auto) or by a person. */
   auto?: boolean;
+  /** auto: accepted by the auto mode "Auto-accept recommended knowledge", at once. */
+  rec?: boolean;
 }
 
 export interface AutoPolicy {
@@ -146,12 +159,16 @@ export interface AutoPolicy {
   secondUsdPerDay: number;
   /** Ask the arbiter after each second-opinion run (off by default; it never applies anything itself). */
   arbiterAfter: boolean;
+  /** Auto-accept recommended knowledge (owner 2026-12-29): what is recommended (recommendedWhy) is accepted at once. */
+  recommended: boolean;
+  /** At most this many a day by the auto mode (1 to 500). */
+  perDay: number;
   by: string | null;
   at: number | null;
 }
 export const AUTO_DEFAULTS: AutoPolicy = {
   on: false, scopes: { facts: true, duplicates: true, conflicts: false, archive: false }, minConfidence: 0.8, delayMinutes: 60,
-  second: false, correct: false, secondModel: '', secondUsdPerDay: 0.2, arbiterAfter: false, by: null, at: null,
+  second: false, correct: false, secondModel: '', secondUsdPerDay: 0.2, arbiterAfter: false, recommended: false, perDay: RECOMMENDED_PER_DAY, by: null, at: null,
 };
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -165,6 +182,7 @@ export function entryOf(q: QuickQuestion, a: QuickAnswer, person = false): RecEn
   return {
     id: q.id, stamp: q.stamp, scope, group, question: q.question, answer: a.id, label: a.label, action: a.action, refs: q.refs, confidence: q.confidence, why: q.why, person,
     alternatives: q.answers.filter((x) => choiceOf(x) && x.id !== a.id).map((x) => ({ id: x.id, label: x.label, action: x.action })),
+    ...(q.check ? { check: q.check } : {}), ...(q.replaces ? { replaces: q.replaces } : {}),
   };
 }
 
@@ -203,14 +221,39 @@ export function eligible(e: RecEntry, p: AutoPolicy): boolean {
   return true;
 }
 
+/**
+ * "Recommended" (owner 2026-12-29: one click in Needs you, and the auto mode "Auto-accept recommended knowledge"): the
+ * recommendations dop is surest of, defined here only. A recommendation is recommended when it accepts a learned fact,
+ * node or link (never a drop, a merge, a conflict's winner, an archive or a correction), dop is at least
+ * RECOMMENDED_MIN sure of it, it touches nothing a person wrote or confirmed, it replaces no fact, dop's own review of
+ * it did not ask for a change or a drop, no second opinion doubts or disagrees about its items, and it is no possible
+ * duplicate (a duplicate is a question of its own and never an accept). The reason says why, for the hover.
+ */
+export const RECOMMENDED_MIN = 0.8;
+/** Why this recommendation is recommended, or null: it is not. `disputed`: the refs a second opinion doubts. Exported for the tests. */
+export function recommendedWhy(e: RecEntry, disputed: ReadonlySet<string> = new Set()): string | null {
+  if (e.scope !== 'facts' || e.group !== 'accept' || e.action !== 'accept') return null;
+  if (e.confidence === null || e.confidence < RECOMMENDED_MIN) return null;
+  if (e.person || e.replaces) return null;
+  if (e.check === 'edit' || e.check === 'reject') return null;
+  if (e.refs.some((r) => disputed.has(r))) return null;
+  return [`${Math.round(e.confidence * 100)}% sure (recommended from ${Math.round(RECOMMENDED_MIN * 100)}%)`, e.check === 'accept' ? 'dop\'s review: good as drafted' : '', 'no possible duplicate',
+    'touches no fact a person wrote', e.why].filter(Boolean).join(' · ');
+}
+
 /** Check a policy a person sends; what is not given stays. Exported for the tests. */
 export function parsePolicy(b: Record<string, unknown>, cur: AutoPolicy): Omit<AutoPolicy, 'by' | 'at'> {
-  const p: Omit<AutoPolicy, 'by' | 'at'> = { on: cur.on, scopes: { ...cur.scopes }, minConfidence: cur.minConfidence, delayMinutes: cur.delayMinutes, second: cur.second, correct: cur.correct, secondModel: cur.secondModel, secondUsdPerDay: cur.secondUsdPerDay, arbiterAfter: cur.arbiterAfter ?? false };
+  const p: Omit<AutoPolicy, 'by' | 'at'> = { on: cur.on, scopes: { ...cur.scopes }, minConfidence: cur.minConfidence, delayMinutes: cur.delayMinutes, second: cur.second, correct: cur.correct, secondModel: cur.secondModel, secondUsdPerDay: cur.secondUsdPerDay, arbiterAfter: cur.arbiterAfter ?? false, recommended: cur.recommended ?? false, perDay: cur.perDay ?? RECOMMENDED_PER_DAY };
   const bool = (k: string) => { if (b[k] === undefined) return undefined; if (typeof b[k] !== 'boolean') throw new KnowledgeError(400, `${k} is true or false`); return b[k] as boolean; };
   p.on = bool('on') ?? p.on;
   p.second = bool('second') ?? p.second;
   p.correct = bool('correct') ?? p.correct;
   p.arbiterAfter = bool('arbiterAfter') ?? p.arbiterAfter;
+  p.recommended = bool('recommended') ?? p.recommended;
+  if (b.perDay !== undefined) {
+    if (!Number.isInteger(b.perDay) || (b.perDay as number) < 1 || (b.perDay as number) > BATCH_MAX) throw new KnowledgeError(400, `perDay is 1 to ${BATCH_MAX}`);
+    p.perDay = b.perDay as number;
+  }
   if (b.scopes !== undefined) {
     if (!b.scopes || typeof b.scopes !== 'object' || Array.isArray(b.scopes)) throw new KnowledgeError(400, `scopes: ${REC_SCOPES.join(', ')} each true or false`);
     for (const [k, v] of Object.entries(b.scopes as Record<string, unknown>)) {
@@ -249,10 +292,15 @@ export interface AutoApplyOptions {
   log?: (s: string) => void;
   /** Called after an auto batch was applied (the second opinion looks at it). */
   onBatch?: (b: Batch) => void;
+  /** The Policy in force says dry-run: the auto mode only says what it would accept. */
+  dryRun?: () => boolean;
 }
 
 export class AutoApply {
   private ticked = 0;
+  private recTicked = 0;
+  /** The Needs you view, kept a moment (the Inbox reads it on every redraw); dropped by every change made here. */
+  private needsCache: { at: number; v: ReturnType<AutoApply['needsViewNow']> } | undefined;
   onBatch: ((b: Batch) => void) | undefined;
 
   constructor(private readonly o: AutoApplyOptions) { this.onBatch = o.onBatch; }
@@ -270,7 +318,10 @@ export class AutoApply {
     this.o.know.setDraft(POLICY_KEY, p);
     // a recommendation waits its delay from now on: switching on never applies at once what waited before
     if (p.on && !cur.on) this.o.know.dropDraft(SEEN_KEY);
-    this.o.store.audit({ actor: by, kind: 'knowledge.autoapply.policy', data: { workspace: this.o.workspace, standing: true, on: p.on, scopes: p.scopes, minConfidence: p.minConfidence, delayMinutes: p.delayMinutes, second: p.second, correct: p.correct, secondModel: p.secondModel || null, secondUsdPerDay: p.secondUsdPerDay } });
+    this.o.store.audit({ actor: by, kind: 'knowledge.autoapply.policy', data: { workspace: this.o.workspace, standing: true, on: p.on, scopes: p.scopes, minConfidence: p.minConfidence, delayMinutes: p.delayMinutes, second: p.second, correct: p.correct, secondModel: p.secondModel || null, secondUsdPerDay: p.secondUsdPerDay, recommended: p.recommended, perDay: p.perDay } });
+    this.needsCache = undefined;
+    // the auto mode switched on: what is recommended now is accepted at once (within the day's cap)
+    if (p.recommended && !cur.recommended) { try { this.applyRecommended(); } catch (e) { this.o.log?.(`auto-accept: ${(e as Error).message}`); } }
     return p;
   }
 
@@ -291,8 +342,8 @@ export class AutoApply {
     }
     return out;
   }
-  plan(): RecEntry[] {
-    const { questions, review } = this.o.quick.questions();
+  plan(src = this.o.quick.questions()): RecEntry[] {
+    const { questions, review } = src;
     return [...planOf(questions, review.groups, this.archives()), ...this.corrections()];
   }
   /** The second opinion's open disagreements with a suggested answer, as recommendations (`S:<batch/n>`). */
@@ -384,6 +435,7 @@ export class AutoApply {
       } catch (err) { if (o.throws) throw err; b.skipped.push({ id: e.id, why: (err as Error).message }); }
     }
     if (b.decisions.length || b.skipped.length) this.save(b);
+    this.needsCache = undefined;
     const groups = Object.fromEntries(REC_GROUPS.map((g) => [g, b.decisions.filter((d) => d.group === g).length]));
     this.o.store.audit({ actor: by, kind: 'knowledge.autoapply.batch', data: { workspace: this.o.workspace, batch: b.id, mode, applied: b.decisions.length, skipped: b.skipped.length, groups, ...(b.standing ? { standing: b.standing } : {}), ...(b.auto ? { auto: true } : {}) } });
     return b;
@@ -468,6 +520,7 @@ export class AutoApply {
 
   /** One quick answer by hand, recorded as a decision (a skip, an edit or One by one is only passed on). */
   answer(by: string, b: { id?: unknown; answer?: unknown; stamp?: unknown }) {
+    this.needsCache = undefined;
     const id = String(b.id ?? '');
     if (id.startsWith('A:')) return this.answerArchive(by, id, String(b.answer ?? ''));
     const all = this.o.quick.questions().questions;
@@ -521,6 +574,7 @@ export class AutoApply {
       if (list.some((b) => !b)) throw new KnowledgeError(404, 'no such batch');
       for (const b of (list as Batch[]).sort((x, y) => y.at - x.at)) { for (const d of [...b.decisions].reverse()) one(b, d); this.save(b); }
     }
+    this.needsCache = undefined;
     this.o.store.audit({ actor: by, kind: 'knowledge.autoapply.undo', data: { workspace: this.o.workspace, done, failed } });
     return { done, failed };
   }
@@ -533,6 +587,8 @@ export class AutoApply {
   }
   /** The daemon's hook (every five minutes at most): what waited its delay is applied as the policy's person. */
   tick(force = false): Batch | undefined {
+    // the auto mode does not wait the standing policy's five minutes: what is recommended is accepted within a loop
+    if (force || this.now - this.recTicked >= REC_TICK_MS) { this.recTicked = this.now; try { this.applyRecommended(); } catch (e) { this.o.log?.(`auto-accept: ${(e as Error).message}`); } }
     if (!force && this.now - this.ticked < TICK_MS) return undefined;
     this.ticked = this.now;
     for (const b of this.batches(0)) if (this.now - b.at > KEEP_MS) this.o.know.dropDraft(this.batchKey(b.id));
@@ -554,6 +610,92 @@ export class AutoApply {
     this.o.log?.(`knowledge: auto-applied ${b.decisions.length} recommendations (${b.id})`);
     if (b.decisions.length) try { this.onBatch?.(b); } catch (e) { this.o.log?.(`auto-apply: ${(e as Error).message}`); }
     return b;
+  }
+
+  // ---------------------------------------------------------------- recommended: one click, and the auto mode
+  /** The items a second opinion doubts or disagrees about now: never recommended. */
+  private disputed(): Set<string> {
+    const out = new Set<string>();
+    for (const b of this.batches()) for (const d of b.decisions) {
+      const op = d.opinion;
+      if (op && !d.undone && op.verdict !== 'agree' && (op.state === 'open' || op.state === 'discuss')) for (const r of d.refs) out.add(r);
+    }
+    return out;
+  }
+  /** The recommendations that are recommended (recommendedWhy), each with its reason. */
+  recommended(plan = this.plan()): { e: RecEntry; why: string }[] {
+    const disputed = this.disputed();
+    const out: { e: RecEntry; why: string }[] = [];
+    for (const e of plan) { const why = recommendedWhy(e, disputed); if (why) out.push({ e, why }); }
+    return out;
+  }
+  /** How many the auto mode accepted in the last 24 hours (its cap counts them, undone ones too). */
+  private recToday(): number {
+    return this.batches(this.now - 86_400_000).filter((b) => b.mode === 'auto' && b.rec).reduce((s, b) => s + b.decisions.length, 0);
+  }
+  /** Why the auto mode accepts nothing now, or null. */
+  recBlocked(p = this.policy()): string | null {
+    if (!p.recommended || !p.by) return 'off';
+    if (this.o.store.isDenied([`workspace:${this.o.workspace}`])) return 'the kill switch is on';
+    if (this.o.dryRun?.()) return 'the Policy is in dry-run: dop only says what it would accept';
+    if (this.recToday() >= p.perDay) return `today's cap of ${p.perDay} is reached`;
+    return null;
+  }
+  /**
+   * The auto mode at work: every recommended one is accepted at once as the person who switched it on, in one batch
+   * marked auto (Undo takes it back), within the day's cap; the kill switch and dry-run stop it. The rest still wait.
+   */
+  applyRecommended(): Batch | undefined {
+    const p = this.policy();
+    if (this.recBlocked(p)) return undefined;
+    const room = Math.max(0, p.perDay - this.recToday());
+    const due = this.recommended().slice(0, Math.min(room, BATCH_MAX)).map((x) => x.e);
+    if (!due.length) return undefined;
+    const b = this.run(p.by!, 'auto', due, { standing: p.at ?? undefined, rec: true });
+    this.o.log?.(`knowledge: auto-accepted ${b.decisions.length} recommended (${b.id})`);
+    if (b.decisions.length) try { this.onBatch?.(b); } catch (e) { this.o.log?.(`auto-accept: ${(e as Error).message}`); }
+    return b;
+  }
+  /**
+   * Inbox → Needs you (owner 2026-12-29): the first questions as rows with their one-click answers (Accept: the
+   * recommended answer or the plain accept; Reject: the drop, or "keep both" of a duplicate), whether each is
+   * recommended and why, the ids and stamps of every recommended one (Accept all recommended), and the auto mode.
+   */
+  needsView() {
+    if (this.needsCache && this.now - this.needsCache.at < NEEDS_CACHE_MS) return this.needsCache.v;
+    const v = this.needsViewNow();
+    this.needsCache = { at: this.now, v };
+    return v;
+  }
+  private needsViewNow() {
+    const src = this.o.quick.questions();
+    const { questions } = src;
+    const plan = this.plan(src);
+    const rec = this.recommended(plan);
+    const whyOf = new Map(rec.map((x) => [x.e.id, x.why]));
+    const pick = (q: QuickQuestion, ...acts: QuickAnswer['action'][]) => {
+      const a = q.answers.find((x) => x.recommended && acts.includes(x.action)) ?? q.answers.find((x) => acts.includes(x.action));
+      return a ? { answer: a.id, label: a.label } : null;
+    };
+    const rows = questions.slice(0, NEEDS_ROWS).map((q) => {
+      const parts = q.kind === 'batch' ? (q.parts ?? []) : [q];
+      const why = parts.length && parts.every((x) => whyOf.has(x.id)) ? (q.kind === 'batch' ? `All ${parts.length} are recommended: ${whyOf.get(parts[0]!.id)}` : whyOf.get(q.id)!) : null;
+      const recAns = q.answers.find((x) => x.recommended);
+      return {
+        id: q.id, stamp: q.stamp, kind: q.kind, question: q.question, detail: q.detail.slice(0, 3), why: q.why, confidence: q.confidence,
+        recommended: why, suggests: recAns ? { answer: recAns.id, label: recAns.label, action: recAns.action } : null,
+        accept: q.kind === 'conflict' ? pick(q, 'keep') : pick(q, 'accept', 'merge'),
+        reject: q.kind === 'duplicate' ? pick(q, 'distinct') : pick(q, 'reject'),
+        source: q.sources[0] ?? null,
+      };
+    });
+    const p = this.policy();
+    const blocked = this.recBlocked(p);
+    return {
+      total: questions.length, rows, more: Math.max(0, questions.length - rows.length),
+      recommended: { n: rec.length, min: RECOMMENDED_MIN, items: rec.slice(0, BATCH_MAX).map((x) => ({ id: x.e.id, stamp: x.e.stamp, why: x.why })) },
+      auto: { on: p.recommended, by: p.recommended ? p.by : null, at: p.recommended ? p.at : null, perDay: p.perDay, today: this.recToday(), blocked: blocked === 'off' ? null : blocked },
+    };
   }
 
   /** A correction of a decision: undo it, then the other answer on the question it is again (SPEC §5.6.10). */
@@ -602,17 +744,18 @@ export class AutoApply {
     const counts = Object.fromEntries(REC_GROUPS.map((g) => [g, plan.filter((e) => e.group === g).length])) as Record<RecGroup, number>;
     const wait = p.on ? this.waiting(p, plan).sort((a, b) => a.due - b.due) : [];
     return {
-      entries: plan.map(({ alternatives: _a, ...e }) => e), counts, total: plan.length, policy: p,
+      entries: plan.map(({ alternatives: _a, ...e }) => e), counts, total: plan.length, policy: p, recommendedMin: RECOMMENDED_MIN,
       pending: p.on ? { n: wait.length, next: wait[0]?.due ?? null, items: wait.slice(0, 50).map((w) => ({ id: w.e.id, question: w.e.question, label: w.e.label, group: w.e.group, due: w.due })) } : null,
       batches: this.batches().filter((b) => b.mode !== 'hand').slice(0, 20).map((b) => this.batchView(b)),
       killed: !!this.o.store.isDenied([`workspace:${this.o.workspace}`]),
     };
   }
   /** The Inbox line: what the policy (and the second opinion's corrections) applied in the last day, still in force. */
-  digest(): { n: number; corrected: number; batches: string[]; at: number | null } | null {
+  digest(): { n: number; corrected: number; recommended: number; batches: string[]; at: number | null } | null {
     const day = this.batches(this.now - 86_400_000).filter((b) => b.mode === 'auto' || (b.mode === 'correction' && b.auto));
     const live = day.filter((b) => b.decisions.some((d) => !d.undone));
     if (!live.length) return null;
-    return { n: live.filter((b) => b.mode === 'auto').reduce((s, b) => s + b.decisions.filter((d) => !d.undone).length, 0), corrected: live.filter((b) => b.mode === 'correction').length, batches: live.map((b) => b.id), at: live[0]!.at };
+    const open = (b: Batch) => b.decisions.filter((d) => !d.undone).length;
+    return { n: live.filter((b) => b.mode === 'auto').reduce((s, b) => s + open(b), 0), recommended: live.filter((b) => b.mode === 'auto' && b.rec).reduce((s, b) => s + open(b), 0), corrected: live.filter((b) => b.mode === 'correction').length, batches: live.map((b) => b.id), at: live[0]!.at };
   }
 }

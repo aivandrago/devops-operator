@@ -51,7 +51,7 @@ export async function cluster(argv: string[], io: LoginIo & { creds?: CredStore;
       const name = pos[0];
       if (!name || pos.length > 1) { io.err('usage: dop cluster add <name> [--namespaces a,b]'); return 2; }
       const x = await r.call<{ name: string; code: string; until: number; command: string }>('POST', '/api/clusters', { name, namespaces, ...(agentUrl ? { url: agentUrl } : {}) });
-      io.out(`Cluster ${x.name}: run this once, with kubectl pointed at that cluster (the code works once, until ${new Date(x.until).toTimeString().slice(0, 5)}):\n\n  ${x.command}\n\nThe agent only reads (get, list, watch; never Secrets) and connects out to dop over HTTPS.\nFleet → Clusters shows "connected" when it says hello; dop cluster list shows it here.`);
+      io.out(`Cluster ${x.name}: run this once, with kubectl pointed at that cluster (the code works once, until ${new Date(x.until).toTimeString().slice(0, 5)}):\n\n  ${x.command}\n\nThe agent only reads (get, list, watch; never Secrets) and connects out to dop over HTTPS.\nSettings → Infrastructure → Servers & clusters shows "connected" when it says hello; dop cluster list shows it here.`);
       return 0;
     }
     if (sub === 'list' || sub === 'ls') {

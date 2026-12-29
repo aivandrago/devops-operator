@@ -119,7 +119,7 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
       const tabN = await page.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'data-review-n');
       expect(await page.textContent('[data-kpi=k-review] .kv')).toBe(tabN);
       expect(await page.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'title')).toMatch(/learned nodes and links, possible duplicates/);
-      expect(tabN).toBe('3'); // the node, the fact and its conflict pair: what the desk shows
+      expect(tabN).toBe('2'); // the node and the fact with its conflict (one item, a pair): what To review lists
       // a typed address: no "← Back to …"
       expect(await page.locator('[data-nav-back]').count()).toBe(0);
       // the unsure node and the contradicting fact on the review desk, with why they wait
@@ -130,7 +130,8 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
       const fact = review.find((r) => r.startsWith('F'))!;
       await page.goto(`${w.url}/#knowledge/review/details/${fact}`);
       await page.waitForSelector(`[data-rv-item="${fact}"]`);
-      expect(await page.getAttribute('[data-rv-all]', 'data-rv-all')).toBe(tabN);
+      // Details, the editor, has a row for the fact and one for its conflict pair (the list asks the pair once)
+      expect(await page.getAttribute('[data-rv-all]', 'data-rv-all')).toBe('3');
       expect(await page.textContent(`[data-rv-item="${fact}"]`)).toMatch(/contradicts F\d+: Billing deploys run on Fridays only/);
       await shot(page, 'knowledge-learned-review');
       // rename the node and accept it
@@ -156,7 +157,9 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
       expect(await page.$eval('[data-fact-learned]', (e) => e.closest('[data-fact]')!.textContent)).toMatch(/learned \(90% sure\) from globex\/billing#12/);
 
       // the task page: "Learned from this task", its run and every item as it stands now
-      await page.goto(`${w.url}/#task/${encodeURIComponent('globex/billing#12')}`);
+      await page.goto(`${w.url}/#task/${encodeURIComponent('globex/billing#12')}?tab=knowledge`);
+      // on the task's Knowledge tab, folded under what it taught dop
+      await page.click('[data-learned-fold] > summary');
       await page.waitForSelector('[data-learned-list]');
       expect(await page.getAttribute('[data-learned-runs]', 'data-learned-runs')).toBe('1');
       const items = await page.$$eval('[data-learned-list] [data-learned]', (xs) => xs.map((x) => x.textContent));
@@ -168,7 +171,9 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
       await expect.poll(() => page.locator('[data-sec=learned]').scrollIntoViewIfNeeded().then(() => true, () => false), { timeout: 10_000 }).toBe(true);
       await shot(page, 'task-learned');
       // the other task's item waited and was accepted above: no Review link; a task with nothing learned has no block
-      await page.goto(`${w.url}/#task/${encodeURIComponent('globex/billing#14')}`);
+      await page.goto(`${w.url}/#task/${encodeURIComponent('globex/billing#14')}?tab=knowledge`);
+      await page.waitForSelector('[data-task-knowledge="globex/billing#14"]');
+      if (!(await page.$('[data-learned-fold][open]'))) await page.click('[data-learned-fold] > summary');
       // a hash change: the list of #12 may still be on the page for a moment; wait for this task's own
       await page.waitForSelector(`[data-learned-list] [data-learned="${node}"]`);
       expect(await page.$$eval('[data-learned-list] [data-learned]', (xs) => xs.map((x) => x.getAttribute('data-learned')))).toEqual(expect.arrayContaining([node, fact]));

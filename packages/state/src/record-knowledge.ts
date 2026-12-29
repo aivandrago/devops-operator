@@ -11,12 +11,27 @@
  * - Records copied from SQLite (the double write) get their terms at the first open of a writer (`layout`).
  */
 import { sha256 } from './hash.js';
-import { KnowledgeError, KnowledgeStore, NODE, factHash, factOf, ftsQuery, learnedOf, tokensOf, type Combine, type DocChunk, type Fact, type FactHistory, type FactSource, type FactStatus, type ItemSnap, type KnowledgeHit, type KnowledgeQuery, type LearnedHistory, type LearnedInput, type LearnedItem, type LearnedStatus, type RepoSync } from './knowledge.js';
+import { KnowledgeError, KnowledgeStore, NODE, isInternalKey, type DocLink, factHash, factOf, ftsQuery, learnedOf, tokensOf, type Combine, type DocChunk, type Fact, type FactHistory, type FactSource, type FactStatus, type ItemSnap, type KnowledgeHit, type KnowledgeQuery, type LearnedHistory, type LearnedInput, type LearnedItem, type LearnedStatus, type RepoSync } from './knowledge.js';
+import { endedBy, trueOn, type Claim } from './claim.js';
 import { ftsQueryTerms, ftsTerms } from './fts-terms.js';
 import { cmp, type RecExtra, type RecTable, type RecordDb, type Row, type Tx } from './record-db.js';
 import type { RecordProfile } from './record-profile.js';
 import { registerRecordKnowledge } from './record-state.js';
 import type { KurwaTxnOp } from './kurwa.js';
+import { hashId } from './store-rows.js';
+
+/**
+ * The links of knowledge-base files (docs/knowledge-repos.md): records of a collection of their own (not a table of
+ * state.db's schema: derived data, read again from the repository), keyed (workspace, service, repo, from, ord), with
+ * ordered indexes by the file they are in and the file they point to. Written in the transaction of their file.
+ */
+const LINKS = 'row.x.knowledge_kb_links';
+const LINKS_SCHEMA = {
+  version: 1, coldBodies: true, fieldIndex: false,
+  unique: [{ name: 'key', fields: ['workspace', 'service', 'repo', 'from_path', 'ord'] }],
+  indexes: [{ name: 'from', fields: ['workspace', 'service', 'repo', 'from_path', 'ord'] }, { name: 'to', fields: ['workspace', 'service', 'repo', 'to_path'] }],
+};
+const linkId = (ws: string, service: string, repo: string, from: string, ord: number) => hashId([ws, service, repo, from, ord]);
 
 /** A text given to the store as terms another tokenizer made (the store takes them as they are). */
 const TERMS = '\u0001';
@@ -58,7 +73,53 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     this.filesT = t('knowledge_files'); this.reposT = t('knowledge_repos'); this.learnedT = t('knowledge_learned');
     this.learnedHist = t('knowledge_learned_hist'); this.draftsT = t('knowledge_drafts'); this.distinctT = t('knowledge_distinct');
     this.combinesT = t('knowledge_combines');
-    if (!this.rdb.readOnly) this.layout();
+    if (!this.rdb.readOnly) { this.layout(); try { profile.kv.schemaSet?.(LINKS, LINKS_SCHEMA); } catch { /* an older module: the links are scanned */ } }
+  }
+
+  // ---------------------------------------------------------------- links of knowledge-base files
+  private linkRows(prefix: (string | number)[], index: 'from' | 'to' = 'from'): { id: number; l: DocLink }[] {
+    const kv = this.profile.kv;
+    const dec = (o: Record<string, unknown>): DocLink => ({ service: String(o.service), repo: String(o.repo), from: String(o.from_path), ord: Number(o.ord), target: String(o.target), kind: o.kind === 'md' ? 'md' : 'wiki', to: String(o.to_path) });
+    const withId = (l: DocLink) => ({ id: linkId(this.workspace, l.service, l.repo, l.from, l.ord), l });
+    if (kv.schema?.(LINKS) && kv.listIndexJson) return kv.listIndexJson(LINKS, { index, prefix, limit: 1_000_000 }).map((o) => withId(dec(o as Record<string, unknown>)));
+    if (kv.schema?.(LINKS) && kv.listIndex) {
+      const ids = kv.listIndex(LINKS, { index, prefix, limit: 1_000_000 });
+      const out: { id: number; l: DocLink }[] = [];
+      for (let i = 0; i < ids.length; i += 1000) for (const b of kv.getBodies(LINKS, ids.slice(i, i + 1000))) out.push(withId(dec(JSON.parse(b) as Record<string, unknown>)));
+      return out;
+    }
+    // a module without ordered indexes: the whole collection, filtered (a knowledge base has a few thousand links)
+    const ids = kv.ids(LINKS);
+    const out: { id: number; l: DocLink }[] = [];
+    const keys = index === 'from' ? ['workspace', 'service', 'repo', 'from_path', 'ord'] : ['workspace', 'service', 'repo', 'to_path'];
+    for (let i = 0; i < ids.length; i += 1000) {
+      for (const b of kv.getBodies(LINKS, ids.slice(i, i + 1000))) {
+        const o = JSON.parse(b) as Record<string, unknown>;
+        if (prefix.every((v, j) => o[keys[j]!] === v)) out.push(withId(dec(o)));
+      }
+    }
+    return out.sort((a, b) => cmp(a.l.from, b.l.from) || a.l.ord - b.l.ord);
+  }
+  private linkOp(l: Omit<DocLink, 'ord'> & { ord: number }): KurwaTxnOp {
+    const fields = { workspace: this.workspace, service: l.service, repo: l.repo, from_path: l.from, ord: l.ord, to_path: l.to };
+    return { put: LINKS, record: { id: linkId(this.workspace, l.service, l.repo, l.from, l.ord), body: JSON.stringify({ ...fields, target: l.target, kind: l.kind }), fields } };
+  }
+  /** Stage the deletes of a file's links in a transaction (its links are put again, or not, by the caller). */
+  private dropLinks(w: Tx, service: string, repo: string, path: string): void {
+    for (const { id } of this.linkRows([this.workspace, service, repo, path])) w.extra.push({ delete: LINKS, id } as KurwaTxnOp);
+  }
+
+  override links(o: { service: string; repo: string; from?: string; to?: string }): DocLink[] {
+    const rows = o.to !== undefined && o.from === undefined ? this.linkRows([this.workspace, o.service, o.repo, o.to], 'to') : this.linkRows([this.workspace, o.service, o.repo, ...(o.from !== undefined ? [o.from] : [])]);
+    return rows.map((r) => r.l).filter((l) => o.to === undefined || l.to === o.to).sort((a, b) => cmp(a.from, b.from) || a.ord - b.ord);
+  }
+
+  override relink(service: string, repo: string, changes: { from: string; ord: number; to: string }[]): void {
+    if (!changes.length) return;
+    const have = new Map(this.linkRows([this.workspace, service, repo]).map((r) => [`${r.l.from}\n${r.l.ord}`, r.l]));
+    this.rdb.tx((w) => {
+      for (const c of changes) { const l = have.get(`${c.from}\n${c.ord}`); if (l) w.extra.push(this.linkOp({ ...l, to: c.to })); }
+    });
   }
 
   // ---------------------------------------------------------------- the text index
@@ -145,7 +206,7 @@ export class RecordKnowledgeStore extends KnowledgeStore {
       }, this.factExtra(text));
       const id = Number(r.id);
       this.rHist(w, id, i.source.by, i.status === 'confirmed' ? 'added' : 'proposed', { text, node: i.node, status: i.status });
-      if (i.status === 'confirmed' && i.replaces) this.rRetireReplaced(w, i.replaces, id, i.source.by);
+      if (i.status === 'confirmed' && i.replaces) this.rRetireReplaced(w, i.replaces, id, i.source.by, i.source.claim);
       return this.getFact(id)!;
     });
   }
@@ -157,10 +218,11 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     w.update(this.facts, r, set, this.factExtra(text));
   }
 
-  private rRetireReplaced(w: Tx, old: number, by: number, who: string): void {
+  private rRetireReplaced(w: Tx, old: number, by: number, who: string, next?: Claim): void {
     const o = this.getFact(old);
     if (!o || o.status === 'retired') return;
-    this.rSetFact(w, old, { status: 'retired', updated: this.clock() });
+    const claim = endedBy(o, next, this.clock());
+    this.rSetFact(w, old, { status: 'retired', ...(claim ? { source: JSON.stringify({ ...o.source, claim }) } : {}), updated: this.clock() });
     this.rHist(w, old, who, `replaced by #${by}`, { ...o, status: 'retired' });
   }
 
@@ -202,7 +264,17 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     return this.rdb.tx((w) => {
       this.rSetFact(w, id, { status: to, decided_by: by, updated: this.clock() });
       this.rHist(w, id, by, to === 'confirmed' ? 'confirmed' : f.status === 'proposed' ? 'rejected' : 'retired', { ...f, status: to });
-      if (to === 'confirmed' && f.replaces) this.rRetireReplaced(w, f.replaces, id, by);
+      if (to === 'confirmed' && f.replaces) this.rRetireReplaced(w, f.replaces, id, by, f.source.claim);
+      return this.getFact(id)!;
+    });
+  }
+
+  override setClaim(id: number, change: (c: Claim) => Claim, by: string, action?: string): Fact {
+    return this.rdb.tx((w) => {
+      const f = this.getFact(id);
+      if (!f) throw new KnowledgeError(404, `no fact #${id}`);
+      this.rSetFact(w, id, { source: JSON.stringify({ ...f.source, claim: change(f.source.claim ?? {}) }) });
+      if (action) this.rHist(w, id, by, action, f);
       return this.getFact(id)!;
     });
   }
@@ -285,6 +357,8 @@ export class RecordKnowledgeStore extends KnowledgeStore {
   override putFile(f: Parameters<KnowledgeStore['putFile']>[0]): void {
     this.rdb.tx((w) => {
       this.rDropFile(w, f.service, f.repo, f.path);
+      // the file's links swap with its chunks: the deletes above, then the puts (a put after a delete of one id wins)
+      (f.links ?? []).forEach((l, ord) => w.extra.push(this.linkOp({ service: f.service, repo: f.repo, from: f.path, ord, target: l.target, kind: l.kind, to: l.to })));
       f.chunks.forEach((c, ord) => {
         w.insert(this.chunkT, { workspace: this.workspace, node: c.node ?? `service:${f.service}`, service: f.service, repo: f.repo, path: f.path, commit_sha: f.commit, heading: c.heading, text: c.text,
           hash: sha256(c.text), tokens: tokensOf(c.text), ord }, this.chunkExtra(c.heading, c.text));
@@ -306,6 +380,7 @@ export class RecordKnowledgeStore extends KnowledgeStore {
   override removeFile(service: string, repo: string, path: string): void { this.rdb.tx((w) => this.rDropFile(w, service, repo, path)); }
 
   private rDropFile(w: Tx, service: string, repo: string, path: string): void {
+    if (service.startsWith('.kb:')) this.dropLinks(w, service, repo, path);
     // chunks staged in this transaction (a file put twice in one) are found too
     const ids = new Set(this.chunkT.rangeIds('file', { prefix: [this.workspace, service, repo, path] }));
     for (const [id, r] of w.staged.get(this.chunkT) ?? []) if (r && r.workspace === this.workspace && r.service === service && r.repo === repo && r.path === path) ids.add(id);
@@ -341,18 +416,20 @@ export class RecordKnowledgeStore extends KnowledgeStore {
         files: Number(r.files), chunks: Number(r.chunks), skipped: JSON.parse(String(r.skipped)) as RepoSync['skipped'], errors: JSON.parse(String(r.errors)) as string[] }));
   }
 
-  override chunks(o: { service?: string; repo?: string; path?: string; limit?: number; offset?: number } = {}): DocChunk[] {
+  override chunks(o: { service?: string; repo?: string; path?: string; limit?: number; offset?: number; internal?: boolean } = {}): DocChunk[] {
     const limit = o.limit ?? 200, offset = o.offset ?? 0;
+    if (!o.internal && o.service && isInternalKey(o.service)) return [];
     // ORDER BY repo, path, ord: the index `list` (workspace, repo, path, ord); a service given is filtered
     const prefix: (string | number)[] = [this.workspace];
     if (o.repo) { prefix.push(o.repo); if (o.path) prefix.push(o.path); }
     let ids = this.chunkT.rangeIds('list', { prefix });
     let rows: Row[];
-    if (!o.service && (o.repo || !o.path)) {
+    const shown = (r: Row) => o.internal || !isInternalKey(String(r.service));
+    if (!o.service && (o.repo || !o.path) && (o.internal || !this.anyInternal())) {
       ids = ids.slice(offset, offset + limit);
       rows = this.bodies(ids);
     } else {
-      rows = this.bodies(ids).filter((r) => (!o.service || r.service === o.service) && (!o.path || r.path === o.path)).slice(offset, offset + limit);
+      rows = this.bodies(ids).filter((r) => (!o.service || r.service === o.service) && (!o.path || r.path === o.path) && shown(r)).slice(offset, offset + limit);
     }
     return rows.map((r) => this.rChunk(r));
   }
@@ -362,10 +439,12 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     return out;
   }
 
-  override getChunk(id: number): DocChunk | undefined {
+  override getChunk(id: number, o: { internal?: boolean } = {}): DocChunk | undefined {
     const r = this.chunkT.getId(id);
-    return r && r.workspace === this.workspace ? this.rChunk(r) : undefined;
+    return r && r.workspace === this.workspace && (o.internal || !isInternalKey(String(r.service))) ? this.rChunk(r) : undefined;
   }
+  /** Does this workspace keep any internal file (then a plain page of chunks is filtered)? */
+  private anyInternal(): boolean { return this.wsFiles().some((r) => isInternalKey(String(r.service))); }
 
   override counts(): Record<string, { confirmed: number; proposed: number; chunks: number }> {
     const out: Record<string, { confirmed: number; proposed: number; chunks: number }> = {};
@@ -377,7 +456,7 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     for (const n of nodes) { const c = this.chunkT.rangeIds('node', { prefix: [this.workspace, n] }).length; if (c) at(n).chunks += c; }
     // a team repository's memory and skills (SPEC §5.20.4) sit on nodes of their own: few, counted by their files
     const counted = new Set(nodes);
-    const teams = [...new Set(this.wsFiles().filter((r) => String(r.service).startsWith('.dop:')).map((r) => `${String(r.service)}\n${String(r.repo)}`))];
+    const teams = [...new Set(this.wsFiles().filter((r) => String(r.service).startsWith('.dop:') || String(r.service).startsWith('.kb:')).map((r) => `${String(r.service)}\n${String(r.repo)}`))];
     const extra = new Map<string, number>();
     for (const k of teams) {
       const [service, repo] = k.split('\n') as [string, string];
@@ -738,6 +817,17 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     const terms = ftsQueryTerms(q.text);
     const vector = this.vectors ? kv.embed(q.text) : undefined;
     const out: KnowledgeHit[] = [];
+    if (q.asOf !== undefined) {
+      if (!kinds.includes('fact') || !terms.length) return out;
+      // whether one was true that day is asked after the search, so all that match are looked at
+      for (const h of kv.search(this.facts.coll, { terms, ...(vector ? { vector } : {}), k: Math.max(1, this.wsFacts().length), filters: { workspace: this.workspace, status: ['confirmed', 'retired'], node: q.nodes } })) {
+        const f = this.getFact(h.id);
+        if (!f || f.status === 'proposed' || !q.nodes.includes(f.node) || !trueOn(f, q.asOf, () => this.history(f.id))) continue;
+        out.push({ kind: 'fact', id: f.id, node: f.node, text: f.text, always: f.always, score: h.score, tokens: tokensOf(f.text) });
+        if (out.length >= q.limit) break;
+      }
+      return out;
+    }
     if (kinds.includes('fact') && terms.length) {
       // expired facts are left out after the search: ask for as many more as there are on these nodes
       const now = this.clock();
@@ -751,8 +841,9 @@ export class RecordKnowledgeStore extends KnowledgeStore {
       }
     }
     if (kinds.includes('chunk') && terms.length) {
-      const hits = kv.search(this.chunkT.coll, { terms, ...(vector ? { vector } : {}), k: vector ? q.limit : Math.max(4 * q.limit, 40), filters: { workspace: this.workspace, node: q.nodes } });
-      const rows = hits.map((h) => this.chunkT.getId(h.id)).filter((r): r is Row => !!r && r.workspace === this.workspace);
+      const hide = !q.internal && this.anyInternal();
+      const hits = kv.search(this.chunkT.coll, { terms, ...(vector ? { vector } : {}), k: (vector ? q.limit : Math.max(4 * q.limit, 40)) * (hide ? 2 : 1), filters: { workspace: this.workspace, node: q.nodes } });
+      const rows = hits.map((h) => this.chunkT.getId(h.id)).filter((r): r is Row => !!r && r.workspace === this.workspace && (!hide || !isInternalKey(String(r.service))));
       // the store's BM25 weighs a chunk's length as it weighs its terms (a heading twice), FTS5 counts each term once:
       // more candidates, scored again as FTS5 does (with vectors the fused score of the store stays)
       const score = vector ? new Map(hits.map((h) => [h.id, h.score])) : this.fts5Scores(terms, rows);

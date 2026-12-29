@@ -1,14 +1,17 @@
 /**
  * `dop local up --native --whole-home` (docs/laptop.md §A dedicated dop user): the whole home of the user dop runs as,
  * with its sign-ins, read-only in every worker. That user is the trust boundary; the person's own (main) user stays
- * out of reach. Before any sandbox agent starts:
+ * out of reach. Nothing waits for a person by default:
  *
- * - the usual scan of that home (cli-creds.ts, discover.ts; names only) lists what agents will get: GitHub (account,
- *   scopes), AWS profiles, kube contexts, ssh keys (count and fingerprints)… as one Inbox card;
- * - a person signed in with a one-time code confirms it by typing the user's name (never a token, MCP or an agent);
- * - warnings when the user looks like the machine's first or admin user (uid 1000 or 501, in sudo/admin/wheel) or
- *   its home has browser profiles; confirming is still possible;
- * - a later scan that finds a different set asks again: workers wait until it is confirmed.
+ * - the usual scan of that home (cli-creds.ts, discover.ts; names only) lists what agents get: GitHub (account,
+ *   scopes), AWS profiles, kube contexts, ssh keys (count and fingerprints)… as an Inbox card (information, Got it)
+ *   and in Health;
+ * - warnings, as notes, when the user looks like the machine's first or admin user (uid 1000 or 501, in
+ *   sudo/admin/wheel) or its home has browser profiles;
+ * - a later scan that finds a different set logs a line, shows it in Health and brings the card back;
+ * - opt-in, Policy spec.wholeHome.confirm: true: the old gate. A person signed in with a one-time code confirms the
+ *   list by typing the user's name (never a token, MCP or an agent), and workers wait until it is confirmed, again
+ *   after each change.
  *
  * What a command read inside the home is not observable (the files are mounted, not handed out): the audit records
  * that the whole home was on for each task, not which file a worker opened.
@@ -93,15 +96,28 @@ export async function homeInventory(o: { home: string; user: string; uid?: numbe
 
 export class WholeHomeError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 
-interface GateState { confirmed?: { hash: string; at: number; by: string; items: string[] } }
+interface GateState {
+  /** The typed confirmation (only asked with Policy spec.wholeHome.confirm: true). */
+  confirmed?: { hash: string; at: number; by: string; items: string[] };
+  /** The set a person marked as read (Got it): information only, it never holds a worker back. */
+  seen?: { hash: string; at: number; by: string; items: string[] };
+  /** The set of the last scan, and when it last changed: the Health line and the log say so. */
+  last?: { hash: string; at: number; items: string[] };
+  changed?: { at: number; added: string[]; gone: string[] };
+}
 
-/** The consent of --whole-home: the inventory, the person's typed confirmation, the gate of the workers. */
+/**
+ * The transparency of --whole-home: the inventory, its changes, and (opt-in, Policy spec.wholeHome.confirm: true) the
+ * person's typed confirmation as the gate of the workers. By default nothing waits: the Inbox and Health show what
+ * agents get, as information.
+ */
 export class WholeHomeGate {
   private inv: HomeInventory | undefined;
   private mem: GateState = {};
   private timer: NodeJS.Timeout | undefined;
   private scanning: Promise<HomeInventory> | undefined;
-  constructor(private readonly o: { scan: () => Promise<HomeInventory>; statePath?: string; now?: () => number; log?: (s: string) => void }) {}
+  private readonly asks = new Map<string, () => boolean>();
+  constructor(private readonly o: { scan: () => Promise<HomeInventory>; statePath?: string; now?: () => number; log?: (s: string) => void; confirm?: () => boolean }) {}
   private state(): GateState {
     if (!this.o.statePath) return this.mem;
     try { return JSON.parse(readFileSync(this.o.statePath, 'utf8')) as GateState; } catch { return {}; }
@@ -112,13 +128,33 @@ export class WholeHomeGate {
     writeFileSync(`${this.o.statePath}.tmp`, JSON.stringify(s, null, 2), { mode: 0o600 });
     renameSync(`${this.o.statePath}.tmp`, this.o.statePath);
   }
+  private nowMs(): number { return (this.o.now ?? Date.now)(); }
+
+  /** A profile's Policy asks for the typed confirmation (spec.wholeHome.confirm); one key per profile, the last call wins. */
+  confirmWhen(key: string, f: () => boolean): void { this.asks.set(key, f); }
+  /** Whether workers wait for a typed confirmation: when any profile's Policy asks for it (default: no). */
+  confirmRequired(): boolean {
+    if (this.o.confirm?.()) return true;
+    for (const f of this.asks.values()) { try { if (f()) return true; } catch { /* a broken catalogue asks nothing */ } }
+    return false;
+  }
+
   /** Scan the home again (at start, every 10 minutes, and Scan again). */
   async refresh(): Promise<HomeInventory> {
     this.scanning ??= this.o.scan().then((x) => {
-      const was = this.inv?.hash;
       this.inv = x;
-      const c = this.state().confirmed;
-      if (c && c.hash !== x.hash && was !== x.hash) this.o.log?.(`whole home: what agents would get changed since it was confirmed (${x.items.length} items): workers wait for a person to confirm again`);
+      const s = this.state(), ids = x.items.map((i) => i.id);
+      if (!s.last || s.last.hash !== x.hash) {
+        const before = s.last?.items;
+        const next: GateState = { ...s, last: { hash: x.hash, at: x.at, items: ids } };
+        if (before) {
+          const ch = { at: x.at, added: ids.filter((i) => !before.includes(i)), gone: before.filter((i) => !ids.includes(i)) };
+          next.changed = ch;
+          const wait = this.confirmRequired() && s.confirmed && s.confirmed.hash !== x.hash;
+          this.o.log?.(`whole home: what agents get changed (${x.items.length} items${ch.added.length ? `, new: ${ch.added.join(', ')}` : ''}${ch.gone.length ? `, gone: ${ch.gone.join(', ')}` : ''})${wait ? ': workers wait for a person to confirm again (Policy spec.wholeHome.confirm)' : ': shown in the Inbox and Health, workers do not wait'}`);
+        }
+        try { this.save(next); } catch (e) { this.o.log?.(`whole home: state not saved (${(e as Error).message.slice(0, 200)})`); }
+      }
       return x;
     }).finally(() => { this.scanning = undefined; });
     return this.scanning;
@@ -131,43 +167,72 @@ export class WholeHomeGate {
   stop(): void { if (this.timer) clearInterval(this.timer); }
   inventory(): HomeInventory | undefined { return this.inv; }
 
-  /** Why workers may not start now, or undefined. */
+  /** Why workers may not start now, or undefined. Only with Policy spec.wholeHome.confirm: true. */
   gate(): string | undefined {
+    if (!this.confirmRequired()) return undefined;
     if (!this.inv) return 'whole home: the scan of what agents would get has not finished yet';
     const c = this.state().confirmed;
-    if (!c) return `whole home: a person confirms in the Inbox what agents get (${this.inv.items.length} item${this.inv.items.length === 1 ? '' : 's'}) before sandbox agents start`;
-    if (c.hash !== this.inv.hash) return 'whole home: what agents would get changed (a new sign-in, key or profile); a person confirms it again in the Inbox';
+    if (!c) return `whole home: a person confirms in the Inbox what agents get (${this.inv.items.length} item${this.inv.items.length === 1 ? '' : 's'}) before sandbox agents start (Policy spec.wholeHome.confirm)`;
+    if (c.hash !== this.inv.hash) return 'whole home: what agents would get changed (a new sign-in, key or profile); a person confirms it again in the Inbox (Policy spec.wholeHome.confirm)';
     return undefined;
   }
 
-  /** What changed since the last confirmation: the ids added and gone. */
+  /** What changed since the set a person confirmed (or, without the gate, marked as read): the ids added and gone. */
   changes(): { added: string[]; gone: string[] } {
-    const c = this.state().confirmed, now = this.inv?.items.map((i) => i.id) ?? [];
-    if (!c) return { added: now, gone: [] };
-    return { added: now.filter((x) => !c.items.includes(x)), gone: c.items.filter((x) => !now.includes(x)) };
+    const s = this.state(), base = this.confirmRequired() ? s.confirmed : (s.seen ?? s.confirmed), now = this.inv?.items.map((i) => i.id) ?? [];
+    if (!base) return { added: now, gone: [] };
+    return { added: now.filter((x) => !base.items.includes(x)), gone: base.items.filter((x) => !now.includes(x)) };
   }
 
   view() {
-    const c = this.state().confirmed;
-    return { on: true, ...(this.inv ? { inventory: this.inv } : {}), confirmed: !this.gate(), ...(c ? { confirmedAt: c.at, confirmedBy: c.by } : {}), ...(c && this.inv && c.hash !== this.inv.hash ? { changed: this.changes() } : {}), ...(this.gate() ? { waiting: this.gate() } : {}) };
+    const s = this.state(), c = s.confirmed, required = this.confirmRequired(), why = this.gate();
+    const base = required ? c : (s.seen ?? c);
+    return {
+      on: true, confirm: required, ...(this.inv ? { inventory: this.inv } : {}), confirmed: !why,
+      ...(c ? { confirmedAt: c.at, confirmedBy: c.by } : {}), ...(s.seen ? { seenAt: s.seen.at, seenBy: s.seen.by } : {}),
+      ...(s.changed ? { lastChange: s.changed } : {}),
+      ...(base && this.inv && base.hash !== this.inv.hash ? { changed: this.changes() } : {}), ...(why ? { waiting: why } : {}),
+    };
   }
 
-  /** The person's typed confirmation: the user's name exactly, and the hash of the list they saw. */
+  /** The Health line: what agents get (names only), the last change, and why workers wait (only with the opt-in). */
+  health(): { waiting: string | null; confirm: boolean; items?: HomeItem[]; warnings?: string[]; user?: string; home?: string; lastChange?: { at: number; added: string[]; gone: string[] } } {
+    const s = this.state();
+    return { waiting: this.gate() ?? null, confirm: this.confirmRequired(), ...(this.inv ? { items: this.inv.items, warnings: this.inv.warnings, user: this.inv.user, home: this.inv.home } : {}), ...(s.changed ? { lastChange: s.changed } : {}) };
+  }
+
+  /** The person's typed confirmation (Policy spec.wholeHome.confirm: true): the user's name exactly, and the hash of the list they saw. */
   confirm(by: string, roles: string[], typed: unknown, hash: unknown, store?: StateStore, workspace?: string): ReturnType<WholeHomeGate['view']> {
     refuseSeat(by, 'confirm what agents get', roles);
     if (!this.inv) throw new WholeHomeError(409, 'the scan of the home has not finished: try again in a moment');
     if (hash !== this.inv.hash) throw new WholeHomeError(409, 'what agents would get changed while you read it: read the new list and confirm again');
     if (typeof typed !== 'string' || typed.trim() !== this.inv.user) throw new WholeHomeError(400, `type the name of the user dop runs as (${this.inv.user}) to confirm`);
-    this.save({ confirmed: { hash: this.inv.hash, at: (this.o.now ?? Date.now)(), by, items: this.inv.items.map((i) => i.id) } });
+    const at = this.nowMs(), items = this.inv.items.map((i) => i.id);
+    this.save({ ...this.state(), confirmed: { hash: this.inv.hash, at, by, items }, seen: { hash: this.inv.hash, at, by, items } });
     store?.audit({ actor: by, kind: 'whole-home.confirmed', data: { ...(workspace ? { workspace } : {}), home: this.inv.home, user: this.inv.user, items: this.inv.items.length, warnings: this.inv.warnings.length } });
     this.o.log?.(`whole home: confirmed by ${by} (${this.inv.items.length} items): sandbox agents may start`);
     return this.view();
   }
 
-  /** The Inbox card while it waits for a person. */
+  /** Got it: a person read the list (information only, nothing waits for it); the Inbox card goes until the set changes. */
+  seen(by: string, roles: string[], hash: unknown, store?: StateStore, workspace?: string): ReturnType<WholeHomeGate['view']> {
+    refuseSeat(by, 'mark what agents get as read', roles);
+    if (!this.inv) throw new WholeHomeError(409, 'the scan of the home has not finished: try again in a moment');
+    if (hash !== this.inv.hash) throw new WholeHomeError(409, 'what agents get changed while you read it: read the new list');
+    this.save({ ...this.state(), seen: { hash: this.inv.hash, at: this.nowMs(), by, items: this.inv.items.map((i) => i.id) } });
+    store?.audit({ actor: by, kind: 'whole-home.seen', data: { ...(workspace ? { workspace } : {}), home: this.inv.home, user: this.inv.user, items: this.inv.items.length } });
+    return this.view();
+  }
+
+  /**
+   * The Inbox card: with the opt-in, while it waits for the typed confirmation; without it, as information while the
+   * set is new or changed and nobody marked it as read (nothing waits for it).
+   */
   inbox(canConfirm: boolean): Record<string, unknown>[] {
-    if (!this.gate() || !this.inv) return [];
-    const ch = this.state().confirmed ? this.changes() : undefined;
-    return [{ id: 'whole-home', wholeHome: true, at: this.inv.at, user: this.inv.user, home: this.inv.home, items: this.inv.items, warnings: this.inv.warnings, hash: this.inv.hash, ...(ch ? { changed: ch } : {}), canConfirm }];
+    if (!this.inv) return [];
+    const s = this.state(), required = this.confirmRequired();
+    if (required ? !this.gate() : (s.seen ?? s.confirmed)?.hash === this.inv.hash) return [];
+    const ch = (required ? s.confirmed : (s.seen ?? s.confirmed)) ? this.changes() : undefined;
+    return [{ id: 'whole-home', wholeHome: true, confirm: required, ...(required ? {} : { info: true }), at: this.inv.at, user: this.inv.user, home: this.inv.home, items: this.inv.items, warnings: this.inv.warnings, hash: this.inv.hash, ...(ch ? { changed: ch } : {}), canConfirm }];
   }
 }

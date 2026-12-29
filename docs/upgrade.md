@@ -35,7 +35,15 @@ version run again; what the new version wrote is kept aside in the data volume (
 deleted. Keep the backup of an update until you are sure of the new version.
 
 `dop update` replaces only the binary (the same checks, the old one kept as `dop.previous`); it then says when dop on
-your machine still runs an older version. Inside a checkout of the repository the images are built there: `git pull`,
+your machine still runs an older version.
+
+**The full dop** (`install.sh --full`, for `dop local up --native`) updates the same way: `dop local update` takes the
+release's full package for your machine first (`dop-full-<version>-<os>-<arch>.tar.gz`, checked against
+`SHA256SUMS` and its signature like the binary), unpacks it beside the one you run (`~/.local/share/dop/<version>`),
+checks it runs and turns `~/.local/share/dop/current` to it; then it updates dop on this machine with the new
+version (the native core, or the images), as above. If that fails, `current` turns back to the old package too. The
+package before stays for the way back (`ln -sfn <old version> ~/.local/share/dop/current`); older ones are removed.
+`dop update` there takes only the new full package. Inside a checkout of the repository the images are built there: `git pull`,
 then `dop local up --build`. `DOP_BASE=<url>` reads the release files from a mirror, as for `install.sh`;
 `DOP_REGISTRY` points the images at a mirror with the same digests; `DOP_COSIGN_KEY=<cosign.pub>` checks a mirror
 signed with a key of your own.

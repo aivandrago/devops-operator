@@ -37,7 +37,7 @@ export interface WorkerOptions {
    * its user and options; read at each start, so a folder ticked read-write counts from the next task.
    */
   mounts?: () => { binds: string[]; user?: string; userns?: string; securityOpt?: string[]; env?: string[]; make?: string[] };
-  /** Why no worker may start now (--whole-home before a person confirmed what agents get), or undefined. */
+  /** Why no worker may start now (--whole-home with Policy spec.wholeHome.confirm: true, before a person confirmed what agents get), or undefined. */
   gate?: () => string | undefined;
   /** Made before a worker with these mounts starts (the protected folders that are missing). */
   prepare?: (paths: string[]) => void;

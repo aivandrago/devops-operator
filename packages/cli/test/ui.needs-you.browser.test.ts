@@ -38,7 +38,7 @@ const at = Date.now() - 3_600_000;
 /** One item of each kind, as GET /api/inbox carries it. */
 const KINDS: Record<string, Record<string, unknown>> = {
   decisions: { decisions: [{ id: 7, status: 'open', you: true, allowText: true, urgency: 'high', title: 'Pick the window', question: 'When may the database restart?', options: [{ id: 'night', label: 'Tonight', recommended: true }, { id: 'later', label: 'Next week' }], mayAnswer: [], tags: [], createdBy: 'bob', created: at, history: [] }] },
-  knowledge: { knowledgeQuick: 17 },
+  knowledge: { knowledgeQuick: 17, knowledgeDesk: { total: 17, recommended: 0, tasks: [], other: { n: 17, rec: 0, parts: { proposed: 17 } } } },
   approvals: { approvals: [{ task: 'globex/billing#3', step: 'apply', title: 'Scale the workers', tier: 'W1', env: 'staging', since: at, does: 'terraform apply' }] },
   ssh: { sshCommands: [{ id: 's1', requester: 'bob', at, chat: 'c1', tier: 'W1', user: 'ops', host: 'web-1', address: 'web-1.example.test', argv: ['uptime'], why: 'check the load', reason: 'a W1 host' }] },
   issues: { issues: [{ id: 'i1', requester: 'bob', at, chat: 'c2', title: 'Rotate the CI token', where: 'globex/billing', labels: ['ci'] }] },
@@ -58,7 +58,7 @@ async function stub(page: Page, extra: () => Record<string, unknown>) {
   await page.route('**/api/inbox', safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     const real = await (await r.fetch()).json() as Record<string, unknown>;
-    const none = { approvals: [], sshCommands: [], sql: [], issues: [], blocked: [], asks: [], outbox: [], config: [], profiles: 0, decisions: [], knowledgeQuick: 0, decided: [] };
+    const none = { approvals: [], sshCommands: [], sql: [], issues: [], blocked: [], asks: [], outbox: [], config: [], profiles: 0, decisions: [], knowledgeQuick: 0, knowledgeDesk: { total: 0, recommended: 0, tasks: [], other: { n: 0, rec: 0, parts: {} } }, decided: [] };
     await r.fulfill({ json: { ...real, ...none, ...extra() } });
   }));
 }
@@ -128,7 +128,7 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
         expect(await page.evaluate(() => location.hash)).toBe('#inbox/needs');
       }
 
-      // all at once: the count is what the block shows, the first is the decision on top
+      // all at once: the count is what the block shows; the first is the approval (owner 2026-12-29: Approve above Answer)
       cur = Object.assign({}, ...Object.values(KINDS), { outbox: KINDS.outbox!.outbox, asks: KINDS.asks!.asks });
       await page.goto(`${w.url}/#inbox/jobs`);
       await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
@@ -136,7 +136,7 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       await page.waitForSelector('[data-sources-strip][data-need="11"]', { state: 'attached' });
       // owner 2026-12-24: Needs you is the first tab and #inbox opens it while things wait, amber with its count
       await page.waitForSelector('[data-itab=needs][aria-selected=true]');
-      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'jobs', 'findings']);
+      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
       expect(await page.evaluate(() => location.hash)).toBe('#inbox');
       expect(await page.textContent('[data-itab=needs] [data-need-count]')).toBe('11');
       // previews: every kind at once, dusk, a desktop and a phone; and a row opened
@@ -162,22 +162,24 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       expect(await page.getAttribute('[data-needs-top]', 'data-n')).toBe('11');
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       await goFirst(page);
-      await focusOn(page, 'decisions');
+      await focusOn(page, 'approvals');
+      // the order: what waits for an Approve, then the decision (an Answer), then the rest, the knowledge last
+      expect(await page.$$eval('[data-needs-top] > [data-sec]', (xs) => xs.map((x) => x.getAttribute('data-sec')))).toEqual(['approvals', 'config', 'ssh', 'issues', 'sql', 'profiles', 'decisions', 'blocked', 'outbox', 'outbox', 'knowledge']);
       // the start page (an empty hash) is the Inbox: the same count
       await page.goto(`${w.url}/#settings/infrastructure/servers`);
       await page.goto(`${w.url}/`);
       await page.waitForSelector('[data-istrip] [data-need-go]');
       expect(await need(page)).toBe(11);
       expect(await page.evaluate(() => location.hash)).toMatch(/^(#inbox(\/needs)?)?$/);
-      // without the decision the oldest of the most urgent is first: the approval
-      cur = { ...Object.assign({}, ...Object.values(KINDS)), decisions: [] };
+      // without the approval the settings change is first (an Approve too, the most urgent and oldest of them)
+      cur = { ...Object.assign({}, ...Object.values(KINDS)), approvals: [] };
       await page.goto(`${w.url}/#inbox/decisions`);
       // a hash change: the Inbox of the page before may still be there for a moment; wait for the new count
       await page.waitForSelector('[data-sources-strip][data-need="10"]', { state: 'attached' });
       await page.waitForSelector('[data-istrip] [data-need-go]');
       expect(await need(page)).toBe(10);
       await goFirst(page);
-      await focusOn(page, 'approvals');
+      await focusOn(page, 'config');
       // nothing waits: All clear, no button; #inbox shows Jobs, the Needs you tab says so in one line, no count
       cur = {};
       await page.goto(`${w.url}/#settings/infrastructure/servers`);
@@ -224,7 +226,7 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       // unfolded over the empty middle; the chat stays on the right
       await page.waitForSelector('[data-jobs-open] [data-job-row="OPS-120"]');
       expect(await page.evaluate(() => location.hash)).toBe('#inbox');
-      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'jobs', 'findings']);
+      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
       expect(await page.getAttribute('[data-itab=jobs]', 'aria-selected')).toBe('true');
       expect(await page.$('[data-job-detail]')).toBeNull();
       expect(await page.isVisible('[data-chatpanel]')).toBe(true);

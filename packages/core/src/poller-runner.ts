@@ -184,7 +184,7 @@ export class PollerRunner {
    * May this pod run this poller now? Its lease (kept across runs: the holder asking again gets it longer), then the
    * period's mark, once, in the poller's lease: `<id>@<period>` (and the source's mark, so a changed source runs again).
    */
-  private async mayRun(id: string, everyMs: number, res: CycleResult, mark?: string): Promise<boolean> {
+  private async mayRun(id: string, everyMs: number, res: CycleResult, mark?: string, asked = false): Promise<boolean> {
     const c = this.o.cluster;
     if (!c || !this.clusterOn()) return true;
     try {
@@ -199,6 +199,8 @@ export class PollerRunner {
       }
       const lease = { key, owner: this.o.pod, fence: l.fence, exp: l.exp };
       this.leases.set(id, lease);
+      // Run now: a person asked for this look, so the period's mark does not hold it back (the lease still does)
+      if (asked) { this.gate.runs++; return true; }
       const period = Math.floor(this.now() / Math.max(1, everyMs));
       const first = await c.fenced(lease, 'setMark', `${this.ns()}fx.poller_period`, `${id}@${period}${mark ? `#${mark}` : ''}`, { ttlMs: 2 * everyMs + 60_000 });
       if (first === false) {
@@ -256,8 +258,11 @@ export class PollerRunner {
   async cycle(signal?: AbortSignal): Promise<CycleResult> {
     const a = await this.beat(signal);
     const res: CycleResult = { assignment: a, ran: [], pushed: 0, errors: [] };
-    for (const x of a.intakes) if (this.due(x.id, x.everyMs) && (await this.mayRun(x.id, x.everyMs, res))) { res.ran.push(x.id); await this.intake(x, res, signal); }
-    for (const x of a.sources) if (this.due(x.id, x.everyMs, x.mark) && (await this.mayRun(x.id, x.everyMs, res, x.mark))) { res.ran.push(x.id); await this.source(x, res, signal); }
+    // Run now (SPEC §11.1.2): what core says a person asked for is due in this round, whatever its interval
+    const asked = new Set(a.now ?? []);
+    for (const id of asked) if (this.next.has(id)) this.next.set(id, 0);
+    for (const x of a.intakes) if (this.due(x.id, x.everyMs) && (await this.mayRun(x.id, x.everyMs, res, undefined, asked.has(x.id)))) { res.ran.push(x.id); await this.intake(x, res, signal); }
+    for (const x of a.sources) if (this.due(x.id, x.everyMs, x.mark) && (await this.mayRun(x.id, x.everyMs, res, x.mark, asked.has(x.id)))) { res.ran.push(x.id); await this.source(x, res, signal); }
     // the waits core handed over are due now: one look each, core keeps the backoff
     for (const x of a.checks) { res.ran.push(`${x.id}#${x.watch}`); await this.check(x, res, signal); }
     // pollers no longer assigned are due at once when they come back

@@ -103,7 +103,7 @@ export async function discover(args: string[], io: Io, deps: { send?: typeof sen
     for (const s of cli.skipped) io.out(`  skipped ${s.what}: ${s.why}`);
   }
   for (const p of d.problems) io.out(`problem: ${p}`);
-  io.out('\nNothing is proposed from here: open Sources → Discover in dop (started with up --discover) to propose what you tick, or send these names to a dop elsewhere: dop discover --send');
+  io.out('\nNothing is proposed from here: open Connections → Found on this machine in dop (started with up --discover) to propose what you tick, or send these names to a dop elsewhere: dop discover --send');
   return 0;
 }
 

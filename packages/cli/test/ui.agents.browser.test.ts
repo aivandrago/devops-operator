@@ -15,7 +15,7 @@ import { stepAt, totp } from '@devops-operator/core';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 import { safeRoute } from './route-safe.js';
-import { ddPick } from './dd.js';
+import { ddPick, ddValue } from './dd.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
@@ -185,12 +185,20 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       // an agent's page: head, access, sources, recipes (the one asked for open), instructions
       await page.goto(`${w.url}/#settings/ai/agents/ci-fixer?recipe=p5-red-ci`);
       await page.waitForSelector('[data-agent-page="ci-fixer"]');
-      expect(await page.textContent('[data-agent-head]')).toContain('sonnet-exec');
+      // one page (owner 2026-12-29): the model is a pick with its route, the connections and the jobs under it, one Save
+      expect(await ddValue(page, '[data-agent-model-pick]')).toBe('sonnet-exec');
+      expect(await page.textContent('[data-agent-model-hint]')).toContain('claude-sonnet');
       expect(await page.$$eval('[data-agent-access]', (xs) => xs.map((x) => x.getAttribute('data-agent-access')))).toEqual(['Credential/gh-app']);
-      // its tools as switch rows: the ones it holds first (picked tools: custom), then the rest of the profile
-      expect(await page.getAttribute('[data-tool-row="github-cli"]', 'data-level')).toBe('custom');
-      expect(await page.getAttribute('[data-tool-row="github-mcp"]', 'data-level')).toBe('custom');
-      expect(await page.$$eval('.sg-main section.blk', (xs) => xs.map((x) => x.getAttribute('data-blk')))).toEqual(['access', 'problems', 'sources', 'instructions', 'stats']);
+      // its connections as rows, only the ones it has: R + W0 without merge is Write; the others are in Add a connection
+      expect(await page.getAttribute('[data-tool-row="github-cli"]', 'data-level')).toBe('w0');
+      expect(await page.getAttribute('[data-tool-row="github-mcp"]', 'data-level')).toBe('w0');
+      expect(await page.getAttribute('[data-tool-row="github-mcp"] [data-tool-level=w0]', 'aria-pressed')).toBe('true');
+      expect(await page.$$eval('.sg-main section.blk', (xs) => xs.map((x) => x.getAttribute('data-blk')))).toEqual(['setup', 'access', 'problems', 'instructions', 'stats']);
+      expect(await page.locator('[data-tool-row="cluster"]').count()).toBe(0);
+      await page.locator('[data-conn-add] .dd-btn').click();
+      const addList = await page.locator('[data-conn-add] .dd-btn').getAttribute('aria-controls');
+      expect(await page.locator(`#${addList} [role=option][data-value="cluster"]`).count()).toBe(1);
+      await page.keyboard.press('Escape');
       // stats from the task history: no runs yet, nothing to judge
       expect(await page.textContent('[data-agent-stats] [data-stat=runs] b')).toBe('0');
       expect(await page.isVisible('[data-agent-findings-none]')).toBe(true);
@@ -202,16 +210,35 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       expect(await page.textContent('[data-recipe="p5-red-ci"] [data-recipe-rollback]')).toContain('close the PR');
       expect(await page.textContent('[data-instructions-text]')).toContain('You are the CI specialist');
       expect(await page.getAttribute('[data-agent-edit]', 'href')).toBe('#config/Agent/ci-fixer/shared/edit');
-      expect(await page.getAttribute('[data-agent-source="Policy/default"]', 'data-routed')).toBe('no');
+      // where its work comes from is part of Jobs (owner 2026-12-29: no separate Sources block): auto-filing reaches
+      // none of its jobs yet, so it is under Unrouted sources; the jira intake has no labels to route by
+      expect(await page.textContent('[data-recipe="p5-red-ci"] [data-job-sources]')).toContain('no intake by labels');
+      await page.waitForSelector('[data-blk=problems] [data-agent-unrouted] [data-unrouted-source="Policy/default"]');
+      expect(await page.locator('[data-unrouted-source="Intake/platform-jira"] [data-route-pick] .dd-btn').isDisabled()).toBe(true);
+      expect(await page.getAttribute('[data-blk=problems] [data-agent-reads]', 'href')).toBe('#connections/reads');
       await shot(page, 'agent-page-1440-dusk', true);
-      // route the labelled intake here: the recipe's match gets its labels, through the normal save
-      await page.click('[data-route-add="Policy/default"]');
-      await page.waitForSelector('[data-agent-source="Policy/default"][data-routed=yes]');
-      const pb = await (await ctx.request.get(`${w.url}/api/config/resources/Playbook/p5-red-ci`)).json();
-      expect(pb.doc.spec.match.labels).toEqual(['ci-red']);
-      expect(pb.doc.spec.match.hints).toContain('pipeline');
+      // Route to job…: a draft change of the job's labels, saved with the page's one Save (in force at once, Undo)
+      await ddPick(page, '[data-route-pick="Policy/default"]', 'p5-red-ci');
+      await page.waitForSelector('[data-recipe="p5-red-ci"][data-changed] [data-job-source="Policy/default"]');
+      expect(await page.locator('[data-unrouted-source="Policy/default"]').count()).toBe(0);
+      expect(await page.textContent('[data-recipe="p5-red-ci"] [data-job-from]')).toContain('auto-filing');
+      await page.waitForSelector('[data-agent-save-bar][data-unsaved="1"] [data-agent-save-tier=now]');
+      await page.click('[data-agent-save]');
+      await page.waitForSelector('[data-agent-undo-bar]');
+      const labelsOf = async () => ((await (await ctx.request.get(`${w.url}/api/config/resources/Playbook/p5-red-ci`)).json()) as { doc: { spec: { match: { labels?: string[]; hints: string[] } } } }).doc.spec.match;
+      expect((await labelsOf()).labels).toEqual(['ci-red']);
+      expect((await labelsOf()).hints).toContain('pipeline');
+      await page.waitForSelector('[data-recipe="p5-red-ci"]:not([data-changed]) [data-job-source="Policy/default"]');
+      // Undo puts the labels back as they were
+      await page.click('[data-agent-undo]');
+      await expect.poll(async () => (await labelsOf()).labels).toBeUndefined();
+      await page.waitForSelector('[data-unrouted-source="Policy/default"]');
+      // Unroute on the job takes the labels out of the draft again: nothing left to save
+      await ddPick(page, '[data-route-pick="Policy/default"]', 'p5-red-ci');
       await page.click('[data-route-remove="Policy/default>p5-red-ci"]');
-      await page.waitForSelector('[data-agent-source="Policy/default"][data-routed=no]');
+      await page.waitForSelector('[data-recipe="p5-red-ci"]:not([data-changed])');
+      await page.waitForSelector('[data-unrouted-source="Policy/default"]');
+      expect(await page.isHidden('[data-agent-save-bar]')).toBe(true);
       // Advanced: connect single tools of a server it does not have: more access, so it is a proposal and nothing changes yet
       expect(await page.isVisible('[data-agent-connect-panel]')).toBe(false);
       await page.click('[data-agent-connect-open]');
@@ -219,13 +246,21 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       await page.fill('[data-agent-connect-verbs]', 'get, logs');
       await page.click('[data-agent-connect]');
       await page.waitForSelector('.toast.on >> text=waits for approval');
+      // the waiting proposal shows as its row (nothing in force yet)
+      await page.waitForSelector('[data-tool-row="cluster"] [data-tool-pending]');
       expect(await page.getAttribute('[data-tool-row="cluster"]', 'data-level')).toBe('off');
       // access to something new is Connect a system, for this agent (owner 2026-12-28: no access is made on an agent's page)
       expect(await page.locator('[data-agent-new-target]').count()).toBe(0);
       expect(await page.getAttribute('[data-agent-new-connect] a', 'href')).toMatch(/^#connect\?agent=/);
-      // take a tool server away: its switch to Off, at once
+      // take a tool server away: its switch to Off is a draft; Save says it is in force at once and saves it
       await page.click('[data-tool-row="github-mcp"] [data-tool-level=off]');
-      await page.waitForSelector('[data-tool-row="github-mcp"][data-level=off]');
+      await page.waitForSelector('[data-tool-row="github-mcp"][data-level=off][data-changed]');
+      await page.waitForSelector('[data-agent-save-bar][data-unsaved="1"] [data-agent-save-tier=now]');
+      await page.click('[data-agent-save]');
+      await page.waitForSelector('[data-agent-undo-bar]');
+      // the row stays while the Advanced proposal above still waits (it would give github-mcp back)
+      await page.waitForSelector('[data-tool-row="github-mcp"][data-level=off]:not([data-changed])');
+      expect((await (await ctx.request.get(`${w.url}/api/config/resources/Agent/ci-fixer`)).json()).doc.spec.tools.map((t: { server: string }) => t.server)).toEqual(['github-cli']);
 
       // a store agent with its instructions in the resource: edit them, a new version is kept
       await page.goto(`${w.url}/#settings/ai/agents/cert-sentinel`);

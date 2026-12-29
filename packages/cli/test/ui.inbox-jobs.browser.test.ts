@@ -188,7 +188,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
   it('three tabs, Needs you first and default while something waits; the old tabs land where their content is now', async () => {
     const page = await fresh();
     await page.waitForSelector('[data-itab=needs][aria-selected=true]');
-    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'jobs', 'findings']);
+    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
     // Needs you is amber with its count (the approval of OPS-120)
     expect(await page.getAttribute('[data-itab=needs]', 'class')).toContain('hot');
     expect(Number(await page.textContent('[data-itab=needs] [data-need-count]'))).toBeGreaterThanOrEqual(1);

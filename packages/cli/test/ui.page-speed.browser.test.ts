@@ -112,13 +112,13 @@ describe.runIf(!!PW)('page speed and cut answers in the browser', () => {
       await page.goto(`${w.url}/#settings`);
       await page.waitForSelector('main h1, main .phd');
       await page.waitForFunction('kcAt > 0'); // the count read after the page has come
-      // the review desk's list hangs: Sources and Settings are drawn anyway
+      // the list of To review hangs: Sources and Settings are drawn anyway
       let release!: () => void;
       const held = new Promise<void>((r) => { release = r; });
       const gets: string[] = [];
       page.on('request', (r) => { const u = new URL(r.url()); if (r.method() === 'GET' && u.pathname.startsWith('/api/')) gets.push(u.pathname + u.search); });
-      await page.route('**/api/knowledge/review', async (r) => { await held; await r.continue(); });
-      const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/knowledge/review');
+      await page.route('**/api/knowledge/desk', async (r) => { await held; await r.continue(); });
+      const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/knowledge/desk');
       await page.evaluate(() => { (window as unknown as { kcStale: () => void }).kcStale(); location.hash = '#sources'; });
       await page.waitForSelector('main [data-feed], main #systems', { timeout: 10_000 });
       await asked; // the count is read after the page, and still on its way

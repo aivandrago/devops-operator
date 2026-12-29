@@ -263,7 +263,7 @@ export async function execution(cfg: ExecutionConfig, o: { workspace: string; st
     if (native?.wholeHome) {
       // which files a command read in the home is not observable: the audit says the whole home was there
       x.workers.onStart((task, name) => o.store.audit({ actor: 'dop', kind: 'worker.whole-home', data: { workspace: o.workspace, task, worker: name, home: native.home } }));
-      x.summary.push(`workers: the whole home ${native.home} read-only in each (--whole-home), after a person confirms what agents get`);
+      x.summary.push(`workers: the whole home ${native.home} read-only in each (--whole-home); what agents get is in the Inbox and Health`);
     }
     if (native) { const v = native.folders.view(); if (v.dirs.length) x.summary.push(`workers: local folders ${v.dirs.map((d) => `${d.path} (${d.rw ? 'read-write' : 'read-only'})`).join(', ')}, as uid ${native.uid}${v.userns ? ', --userns=keep-id' : ''}`); }
     const sized = `${cfg.size?.cpus ?? 1} CPU, ${cfg.size?.memoryMb ?? 1024} MiB each${cfg.kubernetes ? `, asking ${cfg.size?.requests ? `${cfg.size.requests.cpu} / ${cfg.size.requests.memory}` : '100m / 128Mi'}` : ''}`;

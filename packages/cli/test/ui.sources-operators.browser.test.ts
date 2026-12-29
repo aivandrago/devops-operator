@@ -124,7 +124,7 @@ describe.runIf(!!PW)('Settings → Infrastructure → Operators: the operators a
       expect(await page.getAttribute('[data-ops-failing]', 'data-ops-failing')).toBe('1');
       expect(await page.getAttribute('[data-ops-failing] [data-op-failing=subnet-aws-org]', 'href')).toBe('#settings/infrastructure/operators/subnet-aws-org');
       expect(await page.getAttribute('[data-ops-failing] [data-ops-fleet]', 'href')).toBe('#settings/infrastructure/operators');
-      expect((await page.textContent('[data-ops-failing]'))!.replace(/\s+/g, ' ')).toBe('subnet-aws-org is failing — Settings → Operators →');
+      expect((await page.textContent('[data-ops-failing]'))!.replace(/\s+/g, ' ')).toBe('subnet-aws-org is failing — Settings → Infrastructure → Operators →');
       // Systems right under it; the 24 h numbers as one line under Systems, the chart and tiles folded inside
       await page.waitForSelector('#systems');
       const order = await page.evaluate(() => ['[data-ops-failing]', '#systems', '[data-src-fold]'].map((q) => { const e = document.querySelector(q); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : -1; }));

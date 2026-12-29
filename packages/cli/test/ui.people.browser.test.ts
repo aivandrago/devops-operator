@@ -2,7 +2,8 @@
  * Settings → Access → People (owner 2026-12-22): an admin (a person signed in with a code, with a W1 role) adds a
  * person and gets a one-time invite link; the link opens without signing in, shows a QR code and the key once, then
  * no more; the new person signs in with it; the admin changes roles and removes people at once; the last admin cannot
- * be removed; a dashboard opened with a token sees no controls. Runs only with DOP_PLAYWRIGHT; DOP_SHOTS writes previews.
+ * be removed; a dashboard opened with a token sees no controls. Devices & sessions is a section of the page (2026-12-29):
+ * a person's terminals with Revoke, ?devices=<name>, the old address redirected. Runs only with DOP_PLAYWRIGHT; DOP_SHOTS writes previews.
  */
 import { cpSync, mkdtempSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -61,6 +62,38 @@ describe.runIf(!!PW)('People: add with an invite link, change, remove', () => {
       page.on('pageerror', (e) => { errors.push(e.message); console.error('pageerror', e.message); });
       page.on('dialog', (d) => { void d.accept(); });
       expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
+      // a terminal signed in as anna (dop login): its device sign-in, confirmed with her browser session
+      const st = await (await ctx.request.post(`${w.url}/api/device/start`, { data: { device: 'anna-mac' } })).json();
+      expect((await ctx.request.post(`${w.url}/api/device/approve`, { data: { code: st.userCode }, headers: { 'X-DOP': '1' } })).status()).toBe(200);
+      expect((await (await ctx.request.post(`${w.url}/api/device/token`, { data: { deviceCode: st.deviceCode } })).json()).status).toBe('ok');
+      await page.goto(`${w.url}/#settings/access/people`);
+      await page.waitForSelector('[data-people-add]');
+      // Devices & sessions is a section of People (owner 2026-12-29): each person's "N sessions" shows only theirs
+      await page.waitForSelector('[data-blk=devices] [data-device-person=anna]');
+      expect(await page.textContent('[data-blk=devices] h2')).toBe('Devices & sessions');
+      expect(await page.getAttribute('[data-person-devices=anna]', 'href')).toBe('#settings/access/people?devices=anna');
+      expect(await page.getAttribute('[data-people-devices]', 'href')).toBe('#settings/access/people?devices');
+      await page.click('[data-person-devices=anna]');
+      await page.waitForSelector('[data-devices=anna] [data-device-person=anna]');
+      expect(await page.locator('[data-devices-all]').count()).toBe(1);
+      expect(await page.locator('[data-settings-side] [data-set-item="access/devices"]').count()).toBe(0);
+      expect(await page.getAttribute('[data-set-item="access/people"]', 'aria-current')).toBe('page');
+      // the old address lands here, its query kept
+      await page.goto(`${w.url}/#settings/access/devices?x=1`);
+      await page.waitForURL(/#settings\/access\/people\?x=1&devices$/);
+      await page.waitForSelector('[data-blk=devices] [data-device-revoke]');
+      await page.goto(`${w.url}/#settings/devices`);
+      await page.waitForURL(/#settings\/access\/people\?devices$/);
+      await page.waitForSelector('[data-blk=devices] [data-device-revoke]');
+      await shot(page, 'people-devices-1440');
+      // Revoke ends it, as on the old page
+      await page.click('[data-blk=devices] [data-device-revoke]');
+      await page.waitForSelector('[data-blk=devices] [data-device-row]', { state: 'detached' });
+      expect(await page.textContent('[data-person=anna] [data-person-sessions]')).toBe('none');
+      // the person's menu leads to the same section
+      await page.click('[data-user-menu] .um-btn');
+      expect(await page.getAttribute('[data-user-devices]', 'href')).toBe('#settings/access/people?devices');
+      await page.keyboard.press('Escape');
       await page.goto(`${w.url}/#settings/access/people`);
       await page.waitForSelector('[data-people-add]');
       // the last admin cannot be removed

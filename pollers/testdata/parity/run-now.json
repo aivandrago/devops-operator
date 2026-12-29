@@ -1,0 +1,145 @@
+{
+ "name": "run-now",
+ "about": "Run now: an intake with a 10 minute interval is run again at the heartbeat whose assignment names it in `now` (an id it was not given changes nothing), then keeps its interval",
+ "now": 1797933600000,
+ "step": 15000,
+ "cycles": 3,
+ "groups": [
+  "intakes"
+ ],
+ "assignments": [
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:ops",
+     "source": "gitea:ops",
+     "intake": "ops",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/infra",
+      "labels": [
+       "ops"
+      ],
+      "connection": "gitea-ops",
+      "everyMs": 600000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_f0e1d2c3b4a5f0e1d2c3b4a5f0e1d2c3b4a5\"}",
+     "everyMs": 600000
+    }
+   ],
+   "sources": [],
+   "checks": []
+  },
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:ops",
+     "source": "gitea:ops",
+     "intake": "ops",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/infra",
+      "labels": [
+       "ops"
+      ],
+      "connection": "gitea-ops",
+      "everyMs": 600000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_f0e1d2c3b4a5f0e1d2c3b4a5f0e1d2c3b4a5\"}",
+     "everyMs": 600000
+    }
+   ],
+   "sources": [],
+   "checks": [],
+   "now": [
+    "intake:gitea:ops",
+    "intake:gitea:gone"
+   ]
+  },
+  {
+   "pod": "dop-pollers-test-0",
+   "heartbeatMs": 15000,
+   "missed": 3,
+   "intakes": [
+    {
+     "id": "intake:gitea:ops",
+     "source": "gitea:ops",
+     "intake": "ops",
+     "spec": {
+      "type": "gitea",
+      "repository": "acme/infra",
+      "labels": [
+       "ops"
+      ],
+      "connection": "gitea-ops",
+      "everyMs": 600000
+     },
+     "auth": "{\"url\": \"https://git.example.com\", \"token\": \"gtk_f0e1d2c3b4a5f0e1d2c3b4a5f0e1d2c3b4a5\"}",
+     "everyMs": 600000
+    }
+   ],
+   "sources": [],
+   "checks": []
+  }
+ ],
+ "services": [
+  {
+   "method": "GET",
+   "url": "https://git.example.com/api/v1/repos/acme/infra/issues?type=issues&state=open&labels=ops&limit=50&page=1",
+   "status": 200,
+   "json": []
+  }
+ ],
+ "dns": {},
+ "kube": false,
+ "expected": {
+  "rounds": [
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:ops",
+      "kind": "tickets",
+      "tickets": []
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:gitea:ops"
+    ]
+   },
+   {
+    "pushes": [
+     {
+      "pod": "dop-pollers-test-0",
+      "poller": "intake:gitea:ops",
+      "kind": "tickets",
+      "tickets": []
+     }
+    ],
+    "errors": [],
+    "ran": [
+     "intake:gitea:ops"
+    ]
+   },
+   {
+    "pushes": [],
+    "errors": [],
+    "ran": []
+   }
+  ],
+  "calls": [
+   "GET https://git.example.com/api/v1/repos/acme/infra/issues?type=issues&state=open&labels=ops&limit=50&page=1 auth=token",
+   "GET https://git.example.com/api/v1/repos/acme/infra/issues?type=issues&state=open&labels=ops&limit=50&page=1 auth=token"
+  ],
+  "log": [
+   "assignment: intake:gitea:ops"
+  ]
+ }
+}

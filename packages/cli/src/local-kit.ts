@@ -21,6 +21,7 @@ import { mountPlan, type Mount } from '@devops-operator/core/discover-paths';
 import { VERSION } from './tui/remote.js';
 import { captureRun, detectEngine, wantedEngine, workerEngine, type Capture, type Engine, type EngineName, type Env } from './container-engine.js';
 import { installUnit, NATIVE_WARNING, nativeArgv, parseEnvFile, nativeEnv, nativeLogs, nativePaths, nativePid, prepareFolders, pruneApps, selfIn, snapshot, startNative, stopNative, type FullDop, type NativeCtx, type NativeSettings } from './native-kit.js';
+import { FULL_INSTALL_CMD } from './full-install.js';
 
 export type { Env } from './container-engine.js';
 
@@ -226,7 +227,7 @@ export function credsFileOverride(o: { file: string; gid: number; at: string; en
 export function upHint(o: { engine?: EngineName; service: boolean; user: string; full: boolean }): string {
   if (o.service) return `hint: dop runs as ${o.user}, not as you: share your sign-ins from your own account, in your own terminal: dop connect --export ~/dop-credentials, then dop local up --creds-file ~/dop-credentials (or dop helper: docs/cli-credentials.md)`;
   if (o.engine === 'podman') return 'hint: in Podman core does not see your gh/git sign-ins: dop connect --export ~/dop-credentials, then dop local up --creds-file ~/dop-credentials (or dop helper: docs/cli-credentials.md)';
-  return `hint: your gh/git sign-ins, followed when they rotate: dop local up --native (core runs as you, no core container; agents still run in containers)${o.full ? '' : ` — that needs the full dop: ${FULL_DOP_URL}`}`;
+  return `hint: your gh/git sign-ins, followed when they rotate: dop local up --native (core runs as you, no core container; agents still run in containers)${o.full ? '' : ` — that needs the full dop: ${FULL_INSTALL_CMD}`}`;
 }
 export const FULL_DOP_URL = 'https://hypersurgery.dev/dop/install/';
 
@@ -256,8 +257,8 @@ export const LOCAL_HELP = `usage:
                       --uninstall removes that
         --workspace-dir <path>[:rw]   a folder of yours in each worker at /work/local/<name>, read-only unless
                       :rw (more than once; inside your home folder; --outside-home allows others on purpose)
-        --whole-home  for a dedicated dop user: that user's whole home (its sign-ins too) read-only in each worker,
-                      after a person confirms in the Inbox what agents get; --whole-home-rw <subfolder> (more than
+        --whole-home  for a dedicated dop user: that user's whole home (its sign-ins too) read-only in each worker;
+                      the Inbox and Health show what agents get; --whole-home-rw <subfolder> (more than
                       once) read-write; startup files stay read-only (docs/laptop.md, A dedicated dop user)
   dop local down [-v]              stop it; -v also deletes its data (state, config, sign-in, the stored key)
   dop local status                 does it run (native: its process; else its containers)
@@ -658,7 +659,7 @@ function nativeSettingsOf(f: UpFlags, prev: NativeSettings | undefined): Omit<Na
 async function nativeUp(f: UpFlags, c: LocalCtx): Promise<number> {
   const env = c.env ?? process.env, home = c.home ?? homedir(), platform = c.platform ?? process.platform;
   if (!c.full) {
-    c.io.err(`dop local up --native runs dop's core as a process of yours, and this is the client build, which has no core. Install the full dop (${FULL_DOP_URL}: the npm package, or a checkout with npm ci && npm run build) and run dop local up --native with it; or run dop local up for the container way.`);
+    c.io.err(`dop local up --native runs dop's core as a process of yours, and this is the client build, which has no core. Install the full dop (${FULL_INSTALL_CMD}; or a checkout with npm ci && npm run build) and run dop local up --native with it; or run dop local up for the container way.`);
     return 2;
   }
   if (platform !== 'linux' && platform !== 'darwin') { c.io.err('dop local up --native: macOS and Linux only'); return 2; }
@@ -694,7 +695,7 @@ async function nativeUp(f: UpFlags, c: LocalCtx): Promise<number> {
   }
   if (engine) { c.io.out(`workers: ${engine.label}`); if (engine.warn) c.io.err(`note: ${engine.warn}`); }
   else c.io.err(`note: sandbox agents are off: ${'error' in we ? we.error : 'no container engine'}`);
-  if (ns.wholeHome) c.io.err(`warning: --whole-home: the whole home ${home} (its sign-ins too) goes read-only into each worker, once a person confirms in the Inbox what agents get. Use it for a dedicated dop user only${(platform === 'linux' && uid === 1000) || (platform === 'darwin' && uid === 501) ? `: uid ${uid} is usually the first user of this machine, often the person's own` : ''}.`);
+  if (ns.wholeHome) c.io.err(`warning: --whole-home: the whole home ${home} (its sign-ins too) goes read-only into each worker; the Inbox and Health show what agents get. Use it for a dedicated dop user only${(platform === 'linux' && uid === 1000) || (platform === 'darwin' && uid === 501) ? `: uid ${uid} is usually the first user of this machine, often the person's own` : ''}.`);
 
   const running = nativePid(paths, n);
   if (running !== undefined || prev.native?.installed) { const r = await stopNative(prev.native, paths, n); if (r.stopped) c.io.out(`stopped the native core that ran (${r.how})`); }

@@ -126,7 +126,7 @@ export async function logout(args: string[], io: LoginIo): Promise<number> {
   } catch (e) {
     // signed out already, or the server cannot be reached: forget it here all the same
     try { creds.remove(url); } catch { /* nothing kept */ }
-    io.out(`forgot the session of ${normUrl(url)} here${e instanceof SignInNeeded ? ' (it had ended on the server)' : `; the server did not answer (${(e as Error).message}): end it in Settings → Devices`}`);
+    io.out(`forgot the session of ${normUrl(url)} here${e instanceof SignInNeeded ? ' (it had ended on the server)' : `; the server did not answer (${(e as Error).message}): end it in Settings → Access → Devices & sessions`}`);
     return 0;
   }
 }

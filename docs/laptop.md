@@ -115,6 +115,7 @@ Your own changes to the compose setup (more environment, another port mapping) g
 ## Native
 
 ```sh
+curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh -s -- --full   # the full dop, Node.js 22.13 or newer
 dop local up --native
 ```
 
@@ -127,13 +128,21 @@ says it plainly: *native: dop core can read your home folder; only signed-in sou
   this machine itself. With no engine core still starts: chat agents work, sandbox agents are off, and Settings →
   Health and `dop local admin doctor` say why. `--engine docker|podman` picks one. The Docker group is as good as
   root on Linux: whoever may use the system Docker's socket can become root, so rootless Podman is the better choice.
-- **It needs the full dop**, the npm package (or a checkout with `npm ci && npm run build`): the single binary has no
-  core, and says where to get it.
+- **It needs the full dop**: the single binary has no core, and says so. `install.sh --full` (or `DOP_FULL=1`)
+  installs the full dop of a release, with no checkout and no build: the package for your machine
+  (`dop-full-<version>-<os>-<arch>.tar.gz`, the built packages and their production dependencies) is checked against
+  the release's `SHA256SUMS` (and its signature with cosign, when cosign is here), unpacked in
+  `~/.local/share/dop/<version>` (or `$DOP_FULL_DIR/<version>`), `~/.local/share/dop/current` points at it and
+  `~/.local/bin/dop` links to its launcher, which runs it with the Node of this machine (22.13 or newer; it says so
+  when Node is missing or too old; `DOP_NODE=<path>` picks another node). A single binary that was in
+  `~/.local/bin/dop` stays as `dop.binary`. A checkout with `npm ci && npm run build` works too.
 - **The same folder.** Its data, the key of its stored connections, its log (`core.log`) and the copy of dop it runs
   are under `native/` in `dop local dir`. `dop local status`, `logs [-f]`, `down`, `admin …`, `run …` and `update` work
-  the same as with containers. `dop local update` takes the new version from the full dop you run it with (update
-  that first): a backup, the swap, the check, and back by itself to the copy of before when the new one does not come
-  up, as with the containers.
+  the same as with containers. `dop local update` of the full dop of `install.sh --full` takes the new full package
+  first (checked the same way, unpacked beside the old one), then updates core with it: a backup, the swap, the
+  check, and back by itself to the copy of before when the new one does not come up, as with the containers (and
+  `current` back to the old package). From a checkout, update the checkout first (`git pull && npm ci && npm run
+  build`), then `dop local update`.
 - **`--install`** starts it with your session: a systemd `--user` unit (Linux; put `CLAUDE_CODE_OAUTH_TOKEN=…` in
   `~/.config/dop/claude.env`, mode 600) or a launchd agent (macOS). `--uninstall` removes it. `--container` goes back
   to the container way; the native data stays.
@@ -150,7 +159,7 @@ dop local up --native --workspace-dir ~/src/infra --workspace-dir ~/notes:rw
 ```
 
 Each folder is in every worker at `/work/local/<name>`, **read-only** unless you give `:rw` or tick **read-write** on
-Settings → Repositories (only for the folders the command line gave, the same rule as git repositories). In the
+Connections → Repositories (only for the folders the command line gave, the same rule as git repositories). In the
 worker the files are yours: Podman runs it with `--userns=keep-id` and relabels for SELinux (`:z`), Docker with
 `--user <your uid>:<your gid>`. dop refuses the home folder itself (see `--whole-home` below), a folder above it, a
 folder of another user, and anything outside your home folder unless you give `--outside-home`. A startup file inside
@@ -187,11 +196,24 @@ dop local up --native --whole-home [--whole-home-rw <subfolder>]…
   `--whole-home-rw` is read-write; the home folder itself and `~/.ssh` never are.
 - The user is the boundary: give it **scoped** sign-ins only, a fine-grained GitHub token for the repositories it
   needs, a read-only AWS role, a kube context with a narrow role. Nothing of the person's own account belongs there.
-- Before the first sandbox agent starts, the Inbox shows what agents will get: *GitHub (account, scopes), AWS
-  profiles, kube contexts, ssh keys (count and fingerprints)*. A person signed in with a code types the user's name
-  to confirm. When the set changes (a new sign-in, key or profile), it asks again and agents wait.
-- It warns, and still allows after the confirmation, when the home looks like a person's: browser profiles in it,
-  the first user of the machine (uid 1000 on Linux, 501 on macOS), or a member of sudo, admin or wheel.
+- Nothing waits for a person: sandbox agents start at once. The Inbox and Settings → Health show, as information,
+  what agents get: *GitHub (account, scopes), AWS profiles, kube contexts, ssh keys (count and fingerprints)*. Got it
+  hides the Inbox card; the list stays in Health. When the set changes (a new sign-in, key or profile), the log and
+  Health say what was added or is gone, and the card comes back; agents do not wait for it.
+- It notes, without blocking anything, when the home looks like a person's: browser profiles in it, the first user
+  of the machine (uid 1000 on Linux, 501 on macOS), or a member of sudo, admin or wheel.
+- To make agents wait for a person instead, set it in the Policy:
+
+  ```yaml
+  kind: Policy
+  spec:
+    wholeHome:
+      confirm: true      # default false
+  ```
+
+  Then, before the first sandbox agent starts, a person signed in with a code types the user's name in the Inbox to
+  confirm the list (an API token, MCP or an agent cannot), and after each change of the set it asks again and agents
+  wait.
 - Commands still go only through the tool servers' allow-lists, the approvals of W1 tools and the deny rules.
 - Always read-only, also inside a read-write subfolder: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`,
   `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.zlogout`, `.pam_environment`, `.xprofile`,

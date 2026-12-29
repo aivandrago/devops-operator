@@ -60,7 +60,8 @@ type RemoteCheck struct {
 	SignIn   *SignIn `json:"signIn,omitempty"`
 }
 
-// Assignment is core's answer to a heartbeat.
+// Assignment is core's answer to a heartbeat. Now: the ids of its intakes and sources a person asked to run (Run now,
+// SPEC §11.1.2); they are due in this round whatever their interval.
 type Assignment struct {
 	Pod         string         `json:"pod"`
 	HeartbeatMs float64        `json:"heartbeatMs"`
@@ -68,6 +69,7 @@ type Assignment struct {
 	Intakes     []RemoteIntake `json:"intakes"`
 	Sources     []RemoteSource `json:"sources"`
 	Checks      []RemoteCheck  `json:"checks"`
+	Now         []string       `json:"now,omitempty"`
 	Egress      *ProxyRoute    `json:"egress,omitempty"`
 }
 
@@ -344,6 +346,12 @@ func (p *Runner) Cycle(ctx context.Context) (*CycleResult, error) {
 		return nil, err
 	}
 	res := &CycleResult{Assignment: a, Ran: []string{}, Errors: []string{}}
+	// Run now (SPEC §11.1.2): what core says a person asked for is due in this round, whatever its interval
+	for _, id := range a.Now {
+		if _, ok := p.next[id]; ok {
+			p.next[id] = 0
+		}
+	}
 	for i := range a.Intakes {
 		x := &a.Intakes[i]
 		if p.due(x.ID, x.EveryMs, nil) {

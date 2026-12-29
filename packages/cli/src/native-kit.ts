@@ -67,7 +67,7 @@ spec:
   keychainPrefix: devops-operator/main/
   policy: default
 ---
-# The strictest rules: plans only (dry-run), every write approved by two people. Raise them in Settings → Rules.
+# The strictest rules: plans only (dry-run), every write approved by two people. Raise them in Settings → Access → Rules & approvals.
 apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Policy
 metadata: { name: default, workspace: main }

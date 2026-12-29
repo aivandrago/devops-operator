@@ -66,11 +66,14 @@ names), `DOP_IMAGE` / `DOP_HOST_HELPER_IMAGE` at single images, `DOP_IMAGE_TAG` 
      --certificate-identity-regexp '^https://github.com/aivandrago/devops-operator/.github/workflows/release.yml@refs/tags/v' \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com
    ```
-2. The four binaries (`hack/build-dop-binary.sh`), `install.sh`, `SHA256SUMS`, `VERSION`.
+2. The four binaries (`hack/build-dop-binary.sh`), `install.sh`, `SHA256SUMS`, `VERSION`; and the four full dop
+   packages (`hack/build-dop-full.sh`: `dop-full-<version>-<os>-<arch>.tar.gz`, for `install.sh --full` and
+   `dop local up --native`), with a check that `install.sh --full` installs one and refuses one that does not match.
 3. A smoke run: the Linux binary alone, in an empty folder, `local up --discover` from the pushed images, the API
    answers, a user is added, `discover` scans in the image, `local down -v`.
-4. The GitHub release with the binaries, `SHA256SUMS`, `install.sh`, `images.digests` and `CHANGELOG.md`; the notes
-   are this version's part of `CHANGELOG.md`. `SHA256SUMS` lists `images.digests` and `CHANGELOG.md` too, and is
+4. The GitHub release with the binaries, the full packages, `SHA256SUMS`, `install.sh`, `images.digests` and
+   `CHANGELOG.md`; the notes are this version's part of `CHANGELOG.md`. `SHA256SUMS` lists the full packages,
+   `images.digests` and `CHANGELOG.md` too, and is
    signed keyless (`SHA256SUMS.sigstore.json`):
    ```sh
    cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \

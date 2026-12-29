@@ -396,7 +396,9 @@ export interface SystemGroup {
   /** What dop reads from it: Intakes (tickets) and Sources (alerts, findings), with the credential they read with. */
   reads: SystemRead[];
   /** Its tool servers and which agents have them at what level. */
-  tools: { server: string; title: string; credential: string | null; agents: { name: string; level: ToolLevel }[] }[];
+  tools: { server: string; title: string; credential: string | null; agents: { name: string; level: ToolLevel; pending?: { id: number; level: ToolLevel; mayApprove: boolean; stale: boolean } }[]; reads?: number; writes?: number; writeIn?: string[]; type?: ToolServer['spec']['type'] }[];
+  /** How the viewer's tool switches are saved (the API fills it in): at once, or as a proposal. */
+  toolGrants?: { mode: 'direct' | 'propose'; you: boolean; why: string };
   /** Sign-ins of this system found on the person's machine and not connected yet. */
   found: number;
 }

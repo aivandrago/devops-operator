@@ -11,7 +11,9 @@ export interface IntakeRepository {
   /** The name of the run-time intake it is read as. */
   name: string;
   index: number;
-  roles: ('tickets' | 'knowledge' | 'skills')[];
+  roles: ('tickets' | 'knowledge' | 'skills' | 'knowledge-base')[];
+  /** Role knowledge-base: what is read and where it goes (docs/knowledge-repos.md). */
+  knowledge?: NonNullable<NonNullable<Intake['spec']['repositories']>[number]['knowledge']>;
   owner?: string;
   credential?: string;
   labels: string[];
@@ -29,7 +31,7 @@ export function intakeRepositories(intake: Pick<Intake, 'metadata' | 'spec'>): I
   return s.repositories.map((r, index) => ({
     repository: r.repository, index,
     name: r.as ?? `${intake.metadata.name}-${r.repository.split('/')[1]!.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')}`.slice(0, 63).replace(/-+$/, ''),
-    roles: r.roles ?? ['tickets'], ...(r.owner ? { owner: r.owner } : {}),
+    roles: r.roles ?? ['tickets'], ...(r.owner ? { owner: r.owner } : {}), ...(r.knowledge ? { knowledge: r.knowledge } : {}),
     ...((r.credential ?? s.credential) ? { credential: r.credential ?? s.credential } : {}),
     labels: r.labels ?? s.labels ?? [], enabled: on && r.enabled !== false,
   }));

@@ -125,10 +125,10 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     return page;
   };
 
-  it('three tabs (Needs you, Jobs, Findings), no History; #inbox/history lands on Jobs, Done, 14 days (folded: the list beside the session; a phone: its own list)', async () => {
+  it('three tabs (Needs you, Findings, Jobs), no History; #inbox/history lands on Jobs, Done, 14 days (folded: the list beside the session; a phone: its own list)', async () => {
     const page = await fresh();
     await page.waitForSelector('[data-itab=needs][aria-selected=true]');
-    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'jobs', 'findings']);
+    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
     expect(await page.$('[data-itab=history]')).toBeNull();
     await page.goto(`${w.url}/#inbox/history`);
     await page.waitForFunction(() => location.hash === '#inbox/jobs?wide&f=done&p=14d');

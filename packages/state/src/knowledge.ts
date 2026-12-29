@@ -8,6 +8,7 @@
  */
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { sha256 } from './hash.js';
+import { endedBy, trueOn, type Claim } from './claim.js';
 
 export type FactStatus = 'proposed' | 'confirmed' | 'retired';
 /** What a fact is about, when the person who wrote it said so: a rule, where things live, a contact, how to do something. */
@@ -27,6 +28,8 @@ export interface FactSource {
   confidence?: number;
   evidence?: string[];
   origin?: LearnedOrigin;
+  /** Who said it, what it rests on, when it was true (SPEC §5.6.22). Read it with `claimOf`: older facts have none. */
+  claim?: Claim;
   /** Facts merged into this one (SPEC §5.6.6): their text and provenance. */
   merged?: { ref: string; text: string; source: FactSource }[];
   /** Learned facts: what sort of knowledge it is. */
@@ -170,6 +173,18 @@ export interface RepoSync {
   errors: string[];
 }
 
+/**
+ * A link of a knowledge-base file (docs/knowledge-repos.md): a [[wiki link]] or a relative Markdown link, kept with the
+ * file (put and dropped with its chunks, in one transaction), and the path it resolves to ('' while nothing does).
+ */
+export interface DocLink { service: string; repo: string; from: string; ord: number; target: string; kind: 'wiki' | 'md'; to: string }
+/**
+ * The service key of the files of a knowledge base that are labelled internal ends with this. Search, chunks and
+ * getChunk leave such chunks out unless the caller passes `internal: true` (core decides who may: kb-access.ts).
+ */
+export const INTERNAL_KEY = '!internal';
+export const isInternalKey = (service: string): boolean => service.endsWith(INTERNAL_KEY);
+
 export interface KnowledgeHit {
   kind: 'fact' | 'chunk';
   id: number;
@@ -190,6 +205,10 @@ export interface KnowledgeQuery {
   nodes: string[];
   kinds?: ('fact' | 'chunk')[];
   limit: number;
+  /** Chunks labelled internal too (a knowledge base's internal files); left out by default. */
+  internal?: boolean;
+  /** Facts held true on this day (YYYY-MM-DD), retired ones too, instead of those that count now. Documents have no past here. */
+  asOf?: string;
 }
 
 /** Search over facts and chunks. The text index (FTS5 BM25) now; a vector index can implement the same later. */
@@ -291,15 +310,16 @@ export class KnowledgeStore implements KnowledgeIndex {
       const id = Number(r.lastInsertRowid);
       this.run('INSERT INTO knowledge_facts_fts (rowid, text) VALUES (?, ?)', id, text);
       this.hist(id, i.source.by, i.status === 'confirmed' ? 'added' : 'proposed', { text, node: i.node, status: i.status });
-      if (i.status === 'confirmed' && i.replaces) this.retireReplaced(i.replaces, id, i.source.by);
+      if (i.status === 'confirmed' && i.replaces) this.retireReplaced(i.replaces, id, i.source.by, i.source.claim);
       return this.getFact(id)!;
     });
   }
 
-  private retireReplaced(old: number, by: number, who: string): void {
+  private retireReplaced(old: number, by: number, who: string, next?: Claim): void {
     const o = this.getFact(old);
     if (!o || o.status === 'retired') return;
-    this.run("UPDATE knowledge_facts SET status = 'retired', updated = ? WHERE id = ? AND workspace = ?", this.now(), old, this.workspace);
+    const claim = endedBy(o, next, this.now());
+    this.run("UPDATE knowledge_facts SET status = 'retired', source = ?, updated = ? WHERE id = ? AND workspace = ?", JSON.stringify(claim ? { ...o.source, claim } : o.source), this.now(), old, this.workspace);
     this.hist(old, who, `replaced by #${by}`, { ...o, status: 'retired' });
   }
 
@@ -347,7 +367,21 @@ export class KnowledgeStore implements KnowledgeIndex {
     return this.tx(() => {
       this.run('UPDATE knowledge_facts SET status = ?, decided_by = ?, updated = ? WHERE id = ? AND workspace = ?', to, by, this.now(), id, this.workspace);
       this.hist(id, by, to === 'confirmed' ? 'confirmed' : f.status === 'proposed' ? 'rejected' : 'retired', { ...f, status: to });
-      if (to === 'confirmed' && f.replaces) this.retireReplaced(f.replaces, id, by);
+      if (to === 'confirmed' && f.replaces) this.retireReplaced(f.replaces, id, by, f.source.claim);
+      return this.getFact(id)!;
+    });
+  }
+
+  /**
+   * The claim of a fact (SPEC §5.6.22), as `change` makes it of the one stored now. `updated` stays: a check is not an
+   * edit. With `action` the fact's history says it.
+   */
+  setClaim(id: number, change: (c: Claim) => Claim, by: string, action?: string): Fact {
+    return this.tx(() => {
+      const f = this.getFact(id);
+      if (!f) throw new KnowledgeError(404, `no fact #${id}`);
+      this.run('UPDATE knowledge_facts SET source = ? WHERE id = ? AND workspace = ?', JSON.stringify({ ...f.source, claim: change(f.source.claim ?? {}) }), id, this.workspace);
+      if (action) this.hist(id, by, action, f);
       return this.getFact(id)!;
     });
   }
@@ -395,9 +429,12 @@ export class KnowledgeStore implements KnowledgeIndex {
   }
 
   /** Replace the chunks of one file. A chunk sits on the service's node, or on its own `node` (a team repository's memory, SPEC §5.20.4). */
-  putFile(f: { service: string; repo: string; path: string; sha: string; commit: string; bytes: number; chunks: { heading: string; text: string; node?: string }[] }): void {
+  putFile(f: { service: string; repo: string; path: string; sha: string; commit: string; bytes: number; chunks: { heading: string; text: string; node?: string }[]; links?: { target: string; kind: 'wiki' | 'md'; to: string }[] }): void {
+    if (f.links?.length) this.linksTable(true);
     this.tx(() => {
       this.dropFile(f.service, f.repo, f.path);
+      (f.links ?? []).forEach((l, ord) => this.run('INSERT INTO knowledge_kb_links (workspace, service, repo, from_path, ord, target, kind, to_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        this.workspace, f.service, f.repo, f.path, ord, l.target, l.kind, l.to));
       f.chunks.forEach((c, ord) => {
         const r = this.run(`INSERT INTO knowledge_chunks (workspace, node, service, repo, path, commit_sha, heading, text, hash, tokens, ord) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           this.workspace, c.node ?? `service:${f.service}`, f.service, f.repo, f.path, f.commit, c.heading, c.text, sha256(c.text), tokensOf(c.text), ord);
@@ -422,6 +459,44 @@ export class KnowledgeStore implements KnowledgeIndex {
     }
     this.run('DELETE FROM knowledge_chunks WHERE workspace = ? AND service = ? AND repo = ? AND path = ?', this.workspace, service, repo, path);
     this.run('DELETE FROM knowledge_files WHERE workspace = ? AND service = ? AND repo = ? AND path = ?', this.workspace, service, repo, path);
+    if (this.linksTable(false)) this.run('DELETE FROM knowledge_kb_links WHERE workspace = ? AND service = ? AND repo = ? AND from_path = ?', this.workspace, service, repo, path);
+  }
+
+  /**
+   * The links of knowledge-base files: a table of their own, made the first time a file has links (it is derived
+   * data, read again from the repository; no schema version of its own, so an older build simply does not see it).
+   */
+  private linksOn?: boolean;
+  private linksTable(make: boolean): boolean {
+    if (this.linksOn) return true;
+    if (!make) {
+      this.linksOn = !!this.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_kb_links'");
+      return this.linksOn;
+    }
+    this.db.exec(`CREATE TABLE IF NOT EXISTS knowledge_kb_links (workspace TEXT NOT NULL, service TEXT NOT NULL, repo TEXT NOT NULL, from_path TEXT NOT NULL, ord INTEGER NOT NULL,
+      target TEXT NOT NULL, kind TEXT NOT NULL, to_path TEXT NOT NULL, PRIMARY KEY (workspace, service, repo, from_path, ord)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS knowledge_kb_links_to ON knowledge_kb_links (workspace, service, repo, to_path);`);
+    this.linksOn = true;
+    return true;
+  }
+  private linkOf(r: Row): DocLink {
+    return { service: String(r.service), repo: String(r.repo), from: String(r.from_path), ord: Number(r.ord), target: String(r.target), kind: r.kind === 'md' ? 'md' : 'wiki', to: String(r.to_path) };
+  }
+
+  /** The links of one key's files of a repository: all, of one file (`from`), or to one file (`to`). */
+  links(o: { service: string; repo: string; from?: string; to?: string }): DocLink[] {
+    if (!this.linksTable(false)) return [];
+    const where = ['workspace = ?', 'service = ?', 'repo = ?'];
+    const p: unknown[] = [this.workspace, o.service, o.repo];
+    if (o.from !== undefined) { where.push('from_path = ?'); p.push(o.from); }
+    if (o.to !== undefined) { where.push('to_path = ?'); p.push(o.to); }
+    return this.all(`SELECT * FROM knowledge_kb_links WHERE ${where.join(' AND ')} ORDER BY from_path, ord`, ...p).map((r) => this.linkOf(r));
+  }
+
+  /** Where links resolve to now (a file came, went or moved): only the rows that change, in one transaction. */
+  relink(service: string, repo: string, changes: { from: string; ord: number; to: string }[]): void {
+    if (!changes.length || !this.linksTable(false)) return;
+    this.tx(() => { for (const c of changes) this.run('UPDATE knowledge_kb_links SET to_path = ? WHERE workspace = ? AND service = ? AND repo = ? AND from_path = ? AND ord = ?', c.to, this.workspace, service, repo, c.from, c.ord); });
   }
 
   /** Forget a repository of a service (it was removed from the Service, or the service is gone). */
@@ -445,16 +520,17 @@ export class KnowledgeStore implements KnowledgeIndex {
         files: Number(r.files), chunks: Number(r.chunks), skipped: JSON.parse(String(r.skipped)) as RepoSync['skipped'], errors: JSON.parse(String(r.errors)) as string[] }));
   }
 
-  chunks(o: { service?: string; repo?: string; path?: string; limit?: number; offset?: number } = {}): DocChunk[] {
+  chunks(o: { service?: string; repo?: string; path?: string; limit?: number; offset?: number; internal?: boolean } = {}): DocChunk[] {
     const where = ['workspace = ?'];
     const p: unknown[] = [this.workspace];
+    if (!o.internal) { where.push('service NOT LIKE ?'); p.push(`%${INTERNAL_KEY}`); }
     for (const [k, v] of [['service', o.service], ['repo', o.repo], ['path', o.path]] as const) if (v) { where.push(`${k} = ?`); p.push(v); }
     return this.all(`SELECT * FROM knowledge_chunks WHERE ${where.join(' AND ')} ORDER BY repo, path, ord LIMIT ? OFFSET ?`, ...p, o.limit ?? 200, o.offset ?? 0).map((r) => this.chunk(r));
   }
 
-  getChunk(id: number): DocChunk | undefined {
+  getChunk(id: number, o: { internal?: boolean } = {}): DocChunk | undefined {
     const r = this.get('SELECT * FROM knowledge_chunks WHERE id = ? AND workspace = ?', id, this.workspace);
-    return r ? this.chunk(r) : undefined;
+    return r && (o.internal || !isInternalKey(String(r.service))) ? this.chunk(r) : undefined;
   }
 
   /** Counts per node: facts by status, chunks. */
@@ -803,6 +879,17 @@ export class KnowledgeStore implements KnowledgeIndex {
     const kinds = q.kinds ?? ['fact', 'chunk'];
     const ph = q.nodes.map(() => '?').join(',');
     const out: KnowledgeHit[] = [];
+    if (q.asOf !== undefined) {
+      if (!kinds.includes('fact')) return out;
+      for (const r of this.all(`SELECT f.*, -bm25(knowledge_facts_fts) AS s FROM knowledge_facts_fts JOIN knowledge_facts f ON f.id = knowledge_facts_fts.rowid
+        WHERE knowledge_facts_fts MATCH ? AND f.workspace = ? AND f.status <> 'proposed' AND f.node IN (${ph}) ORDER BY s DESC`, fts, this.workspace, ...q.nodes)) {
+        const f = this.fact(r);
+        if (!trueOn(f, q.asOf, () => this.history(f.id))) continue;
+        out.push({ kind: 'fact', id: f.id, node: f.node, text: f.text, always: f.always, score: Number(r.s), tokens: tokensOf(f.text) });
+        if (out.length >= q.limit) break;
+      }
+      return out;
+    }
     if (kinds.includes('fact')) {
       for (const r of this.all(`SELECT f.id, f.node, f.text, f.always, -bm25(knowledge_facts_fts) AS s FROM knowledge_facts_fts JOIN knowledge_facts f ON f.id = knowledge_facts_fts.rowid
         WHERE knowledge_facts_fts MATCH ? AND f.workspace = ? AND f.status = 'confirmed' AND (f.expires IS NULL OR f.expires > ?) AND f.node IN (${ph}) ORDER BY s DESC LIMIT ?`,
@@ -812,7 +899,7 @@ export class KnowledgeStore implements KnowledgeIndex {
     }
     if (kinds.includes('chunk')) {
       for (const r of this.all(`SELECT c.id, c.node, c.text, c.heading, c.repo, c.path, c.tokens, -bm25(knowledge_chunks_fts, 2.0, 1.0) AS s FROM knowledge_chunks_fts JOIN knowledge_chunks c ON c.id = knowledge_chunks_fts.rowid
-        WHERE knowledge_chunks_fts MATCH ? AND c.workspace = ? AND c.node IN (${ph}) ORDER BY s DESC LIMIT ?`, fts, this.workspace, ...q.nodes, q.limit)) {
+        WHERE knowledge_chunks_fts MATCH ? AND c.workspace = ? AND c.node IN (${ph})${q.internal ? '' : ' AND c.service NOT LIKE ?'} ORDER BY s DESC LIMIT ?`, fts, this.workspace, ...q.nodes, ...(q.internal ? [] : [`%${INTERNAL_KEY}`]), q.limit)) {
         out.push({ kind: 'chunk', id: Number(r.id), node: String(r.node), text: String(r.text), heading: String(r.heading), repo: String(r.repo), path: String(r.path), score: Number(r.s), tokens: Number(r.tokens) });
       }
     }

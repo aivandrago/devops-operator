@@ -122,9 +122,16 @@ export class AskError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+/** The audit kinds an ask is made of (asked, then answered, cancelled or a fact undone). */
+export const ASK_KINDS = ['ask.asked', 'ask.answered', 'ask.cancelled', 'ask.fact-undone'];
+
 /** Every ask of the profile (or of one task), oldest first, with its answer and undos applied. */
 export function listAsks(store: StateStore, o: { task?: string } = {}): Ask[] {
-  const rows = store.auditOf(['ask.asked', 'ask.answered', 'ask.cancelled', 'ask.fact-undone'], o.task ? { task: o.task } : {});
+  return asksOfRows(store.auditOf(ASK_KINDS, o.task ? { task: o.task } : {}));
+}
+
+/** The asks in these audit rows (of ASK_KINDS, oldest first): what listAsks answers, from rows read already. */
+export function asksOfRows(rows: readonly AuditRow[]): Ask[] {
   const out = new Map<number, Ask>();
   for (const r of rows) {
     const d = r.data as Record<string, unknown>;
@@ -136,7 +143,7 @@ export function listAsks(store: StateStore, o: { task?: string } = {}): Ask[] {
     }
     const a = out.get(Number(d.id));
     if (!a) continue;
-    if (r.kind === 'ask.answered' && a.status === 'open') Object.assign(a, { status: 'answered', answeredBy: r.actor, answeredAt: r.at, answers: (d.answers as AskAnswer[] | undefined) ?? [] });
+    if (r.kind === 'ask.answered' && a.status === 'open') Object.assign(a, { status: 'answered', answeredBy: r.actor, answeredAt: r.at, answers: ((d.answers as AskAnswer[] | undefined) ?? []).map((x) => ({ ...x })) });  // a copy: the rows may be shared (a cache)
     else if (r.kind === 'ask.cancelled' && a.status === 'open') Object.assign(a, { status: 'cancelled', cancelled: String(d.why ?? '') });
     else if (r.kind === 'ask.fact-undone') for (const x of a.answers ?? []) if (x.fact === Number(d.fact)) x.undone = true;
   }

@@ -93,12 +93,17 @@ spec:
     Briefly.
 `;
 
-/** `extra`: more documents of the profile (the Connect tests add a second server on the same credential). */
-export async function toolsWorld(extra = '') {
+/**
+ * `extra`: more documents of the profile (the Connect tests add a second server on the same credential). `toolGrants`:
+ * the Policy's approvals.toolGrants; `propose` keeps every tool switch a proposal (the tests of the proposal path),
+ * the default lets anna's switches apply at once (docs/settings.md "Tool switches").
+ */
+export async function toolsWorld(extra = '', o: { toolGrants?: 'direct' | 'propose' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-agent-tools-'));
   const res = join(dir, 'res');
   mkdirSync(res);
-  writeFileSync(join(res, 'all.yaml'), extra ? `${TOOLS_PROFILE}---\n${extra}` : TOOLS_PROFILE);
+  const profile = o.toolGrants ? TOOLS_PROFILE.replace('  wip: 1\n', `  wip: 1\n  approvals: { toolGrants: ${o.toolGrants} }\n`) : TOOLS_PROFILE;
+  writeFileSync(join(res, 'all.yaml'), extra ? `${profile}---\n${extra}` : profile);
   const common = ['--agents', res, '--data', join(dir, 'data'), '--ws', 'acme'];
   const out: string[] = [];
   await run(['api', 'user', 'add', 'anna', '--roles', 'platform-lead', ...common], { out: (s) => out.push(s), err: () => undefined });

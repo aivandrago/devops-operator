@@ -164,7 +164,7 @@ The ServiceAccount, the Secret and Lease made in advance, and a Role limited to 
 
 > Settings groups (2026-12-22):
 > - **Access**: People · Permissions · Devices & sessions · Credentials · Tokens for dop.
->   - **People** lists who signs in with a one-time code: roles, e-mail, last sign-in, sessions.
+>   - **People** lists who signs in with a one-time code: roles, e-mail, last sign-in, sessions. Since 2026-12-29 its section **Devices & sessions** lists the terminals (dop login, dop tui) and browsers, each with **Revoke**; a person's "N sessions" link shows only theirs (`#settings/access/people?devices=<name>`), `?devices` shows everybody's. The old `#settings/access/devices` lands there with its query.
 >     - An admin can add, change and remove people right there. An admin is a person signed in with a code who holds a W1 approver role of the Policy. The change is immediate, needs no second person (owner decision 2026-12-22), and is audited as `people.add`, `people.role`, `people.email`, `people.invite` or `people.remove`.
 >     - Tokens, MCP tokens, agents and Hyperhands seats get 403.
 >     - The last admin can be neither removed nor demoted (409).
@@ -341,11 +341,14 @@ Run the playbook rotate-cert, then check the expiry date.
   merges it there and the next read brings the facts in. The fact's row says "proposed in acme/platform#12". Nothing
   is written while the Policy is dry-run or the kill switch is on; facts of other nodes stay in dop's review queue.
 
-**Settings → Infrastructure → Repositories** (`#settings/infrastructure/repositories`) lists every repository dop
+**Connections → Repositories** (`#connections/repositories`; Settings → Infrastructure → Repositories until
+2026-12-29, whose address `#settings/infrastructure/repositories` still lands here with its query) lists every repository dop
 reads: the intakes' and the Services' (for their docs). Each row has its roles (Tickets, Knowledge, Skills), its owner
 in the knowledge tree (the one it names, else the Service that lists it, else the company), its access (read, or
 read/write: an intake's token writes its issues; a Credential's `writeRepositories`) and its last read (issues or docs,
-with the commit). **Add repositories**: pick the server's intake (or a new one with a Credential), *List the
+with the commit), with a link to the connection that gives the access (**via <credential> →**, its sign-in on
+its system's page). A Gitea, GitHub or Bitbucket page of Connections shows **Repositories (N)**, which opens the list
+narrowed to that system (`#connections/repositories?host=gitea`, with **Show all**). **Add repositories**: pick the server's intake (or a new one with a Credential), *List the
 repositories* that its token sees (names only, one call to Gitea), tick them and add: they get the intake's labels and
 coordinator. Repositories outside the Credential's `repositories` cannot be ticked. **Remove** takes one out of its
 intake. Both are normal saves; an old one-repository intake becomes a list that keeps its name as `as`.
@@ -353,6 +356,13 @@ intake. Both are normal saves; an old one-repository intake becomes a list that 
 The task page shows what was offered and why the others were left out, e.g. "Offered: p5-red-ci-gitea, p0-unknown;
 left out: p5-red-ci (GitHub tools, ticket from Gitea)". A playbook the model names that was not offered never runs:
 the task waits in Blocked for a person.
+
+Above that, the line **Playbook: p5-red-ci-gitea · agent ci-fixer-gitea — <why>** says why the coordinator picked it,
+in its own sentence (the `why` of its triage answer, redacted, 200 characters at most). The fold **Other playbooks
+offered (N)** lists every other playbook with its agent and why it was not picked: another fitted better, a built-in
+fallback (only when nothing of the profile fits), or left out by the intake. While no step of the plan that changes
+anything (above R, or one that opens a pull request) has started, **Change playbook** in that fold plans the task
+again with the playbook a person picks (`POST /api/tasks/<key>/playbook`, audited as `triage.picked` with `was`).
 
 Every intake and source shows up on the **Pollers** page too (`#pollers`), with the other parts that work by plain code
 (comment readers, watches, the flow scan, credential checks): on or off and why, how often, the last run and its
@@ -474,7 +484,7 @@ limits body sizes, allow at least 1 MiB on that path (nginx: `client_max_body_si
 ### Settings → Infrastructure: operators, places (servers, clusters, cloud accounts), workers
 
 There is no Fleet page any more (since 2026-12-26): what it held is in **Settings → Infrastructure**, beside Tool
-servers, Pollers, Repositories, Health & build and Hyperhands, and the live state of one server or cluster is
+servers, Pollers, Health & build and Hyperhands (Repositories is in Connections since 2026-12-29), and the live state of one server or cluster is
 the **Status** tab of its Knowledge node. Every old `#fleet…` address lands on its new place with its query.
 
 - **Operators** (`#settings/infrastructure/operators[/<name>]`): one card per Source and one for DevOps Operator:
@@ -590,6 +600,14 @@ spec:
       why: web crash-loops after a node drain; a restart is safe
 ```
 
+Run now of a poller (SPEC §11.1.2) is for a person signed in. To let API and MCP tokens (and agents) ask for it too:
+
+```yaml
+spec:
+  pollers:
+    tokensRunNow: true
+```
+
 ## Resources
 
 Settings → Resources shows every resource, its status and its history, and edits it (*New resource*, from a
@@ -645,6 +663,39 @@ solo owner). Turning it on again (`twoPerson: true`, nothing else changed) takes
 in force: `approvals: { twoPerson, from: policy | environment | default, you }`; `/api/inbox` marks each waiting
 settings change `anyone: true` while it is off.
 
+### Tool switches: in force at once for an approver
+
+With the rule off, an agent's tool switch (Off / Read / Read + write on the agent's page, on Connections → <system> →
+Tools, and the "Tools for agents" step of Connect a system) is **in force at once** when you may approve that change
+yourself: you are signed in with a one-time code, and the approval rules would let you press Approve on it. dop then
+saves and approves it in one step (the audit has `config.saved` and `config.approved`, both `direct: true`, "applied by
+the approver directly"). No proposal waits in the Inbox for your own click.
+
+Instead of the proposal:
+
+- the row says **Saved — Undo** for 10 seconds; Undo puts the agent's tools back as they were;
+- **Off** asks once when it would take the agent's last tool of that system ("developer loses gitea-dop, its last tool
+  of this system — Off?");
+- a proposal that still waits for that row (one from before) shows on it, "was Read · now Off · waiting #134: Read +
+  write", with **Approve here** and **Withdraw**;
+- a server without write commands says so on the row (and where the write commands are, when another server of the
+  same system has them). An agent has one Gitea (cluster, monitoring) tool server: switching another one on takes its
+  place.
+
+A team that wants every grant as a proposal keeps it:
+
+```yaml
+kind: Policy
+spec:
+  approvals:
+    twoPerson: false
+    toolGrants: propose   # default direct while the two-person rule is off
+```
+
+With the two-person rule on, a switch that gives more is always a proposal. A token, MCP, an agent and a chat card's
+Apply always propose. Only these tool grants apply at once: credentials, the Policy, playbooks and every other change
+keep their approval.
+
 ### Solo owner: one button, the code once a month
 
 With `DOP_SOLO_OWNER=<you>` and you the only person of the profile (docs/install.md), your own change (a settings
@@ -660,7 +711,7 @@ DOP_CODE_SESSION_DAYS=30    # 1–90; how long a browser signed in with a code s
 ```
 
 A browser signed in with a token stays 12 hours and never approves; enter your code there once (the card asks) and it
-is a 30-day code session. Sign out, Settings → Access → Devices → **Sign out my other browsers**, and removing the
+is a 30-day code session. Sign out, Settings → Access → People → Devices & sessions → **Sign out my other browsers**, and removing the
 person end it at once. The two-person rule, tokens, MCP tokens and seats are unchanged. From a terminal (`dop login`)
 a self-approval still needs the typed name and a fresh code.
 
@@ -1051,7 +1102,9 @@ Optional fields keep the defaults the code always had (not written into the reso
 | Source | `enabled` | `true` |
 | ToolServer | `image` (cli) | `dop-toolbox` |
 | ToolServer | `shell` | `false` |
-| Agent | `limits.maxTurns`, `limits.budgetUsd` | 20 and 0.5 USD in the chat |
+| Agent | `limits.maxTurns`, `limits.budgetUsd` | 20 turns in the chat; a chat reply's cost is the Policy's `chat.usdPerReply` |
+| Policy | `chat.usdPerReply` | 2 USD: the most one chat reply may cost |
+| Policy | `chat.shipping` | pull request → CI and tests → merge → the release pipeline builds and deploys |
 | Agent | `tools`, `credentials` | none |
 | Playbook | `manualMinutes` | unknown: Inbox → Findings counts no hours for it |
 | Playbook | `estimateMinutes` | none: the estimate comes from its runs (all tasks until it has 3) |
@@ -1146,6 +1199,26 @@ dop admin config approve <id> --by ben               # a second person
 
 `doctor` shows the autonomy in force. The kill switch (in the Inbox) stops every running task of the workspace and
 revokes their credentials, whatever the autonomy.
+
+## Why a task is not moving: stalls and the notice
+
+Every task that has not ended says why it is not moving (the banner of its page, its Inbox row, MCP `get_task` and
+`task_status`). Two things are set in the Policy:
+
+```yaml
+spec:
+  hours: { tz: Europe/Amsterdam }
+  stalls:
+    after: 15m              # a working task with no progress this long is Stalled (default 15m)
+    notify:
+      slack: C0123456789    # a channel or user id the connected Slack bot writes the notice to, once per wait
+      quiet: "22:00-08:00"  # no Slack notice then (hours.tz, UTC without it); sent once the quiet time ends
+      # off: true           # no notice at all; Needs you still lists the task
+```
+
+Without `notify.slack` the notice is the dashboard's only: one row of Needs you per task and an audit row
+`task.why.notice`. dop's own waits (a free slot, a lock, the model's quota window) and checks outside are never
+noticed: the banner says them.
 
 ## Messages core writes: To send
 
@@ -1285,6 +1358,48 @@ spec:
 
 Audit: `chat.access.requested`, `.refused` (a request the rules do not allow, with the reason), `.proposed`,
 `.applied`, `.rejected`, `.reverted`, `.setting`.
+
+### What the chat knows about itself, the cost of a reply, budgets
+
+**What it can do here.** Each answer's system prompt has a section generated from what the chat is really given at
+that moment, so it stays true without a hand-kept list: its tools (from the tool registry, with the first sentence of
+each description), the chat's tools that are not offered in this answer and why (for example `answer_task_question`
+only while a task waits for an answer, `ssh_run` only with an ssh server granted to the chat agent), what only a
+person presses (Approve, Send answer, Apply, Retry, Stop, Continue, settings) and how code ships here. The default
+shipping rule: a pull request, its CI and tests, merge, then the release pipeline builds the image and deploys it;
+never build, compile or test on a production host, and never propose it. A profile says it in its own words:
+
+```yaml
+kind: Policy
+spec:
+  chat:
+    usdPerReply: 2       # the most one chat reply may cost, in USD (0.05–50, default 2)
+    shipping: "PR → CI → merge to main; the release train builds, tests and deploys."   # up to 1000 characters
+```
+
+**Facts of now.** The prompt tells the chat to read images, pod readiness, disk, a task's and a pull request's state
+again before it states them; step results in the context and each earlier message carry their time ("as of 14:02
+UTC", in the Policy's `hours.tz`), and a reading of now wins over an old one.
+
+**The cost of a reply.** One reply may cost `chat.usdPerReply` (default 2 USD; the chat agent's `limits.budgetUsd`
+no longer applies to chat replies). A reply that reaches it ends with a card that says what happened (the limit,
+what it spent, how much it had looked at) and **Continue (+$N)**: the person whose conversation it is gives the same
+question one more reply of `usdPerReply`, told it stopped and what it had looked at. Once, and only while it is the
+last message; never an API token, MCP or an agent. Audit: `chat.continued`.
+
+**Budgets from the chat.** Asked to raise (or lower) a budget, the chat drafts it with `propose_budget` as a card:
+the scope — **all tasks** (the Policy's `budgets.usdPerTask`, `budgets.usdPerDay`, `chat.usdPerReply`) or **this task
+only** — each value before → after, the tier and the diff, **Apply** and **Reject**. The chat never applies it.
+Apply on an all-tasks card saves a new Policy version the normal way (W1: a proposal, approved as you may, else it
+waits for a second person in the Inbox); on a one-task card it raises that task's budget. Only the person whose
+conversation it is, signed in with a code or their terminal. Audit: `chat.budget.drafted`, `.refused`, `.proposed`,
+`.applied`, `.rejected`.
+
+**Raise this task's budget by $N.** A task its own budget stopped has the button on its page (the fix of *Why it is
+blocked*), and the chat's one-task card does the same: the task may spend N more (N is one more task budget, at most
+$20 a time and $100 in all); every other task keeps the Policy's. A person signed in only (`POST
+/api/tasks/<key>/budget` `{ usd }`), audited `task.budget.raised` (who, how much, before → after). The task's Retry
+then goes on from where its budget stopped it.
 
 ### Commands with a person
 

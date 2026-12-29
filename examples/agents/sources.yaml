@@ -1,5 +1,5 @@
 # Operators that feed findings into Recurring work (SPEC §5.11.2). Each one is read-only and can be switched off per
-# workspace in Settings → Operators (or `dop operators off <name>`); turning on a connection that was never on is W1.
+# workspace in Settings → Infrastructure → Operators (or `dop operators off <name>`); turning on a connection that was never on is W1.
 apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Source
 metadata: { name: skt-staging, workspace: acme }
@@ -40,7 +40,7 @@ spec:
   enabled: false
 # A Prometheus Alertmanager (not an operator of ours): core reads its firing alerts over the API v2 every minute and shows
 # them in Fleet (a row, a card, a point per host on the map) and in Improve (one finding per alert, ready for a ticket).
-# Read-only: it never silences or acknowledges. Make the connection first (Sources → Systems → List → Alertmanager), then:
+# Read-only: it never silences or acknowledges. Make the connection first (Connections → Alertmanager → Sign-in), then:
 #
 # apiVersion: dop.hypersurgery.dev/v1alpha1
 # kind: Credential

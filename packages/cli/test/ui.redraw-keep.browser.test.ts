@@ -94,6 +94,8 @@ describe.runIf(!!PW)('live redraws keep what is in the hands', () => {
     const errors: string[] = [];
     try {
       const page = await b.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
+      // the Security group folds from 4 findings on (owner 2026-12-29): open, as the person who works it would have it
+      await page.addInitScript(() => { const f = JSON.parse(localStorage.getItem('dop-folds') || '{}'); f['sec:security'] = true; localStorage.setItem('dop-folds', JSON.stringify(f)); });
       page.on('pageerror', (e) => errors.push(e.message));
       await stubInbox(page);
       await signIn(page, w);

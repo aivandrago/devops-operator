@@ -101,7 +101,7 @@ export function isOpsPlaybook(cat: Catalogue, workspace: string, name: string): 
 }
 
 /** What a person adds when an ops task finds no playbook. */
-export const OPS_PLAYBOOK_HINT = 'Add a server or cluster playbook (Settings → Templates: "Check a server or a cluster", "Clean up a full disk on a server") with an agent that has the ssh or kubernetes tools of that place.';
+export const OPS_PLAYBOOK_HINT = 'Add a server or cluster playbook (+ Add → a template: "Check a server or a cluster", "Clean up a full disk on a server") with an agent that has the ssh or kubernetes tools of that place.';
 
 /**
  * The playbooks triage may offer for a ticket of this intake (none: every playbook of the workspace, by fit). An ops task

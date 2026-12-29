@@ -62,7 +62,7 @@ export function checkPlan(i: {
   const host = spec.ssh!.hosts.find((h) => h.name === at.host)!;
   const where = { server: at.server, host: at.host };
   if (!host.hostKeys?.length) return { can: false, reason: 'no-ssh', why: `no SSH access to this server yet: the host key of ${host.name} is not pinned (Connections → SSH → ${at.server} → Add host)`, ...where, commands: [], decisions };
-  if (!i.policy) return { can: false, reason: 'no-rules', why: 'the rules don\'t let dop run read-only checks here: this workspace has no Policy (Settings → Rules)', ...where, commands: [], decisions };
+  if (!i.policy) return { can: false, reason: 'no-rules', why: 'the rules don\'t let dop run read-only checks here: this workspace has no Policy (Settings → Access → Rules & approvals)', ...where, commands: [], decisions };
   // the check is a person's, not an agent's: the one grant it needs is this server's run tool, and nothing more
   const agent = { tools: [{ server: at.server, allow: ['run'] }] } as unknown as Agent['spec'];
   let stopped: string | undefined;
@@ -77,7 +77,7 @@ export function checkPlan(i: {
   });
   if (stopped) return { can: false, reason: 'stopped', why: stopped, ...where, commands, decisions };
   if (!commands.some((c) => c.run && !CHECK_COMMANDS.find((x) => x.id === c.id)!.optional)) {
-    return { can: false, reason: 'no-rules', why: 'the rules don\'t let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host (Settings → Rules)', ...where, commands, decisions };
+    return { can: false, reason: 'no-rules', why: 'the rules don\'t let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host (Settings → Access → Rules & approvals)', ...where, commands, decisions };
   }
   return { can: true, ...where, commands, decisions };
 }

@@ -8,10 +8,11 @@ What a client can do, and what it never can:
 | Tool | Scope | What it does |
 |---|---|---|
 | `list_tasks` | `tasks:read` | tasks of the profile: key, title, state, playbook, environment, requester |
-| `get_task` | `tasks:read` | one task: plan with the tier of each step, step states, approvals, comments, why it is blocked |
+| `get_task` | `tasks:read` | one task: plan with the tier of each step, step states, approvals, comments, why it is blocked; `why` for a task that has not ended: who it waits on (person, dop, external, nothing), the reason, since when, the next action with its link and who may press it, the eta, whether it stalled, and `say` |
 | `list_findings` | `findings:read` | what the recurring-work scan and the alerts found, with proposals |
 | `list_approvals` | `approvals:read` | steps that wait for a person (read only) |
 | `health` | `health:read` | version, dry-run, kill switch, licence, failing pollers, credential checks (never values) |
+| `list_pods` | `health:read` | pods of the cluster dop runs in: how many run, per namespace, and which are not ready (at most 20, with reason and restarts); `namespace` for one only. Never logs, env, images, labels or Secrets |
 | `knowledge_search` | `knowledge:read` | facts and imported docs |
 | `post_message` | `tasks:message` | a comment on a task; it answers a question dop asked |
 | `propose_plan` | `tasks:message` | a suggested plan, written on the task as a comment |
@@ -45,7 +46,7 @@ custom connector. You sign in to dop yourself and choose what Claude may do; no 
 2. **Connect**. dop's page opens: the profile (filled in), your name and the 6-digit code of your authenticator app,
    **Sign in**.
 3. **Allow Claude to use dop**: pick one level and **Allow**.
-   - **Read**: tasks, what waits for approval, findings, health, knowledge, decisions. Changes nothing.
+   - **Read**: tasks, what waits for approval, findings, health, the cluster's pods, knowledge, decisions. Changes nothing.
    - **Read and write**: also comments and proposed plans on tasks, and new tasks (dop plans them under your Policy).
    - **Control (voice)**: also acts as you when you say so (the tools below). Every change is read back to you
      first and done only after you say yes.
@@ -54,6 +55,7 @@ custom connector. You sign in to dop yourself and choose what Claude may do; no 
 What you can say:
 
 - "What needs me in dop?" · "Give me the dop brief." · "Where is task 28?" · "Why is the certificate task blocked?"
+- "How many pods run?" · "Which pods are not ready in namespace web?" (`list_pods`, read only)
 - "Approve task 28." → Claude reads back "Approve step apply (W1) of task 28, Resize staging node group, in staging.
   Shall I? Say yes to confirm 4821." → "Yes."
 - "Reject step 2 of task 31, the window is closed." · "Retry task 28." · "Stop task 40."
@@ -65,7 +67,7 @@ What you can say:
 
 | Tool | What it does by voice | What it never does |
 |---|---|---|
-| `whats_waiting`, `daily_brief`, `task_status`, `explain` | short spoken answers, the first sentence says it all; for a failed or blocked task the cause ("Why did MCP-14 fail?": missing tool, missing permission, missing context, wrong plan, infrastructure, budget, a person, a dop bug), and `explain` also the fix; `failure` in the structured answer; `daily_brief` also says what the knowledge re-checks after tasks found (`knowledgeAfter`) | change anything |
+| `whats_waiting`, `daily_brief`, `task_status`, `explain` | short spoken answers, the first sentence says it all; for a failed or blocked task the cause ("Why did MCP-14 fail?": missing tool, missing permission, missing context, wrong plan, infrastructure, budget, a person, a dop bug), and `explain` also the fix; `failure` in the structured answer; `task_status` of a task that has not ended adds why it is not moving ("MCP-15 stopped because the check after the change failed … Next: press Check again (…): link") and `why`; `daily_brief` also says what the knowledge re-checks after tasks found (`knowledgeAfter`) | change anything |
 | `answer_question` | answers what dop asks on a task: a task in Clarifying, or a plan step that waits for its requester's answer (a running task); the read-back names the step and its questions; several answers numbered "1. … 2. …"; a missing number (or "?") is an open question, sent as `open` says: `decide` (default: dop decides and states its assumption on the task) or `later` (asked again later); the same answer path as the task page | answer a decision of the Inbox; answer a question round that changed after the read-back |
 | `remember`, `confirm_fact`, `reject_fact` | keeps a fact where the chat's rules put it (or asks where); confirms or rejects a proposed fact | keep anything that looks like a secret |
 | `approve_step`, `reject_step` | decides the waiting step as you, under the same Policy as the dashboard | approve a production step (the answer is the link to finish it in dop), your own W1 change unless you are the solo owner, anything you could not approve in the dashboard |

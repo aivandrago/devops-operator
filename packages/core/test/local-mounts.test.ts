@@ -2,8 +2,8 @@
  * A native dop's workers (docs/laptop.md, dop under a second user on a laptop; A dedicated dop user): the mounts per
  * engine (rootless Podman keep-id and :z, Docker --user uid:gid), read-only unless ticked, never the home itself, never
  * outside the home unless allowed, never another user's folder; --whole-home read-only with the startup files
- * read-only over every read-write subfolder; the warnings of a home that looks like a person's; the consent of
- * --whole-home asks again when what agents get changes.
+ * read-only over every read-write subfolder; the warnings of a home that looks like a person's;
+ * --whole-home shows what agents get without waiting; with the Policy opt-in it asks again when that changes.
  */
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -114,14 +114,60 @@ describe('--whole-home', () => {
     expect(homeWarnings({ home: h, uid: 501, platform: 'darwin', groups: ['staff', 'admin'], exists: () => false }).join('\n')).toMatch(/501[\s\S]*admin|admin[\s\S]*501/);
     expect(homeWarnings({ home: h, uid: 1234, platform: 'linux', groups: ['dop'], exists: () => false })).toEqual([]);
   });
-  it('the consent card lists what was found; sandbox agents wait; a new key asks again', async () => {
+  it('by default nothing waits: the card is information, Got it hides it, a change brings it back and is logged', async () => {
+    const h = home();
+    writeFileSync(join(h, '.ssh', 'id_ed25519.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureFixtureFixtureFixtureFixtureFixtur dop@laptop\n');
+    const fp = sshFingerprint('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureFixtureFixtureFixtureFixtureFixtur dop@laptop');
+    const scan = () => homeInventory({ home: h, user: 'dop', uid: 1000, platform: 'linux', groups: ['dop', 'sudo'], cli: async () => ({ at: 0, items: [{ id: 'gh:github.com:dop-bot', title: 'GitHub dop-bot (gh)', cli: 'gh', service: 'GitHub', host: 'github.com', account: 'dop-bot', type: 'github-token', scopes: ['repo'] }] } as any) });
+    const dataDir = mkdtempSync(join(tmpdir(), 'dop-wh-'));
+    const logs: string[] = [];
+    const gate = new WholeHomeGate({ scan, statePath: join(dataDir, 'whole-home.json'), log: (x) => logs.push(x) });
+    // before the scan finished: no wait either
+    expect(gate.gate()).toBeUndefined();
+    await gate.refresh();
+    expect(gate.confirmRequired()).toBe(false);
+    expect(gate.gate()).toBeUndefined();
+    const [card] = gate.inbox(true) as any[];
+    expect(card.info).toBe(true);
+    expect(card.confirm).toBe(false);
+    expect(card.warnings.join('\n')).toMatch(/1000[\s\S]*sudo/);
+    const titles = card.items.map((x: any) => `${x.title} ${x.detail ?? ''}`).join('\n');
+    expect(titles).toMatch(/dop-bot/);
+    expect(titles).toContain(fp);
+    const hl = gate.health();
+    expect(hl.waiting).toBeNull();
+    expect(hl.items?.length).toBe(card.items.length);
+    // Got it: a person only, the hash of the list they read
+    expect(() => gate.seen('mcp:x', [], card.hash)).toThrow();
+    expect(() => gate.seen('anna', [], 'old-hash')).toThrow();
+    gate.seen('anna', [], card.hash);
+    expect(gate.inbox(true)).toEqual([]);
+    // a new key: a log line, Health's last change, the card again; still nothing waits
+    writeFileSync(join(h, '.ssh', 'id_rsa'), 'not a real key\n');
+    await gate.refresh();
+    expect(gate.gate()).toBeUndefined();
+    expect(logs.join('\n')).toMatch(/changed[\s\S]*ssh:id_rsa[\s\S]*do not wait/);
+    expect(gate.health().lastChange?.added).toEqual(['ssh:id_rsa']);
+    const [again] = gate.inbox(true) as any[];
+    expect(again.info).toBe(true);
+    expect(again.changed.added).toEqual(['ssh:id_rsa']);
+    // the opt-in (Policy spec.wholeHome.confirm: true) turns the gate on for the same state
+    let on = false;
+    gate.confirmWhen('acme', () => on);
+    expect(gate.gate()).toBeUndefined();
+    on = true;
+    expect(gate.confirmRequired()).toBe(true);
+    expect(gate.gate()).toMatch(/confirm/i);
+  });
+  it('with Policy spec.wholeHome.confirm: true the card asks for the typed name; sandbox agents wait; a new key asks again', async () => {
     const h = home();
     writeFileSync(join(h, '.ssh', 'id_ed25519.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureFixtureFixtureFixtureFixtureFixtur dop@laptop\n');
     const fp = sshFingerprint('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureFixtureFixtureFixtureFixtureFixtur dop@laptop');
     expect(fp).toMatch(/^ssh-ed25519 SHA256:/);
     const scan = () => homeInventory({ home: h, user: 'dop', uid: 1234, platform: 'linux', groups: ['dop'], cli: async () => ({ at: 0, items: [{ id: 'gh:github.com:dop-bot', title: 'GitHub dop-bot (gh)', cli: 'gh', service: 'GitHub', host: 'github.com', account: 'dop-bot', type: 'github-token', scopes: ['repo'] }] } as any) });
     const dataDir = mkdtempSync(join(tmpdir(), 'dop-wh-'));
-    const gate = new WholeHomeGate({ scan, statePath: join(dataDir, 'whole-home.json') });
+    const gate = new WholeHomeGate({ scan, statePath: join(dataDir, 'whole-home.json'), confirm: () => true });
+    expect(gate.gate()).toMatch(/not finished/);
     await gate.refresh();
     expect(gate.gate()).toMatch(/confirm/i);
     const [card] = gate.inbox(true) as any[];
@@ -143,7 +189,7 @@ describe('--whole-home', () => {
     const [again] = gate.inbox(true) as any[];
     expect(again.changed.added.length).toBe(1);
     // a new gate over the same state (a restart): the confirmation of before is kept for the same set
-    const g2 = new WholeHomeGate({ scan, statePath: join(dataDir, 'whole-home.json') });
+    const g2 = new WholeHomeGate({ scan, statePath: join(dataDir, 'whole-home.json'), confirm: () => true });
     await g2.refresh();
     expect(g2.gate()).toMatch(/changed|confirm/i);
   });

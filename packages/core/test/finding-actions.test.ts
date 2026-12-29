@@ -184,6 +184,26 @@ describe('the API: /api/findings/act', () => {
     expect((await w.call('GET', '/api/findings', { cookie: w.cookie })).json.person).toBe(true);
   });
 
+  it('Select all in Security (owner 2026-12-29): Mark seen for several Ward findings at once, and its Undo (unseen); a finding not of Ward is refused', async () => {
+    const w = await world();
+    const a = wardFinding(w.store, 'a');
+    const b = wardFinding(w.store, 'b');
+    const c = theme(w.store);
+    const sec = async () => ((await w.call('GET', '/api/inbox', { cookie: w.cookie })).json.security as { id: number }[]).map((x) => x.id).sort();
+    expect(await sec()).toEqual([a.id, b.id].sort());
+    const r = await w.act({ action: 'seen', ids: [a.id, b.id, c.id] });
+    expect(r.status).toBe(200);
+    expect(r.json.results.map((x: { id: number; ok: boolean }) => [x.id, x.ok])).toEqual([[a.id, true], [b.id, true], [c.id, false]]);
+    expect(await sec()).toEqual([]);
+    expect(w.store.auditOf(['finding.seen']).length).toBe(2);
+    // Undo: unseen again, back in Security
+    expect((await w.act({ action: 'unseen', ids: [a.id, b.id] })).json.results.every((x: { ok: boolean }) => x.ok)).toBe(true);
+    expect(await sec()).toEqual([a.id, b.id].sort());
+    expect(w.store.auditOf(['finding.unseen']).length).toBe(2);
+    // a token never marks them
+    expect((await w.call('POST', '/api/findings/act', { token: w.ann, body: { action: 'seen', ids: [a.id] } })).status).toBe(403);
+  });
+
   it('Mute takes it out of the list and the Inbox; Muted shows who, why, until when; Unmute brings it back; bulk', async () => {
     const w = await world();
     const a = wardFinding(w.store, 'a');

@@ -28,6 +28,8 @@ export interface DecideInput {
   denyKeys?: string[];
   isDenied?: (keys: string[]) => { key: string; reason: string } | undefined;
   spentUsd?: { task?: number; day?: number };
+  /** USD a person added to this one task's budget (task-budget.ts): the task budget in force is usdPerTask + this. */
+  extraUsdPerTask?: number;
   /** The agent's name, for the messages a person reads. */
   agentName?: string;
   /** ssh: the two-person rule in force (false: one person approves production, typing the host name). Unset: on. */
@@ -144,7 +146,8 @@ export function decide(input: DecideInput): Decision {
 
   // 5. budgets
   const b = policy.budgets;
-  if (b?.usdPerTask !== undefined && (input.spentUsd?.task ?? 0) >= b.usdPerTask) return deny(`task budget of $${b.usdPerTask} is spent`, { tool: entry.name, tier: entry.tier });
+  const perTask = b?.usdPerTask !== undefined ? Math.round((b.usdPerTask + (input.extraUsdPerTask ?? 0)) * 100) / 100 : undefined;
+  if (perTask !== undefined && (input.spentUsd?.task ?? 0) >= perTask) return deny(`task budget of $${perTask} is spent`, { tool: entry.name, tier: entry.tier });
   if (b?.usdPerDay !== undefined && (input.spentUsd?.day ?? 0) >= b.usdPerDay) return deny(`daily budget of $${b.usdPerDay} is spent`, { tool: entry.name, tier: entry.tier });
 
   // 6. tier + environment + autonomy

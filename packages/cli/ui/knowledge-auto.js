@@ -14,6 +14,8 @@
   const cache = { at: 0, rv: null, sv: null, ar: null };
   /** The batches a person opened stay open when the strip is drawn again. */
   const opened = new Set();
+  /** The "Last batches" fold too: a live redraw (an audit event, the poll while the stream is down) keeps it open. */
+  let histOpen = false;
   const css = `
 .aa{margin:0 0 18px}
 .aa .aabar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -78,7 +80,7 @@ dialog.aadlg .pf{font-size:11px;margin-left:6px}
   }
   const again = () => { cache.at = 0; refresh(); };
   /** The page's act (button busy, toast, redraw), with what was loaded here forgotten first. */
-  const doing = (btn, fn, msg) => act(btn, async () => { const r = await fn(); cache.at = 0; if (typeof quickS !== 'undefined') quickS = null; return r; }, msg);
+  const doing = (btn, fn, msg) => act(btn, async () => { const r = await fn(); cache.at = 0; return r; }, msg);
 
   // ---------------------------------------------------------------- the arbiter (a third opinion): its verdict, Ask the arbiter
   const ARB_MIN = 0.75;
@@ -273,8 +275,7 @@ dialog.aadlg .pf{font-size:11px;margin-left:6px}
         const b = await api('POST', '/api/knowledge/quick/accept-all', { items: rv.entries.filter((e) => on.has(e.id)).map((e) => ({ id: e.id, stamp: e.stamp })) });
         d.close();
         cache.at = 0;
-        if (typeof quickS !== 'undefined') quickS = null; // the quick answers start again from what waits now
-        toast(`Applied ${many(b.decisions.length, 'recommendation')}${b.skipped.length ? `, ${b.skipped.length} skipped (changed since)` : ''}`, async () => { await api('POST', '/api/knowledge/quick/undo', { batch: b.id }).catch((e) => toast(e.message)); cache.at = 0; if (typeof quickS !== 'undefined') quickS = null; refresh(); });
+        toast(`Applied ${many(b.decisions.length, 'recommendation')}${b.skipped.length ? `, ${b.skipped.length} skipped (changed since)` : ''}`, async () => { await api('POST', '/api/knowledge/quick/undo', { batch: b.id }).catch((e) => toast(e.message)); cache.at = 0; refresh(); });
         refresh();
       } catch (e) { go.disabled = false; toast(e.message); }
     });
@@ -305,10 +306,10 @@ dialog.aadlg .pf{font-size:11px;margin-left:6px}
     const p = rv.policy;
     const pol = p.on
       ? h('span', { class: 'muted', 'data-auto-pending': rv.pending ? rv.pending.n : 0 }, `Auto-apply is on (set by ${p.by}): `, rv.pending && rv.pending.n ? `${many(rv.pending.n, 'recommendation')} ${rv.pending.n === 1 ? 'waits' : 'wait'}, the next at ${hhmm(rv.pending.next)} — skip one to keep it from being applied. ` : 'nothing waits. ', rv.killed ? 'Stopped by the kill switch. ' : '', h('a', { href: '#settings/ai/knowledge' }, 'Settings'))
-      : h('span', { class: 'muted', 'data-auto-pending': 'off' }, 'Auto-apply: off · ', h('a', { href: '#settings/ai/knowledge', 'data-auto-settings': '' }, 'Settings → Knowledge'));
+      : h('span', { class: 'muted', 'data-auto-pending': 'off' }, 'Auto-apply: off · ', h('a', { href: '#settings/ai/knowledge', 'data-auto-settings': '' }, 'Settings → AI → Knowledge settings'));
     const recent = rv.batches.filter((b) => b.open > 0 || b.mode !== 'correction').slice(0, 4);
     if (!btn && !recent.length && !p.on) return null;
-    return h('div', {}, h('div', { class: 'aabar' }, btn, pol), recent.length ? h('details', { class: 'aahist', 'data-batches-fold': String(recent.length) }, h('summary', {}, `Last batches (${recent.length}) `, h('span', { class: 'so-arr', 'aria-hidden': 'true' }, '▸')), recent.map(batchRow)) : null);
+    return h('div', {}, h('div', { class: 'aabar' }, btn, pol), recent.length ? h('details', { class: 'aahist', 'data-batches-fold': String(recent.length), ...(histOpen ? { open: true } : {}), ontoggle: (e) => { histOpen = e.currentTarget.open; } }, h('summary', {}, `Last batches (${recent.length}) `, h('span', { class: 'so-arr', 'aria-hidden': 'true' }, '▸')), recent.map(batchRow)) : null);
   }
 
   /** The strip at the top of Knowledge → To review: drawn from what was loaded last, then again when it comes. */
@@ -331,7 +332,10 @@ dialog.aadlg .pf{font-size:11px;margin-left:6px}
     const box = (name, on, label, small) => { const i = h('input', { type: 'checkbox', name, 'data-pol': name, ...(on ? { checked: true } : {}) }); return [i, h('label', { for: null }, i, h('span', {}, label, small ? h('small', {}, small) : null))]; };
     const [on, onL] = box('on', p.on, 'Auto-apply dop’s recommendation', `After the delay below, a recommendation of the kinds you tick is applied as your answer (your standing decision), unless a person answered or skipped it first. Off by default.`);
     const scopes = SCOPE.map(([k, label, small]) => box(`scope-${k}`, p.scopes[k], label, small));
+    // the auto mode (owner 2026-12-29): the same switch as in the knowledge group of Inbox → Needs you
+    const [rec, recL] = box('recommended', !!p.recommended, 'Auto-accept recommended knowledge', `At once, no delay: every learned fact, node or link dop recommends (at least ${Math.round(((rv.recommendedMin) || 0.8) * 100)}% sure, no possible duplicate, nothing a person wrote, no second opinion against it) is accepted as your answer. The rest still wait for you. Each batch is under Inbox → Needs you → Answered automatically with Undo; the kill switch and the Policy's dry-run stop it.`);
     const sel = (name, cur, opts, label) => h('select', { name, 'data-pol': name, 'aria-label': label }, opts.map(([v, l]) => h('option', { value: String(v), ...(String(v) === String(cur) ? { selected: true } : {}) }, l)));
+    const perDay = sel('perDay', p.perDay || 50, [[10, '10'], [25, '25'], [50, '50'], [100, '100'], [200, '200'], [500, '500']], 'At most this many a day');
     const conf = sel('minConfidence', p.minConfidence === null ? 'none' : p.minConfidence, [['none', 'any (no minimum)'], [0.6, '60%'], [0.7, '70%'], [0.8, '80%'], [0.9, '90%'], [0.95, '95%']], 'At least this sure');
     const delay = sel('delayMinutes', p.delayMinutes, [[15, '15 min'], [30, '30 min'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [1440, '1 day']], 'Wait before applying');
     const [second, secondL] = box('second', p.second, 'Second opinion: check decisions nightly and after each batch', 'Another look with an adversarial prompt (and the model below, if set) at the decisions of the last 7 days, people’s too: agrees, doubts or disagrees, with the evidence. Within its own daily budget (Spend: second-opinion).');
@@ -343,7 +347,7 @@ dialog.aadlg .pf{font-size:11px;margin-left:6px}
     const sync = () => { correct.disabled = !second.checked; if (!second.checked) correct.checked = false; };
     second.addEventListener('change', sync); sync();
     save.addEventListener('click', () => doing(save, async () => {
-      const body = { on: on.checked, scopes: Object.fromEntries(SCOPE.map(([k], i) => [k, scopes[i][0].checked])), minConfidence: conf.value === 'none' ? null : Number(conf.value), delayMinutes: Number(delay.value),
+      const body = { recommended: rec.checked, perDay: Number(perDay.value), on: on.checked, scopes: Object.fromEntries(SCOPE.map(([k], i) => [k, scopes[i][0].checked])), minConfidence: conf.value === 'none' ? null : Number(conf.value), delayMinutes: Number(delay.value),
         second: second.checked, correct: correct.checked, arbiterAfter: arbAfter.checked, secondModel: model.value.trim(), secondUsdPerDay: Number(budget.value) };
       await api('POST', '/api/knowledge/quick/policy', body);
       const kp = save.closest('[data-knowledge-policy]');
@@ -354,6 +358,8 @@ dialog.aadlg .pf{font-size:11px;margin-left:6px}
       h('div', { class: 'kpol', 'data-knowledge-policy': '' },
         h('p', { class: 'sub' }, 'On Knowledge → To review, “Accept all recommended” applies every recommendation you see in one batch. The policy here does it by itself. Nothing is ever deleted: only accept, drop, merge, keep one, keep both and archive, and each batch or item can be undone for 7 days. Only a person sets this; agents and API tokens never do.'),
         h('p', { class: 'muted small', 'data-pol-state': p.on ? 'on' : 'off' }, p.by ? `${p.on ? 'On' : 'Off'} · set by ${p.by} ${ago(p.at)}` : 'Off (never set)'),
+        h('fieldset', { 'data-pol-rec': p.recommended ? 'on' : 'off' }, h('legend', {}, 'Auto-accept recommended'), recL,
+          h('div', { class: 'grid' }, h('span', {}, 'At most this many a day'), perDay)),
         onL,
         h('fieldset', {}, h('legend', {}, 'What it may apply'), scopes.map((s) => s[1]),
           h('div', { class: 'grid' }, h('span', {}, 'At least this sure'), conf, h('span', {}, 'Wait before applying'), delay)),
@@ -371,7 +377,7 @@ dialog.aadlg .pf{font-size:11px;margin-left:6px}
     const undo = h('button', { class: 'btn', 'data-inbox-auto-undo': '' }, 'Undo');
     undo.addEventListener('click', () => doing(undo, () => api('POST', '/api/knowledge/quick/undo', { batches: k.batches }), 'Undone: they wait under To review again'));
     return h('div', { class: 'card it', 'data-inbox-auto': k.n },
-      h('a', { class: 'qinbox', href: '#knowledge/review' }, `Knowledge: auto-applied ${many(k.n, 'recommendation')}${k.corrected ? `, ${k.corrected} corrected by the second opinion` : ''} →`), ' ', undo);
+      h('a', { class: 'qinbox', href: '#knowledge/review' }, `Knowledge: ${k.recommended && k.recommended === k.n ? `auto-accepted ${k.n} recommended` : `auto-applied ${many(k.n, 'recommendation')}`}${k.corrected ? `, ${k.corrected} corrected by the second opinion` : ''} →`), ' ', undo);
   }
 
   /** Accept all from anywhere (the Inbox line): the fresh list to confirm, in place; nothing applied before the confirm. */

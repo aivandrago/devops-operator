@@ -61,19 +61,19 @@ describe.runIf(!!PW)('"new …" forms and discover by --send, in the browser', (
         if (SHOTS) await page.addStyleTag({ content: '#toast{display:none!important}' });
         expect(await page.evaluate(() => document.documentElement.dataset.theme ?? 'dark')).not.toBe('light');
 
-        // the connection types without a card of their own (Connect a system → Something else): a drawn mark on each,
-        // three lines of text, the whole text in the tip
+        // every system on one page (Connect a system): a drawn mark on each card, the whole text in the tip; the ones
+        // stored as a connection open their form, a system with a token step its flow
         await page.goto(`${w.url}/#connect/other`);
+        await page.waitForFunction(() => location.hash === '#connect');
         await page.waitForSelector('[data-provider=jenkins]');
-        const tiles = await page.$$eval('[data-provider]', (els) => els.map((e) => ({ id: (e as HTMLElement).dataset.provider, glyph: e.querySelector('.mono')!.getAttribute('data-glyph'), svg: !!e.querySelector('.mono svg'), tip: e.getAttribute('title') })));
-        expect(tiles.length).toBeGreaterThan(8);
-        // a system with a card takes its token in its own step 1, not here
-        expect(tiles.map((t) => t.id)).not.toContain('gitea');
+        const tiles = await page.$$eval('[data-connect-card]', (els) => els.map((e) => ({ id: (e as HTMLElement).dataset.connectCard, mark: e.querySelector('.cn-mark')!.getAttribute('data-mark'), svg: !!e.querySelector('.cn-mark svg'), tip: e.querySelector('.cn-pmain')!.getAttribute('title'), href: e.querySelector('.cn-pmain')!.getAttribute('href') })));
+        expect(tiles.length).toBeGreaterThan(20);
         expect(tiles.filter((t) => !t.svg).map((t) => t.id)).toEqual([]);
-        expect(tiles.find((t) => t.id === 'database')!.glyph).toBe('db');
-        expect(tiles.find((t) => t.id === 'jenkins')!.glyph).toBe('gear');
+        expect(tiles.filter((t) => t.mark === 'other').map((t) => t.id)).toEqual([]);
+        expect(tiles.find((t) => t.id === 'database')!.mark).toBe('database');
+        expect(await page.getAttribute('[data-connect-card=jenkins]', 'data-provider')).toBe('jenkins');
+        expect(await page.getAttribute('[data-connect-card=gitea]', 'data-connect-system')).toBe('gitea');
         expect(tiles.every((t) => !!t.tip)).toBe(true);
-        expect(await page.$$eval('[data-provider] .clamp3', (xs) => xs.some((e) => e.scrollHeight > e.clientHeight))).toBe(true);
         expect(await fits(page)).toBe(true);
         await shot(page, 'connection-new', width);
 

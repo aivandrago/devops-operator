@@ -233,7 +233,7 @@ async function importCmd(args: string[], io: ProfileIo, context?: string): Promi
   const res = await r.call<{ proposals: number[]; request: number | null; facts: number; placeholders: string[] }>('POST', '/api/profile/import', { ...body, ...(typeof why === 'string' ? { why } : {}) });
   io.out('');
   if (res.proposals.length) io.out(`proposed: ${res.proposals.map((x) => `#${x}`).join(', ')} (Inbox → proposals; nothing counts until approved)`);
-  if (res.request !== null) io.out(`secrets: import request #${res.request}, waits for a W1 approval in the dashboard (Settings → Profiles → Imports)`);
+  if (res.request !== null) io.out(`secrets: import request #${res.request}, waits for a W1 approval in the dashboard (Settings → Workspace → Profiles → Imports)`);
   if (res.facts) io.out(`knowledge: ${res.facts} fact${res.facts === 1 ? '' : 's'} proposed for review`);
   if (res.placeholders.length) io.out(`to enter in Connections → All sign-ins: ${res.placeholders.join(', ')}`);
   return 0;

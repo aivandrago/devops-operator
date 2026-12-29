@@ -1,6 +1,6 @@
 # An own model on Ollama (docs/own-model.md): compose.own-model.yaml --profile ollama, or kubernetes/own-model/ollama.yaml.
 # Ollama has no sign-in: no Credential. Put it next to the profile's other resources, or paste it in
-# Settings → Agents & models → + New model server (a second person approves a new server).
+# Settings → AI → Models → + New model server (a second person approves a new server).
 apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ModelProvider
 metadata: { name: local, workspace: acme }

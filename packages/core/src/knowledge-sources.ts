@@ -13,7 +13,8 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { Catalogue } from '@devops-operator/resources';
-import { KnowledgeError, type Fact, type KnowledgeStore, type StateStore } from '@devops-operator/state';
+import { KnowledgeError, claimOf, settle, type Fact, type KnowledgeStore, type StateStore } from '@devops-operator/state';
+import { answerClaim } from './knowledge-claim.js';
 import { KnowledgeTree, knownNode } from './knowledge.js';
 import type { ModelPort } from './model.js';
 import { makeRedactor } from './redact.js';
@@ -144,7 +145,7 @@ export class KnowledgeSources {
     let ref: string, title: string, upload: string | undefined;
     if (kind === 'url') {
       const sites = taskKnowledge(this.o.catalogue(), this.o.workspace).docSites;
-      if (!sites.length) throw new SourceError(400, 'no doc site is allowed for this profile: add one under Settings → Knowledge (doc sites)');
+      if (!sites.length) throw new SourceError(400, 'no doc site is allowed for this profile: add one under Settings → AI → Knowledge settings (doc sites)');
       ref = String(b.url ?? '').trim();
       const c = checkDocUrl(ref, sites);
       if ('refused' in c) throw new SourceError(400, c.refused);
@@ -256,20 +257,36 @@ export class KnowledgeSources {
       const old = before.find((x) => !said.includes(x) && overlap(x.text, text) >= 0.6);
       try {
         const fact = this.o.know.addFact({ node: s.node, text, status: 'proposed', ...(old && old.status === 'confirmed' ? { replaces: old.id } : {}),
-          source: { kind: 'import', by, note: `src:${s.id}`, evidence: [t.link, quote], why: `from the source ${s.title}` } });
+          source: { kind: 'import', by, note: `src:${s.id}`, evidence: [t.link, quote], why: `from the source ${s.title}`,
+            claim: { basis: [{ kind: 'source', source: s.id, quote, ok: true, at: this.now }] } } });
         said.push(fact);
         if (old) { changed++; said.push(old); if (old.status === 'proposed') this.o.know.decideFact(old.id, 'retired', 'dop'); } else proposed++;
       } catch (e) { if (e instanceof KnowledgeError) dropped.push(`${clip(text, 80)}: ${e.message}`); else throw e; }
     }
     const gone: { id: number; text: string }[] = [];
     for (const f of before) {
-      if (said.includes(f)) continue;
       const q = f.source.evidence?.[1];
-      if (q && body.includes(flat(q))) continue; // its words are still there
+      if (q && body.includes(flat(q))) { this.ground(f, s, true); continue; } // its words are still there (or again)
+      if (said.includes(f)) continue;
       if (f.status === 'proposed') { this.o.know.decideFact(f.id, 'retired', 'dop'); continue; }
+      this.ground(f, s, false);
       gone.push({ id: f.id, text: f.text });
     }
     return { proposed, changed, gone, dropped };
+  }
+
+  /** The quote of a fact of this source, as the read found it: in doubt when nothing else holds the fact (SPEC §5.6.22). */
+  private ground(f: Fact, s: KnowledgeSource, ok: boolean): void {
+    const c = f.source.claim ?? {};
+    const have = claimOf(f).basis;
+    const basis = have.map((g) => {
+      if (g.kind !== 'source' || g.source !== s.id || g.ok === ok) return g;
+      const { why: _w, ...rest } = g;
+      return { ...rest, ok, at: this.now, ...(ok ? {} : { why: `${s.title} does not say it any more` }) };
+    });
+    const next = settle({ ...c, basis }, this.now);
+    if (basis.every((g, i) => g === have[i]) && !!next.doubt === !!c.doubt) return;
+    this.o.know.setClaim(f.id, () => next, 'dop', !!next.doubt === !!c.doubt ? undefined : next.doubt ? `in doubt: ${next.doubt.why}` : 'no longer in doubt');
   }
 
   /** A confirmed fact the source no longer says: retire it, or keep it (it stays, and is not listed again). */
@@ -279,7 +296,7 @@ export class KnowledgeSources {
     const fid = Number(b.fact);
     if (!s.gone.some((g) => g.id === fid)) throw new SourceError(404, `F${fid} is not listed as gone from ${s.title}`);
     if (b.action !== 'retire' && b.action !== 'keep') throw new SourceError(400, 'action: retire or keep');
-    if (b.action === 'retire') this.o.know.decideFact(fid, 'retired', by);
+    if (b.action === 'retire') this.o.know.decideFact(fid, 'retired', by); else answerClaim(this.o.know, by, fid, 'still', undefined, this.now);
     this.o.store.audit({ actor: by, kind: 'knowledge.source.gone', data: { workspace: this.o.workspace, id, fact: fid, action: b.action } });
     return this.one(id);
   }

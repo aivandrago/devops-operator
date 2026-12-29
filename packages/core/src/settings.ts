@@ -342,7 +342,7 @@ export class Settings {
    * that needs approval: approving it makes the whole bundle (in its order), rejecting it drops the whole bundle.
    * Parts that would not change are left out.
    */
-  saveBundle(docs: Doc[], by: string, why: string): { status: 'running' | 'proposed'; id?: number; approvers?: string[]; why?: string[]; items: { kind: string; name: string; status: 'saved' | 'proposed' | 'unchanged'; version?: number; isNew: boolean; tier: 'now' | 'W1'; changes: string[] }[] } {
+  saveBundle(docs: Doc[], by: string, why: string, direct?: ProposalViewer): { status: 'running' | 'proposed'; id?: number; approvers?: string[]; why?: string[]; items: { kind: string; name: string; status: 'saved' | 'proposed' | 'unchanged'; version?: number; isNew: boolean; tier: 'now' | 'W1'; changes: string[] }[] } {
     const checks = docs.map((d, i) => this.check({ doc: d }, docs.filter((_, j) => j !== i)));
     const bad = checks.flatMap((c, i) => (c.ok ? [] : [`${String(docs[i]!.kind)} ${String((docs[i]!.metadata as { name?: string }).name)}: ${[...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].join('; ')}`]));
     if (bad.length) throw new Error(bad.join(' · '));
@@ -358,6 +358,18 @@ export class Settings {
         if (r.status === 'proposed') { it.status = 'proposed'; } else it.version = r.version;
       }
       return { status: 'running', items };
+    }
+    // the agents' tool grants of Connect a system, for a person whose tool switches apply at once: when the grants are
+    // the only parts that need approval, each part is saved in its order and the grants through saveDirect
+    if (direct && direct.by === by && direct.anyone && live.every((x) => x.c.tier !== 'W1' || x.c.kind === 'Agent')) {
+      let status: 'running' | 'proposed' = 'running';
+      let id: number | undefined;
+      for (const x of live) {
+        const r = x.c.tier === 'W1' ? this.saveDirect({ doc: x.doc }, direct, why) : this.save({ doc: x.doc }, by, why);
+        const it = items.find((y) => y.kind === x.c.kind && y.name === x.c.name)!;
+        if (r.status === 'proposed') { it.status = 'proposed'; status = 'proposed'; id ??= r.id; } else it.version = r.version;
+      }
+      return { status, ...(id ? { id, approvers: this.approversW1() } : {}), items };
     }
     const h = live[head]!;
     const cur = this.exact(this.cat, h.c.kind!, h.c.name!, h.c.workspace ?? undefined);
@@ -529,6 +541,67 @@ export class Settings {
     this.put();
     const resumed = c.kind === 'Source' && (c.doc!.spec as { enabled?: boolean }).enabled !== false ? this.o.operator?.resumeSource(c.name!, by) ?? [] : [];
     return { status: 'running', version: v.version, resumed };
+  }
+
+  /**
+   * Save a version that its author may approve themselves (an agent's tool switch, Policy `approvals.toolGrants:
+   * direct`): a W1 version is proposed and, when `viewer` may approve that exact proposal (mayApprove: the rules the
+   * Inbox's Approve uses), approved by them in the same step: audited as config.saved and config.approved, both with
+   * `direct: true` ("applied by the approver directly"). When they may not, it stays the proposal it is. The API decides
+   * who may take this path at all (a person signed in with a code, the two-person rule off); nothing else calls it.
+   */
+  saveDirect(input: { doc: Doc }, viewer: ProposalViewer, why?: string): SaveResult & { direct?: boolean } {
+    const by = viewer.by;
+    const c = this.check(input);
+    if (c.tier !== 'W1') return this.save(input, by, why);
+    if (!c.ok) throw new Error([...c.errors, ...c.breaks.map((b) => `breaks ${b}`)].join('; '));
+    if (c.unchanged) throw new Error(`${c.kind} ${c.name}: nothing changed`);
+    refuseSeat(by, 'apply a change directly', viewer.roles);
+    const reason = why?.trim() || 'edited in Settings';
+    const cur = this.exact(this.cat, c.kind!, c.name!, c.workspace ?? undefined);
+    const p = this.o.config.propose({ kind: c.kind!, workspace: c.workspace ?? '', name: c.name!, doc: c.doc!, by, why: reason, ...(cur && !cur.source ? { file: cur.file } : {}) });
+    if (!this.mayApprove(p, viewer)) {
+      this.o.store.audit({ actor: by, kind: 'config.proposed', data: { id: p.id, kind: c.kind, name: c.name, version: p.version, why: reason, tier: 'W1', because: c.why, changes: c.changes } });
+      return { status: 'proposed', id: p.id, approvers: this.approversW1(), why: c.why };
+    }
+    const note = 'applied by the approver directly';
+    const v = this.o.config.decide(p.id, by, 'approved', note, { self: true });
+    this.o.store.audit({ actor: by, kind: 'config.saved', data: { kind: c.kind, name: c.name, version: v.version, why: reason, changes: c.changes, direct: true, tier: 'W1', because: c.why } });
+    this.o.store.audit({ actor: by, kind: 'config.approved', data: { id: p.id, kind: v.kind, name: v.name, version: v.version, proposedBy: by, comment: note, direct: true, ...openAudit(true) } });
+    this.put();
+    this.runWaiting();
+    return { status: 'running', version: v.version, resumed: [], direct: true };
+  }
+
+  /** A version of a resource as it was (its doc), or undefined; version 0: as in the folder (no version saved here). */
+  versionOf(kind: string, name: string, workspace: string | undefined, version: number): Doc | undefined {
+    if (version === 0) return this.exact(this.load([]), kind, name, workspace)?.resource as unknown as Doc | undefined;
+    return this.o.config.history(kind, workspace, name).find((x) => x.version === version)?.doc;
+  }
+
+  /** The version in force of a resource saved here, or undefined (it is as in the folder). */
+  currentVersion(kind: string, name: string, workspace?: string): number | undefined {
+    return this.o.config.current(kind, workspace, name)?.version;
+  }
+
+  /** A waiting proposal whose resource changed since it was proposed: Approve would refuse it ("propose again"). */
+  isStale(id: number): boolean {
+    const p = this.o.config.get(id);
+    if (!p || p.status !== 'proposed') return false;
+    return (this.o.config.current(p.kind, p.workspace, p.name)?.version ?? 0) !== p.base;
+  }
+
+  /** The doc a waiting proposal was made on (its base version), or undefined (none: the resource is new or from the folder). */
+  proposalBase(id: number): Doc | undefined {
+    const p = this.o.config.get(id);
+    if (!p || !p.base) return undefined;
+    return this.o.config.history(p.kind, p.workspace || undefined, p.name).find((x) => x.version === p.base)?.doc;
+  }
+
+  /** May this viewer approve waiting proposal #id (mayApprove), or false when it waits no more. */
+  mayApproveId(id: number, v: ProposalViewer): boolean {
+    const p = this.o.config.get(id);
+    return !!p && p.status === 'proposed' && this.mayApprove(p, v);
   }
 
   /**

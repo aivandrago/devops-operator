@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
 import { SqliteStateStore } from '@devops-operator/state';
-import { Daemon, Operator, ScriptedModel, WorkerPool, expiryFollowUps, type OperatorOptions, type Runner, type ScriptedCall, type Tracker, type TriageAnswer, autoOutbox } from '../src/index.js';
+import { Daemon, FailureAnalyzer, Operator, ScriptedModel, WorkerPool, expiryFollowUps, type OperatorOptions, type Runner, type ScriptedCall, type Tracker, type TriageAnswer, autoOutbox } from '../src/index.js';
 import { ShellDocker, repoArchive } from './shell-docker.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -497,6 +497,54 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
       expect(r.audit('repo.checkout')[0]).toMatchObject({ step: 'checkout', ref: 'main', commit: SHA });
       expect(r.audit('step.planned.again')).toMatchObject([{ step: 'checkout', cleared: [{ part: 'checkout', was: `"${WORDS}" is not a branch, tag or commit` }] }]);
     } finally { old.mockRestore(); oldRun.mockRestore(); }
+  });
+
+  // SPEC §8.1: the steps name no credential; core takes the agent's own Gitea connection and its scope
+  const inherited = (o: { write?: string[] | null; narrow?: string[] } = {}) => {
+    let y = files()['agents/zz-p6-gitea.yaml'].replaceAll('credential: gitea-sandbox, ', '');
+    if (o.write !== null) y = y.replace('  repositories: ["acme/dop-sandbox"]        # core reads', `  repositories: ["acme/dop-sandbox", "acme/other"]\n  writeRepositories: ${JSON.stringify(o.write ?? ['acme/dop-sandbox'])}  # core reads`);
+    if (o.narrow) y = y.replace('- { server: gitea-sandbox,  allow: [file, commits, pulls, pull] }', `- { server: gitea-sandbox,  allow: [file, commits, pulls, pull], repositories: ${JSON.stringify(o.narrow)} }`);
+    return { ...files(), 'agents/zz-p6-gitea.yaml': y };
+  };
+
+  it('steps without a credential sign in with the agent\'s Gitea connection: checkout, PR and the PR branch, as with it named', async () => {
+    const w = setup();
+    const cat = catalogue({ autonomy: 'auto', files: inherited() });
+    const pb = cat.find('Playbook', 'p6-terraform-change-gitea', 'acme')!.resource!.spec as { steps: { checkout?: { credential?: string }; output?: { credential?: string } }[] };
+    expect(pb.steps.some((s) => s.checkout?.credential || s.output?.credential)).toBe(false);
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump random to 3.6.3', inputs: INPUTS(), steps: STEPS, cat, extra: w.extra });
+    expect(r.first).toMatchObject({ state: 'AwaitingApproval', step: 'apply' });
+    expect(r.steps()).toMatchObject({ checkout: 'done', pr: 'done', 'plan-pr': 'done' });
+    const plan = r.store.getPlan('PLAT-1')!;
+    expect(plan.steps.find((s) => s.id === 'checkout')!.checkout).toMatchObject({ credential: 'gitea-sandbox', inherited: { agent: 'terraform-gitea', server: 'gitea-sandbox' } });
+    expect(plan.steps.find((s) => s.id === 'pr')!.output).toMatchObject({ credential: 'gitea-sandbox', inherited: { agent: 'terraform-gitea', server: 'gitea-sandbox' } });
+    expect(r.audit('pr.opened')[0]).toMatchObject({ host: 'gitea', url: 'https://git.example.com/acme/dop-sandbox/pulls/4' });
+    expect(w.docker.sent()).not.toContain(TOKEN);
+  });
+
+  it('the agent\'s scope holds at plan time: a repository it may read but not write in blocks the PR step, naming where to add it, before anything is fetched', async () => {
+    const w = setup({ repositories: ['acme/dop-sandbox', 'acme/other'] });
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS('acme/other'), steps: STEPS, cat: catalogue({ autonomy: 'auto', files: inherited() }), extra: w.extra });
+    // the checkout of acme/other is allowed (read); the PR step was planned with the refusal and blocks when it comes
+    expect(r.store.getPlan('PLAT-1')!.steps.find((s) => s.id === 'pr')!.output!.error).toBe('acme/other is not in the repositories agent terraform-gitea may write in through gitea-sandbox (acme/dop-sandbox): add it in Agent terraform-gitea → Connections → gitea-sandbox (write)');
+    expect(r.first).toMatchObject({ state: 'Blocked', reason: expect.stringContaining('step pr: acme/other is not in the repositories agent terraform-gitea may write in') });
+    expect(w.host.writes()).toEqual([]);
+    // a grant narrowed to one repository narrows the checkout too
+    const n = setup({ repositories: ['acme/dop-sandbox', 'acme/other'] });
+    const ncat = catalogue({ autonomy: 'auto', files: inherited({ narrow: ['acme/dop-sandbox'] }) });
+    const x = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS('acme/other'), steps: STEPS, cat: ncat, extra: n.extra });
+    expect(x.first).toMatchObject({ state: 'Blocked', reason: 'step checkout: acme/other is not in the repositories agent terraform-gitea may read through gitea-sandbox (acme/dop-sandbox): add it in Agent terraform-gitea → Connections → gitea-sandbox' });
+    expect(n.host.calls).toEqual([]);
+    // the failure analysis offers the one click: Add repo to connection
+    const f = new FailureAnalyzer({ store: x.store, catalogue: () => ncat, workspace: 'acme' }).classify(x.store.getTask('PLAT-1')!);
+    expect(f).toMatchObject({ category: 'permission', code: 'repo-scope', fix: { action: 'add-repo', addRepo: { agent: 'terraform-gitea', via: 'gitea-sandbox', repo: 'acme/other', write: false } } });
+  });
+
+  it('a Gitea credential without writeRepositories writes nowhere for an inherited PR step', async () => {
+    const w = setup();
+    const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS(), steps: STEPS, cat: catalogue({ autonomy: 'auto', files: inherited({ write: null }) }), extra: w.extra });
+    expect(r.first).toMatchObject({ state: 'Blocked', reason: 'step pr: acme/dop-sandbox is not in the repositories agent terraform-gitea may write in through gitea-sandbox: add it in Agent terraform-gitea → Connections → gitea-sandbox (write)' });
+    expect(w.host.writes()).toEqual([]);
   });
 
   it('a repository outside the credential is refused before anything is fetched; an archive over the limit blocks the step', async () => {

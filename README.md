@@ -97,6 +97,8 @@ dop local admin doctor                                      # is it ready? one l
 dop local run task new TEST-1 "Check what is visible in the cluster"
 ```
 
+Core as your own process instead of a container: the full dop (Node.js 22.13+), `curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh -s -- --full`, then `dop local up --native` ([docs/laptop.md](docs/laptop.md#native)).
+
 Open http://127.0.0.1:8770 and sign in with your name and the 6-digit code. Everything starts in dry-run: Claude
 triages and plans, and changes nothing. Step by step: [docs/quick-start.md](docs/quick-start.md) and
 [docs/laptop.md](docs/laptop.md). A newer dop later: `dop local update` (a backup first, back by itself if it fails:

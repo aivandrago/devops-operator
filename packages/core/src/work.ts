@@ -374,7 +374,9 @@ export class WorkBoard {
     if (!statuses) throw new WorkError(400, `status is one of ${[...Object.keys(WORK_GROUPS), ...WORK_STATUS].join(', ')}`);
     const q = (f.q ?? '').trim().toLowerCase();
     const all = this.o.store.listWork({ workspace: this.o.workspace, statuses: [...statuses], ...(f.product ? { product: f.product } : {}), ...(f.createdBy ? { createdBy: f.createdBy } : {}), ...(f.since !== undefined ? { since: f.since } : {}), limit: q ? 1000 : f.limit ?? 200 });
-    const hit = q ? all.filter((w) => `${w.title}\n${w.progress ?? ''}\n${w.repo ?? ''}\n${w.product ?? ''}\n${w.kind ?? ''}`.toLowerCase().includes(q)) : all;
+    // its number too (the Inbox's search): work-15, #15 or a bare 15 is that item (a plain number, no pattern from the query)
+    const num = /^(?:work-|#)?(\d{1,9})$/.exec(q);
+    const hit = q ? all.filter((w) => (num && w.id === Number(num[1])) || `${w.title}\n${w.progress ?? ''}\n${w.repo ?? ''}\n${w.product ?? ''}\n${w.kind ?? ''}`.toLowerCase().includes(q)) : all;
     return hit.slice(0, f.limit ?? 200);
   }
 

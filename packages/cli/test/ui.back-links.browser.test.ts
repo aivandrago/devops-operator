@@ -111,13 +111,13 @@ describe.runIf(!!PW)('back links', () => {
       expect(await page.textContent('[data-crumbs]')).toBe('Connections›All sign-ins›gh-app');
       expect(await page.getAttribute('[data-kind-home]', 'href')).toBe('#connections/sign-ins');
       await shot(page, 'resource-page-1440-dusk');
-      // the old "Connect a service" address lands on Connect a system; Something else and its forms say where they sit
+      // the old "Connect a service" address lands on Connect a system; the forms of its cards say where they sit
       await page.goto(`${w.url}/#connection/new`);
       await page.waitForFunction(() => location.hash === '#connect');
       await page.goto(`${w.url}/#connection/new/jenkins`);
       await page.waitForSelector('[data-conn-back]');
       expect(page.url()).toMatch(/#connect\/other\/jenkins$/);
-      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Connect a system›Something else›Jenkins');
+      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Connect a system›Jenkins');
       // the browser's Back is the way back
       await page.goto(`${w.url}/#settings/access/tokens`);
       await page.waitForSelector('[data-settings-side]');

@@ -89,7 +89,7 @@ async function contrastIssues(page: Page, root = 'body'): Promise<string[]> {
 const OLD: [string, RegExp][] = [
   ['#settings/profiles', /#settings\/workspace\/profiles$/], ['#settings/components', /#settings\/ai\/agents$/], ['#settings/knowledge', /#settings\/ai\/knowledge$/],
   ['#settings/cloud', /#connections\/sign-ins\/cloud$/], ['#settings/pollers', /#connections\/reads\/pollers$/], ['#settings/infrastructure/pollers', /#connections\/reads\/pollers$/], ['#settings/deleted', /#settings\/workspace\/deleted$/], ['#settings/tokens', /#settings\/finance\/spend$/],
-  ['#settings/devices', /#settings\/access\/devices$/], ['#settings/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/access/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/health', /#settings\/infrastructure\/health$/],
+  ['#settings/devices', /#settings\/access\/people\?devices$/], ['#settings/access/devices', /#settings\/access\/people\?devices$/], ['#settings/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/access/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/health', /#settings\/infrastructure\/health$/],
   ['#settings/appearance', /#settings\/workspace\/appearance$/], ['#settings/services', /#connections$/],
   [`#settings/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/reads\/pollers\/intake%3Ajira%3Aplatform-jira$/],
   [`#settings/infrastructure/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/reads\/pollers\/intake%3Ajira%3Aplatform-jira$/],
@@ -129,19 +129,19 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       expect(await page.locator('[data-appearance-sheet]').count()).toBe(0);
 
       // the sidebar: six groups with few items each, the item in view marked
-      await page.goto(`${w.url}/#settings/access/devices`);
-      await page.waitForSelector('[data-set-item="access/devices"][aria-current=page]');
+      await page.goto(`${w.url}/#settings/access/tokens`);
+      await page.waitForSelector('[data-set-item="access/tokens"][aria-current=page]');
       const groups = await page.$$eval('[data-settings-side] [data-set-group]', (xs) => xs.map((x) => [x.getAttribute('data-set-group'), x.querySelectorAll('[data-set-item]').length]));
       expect(groups.map((g) => g[0])).toEqual(['access', 'infrastructure', 'finance', 'ai', 'workspace']);
       // Infrastructure holds eight since Fleet moved in and Cloud accounts became a chip of Servers & clusters (owner 2026-12-26); the others stay at six or fewer
       for (const [g, n] of groups) expect(n, String(g)).toBeLessThanOrEqual(g === 'infrastructure' ? 8 : 6);
-      expect(await page.textContent('[data-set-title]')).toBe('Devices & sessions');
+      expect(await page.textContent('[data-set-title]')).toBe('Tokens for dop');
       expect(await page.textContent('[data-set-crumb]')).toBe('Access');
       // a group's page: its items as compact cards (no intro line since 2026-12-26)
       await page.goto(`${w.url}/#settings/access`);
       await page.waitForSelector('[data-set-intro=access]');
       // Connections is in the top bar: no card here (owner 2026-12-29)
-      expect(await page.locator('.sg-main [data-set-card]').count()).toBe(4);
+      expect(await page.locator('.sg-main [data-set-card]').count()).toBe(3);
       await shot(page, 'settings-access-1440-dusk');
       // the search: names and keywords; Enter opens the first; Escape shows all again
       await page.fill('[data-settings-search]', 'budget');
@@ -154,7 +154,7 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.keyboard.press('Escape');
       expect(await page.inputValue('[data-settings-search]')).toBe('');
       // Connections and Appearance have their places in the top bar and the person's menu: the search finds them, the list leaves them out
-      expect(await page.locator('[data-settings-side] li:not([hidden])').count()).toBe(17);
+      expect(await page.locator('[data-settings-side] li:not([hidden])').count()).toBe(15);
       // Repositories is found by its words (SPEC §5.20.5)
       for (const q of ['repo', 'skills', 'memory']) {
         await page.fill('[data-settings-search]', q);
@@ -252,8 +252,8 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       const wide = () => page.evaluate(() => document.documentElement.scrollWidth);
       expect(await wide()).toBeLessThanOrEqual(390);
       await shot(page, 'settings-home-390-dusk', true);
-      await page.click('[data-set-item="access/devices"]');
-      await page.waitForURL(/#settings\/access\/devices$/);
+      await page.click('[data-set-item="access/tokens"]');
+      await page.waitForURL(/#settings\/access\/tokens$/);
       await page.waitForSelector('[data-set-back]');
       expect(await page.isVisible('[data-settings-side]')).toBe(false);
       expect(await page.isVisible('[data-set-back]')).toBe(true);

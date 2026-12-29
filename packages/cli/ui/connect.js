@@ -28,6 +28,7 @@
 .cn-lv{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;margin:8px 0 0 26px}
 .cn-lv button{border:0;background:none;padding:6px 12px;font:inherit;font-size:12.5px;cursor:pointer;color:var(--ink2)}
 .cn-lv button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.cn-lv button[disabled]:not([aria-pressed=true]){opacity:.45;cursor:default}
 .cn-note{margin:8px 0 0 26px;font-size:12.5px}
 .cn-plan{font-size:13px;line-height:1.6}
 .cn-plan ul{margin:6px 0;padding-left:20px}
@@ -56,8 +57,32 @@
 .cn-tabs a{padding:8px 12px;text-decoration:none;color:var(--ink2);border-bottom:2px solid transparent;white-space:nowrap;font-size:13.5px}
 .cn-tabs a.on{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
 .cn-trows{display:flex;flex-direction:column;gap:6px}
+.cn-trow-wrap{display:flex;flex-direction:column;gap:6px}
+.cn-step>.ag-nowrite{margin:0 0 8px;font-size:12px}
+.cn-trow-wrap .ag-pend,.cn-trow-wrap .ag-undo,.cn-trow-wrap .ag-offq{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px}
 .cn-trow{display:flex;gap:12px;align-items:center;justify-content:space-between;font-size:13.5px;border-top:1px solid var(--line);padding-top:6px}
 .cn-trow .cn-lv{margin:0}
+.cn-find{position:relative;max-width:560px;margin:4px 0 6px}
+.cn-find input{width:100%;padding:10px 12px 10px 38px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:14.5px}
+.cn-find input:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.cn-find svg{position:absolute;left:12px;top:50%;width:18px;height:18px;margin-top:-9px;color:var(--mute);pointer-events:none}
+.cn-sec>h2{font-size:12.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--mute);margin:20px 0 8px}
+.cn-pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px}
+.cn-pcard{position:relative;display:flex;flex-direction:column;padding:0;margin:0}
+.cn-pmain{flex:1;display:grid;grid-template-columns:40px minmax(0,1fr);column-gap:12px;row-gap:2px;align-content:start;padding:14px 14px 12px;text-decoration:none;color:var(--ink);border-radius:inherit}
+.cn-pmain:hover{background:var(--hov)}
+.cn-pmain:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.cn-mark{grid-row:1/span 3;width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:var(--sunk);color:var(--pri)}
+.cn-mark svg{width:24px;height:24px}
+.cn-shd .cn-mark,h1 .cn-mark{display:inline-grid;vertical-align:middle}
+.cn-pmain .cn-pt{font-weight:600;font-size:14.5px;line-height:1.3;color:var(--ink)}
+.cn-pl{font-size:12.5px;line-height:1.4;color:var(--mute);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cn-chip{justify-self:start;margin-top:7px;white-space:nowrap}
+.cn-another{position:absolute;right:12px;bottom:11px;font-size:12.5px}
+.cn-none{margin:18px 0}
+@media(max-width:600px){.cn-pgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.cn-pmain{grid-template-columns:minmax(0,1fr);padding:12px 12px 10px}
+  .cn-mark{grid-row:auto;width:36px;height:36px;margin-bottom:6px}.cn-mark svg{width:22px;height:22px}.cn-pt{font-size:14px}.cn-chip{font-size:11.5px}
+  .cn-another{position:static;padding:0 12px 10px}}
 @media(max-width:760px){.cn-in,.cn-agents,.cn-lv,.cn-note{margin-left:0}.cn-cards{grid-template-columns:1fr}.cn-trow{flex-direction:column;align-items:flex-start}}
 `;
   document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
@@ -76,24 +101,175 @@
     return h('label', {}, inp.label, el, inp.hint ? h('span', { class: 'muted small' }, inp.hint) : null);
   };
 
-  // ---------------------------------------------------------------- the flow
-  /** The providers no system card stores a token for (the stored-connection form's): Jenkins, a database, a model, a cloud… */
-  const otherProviders = (d, cn) => cn.providers.filter((p) => !d.systems.some((s) => s.canStore && s.provider === p.id));
+  // ---------------------------------------------------------------- the marks (owner 2026-12-29)
   /**
-   * #connect/other: Something else (owner 2026-12-29: one connect flow). Each system without a card of its own, by what
-   * uses it; #connect/other/<provider>[/<name>] is its form (viewConnection), the sign-in stored as a connection.
+   * One monochrome mark per system, drawn here: no logo is fetched and none is copied, each is a plain glyph that reads
+   * as the system (a cat's head for GitHub, a teacup for Gitea, a helm for Kubernetes, # for Slack…). One pen: a 24 px
+   * grid, 1.7 stroke, round ends, in the skin's accent on its sunk surface, so Haze, Dusk and every skin draw them.
+   */
+  const P = (d, more) => ['path', { d, ...(more || {}) }];
+  const C = (cx, cy, r, more) => ['circle', { cx, cy, r, ...(more || {}) }];
+  const FILL = { fill: 'currentColor', stroke: 'none' };
+  const MARKS = {
+    github: [P('M6.2 10.2 5.6 4.6l4.1 2.5a8.2 8.2 0 0 1 4.6 0l4.1-2.5-.6 5.6a7.4 7.4 0 0 1 .9 3.5c0 3.9-3 6.8-6.7 6.8s-6.7-2.9-6.7-6.8c0-1.3.3-2.5.9-3.5z'), C(9.6, 13.6, 1, FILL), C(14.4, 13.6, 1, FILL)],
+    'github-app': [P('M12 3.4l7.5 4.3v8.6L12 20.6l-7.5-4.3V7.7z'), P('M9 9.3h2.4v2.4H9zM12.6 9.3H15v2.4h-2.4zM9 12.9h2.4v2.4H9zM12.6 12.9H15v2.4h-2.4z')],
+    gitlab: [P('M12 20.2 3.8 13.6 6 4.6l2.5 7.5h7L18 4.6l2.2 9z'), P('M8.5 12.1 12 20.2l3.5-8.1')],
+    bitbucket: [P('M4.3 5h15.4l-2.4 14.2H6.7z'), P('M9.6 10.2h4.8l-.7 4.2h-3.4z')],
+    gitea: [P('M4.5 8.5h11.5v3.8a5.2 5.2 0 0 1-5.2 5.2h-1.1a5.2 5.2 0 0 1-5.2-5.2z'), P('M16 9.8h1.6a2.2 2.2 0 0 1 0 4.4h-2'), P('M8.2 3.8c-.7.9.7 1.6 0 2.6M11.5 3.8c-.7.9.7 1.6 0 2.6M6 20.2h9')],
+    git: [P('M12 3.2 20.8 12 12 20.8 3.2 12z'), C(10, 9.2, 1.3), C(10, 15, 1.3), C(14.4, 11.6, 1.3), P('M10 10.5v3.2M11.1 9.9l2.2 1.1')],
+    jenkins: [C(12, 9, 4.6), C(10.3, 8.4, .9, FILL), C(13.7, 8.4, .9, FILL), P('M10.4 10.9c.9.7 2.3.7 3.2 0'), P('M8.4 16.6 12 18.4l3.6-1.8v3.6L12 18.4l-3.6 1.8z')],
+    aws: [P('M12 3.8l4.2 2.4v4.6L12 13.2l-4.2-2.4V6.2z'), P('M7.8 6.2 12 8.6l4.2-2.4M12 8.6v4.6'), P('M4 15.4c4.6 3.2 11 3.4 15.6.2'), P('M17.2 14.2l2.6 1.2-.9 2.6')],
+    azure: [P('M10 4.2h4.2L8.5 19.8H3.8z'), P('M14.2 4.2 20.2 19.8h-9.6l3.2-3.4h-3.4')],
+    gcloud: [P('M7.4 18.4a4.2 4.2 0 0 1-.6-8.3 5.6 5.6 0 0 1 10.9-.9 4.6 4.6 0 0 1-.7 9.2z'), P('M12 11.2l2.2 1.25v2.5L12 16.2l-2.2-1.25v-2.5z')],
+    kubernetes: [P('M12 3.7 18.7 6.9 20.4 14.2 15.7 20 8.3 20 3.6 14.2 5.3 6.9z'), C(12, 12.3, 2.2), P('M12 10.1V6.7M13.7 10.9l2.7-2.1M14.1 12.8l3.4.7M13 14.3l1.4 3M11 14.3l-1.4 3M9.9 12.8l-3.4.7M10.3 10.9 7.6 8.8')],
+    ssh: [P('M5 5h14a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 5 5z'), P('M7.5 10l2.6 2.2-2.6 2.2M12.5 14.6h4')],
+    jira: [P('M12 3.2 20.8 12 12 20.8 3.2 12z'), P('M12 8.2 15.8 12 12 15.8 8.2 12z')],
+    linear: [C(12, 12, 8.2), P('M4.4 9.6l10 10M3.9 13 11 20.1M6.3 6.4l11.3 11.3')],
+    slack: [P('M9.6 4.4v15.2M14.4 4.4v15.2M4.4 9.6h15.2M4.4 14.4h15.2', { 'stroke-width': 2.3 })],
+    alertmanager: [P('M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z'), P('M10 20.2a2 2 0 0 0 4 0M12 3.2v2.3')],
+    prometheus: [P('M12 3.4c.9 3.2 5 4.9 5 9.6a5 5 0 0 1-10 0c0-2.3 1.1-3.6 2.2-4.5.2 1.8 1 2.8 2.2 3.1-.6-2.9-.2-5.4.6-8.2z'), P('M8 20.4h8')],
+    loki: [P('M4.8 6h14.4M4.8 10h9.6M4.8 14h12M4.8 18h7.2'), C(18.4, 17.6, 1.6)],
+    grafana: [P('M4.6 16.2a7.4 7.4 0 1 1 14.8 0'), P('M12 16.2l3.8-4.6'), C(12, 16.2, 1.4, FILL), P('M7.6 11.4l.9.7M12 7.6v1.1M16.4 11.4l-.9.7')],
+    database: [['ellipse', { cx: 12, cy: 6.5, rx: 6.6, ry: 2.6 }], P('M5.4 6.5v11c0 1.4 3 2.6 6.6 2.6s6.6-1.2 6.6-2.6v-11M5.4 12c0 1.4 3 2.6 6.6 2.6s6.6-1.2 6.6-2.6')],
+    claude: [P('M12 3.6v16.8M3.6 12h16.8M6.1 6.1l11.8 11.8M17.9 6.1 6.1 17.9')],
+    'model-endpoint': [P('M8 8h8v8H8z'), P('M10.2 4.4V8M13.8 4.4V8M10.2 16v3.6M13.8 16v3.6M4.4 10.2H8M4.4 13.8H8M16 10.2h3.6M16 13.8h3.6'), C(12, 12, 1.3, FILL)],
+    other: [P('M9 3.5v4M15 3.5v4M7 7.5h10v3.5a5 5 0 0 1-10 0z'), P('M12 16v4.5')],
+    search: [C(10.5, 10.5, 6), P('M15 15l5 5')],
+  };
+  const svgOf = (id) => {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' })) s.setAttribute(k, String(v));
+    for (const [tag, at] of MARKS[id] || MARKS.other) { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(at)) e.setAttribute(k, String(v)); s.append(e); }
+    return s;
+  };
+  /** A system's mark on its tile (decorative: the card's name says what it is). */
+  const mark = (id) => h('span', { class: 'cn-mark', 'data-mark': MARKS[id] ? id : 'other', 'aria-hidden': 'true' }, svgOf(MARKS[id] ? id : 'other'));
+
+  // ---------------------------------------------------------------- the one page of every system
+  /** The headings of #connect, in this order. */
+  const GROUPS = [['code', 'Code & CI'], ['cloud', 'Clouds'], ['infra', 'Clusters & servers'], ['tickets', 'Tickets & chat'], ['monitoring', 'Monitoring'], ['data', 'Databases'], ['models', 'AI models'], ['more', 'More']];
+  /**
+   * Every card of #connect (owner 2026-12-29: one page, no "Something else" step). `sys`: a system of Connect a system
+   * (#connect/<sys>: its sign-in and what dop does with it); `prov`: a provider whose sign-in is stored as a connection
+   * (#connect/other/<prov>, the stored-connection form). `find`: more words the search matches.
+   */
+  const CARDS = [
+    { id: 'github', sys: 'github', group: 'code', line: 'Pull requests, issues, CI runs and code for agents', find: 'gh octocat repository' },
+    { id: 'github-app', prov: 'github-app', title: 'GitHub App', group: 'code', line: 'An App: one-hour tokens for only the repositories it lists', find: 'installation private key' },
+    { id: 'gitlab', sys: 'gitlab', group: 'code', line: 'Merge requests, pipelines and code over git and glab', find: 'glab repository' },
+    { id: 'bitbucket', sys: 'bitbucket', group: 'code', line: 'Pull requests, pipelines and code of Bitbucket Cloud', find: 'atlassian repository' },
+    { id: 'gitea', sys: 'gitea', group: 'code', line: 'Issues as tickets; repositories, pull requests and CI for agents', find: 'forgejo repository' },
+    { id: 'git', prov: 'git', title: 'Plain Git', group: 'code', line: 'Any other Git server over HTTPS, for its host only', find: 'https repository server' },
+    { id: 'jenkins', prov: 'jenkins', group: 'code', line: 'A Jenkins user and its API token', find: 'ci builds pipeline' },
+    { id: 'aws', sys: 'aws', group: 'cloud', line: 'Describe, list, logs and costs of an AWS account', find: 'amazon ec2 s3 iam sts bedrock' },
+    { id: 'azure', prov: 'azure', group: 'cloud', line: 'A service principal with a client secret', find: 'microsoft entra' },
+    { id: 'gcloud', prov: 'gcloud', group: 'cloud', line: 'The JSON key of a service account', find: 'gcp google vertex' },
+    { id: 'kubernetes', sys: 'kubernetes', group: 'infra', line: 'Pods, events, logs and rollouts of a cluster', find: 'k8s kubectl kubeconfig helm cluster' },
+    { id: 'ssh', sys: 'ssh', group: 'infra', line: 'Commands on your Linux servers; changes after approval', find: 'linux server host vm key' },
+    { id: 'jira', sys: 'jira', group: 'tickets', line: 'Tickets that match a query', find: 'atlassian jql issues' },
+    { id: 'linear', sys: 'linear', group: 'tickets', line: 'Issues of a team with a label', find: 'tickets' },
+    { id: 'slack', sys: 'slack', group: 'tickets', line: 'Asks for the team in its channels, with replies a person sends', find: 'chat channel bot' },
+    { id: 'alertmanager', sys: 'alertmanager', group: 'monitoring', line: 'Firing alerts in the Inbox, read-only', find: 'alerts prometheus webhook' },
+    { id: 'prometheus', sys: 'prometheus', group: 'monitoring', line: 'PromQL, rules and alerts for agents, read-only', find: 'metrics promql thanos victoriametrics mimir' },
+    { id: 'loki', prov: 'loki', group: 'monitoring', line: 'Log lines by LogQL, read-only, secrets redacted', find: 'logs logql grafana' },
+    { id: 'grafana', prov: 'grafana', group: 'monitoring', line: 'Queries and dashboards through its datasources, read-only', find: 'dashboards annotations' },
+    { id: 'database', prov: 'database', title: 'PostgreSQL or MySQL', group: 'data', line: 'A login dop queries a database with; agents never get it', find: 'postgres mysql mariadb sql database db' },
+    { id: 'claude', prov: 'claude', group: 'models', line: 'An API key, or the token of your own subscription', find: 'anthropic api model llm' },
+    { id: 'model-endpoint', prov: 'model-endpoint', title: 'Own model server', group: 'models', line: 'vLLM, LiteLLM or another OpenAI-compatible endpoint', find: 'vllm litellm openai ollama local llm model' },
+  ];
+  /** A system no card above names (one added later) still gets one, as the server describes it. */
+  const allCards = (d, cn) => [...CARDS,
+    ...d.systems.filter((s) => !CARDS.some((c) => c.sys === s.id)).map((s) => ({ id: s.id, sys: s.id, group: 'more', line: s.line })),
+    ...(cn ? cn.providers : []).filter((p) => !CARDS.some((c) => c.prov === p.id || c.id === p.id) && !d.systems.some((s) => s.canStore && s.provider === p.id))
+      .map((p) => ({ id: p.id, prov: p.id, title: p.title, group: 'more', line: p.what }))];
+
+  /**
+   * How a card stands: connected (and how many sign-ins), needs a look, or not set up, and where its connected parts
+   * are: a system's card in Connections, a model's sign-in on Models, a stored connection's own page.
+   */
+  function standing(c, d, cn, r) {
+    if (c.sys) {
+      const g = (r.systems || []).find((x) => x.id === c.sys);
+      const s = d.systems.find((x) => x.id === c.sys);
+      const signIns = g ? g.signIns.filter((x) => x.credential).length + g.stored.length : 0;
+      const n = signIns || (g ? g.reads.length + g.tools.length : 0);
+      const found = s ? s.found.length : 0;
+      if (!g || !n) return { kind: 'unset', n: 0, found };
+      return { kind: g.state === 'failing' || g.state === 'warning' ? 'look' : 'ok', n, href: `#connections/${encodeURIComponent(c.sys)}`, state: g.state };
+    }
+    const mine = (cn ? cn.connections : []).filter((x) => x.provider === c.prov);
+    if (!mine.length) return { kind: 'unset', n: 0 };
+    const bad = mine.some((x) => x.test && x.test.ok === false);
+    const g = (r.systems || []).find((x) => x.stored.some((y) => mine.some((m) => m.name === y.name)));
+    const model = (r.models || []).some((x) => mine.some((m) => m.name === x.name || m.name === x.connection));
+    const href = g ? `#connections/${encodeURIComponent(g.id)}` : model ? '#settings/ai/models' : mine.length === 1 ? `#connection/${encodeURIComponent(mine[0].name)}` : '#connections/sign-ins/stored';
+    return { kind: bad ? 'look' : 'ok', n: mine.length, href };
+  }
+  const chipOf = (st) => (st.kind === 'ok' ? h('span', { class: 'pill ok cn-chip', 'data-connect-state': 'connected' }, `Connected · ${st.n}`)
+    : st.kind === 'look' ? h('span', { class: `pill ${st.state === 'warning' ? 'you' : 'bad'} cn-chip`, 'data-connect-state': 'look' }, `Needs a look · ${st.n}`)
+      : h('span', { class: 'pill cn-chip', 'data-connect-state': 'unset' }, st.found ? 'Not set up · found here' : 'Not set up'));
+  const chipWords = (st) => (st.kind === 'ok' ? `connected, ${many(st.n, 'sign-in', 'sign-ins')}` : st.kind === 'look' ? 'needs a look' : st.found ? 'not set up, found on this machine' : 'not set up');
+  /** Lower case words without accents: what a search compares. */
+  const words = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+
+  /** #connect: every system as an equal card, by heading, with a search on top. */
+  async function pick(d, cn, qs) {
+    const r = await api('GET', '/api/connect/systems').catch((e) => { if (e.message === 'sign in') throw e; return { systems: [] }; });
+    const keep = [...qs].filter(([k]) => k !== 'q').length ? `?${new URLSearchParams([...qs].filter(([k]) => k !== 'q'))}` : '';
+    const cards = allCards(d, cn).map((c) => {
+      const s = c.sys ? d.systems.find((x) => x.id === c.sys) : null;
+      const p = c.prov && cn ? cn.providers.find((x) => x.id === c.prov) : null;
+      if (c.sys && !s) return null;
+      const title = c.title || (s ? s.title : p ? p.title : c.id);
+      const st = standing(c, d, cn, r);
+      const form = c.sys ? `#connect/${c.sys}${keep}` : `#connect/other/${encodeURIComponent(c.prov)}`;
+      const line = c.line || (s ? s.line : p ? p.what : '');
+      const main = h('a', { class: 'cn-pmain', href: st.n ? st.href : form, 'data-connect-open': st.n ? 'connections' : 'form', 'aria-label': `${title}: ${chipWords(st)}. ${line}`, title: p && p.what ? p.what : line },
+        mark(c.id), h('span', { class: 'cn-pt' }, title), h('span', { class: 'cn-pl' }, line), chipOf(st));
+      const el = h('div', { class: 'card cn-pcard', 'data-connect-card': c.id, 'data-state': st.kind, ...(c.sys ? { 'data-connect-system': c.sys } : { 'data-provider': c.prov }) },
+        main, st.n ? h('a', { class: 'cn-another', href: form, 'data-connect-another': c.id, 'aria-label': `Connect another ${title}` }, '+ Another') : null);
+      return { c, el, text: words([title, line, c.find, (GROUPS.find(([k]) => k === c.group) || [])[1], c.id].join(' ')) };
+    }).filter(Boolean);
+    const secs = GROUPS.map(([k, label]) => {
+      const mine = cards.filter((x) => x.c.group === k);
+      if (!mine.length) return null;
+      const hid = `cn-sec-${k}`;
+      return { k, mine, el: h('section', { class: 'cn-sec', 'data-connect-group': k, 'aria-labelledby': hid }, h('h2', { id: hid }, label), h('div', { class: 'cn-pgrid', role: 'list' }, mine.map((x) => { x.el.setAttribute('role', 'listitem'); return x.el; }))) };
+    }).filter(Boolean);
+    const none = h('p', { class: 'cn-none muted', 'data-connect-none': '', hidden: '' });
+    const said = h('p', { class: 'vh', 'aria-live': 'polite', 'data-connect-count': '' });
+    const input = h('input', { type: 'search', value: qs.get('q') || '', placeholder: 'Find a system: GitHub, Postgres, k8s, Claude…', 'aria-label': 'Find a system to connect', autocomplete: 'off', spellcheck: 'false', 'data-connect-search': '' });
+    const shown = () => cards.filter((x) => !x.el.hidden);
+    const filter = () => {
+      const q = words(input.value).split(/\s+/).filter(Boolean);
+      for (const x of cards) x.el.hidden = !q.every((t) => x.text.includes(t));
+      for (const s of secs) s.el.hidden = s.mine.every((x) => x.el.hidden);
+      const n = shown().length;
+      none.hidden = !!n;
+      none.replaceChildren(`Nothing matches “${input.value.trim()}”. A system that is not here: `, h('a', { href: '#help/connections' }, 'what dop can connect'), '.');
+      said.textContent = q.length ? `${many(n, 'system', 'systems')} match` : '';
+    };
+    input.addEventListener('input', filter);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && input.value) { input.value = ''; filter(); e.preventDefault(); }
+      // one match left: Enter opens it
+      if (e.key === 'Enter') { const one = shown(); if (one.length === 1) { e.preventDefault(); one[0].el.querySelector('.cn-pmain').click(); } }
+    });
+    shell([crumbTrail(['Connections', HOME], 'Connect a system'), h('h1', {}, 'Connect a system'),
+      h('p', { class: 'sub' }, 'Pick what to connect. Then its sign-in, and what dop does with it: read its tickets or alerts, give its tools to agents. One save makes it all; what gives more access waits for approval.'),
+      h('div', { class: 'cn-find', role: 'search' }, svgOf('search'), input), said,
+      h('div', { 'data-connect-systems': String(cards.length) }, secs.map((s) => s.el)), none]);
+    if (input.value) filter();
+  }
+
+  // ---------------------------------------------------------------- the flow
+  /**
+   * #connect/other/<provider>[/<name>]: the form of a provider whose sign-in is stored as a connection (viewConnection);
+   * the name a credential expects comes filled in. #connect/other itself, the old "Something else" list, is #connect now.
    */
   async function other(pid, wanted) {
     if (pid) return viewConnection(null, { provider: pid, wanted });
-    const [d, cn] = await Promise.all([api('GET', '/api/connect'), api('GET', '/api/connections')]);
-    const list = otherProviders(d, cn);
-    // short tiles (owner 2026-12-27): three lines of what each is, the whole text on its page and in the tip
-    const group = (title, l) => (l.length ? [h('h2', {}, title), h('div', { class: 'conns' }, l.map((p) => h('a', { class: 'card conn', href: `#connect/other/${p.id}`, 'data-provider': p.id, title: p.what }, mono(p.id), h('div', { class: 'body' }, h('div', { class: 'ti' }, p.title), h('div', { class: 'muted clamp3' }, p.what)))))] : null);
-    shell([crumbTrail(['Connections', HOME], ['Connect a system', '#connect'], 'Something else'), h('h1', { 'data-connect-other-page': '' }, 'Something else'),
-      h('p', { class: 'sub' }, 'Its sign-in is stored as a connection, encrypted; a resource that names it uses it. GitHub, GitLab, Gitea, Jira, Slack and the other systems with a card take their token in ', h('a', { href: '#connect' }, 'Connect a system'), '.'),
-      group('Tickets and the model', list.filter((p) => p.usedBy === 'core' && p.group !== 'monitoring')), group('For agents', list.filter((p) => p.usedBy === 'agents')),
-      group('Monitoring (read-only, optional)', list.filter((p) => p.group === 'monitoring')),
-      group('Stored, not used yet', list.filter((p) => p.usedBy === 'stored'))]);
+    location.replace('#connect');
   }
 
   async function flow(arg, q) {
@@ -102,18 +278,7 @@
     const [d, cards, cn] = await Promise.all([api('GET', '/api/connect'), api('GET', '/api/connect/cards').catch(() => ({ cards: [] })), api('GET', '/api/connections').catch((e) => { if (e.message === 'sign in') throw e; return null; })]);
     const back = crumbTrail(['Connections', HOME], 'Connect a system');
     const sys = arg ? d.systems.find((s) => s.id === arg) : null;
-    if (!sys) {
-      const keep = qs.toString() ? `?${qs}` : '';
-      shell([back, h('h1', {}, 'Connect a system'),
-        h('p', { class: 'sub' }, 'Pick what to connect. Then its sign-in, and what dop does with it: read its tickets or alerts, give its tools to agents. One save makes it all; what gives more access waits for approval.'),
-        h('div', { class: 'cn-grid', 'data-connect-systems': String(d.systems.length) }, d.systems.map((s) => h('a', { class: 'card cn-sys', href: `#connect/${s.id}${keep}`, 'data-connect-system': s.id },
-          icon(s.id, s.credentials.length || s.found.length ? 'ok' : 'unset'), h('div', {}, h('b', {}, s.title), h('div', { class: 'muted' }, s.line),
-            s.credentials.length ? h('div', { class: 'muted small' }, `${many(s.credentials.length, 'sign-in', 'sign-ins')} here`) : s.found.length ? h('div', { class: 'muted small' }, 'found on this machine') : null)))),
-        // every other system (Jenkins, plain Git, a database, a model): its secret stored as a connection, then used by a resource
-        h('p', { class: 'muted', 'data-connect-other': '' }, 'Something else, like Jenkins, a database, a cloud or a model provider: ',
-          h('a', { href: '#connect/other', 'data-connect-other-link': '' }, 'store its sign-in as a connection →'))]);
-      return;
-    }
+    if (!sys) return pick(d, cn, qs);
     const edit = qs.get('credential');
     const card = edit ? cards.cards.find((c) => c.credential === edit) : null;
     // a new token, typed here (owner 2026-12-29: the stored-connection form folded into this flow): the provider's fields
@@ -240,9 +405,9 @@
           const live = r.parts.filter((p) => !p.unchanged);
           // replaceChildren writes a null as the text "null": only the parts there are
           planEl.replaceChildren(...[
-            live.length ? h('div', {}, h('b', {}, 'One save makes:'), h('ul', {}, live.map((p) => h('li', { 'data-connect-part': `${p.kind}/${p.name}` }, `${p.isNew ? 'new ' : ''}${p.kind} ${p.name}: ${p.what}`, p.tier === 'W1' ? h('span', { class: 'pill you', style: 'margin-left:6px' }, 'needs approval') : null))))
+            live.length ? h('div', {}, h('b', {}, 'One save makes:'), h('ul', {}, live.map((p) => h('li', { 'data-connect-part': `${p.kind}/${p.name}` }, `${p.isNew ? 'new ' : ''}${p.kind} ${p.name}: ${p.what}`, p.tier === 'W1' && !r.direct ? h('span', { class: 'pill you', style: 'margin-left:6px' }, 'needs approval') : null))))
               : h('div', { 'data-connect-nothing': '' }, 'Nothing to change: it is connected like this already.'),
-            live.length ? h('div', { class: 'muted', 'data-connect-approval': r.approval ? 'one' : 'none' }, r.approval ? 'It gives more access: the whole of it is ONE proposal; nothing is in force until a person approves it.' : 'In force at once: nothing here needs approval.') : null].filter(Boolean));
+            live.length ? h('div', { class: 'muted', 'data-connect-approval': r.approval ? 'one' : r.direct ? 'direct' : 'none' }, r.approval ? 'It gives more access: the whole of it is ONE proposal; nothing is in force until a person approves it.' : r.direct ? 'In force at once: the agents\' tools need approval, and you may approve them yourself.' : 'In force at once: nothing here needs approval.') : null].filter(Boolean));
           save.disabled = !live.length;
         } catch (e) {
           if (n !== seq) return;
@@ -281,7 +446,7 @@
         }
       }
     });
-    shell([back, h('h1', { 'data-connect-title': sys.id }, icon(sys.id), ' ', edit ? `${sys.title}: ${edit}` : `Connect ${sys.title}`),
+    shell([back, h('h1', { 'data-connect-title': sys.id }, mark(sys.id), ' ', edit ? `${sys.title}: ${edit}` : `Connect ${sys.title}`),
       h('p', { class: 'sub' }, sys.line, ' · ', h('a', { href: `#connect${qs.get('agent') ? `?agent=${encodeURIComponent(qs.get('agent'))}` : ''}` }, 'another system')),
       signIn, uses.length ? what : null,
       h('section', { class: 'card cn-step', 'data-connect-step': 'save' }, h('h3', {}, h('span', { class: 'n' }, uses.length ? '3' : '2'), 'One save'), planEl, h('div', { class: 'row', style: 'margin-top:10px' }, save)), out]);
@@ -426,31 +591,48 @@
   }
 
   function toolsTab(g, sys, agents) {
+    const kit = window.dopAgents && window.dopAgents.tools;
+    const tg = g.toolGrants || null;
     const rows = g.tools.map((t) => {
       const lv = new Map(t.agents.map((a) => [a.name, a.level]));
+      const pend = new Map(t.agents.filter((a) => a.pending).map((a) => [a.name, a.pending]));
+      // the agent's other tools of this system that are on: none, and Off asks first
+      const last = (name) => !g.tools.some((x) => x.server !== t.server && x.agents.some((y) => y.name === name && y.level !== 'off'));
       const sw = (a) => {
         const cur = lv.get(a.name) || 'off';
+        const p = pend.get(a.name);
+        const ask = h('div', { 'data-tool-ask': `${t.server}/${a.name}` }, kit ? kit.offLine(a.name, t.server) : null);
         const grp = h('div', { class: 'cn-lv', role: 'group', 'aria-label': `${t.server} for ${a.title || a.name}`, 'data-cn-agent-switch': a.name });
+        const go = async (k) => {
+          for (const x of grp.children) x.disabled = true;
+          try {
+            const r = await api('POST', `/api/agents/${encodeURIComponent(a.name)}/tools`, { server: t.server, level: k });
+            if (kit) kit.remember(a.name, t.server, r);
+            toast(kit ? kit.savedWord(r, t.server, a.name, k) : r.status === 'proposed' ? `Proposal #${r.id} waits for approval` : `${t.server} for ${a.name}: in force`);
+            if (window.dopAgents) window.dopAgents.reset();
+            refresh();
+          } catch (e) { failed(e); for (const x of grp.children) x.disabled = false; }
+        };
         for (const [k, label] of [['off', 'Off'], ['read', 'Read'], ['write', 'Read + write']]) {
-          const b = h('button', { type: 'button', 'aria-pressed': String(cur === k), 'data-cn-level': k }, label);
-          b.addEventListener('click', async () => {
+          const none = (k === 'write' && t.writes === 0) || (k === 'read' && t.reads === 0);
+          const b = h('button', { type: 'button', 'aria-pressed': String(cur === k), 'data-cn-level': k, disabled: none || (p && k !== 'off') ? '' : null, ...(none ? { title: k === 'write' ? `${t.server} has no write commands${t.writeIn ? `: they are in ${t.writeIn.join(', ')}` : ''}` : `${t.server} has no read-only tools` } : {}) }, label);
+          b.addEventListener('click', () => {
             if (cur === k) return;
-            for (const x of grp.children) x.disabled = true;
-            try {
-              const r = await api('POST', `/api/agents/${encodeURIComponent(a.name)}/tools`, { server: t.server, level: k });
-              toast(r.status === 'proposed' ? `Proposal #${r.id} waits for approval` : k === 'off' ? `${t.server}: off for ${a.name}, at once` : `${t.server} for ${a.name}: in force`);
-              if (window.dopAgents) window.dopAgents.reset();
-              refresh();
-            } catch (e) { failed(e); for (const x of grp.children) x.disabled = false; }
+            if (k === 'off' && kit && last(a.name)) { kit.askOff(ask, a.name, t.server, () => go(k)); return; }
+            go(k);
           });
           grp.append(b);
         }
-        return h('div', { class: 'cn-trow', 'data-cn-tool-agent': `${t.server}/${a.name}`, 'data-level': cur }, h('span', {}, h('a', { href: `#settings/ai/agents/${encodeURIComponent(a.name)}` }, a.title || a.name), cur === 'custom' ? h('span', { class: 'muted small' }, ' · custom tools') : null), grp);
+        return h('div', { class: 'cn-trow-wrap' },
+          h('div', { class: 'cn-trow', 'data-cn-tool-agent': `${t.server}/${a.name}`, 'data-level': cur }, h('span', {}, h('a', { href: `#settings/ai/agents/${encodeURIComponent(a.name)}` }, a.title || a.name), h('span', { class: 'muted small', 'data-cn-level-now': cur }, ` · ${cur === 'custom' ? 'custom tools' : cur === 'off' ? 'off' : cur === 'read' ? 'read' : 'read + write'}`)), grp),
+          p && kit ? kit.pendingLine(a.name, t.server, p, cur, () => refresh()) : null, ask, kit ? kit.undoBar(a.name, t.server, () => refresh()) : null);
       };
       return h('section', { class: 'card cn-step', 'data-cn-tool': t.server },
         h('h3', {}, t.title, h('span', { class: 'muted small' }, ` ${t.server}${t.credential ? ` · signs in with ${t.credential}` : ''}`)),
+        t.writes === 0 && t.reads && kit ? kit.noWriteLine(t.server, { sys: sys ? sys.id : g.id, type: t.type, title: g.title, credential: t.credential, writeIn: t.writeIn }) : null,
         h('div', { class: 'cn-trows' }, agents.filter((a) => a.role !== 'arbiter').map(sw)),
-        h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Read gives its read-only tools; Read + write adds the ones that change things, which still wait for approval when they run. Taking away is at once; giving more waits for approval.'));
+        h('p', { class: 'muted small', style: 'margin:8px 0 0', 'data-cn-tools-how': tg && tg.you ? 'direct' : 'propose' }, 'Read gives its read-only tools; Read + write adds the ones that change things, which still wait for approval when they run. ',
+          tg && tg.you ? 'A switch is in force at once (you may approve it yourself); Undo stays on the row for 10 seconds.' : `Taking away is at once; giving more waits for approval${tg && tg.why ? ` (${tg.why})` : ''}.`));
     });
     return [rows.length ? h('div', { 'data-cn-tools': String(rows.length) }, rows) : h('p', { class: 'muted', 'data-cn-tools': '0' }, `No tools of ${g.title} for agents yet.`),
       sys && sys.tools ? h('p', { class: 'small' }, h('a', { href: `#connect/${sys.id}`, 'data-cn-tools-add': '' }, `Give its tools to agents →`)) : null];
@@ -484,8 +666,12 @@
   /** #connections/<system>[/<tab>]: the system's page, in tabs. */
   async function system(id, tab, q) {
     const qs = new URLSearchParams((q || '').replace(/^\?/, ''));
-    const [r, d, probes] = await Promise.all([api('GET', '/api/connect/systems'), api('GET', '/api/connect'), api('GET', '/api/credentials').catch((e) => { if (e.message === 'sign in') throw e; return []; })]);
+    // a code host's page counts the repositories dop reads there (Connections → Repositories, narrowed to it)
+    const hosts = { gitea: 1, github: 1, bitbucket: 1 };
+    const [r, d, probes, rp] = await Promise.all([api('GET', '/api/connect/systems'), api('GET', '/api/connect'), api('GET', '/api/credentials').catch((e) => { if (e.message === 'sign in') throw e; return []; }),
+      hosts[id] ? api('GET', '/api/repositories').catch(() => null) : null]);
     const sys = d.systems.find((s) => s.id === id) || null;
+    const nRepos = rp ? rp.repos.filter((x) => x.host === id).length : null;
     const found = r.systems.find((x) => x.id === id);
     // a model's sign-in (#connections/claude) is on Models; one nothing uses in All sign-ins
     const to = found ? null : elsewhere(r, id);
@@ -500,7 +686,8 @@
     shell([...cnHead(null), crumbTrail(['Connections', '#connections'], g.title),
       h('div', { class: 'cn-shd', 'data-cn-system': id, 'data-state': g.state }, icon(ICON[id] ? id : 'other', ring(g.state)),
         h('div', {}, h('h2', {}, g.title), h('div', { class: 'muted' }, h('span', { class: stateCls(g.state), 'data-cn-state': g.state }, groupWord(g)), g.line ? ` · ${g.line}` : ''),
-          g.warning ? h('div', { class: 'small', 'data-cn-warning': '' }, g.warning.replace(/\/(api\/sources\/[a-z0-9-]+\/alertmanager)/, (_, p) => hookUrl(p))) : null)),
+          g.warning ? h('div', { class: 'small', 'data-cn-warning': '' }, g.warning.replace(/\/(api\/sources\/[a-z0-9-]+\/alertmanager)/, (_, p) => hookUrl(p))) : null,
+          nRepos === null ? null : h('div', { class: 'small' }, h('a', { href: `#connections/repositories?host=${id}`, 'data-cn-repos': String(nRepos) }, `Repositories (${nRepos}) →`)))),
       tabs, h('div', { class: 'cn-tab', 'data-cn-panel': cur }, body)]);
     const open = qs.get('credential');
     if (open && cur === 'sign-in') { const el = document.getElementById(`cn-${open}`); if (el) el.scrollIntoView({ block: 'center' }); }
@@ -508,5 +695,5 @@
   /** The old Settings → AI → Connections: every system now (a credential's card is on its system's page). */
   async function cards(rest) { location.replace(rest ? `#connections?credential=${encodeURIComponent(rest)}` : '#connections'); }
 
-  window.dopConnect = { flow, cards, systems, system };
+  window.dopConnect = { flow, cards, systems, system, mark };
 })();

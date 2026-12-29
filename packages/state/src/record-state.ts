@@ -391,8 +391,10 @@ export class RecordStateStore implements StateStore {
   private tailSince(since: number): AuditRow[] | undefined {
     const d = this.sh;
     const tail = this.auditTailRows(d);
-    if (!tail || !d.monotone) return undefined;
+    if (!tail) return undefined;
     if (!tail.length) return this.auditHead(d).seq ? undefined : [];
+    // the whole chain is in memory (it starts at seq 1): a clock that stepped back (times not in order) changes nothing
+    if (!d.monotone) return tail[0]!.seq === 1 ? tail.filter((r) => r.at >= since) : undefined;
     if (tail[0]!.seq !== 1 && since <= tail[0]!.at) return undefined;
     let lo = 0, hi = tail.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (tail[m]!.at < since) lo = m + 1; else hi = m; }
@@ -1266,8 +1268,9 @@ export class RecordStateStore implements StateStore {
     return this.tx((w) => { const cur = t.getId(id); return cur && ok(cur) ? w.update(t, cur, set(cur)) : undefined; });
   }
 
-  setOutboxText(id: number, x: Pick<OutboxDraft, 'text' | 'source' | 'versions'> & Partial<Pick<OutboxDraft, 'lang'>>): OutboxDraft | undefined {
-    const r = this.outboxStep(id, (c) => c.status === 'draft', (c) => ({ text: x.text, source: x.source, versions: JSON.stringify(x.versions), lang: x.lang ?? c.lang, updated: this.now() }));
+  setOutboxText(id: number, x: Pick<OutboxDraft, 'text' | 'source' | 'versions'> & Partial<Pick<OutboxDraft, 'lang' | 'facts'>>): OutboxDraft | undefined {
+    const r = this.outboxStep(id, (c) => c.status === 'draft', (c) => ({ text: x.text, source: x.source, versions: JSON.stringify(x.versions), lang: x.lang ?? c.lang,
+      ...(x.facts ? { facts: JSON.stringify(x.facts) } : {}), updated: this.now() }));
     return r ? this.toOutbox(r) : undefined;
   }
 

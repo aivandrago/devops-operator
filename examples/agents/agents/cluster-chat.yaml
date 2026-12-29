@@ -9,4 +9,5 @@ spec:
   tools:
     - server: cluster
       allow: [list, get, logs, events]
-  limits: { maxTurns: 20, budgetUsd: 0.5 }
+  # a reply's cost limit is the Policy's chat.usdPerReply (default 2 USD)
+  limits: { maxTurns: 20 }

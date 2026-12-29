@@ -18,7 +18,7 @@
  * `knowledge.recheck`.
  */
 import type { Catalogue } from '@devops-operator/resources';
-import { KnowledgeError, type Fact, type KnowledgeStore, type StateStore } from '@devops-operator/state';
+import { KnowledgeError, MAX_BASIS, claimOf, type Fact, type KnowledgeStore, type StateStore } from '@devops-operator/state';
 import { KnowledgeTree } from './knowledge.js';
 import type { KubeApi } from './k8s.js';
 import type { ModelPort } from './model.js';
@@ -148,7 +148,7 @@ export class Recheck {
     const fresh = (f: Fact) => { const s = stamps.get(f.id); return !!s && (this.now - s.at < RECHECK_AGAIN_MS || (s.verdict === 'same' && f.status === 'confirmed')); };
     const all = this.o.know.listFacts({ status: ['proposed', 'confirmed'], limit: 5000 }).filter((f) => !f.node.startsWith('task:') && tree.has(f.node));
     const unsure = all.filter((f) => f.status === 'proposed' && (f.source.kind === 'learned' || f.source.kind === 'agent') && !f.replaces && !fresh(f));
-    const stale = all.filter((f) => f.status === 'confirmed' && this.now - f.updated > RECHECK_STALE_MS && !fresh(f));
+    const stale = all.filter((f) => f.status === 'confirmed' && this.now - Math.max(f.updated, f.source.claim?.sure?.at ?? 0) > RECHECK_STALE_MS && !fresh(f));
     return [...unsure, ...stale].slice(0, limit);
   }
 
@@ -214,6 +214,8 @@ export class Recheck {
         if (f.status === 'proposed') {
           try { this.o.know.decideFact(f.id, 'confirmed', 'recheck'); } catch (e) { if (!(e instanceof KnowledgeError)) throw e; stamp(f, 'unknown', refs); continue; }
         }
+        // what the system answered then, as a ground (SPEC §5.6.22): the last one of these systems
+        this.o.know.setClaim(f.id, (c) => ({ ...c, basis: [...claimOf(f).basis.filter((g) => !(g.kind === 'system' && g.by === refs.join(', '))), { kind: 'system' as const, by: refs.join(', '), quote, at: this.now }].slice(-MAX_BASIS) }), 'recheck');
         stamp(f, 'same', refs, { quote });
         continue;
       }

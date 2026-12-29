@@ -8,6 +8,7 @@ import { readOnlyGit, referenceSource } from './kinds.js';
 import type { Agent, CloudAccount, Credential, Intake, Kind, ModelConfig, ModelProvider, ModelsSettings, OrgUnit, Playbook, Policy, Service, Source, ToolServer, Workspace } from './kinds.js';
 import { allowSelects, globMatch, globToRegExp } from './glob.js';
 import { canonicalJson, sha256 } from './hash.js';
+import { agentGitSignIn, gitScopeRefused, type GitHost } from './git-signin.js';
 
 const REQUIRED_BY_CREDENTIAL: Record<Credential['spec']['type'], (keyof Credential['spec'])[]> = {
   'aws-sts': ['roleArn', 'source'],
@@ -465,6 +466,20 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         const ids = p.spec.steps.map((s) => s.id);
         const dup = ids.filter((n, i) => ids.indexOf(n) !== i);
         if (dup.length) e.errors.push(`spec.steps: duplicate step ids ${[...new Set(dup)].join(', ')}`);
+        // a checkout or a pull request without a credential signs in with the agent's own connection of that host (SPEC §8.1)
+        const inherit = (host: GitHost, field: string, repo: string | undefined, write: boolean) => {
+          const a = agent?.resource as Agent | undefined;
+          if (!a) return;
+          const look = {
+            server: (n: string) => (resolve(e, 'ToolServer', n)?.resource as ToolServer | undefined)?.spec,
+            credential: (n: string) => (resolve(e, 'Credential', n)?.resource as Credential | undefined)?.spec,
+          };
+          const r = agentGitSignIn(p.spec.agent, a.spec, host, look);
+          if ('error' in r) { e.errors.push(`${field}: ${r.error}`); return; }
+          // a fixed repository outside the agent's scope: the step would block when it runs; {{input}} is checked at plan time
+          const why = repo && !repo.includes('{{') ? gitScopeRefused(p.spec.agent, r.signIn, repo, write) : undefined;
+          if (why) e.warnings.push(`${field}: ${why}`);
+        };
         p.spec.steps.forEach((s, i) => {
           if (s.tier === 'X') e.errors.push(`spec.steps[${i}] (${s.id}): an X step can never run`);
           if (s.credential && s.credential !== 'from-environment') need(e, 'Credential', s.credential, `spec.steps[${i}].credential`);
@@ -485,7 +500,7 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
             if (s.change) e.errors.push(`spec.steps[${i}] (${s.id}): a step has a change or an output, not both`);
             if (s.runBy === 'core') e.errors.push(`spec.steps[${i}] (${s.id}): an agent drafts an output; core writes it`);
             if (vcs && !o.host) e.errors.push(`spec.steps[${i}].output.host: a ${o.kind} is written to github or gitea`);
-            if (vcs && !o.credential) e.errors.push(`spec.steps[${i}].output.credential: a ${o.kind} needs the credential core writes with`);
+            if (vcs && o.host && !o.credential) inherit(o.host, `spec.steps[${i}].output`, o.repo, true);
             if (!vcs && (o.host || o.credential || o.repo)) e.errors.push(`spec.steps[${i}].output: a ${o.kind} takes no host, credential or repo`);
             if (o.repo && !/^([A-Za-z0-9_.-]+|\{\{\s*[A-Za-z0-9_-]+\s*\}\})\/([A-Za-z0-9_.-]+|\{\{\s*[A-Za-z0-9_-]+\s*\}\})$|^\{\{\s*[A-Za-z0-9_-]+\s*\}\}$/.test(o.repo)) e.errors.push(`spec.steps[${i}].output.repo: owner/name or {{input}}`);
             const c = o.credential ? need(e, 'Credential', o.credential, `spec.steps[${i}].output.credential`)?.resource as Credential | undefined : undefined;
@@ -518,7 +533,8 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
             if (!/^([A-Za-z0-9_.-]+|\{\{\s*[A-Za-z0-9_-]+\s*\}\})\/([A-Za-z0-9_.-]+|\{\{\s*[A-Za-z0-9_-]+\s*\}\})$|^\{\{\s*[A-Za-z0-9_-]+\s*\}\}$/.test(k.repo)) e.errors.push(`spec.steps[${i}].checkout.repo: owner/name or {{input}}`);
             if (k.ref && k.pullRequest) e.errors.push(`spec.steps[${i}].checkout: ref or pullRequest, not both`);
             if (k.dir === '.dop') e.errors.push(`spec.steps[${i}].checkout.dir: not the credentials folder`);
-            const c = need(e, 'Credential', k.credential, `spec.steps[${i}].checkout.credential`)?.resource as Credential | undefined;
+            if (!k.credential) inherit(k.host, `spec.steps[${i}].checkout`, k.repo, false);
+            const c = k.credential ? need(e, 'Credential', k.credential, `spec.steps[${i}].checkout.credential`)?.resource as Credential | undefined : undefined;
             const want = k.host === 'gitea' ? ['gitea-token'] : ['github-app', 'github-token'];
             if (c && !want.includes(c.spec.type)) e.errors.push(`spec.steps[${i}].checkout.credential: "${k.credential}" is a ${c.spec.type} credential; ${k.host} needs ${want.join(' or ')}`);
           }

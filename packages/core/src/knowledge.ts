@@ -9,6 +9,7 @@
  * - `knowledgeTools`: search_knowledge, read_doc and propose_fact, within the same scopes.
  * - `narrowAgent`: the tools of a step: the agent's allow list ∩ the service's tool servers. Never wider.
  */
+import { claimNote, newClaim } from './knowledge-claim.js';
 import type { Agent, Catalogue, OrgUnit, Policy, Service, Workspace } from '@devops-operator/resources';
 import { globMatch } from '@devops-operator/resources';
 import { KNOWLEDGE_NODE, tokensOf, type Fact, type KnowledgeHit, type KnowledgeStore, type LearnedItem, type LearnedOrigin, type StateStore } from '@devops-operator/state';
@@ -342,7 +343,11 @@ export function resolveTaskService(store: StateStore, cat: Catalogue, workspace:
 
 // ---------------------------------------------------------------- scopes
 /** Which nodes a task's step may read: its service and the nodes under it, the nodes above, its dependencies (1 hop), its scratchpad. */
-export interface Scopes { own: string[]; ancestors: string[]; deps: string[]; task: string; service?: string }
+export interface Scopes {
+  own: string[]; ancestors: string[]; deps: string[]; task: string; service?: string;
+  /** May this task's agent be given (and search and read) knowledge-base files labelled internal (Policy knowledge.internal.agents)? */
+  internal?: boolean;
+}
 
 export function scopesOf(tree: KnowledgeTree, task: string, service: string | undefined, read?: string[]): Scopes {
   const sid = service && tree.has(serviceNode(service)) ? serviceNode(service) : undefined;
@@ -376,6 +381,8 @@ export interface ContextItem {
   score?: number;
   /** One line for people: the fact's start, or repo path › heading. */
   label: string;
+  /** A chunk of a knowledge base: the knowledge as of — the commit its file was read at and its content hash, `<commit12>:<hash12>`. */
+  asOf?: string;
 }
 
 export interface Assembled {
@@ -399,7 +406,7 @@ export function knowledgeBudget(cat: Catalogue, workspace: string): number {
   return pol?.spec.context?.knowledgeTokens ?? ws?.spec.context?.knowledgeTokens ?? DEFAULT_KNOWLEDGE_TOKENS;
 }
 
-const factLine = (f: { id: number; text: string }, where: string) => `[F${f.id}] (${where}) ${f.text}`;
+const factLine = (f: { id: number; text: string }, where: string, note = '') => `[F${f.id}] (${where}) ${f.text}${note}`;
 const chunkLine = (c: { id: number; repo?: string; path?: string; heading?: string; text: string }) => `[D${c.id}] ${c.repo?.replace(/^[a-z]+:/, '') ?? ''} ${c.path ?? ''}${c.heading ? ` › ${c.heading}` : ''}\n${c.text}`;
 
 /**
@@ -427,7 +434,7 @@ export function assembleKnowledge(o: { tree: KnowledgeTree; know: KnowledgeStore
     lines.push(line);
   };
   const fact = (f: Fact | KnowledgeHit, why: ContextItem['why'], must: boolean, score?: number) =>
-    add({ ref: `F${f.id}`, kind: 'fact', id: f.id, node: f.node, why, ...(score !== undefined ? { score } : {}), label: f.text.slice(0, 120) }, factLine(f, where(f.node)), must);
+    add({ ref: `F${f.id}`, kind: 'fact', id: f.id, node: f.node, why, ...(score !== undefined ? { score } : {}), label: f.text.slice(0, 120) }, factLine(f, where(f.node), claimNote('source' in f ? f : know.getFact(f.id))), must);
   if (o.budget > 0) {
     for (const f of know.listFacts({ nodes: [scopes.task], status: ['confirmed'] }).filter((x) => !x.expires || x.expires > Date.now()).reverse()) fact(f, 'task', true);
     const always = know.alwaysOn([...scopes.own, ...scopes.ancestors]);
@@ -436,7 +443,7 @@ export function assembleKnowledge(o: { tree: KnowledgeTree; know: KnowledgeStore
     const hits: (KnowledgeHit & { why: ContextItem['why']; rank: number })[] = [];
     const search = (nodes: string[], limit: number, why: ContextItem['why'], weight: number) => {
       if (!nodes.length || !o.query.trim()) return;
-      for (const h of know.search({ text: o.query, nodes, limit })) hits.push({ ...h, why, rank: h.score * weight });
+      for (const h of know.search({ text: o.query, nodes, limit, ...(scopes.internal ? { internal: true } : {}) })) hits.push({ ...h, why, rank: h.score * weight });
     };
     search(scopes.own, 20, 'own', 1);
     search(scopes.ancestors, 3, 'ancestor', 0.8);
@@ -444,7 +451,11 @@ export function assembleKnowledge(o: { tree: KnowledgeTree; know: KnowledgeStore
     for (const h of hits.sort((a, b) => b.rank - a.rank)) {
       if (h.kind === 'fact') fact(h, h.why, false, h.score);
       else if (h.path?.startsWith('.dop/skills/')) continue;   // a team's skills have their own budget (SPEC §5.20.4)
-      else add({ ref: `D${h.id}`, kind: 'chunk', id: h.id, node: h.node, why: h.why, score: h.score, label: `${h.repo?.replace(/^[a-z]+:/, '')} ${h.path}${h.heading ? ` › ${h.heading}` : ''}` }, chunkLine(h), false);
+      else {
+        const kb = scopes.internal !== undefined || h.path !== undefined ? know.getChunk(h.id, { internal: !!scopes.internal }) : undefined;
+        const asOf = kb && kb.service.startsWith('.kb:') ? `${kb.commit.slice(0, 12)}:${kb.hash.slice(0, 12)}` : undefined;
+        add({ ref: `D${h.id}`, kind: 'chunk', id: h.id, node: h.node, why: h.why, score: h.score, label: `${h.repo?.replace(/^[a-z]+:/, '')} ${h.path}${h.heading ? ` › ${h.heading}` : ''}`, ...(asOf ? { asOf } : {}) }, chunkLine(h), false);
+      }
     }
   }
   if (o.count !== false) {
@@ -478,19 +489,20 @@ export function knowledgeTools(o: { tree: KnowledgeTree; know: KnowledgeStore; s
         }
         const limit = 8;
         let hits: KnowledgeHit[];
-        if (i.where === 'dependencies') hits = know.search({ text: i.query!, nodes: scopes.deps, limit });
-        else if (i.where === 'all') hits = know.search({ text: i.query!, nodes: readable, limit });
+        const int = scopes.internal ? { internal: true } : {};
+        if (i.where === 'dependencies') hits = know.search({ text: i.query!, nodes: scopes.deps, limit, ...int });
+        else if (i.where === 'all') hits = know.search({ text: i.query!, nodes: readable, limit, ...int });
         else {
           // the task's own service subtree (and its scratchpad) first; the teams and the company above fill up the rest
-          const own = know.search({ text: i.query!, nodes: [...scopes.own, scopes.task], limit });
-          const up = own.length < limit && scopes.ancestors.length ? know.search({ text: i.query!, nodes: scopes.ancestors, limit: limit - own.length }) : [];
+          const own = know.search({ text: i.query!, nodes: [...scopes.own, scopes.task], limit, ...int });
+          const up = own.length < limit && scopes.ancestors.length ? know.search({ text: i.query!, nodes: scopes.ancestors, limit: limit - own.length, ...int }) : [];
           hits = [...own, ...up];
         }
         o.audit('knowledge.search', { step: o.step, query: i.query!.slice(0, 200), hits: hits.map((h) => `${h.kind === 'fact' ? 'F' : 'D'}${h.id}`), costUsd: 0 });
         know.markRead('fact', hits.filter((h) => h.kind === 'fact').map((h) => h.id));
         know.markRead('chunk', hits.filter((h) => h.kind === 'chunk').map((h) => h.id));
         if (!hits.length) return { text: 'nothing found: try other words; when only a person knows it, ask_person (if offered)' };
-        return { text: hits.map((h) => (h.kind === 'fact' ? factLine(h, o.tree.labelOf(h.node)) : chunkLine({ ...h, text: h.text.slice(0, 1200) }))).join('\n\n') };
+        return { text: hits.map((h) => (h.kind === 'fact' ? factLine(h, o.tree.labelOf(h.node), claimNote(know.getFact(h.id), true)) : chunkLine({ ...h, text: h.text.slice(0, 1200) }))).join('\n\n') };
       },
     },
     {
@@ -499,12 +511,13 @@ export function knowledgeTools(o: { tree: KnowledgeTree; know: KnowledgeStore; s
       schema: s({ id: 'the id of a chunk, e.g. D12', whole: '"true": the whole file the chunk is from' }, ['id']),
       run: async (i) => {
         const m = /^D?(\d{1,12})$/i.exec(i.id!.trim());
-        const c = m ? know.getChunk(Number(m[1])) : undefined;
+        const c = m ? know.getChunk(Number(m[1]), { internal: !!scopes.internal }) : undefined;
         if (!c || !readable.includes(c.node)) return { text: `no document ${i.id} for this task`, isError: true };
-        o.audit('knowledge.read', { step: o.step, id: `D${c.id}`, whole: i.whole === 'true' });
+        // the knowledge as of: the commit the file was read at and the chunk's content hash (old text is in git by that commit)
+        o.audit('knowledge.read', { step: o.step, id: `D${c.id}`, whole: i.whole === 'true', commit: c.commit, hash: c.hash.slice(0, 16) });
         know.markRead('chunk', [c.id]);
         if (i.whole !== 'true') return { text: chunkLine(c) };
-        const all = know.chunks({ service: c.service, repo: c.repo, path: c.path, limit: 500 });
+        const all = know.chunks({ service: c.service, repo: c.repo, path: c.path, limit: 500, internal: !!scopes.internal });
         const text = all.map((x) => `${x.heading ? `## ${x.heading}\n` : ''}${x.text}`).join('\n\n');
         return { text: `${c.repo.replace(/^[a-z]+:/, '')} ${c.path} at ${c.commit.slice(0, 12)}\n\n${text.length > 30_000 ? `${text.slice(0, 30_000)}\n… [cut]` : text}` };
       },
@@ -522,7 +535,9 @@ export function knowledgeTools(o: { tree: KnowledgeTree; know: KnowledgeStore; s
     tools.push({
       name: 'propose_fact',
       description: `Propose one short fact in plain words that the next task would need (a person confirms it before anyone reads it). Never a secret, a token, a password, personal data or raw log lines. Where: ${where.join(', ')}.`,
-      schema: s({ text: 'the fact, one or two sentences', where: `${where.join(', ')} (default ${where[0]})`, replaces: 'optional: the id of a fact it corrects, e.g. F12' }, ['text']),
+      schema: s({ text: 'the fact, one or two sentences', where: `${where.join(', ')} (default ${where[0]})`, replaces: 'optional: the id of a fact it corrects, e.g. F12',
+        doc: 'optional: the id of the document that says it, e.g. D12; needs quote', quote: 'with doc: the exact words of that document that say it, copied (checked by code)',
+        rests_on: 'optional: a confirmed fact it follows from, e.g. F12', said: 'optional: the person who said it, when one did', since: 'optional: the day it became true, 2026-12-31' }, ['text']),
       run: async (i) => {
         const node = targets[i.where ?? where[0]!];
         if (!node) return { text: `you may propose only to: ${where.join(', ')}`, isError: true };
@@ -531,7 +546,9 @@ export function knowledgeTools(o: { tree: KnowledgeTree; know: KnowledgeStore; s
         if (text !== raw) return { text: 'refused: it looks like it holds a secret. Facts never hold secrets.', isError: true };
         const rep = i.replaces ? Number(/^F?(\d{1,12})$/i.exec(i.replaces.trim())?.[1]) : undefined;
         try {
-          const f = know.addFact({ node, text, status: 'proposed', source: { kind: 'agent', by: o.agent, task: o.task, step: o.step }, ...(rep && know.getFact(rep) ? { replaces: rep } : {}) });
+          const basis = [...(i.doc || i.quote ? [{ doc: i.doc ?? '', quote: i.quote }] : []), ...(i.rests_on ? [{ fact: i.rests_on }] : [])];
+          const { claim } = newClaim(know, { said: i.said, from: i.since, basis }, Date.now(), (n) => readable.includes(n));
+          const f = know.addFact({ node, text, status: 'proposed', source: { kind: 'agent', by: o.agent, task: o.task, step: o.step, ...(claim ? { claim } : {}) }, ...(rep && know.getFact(rep) ? { replaces: rep } : {}) });
           o.audit('knowledge.proposed', { step: o.step, id: f.id, node, text: text.slice(0, 300) });
           return { text: `proposed as F${f.id}; a person confirms it` };
         } catch (e) { return { text: `not proposed: ${(e as Error).message}`, isError: true }; }

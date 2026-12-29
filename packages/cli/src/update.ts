@@ -16,6 +16,10 @@
  *      old version: the new version migrated the data at its first start, and an older dop refuses newer data.
  *
  * Nothing is changed before step 4; a refused checksum or signature stops there.
+ *
+ * The full dop of a release package (install.sh --full, full-install.ts) takes the new full package first (checked
+ * like the binary, unpacked beside the old one, `current` turned to it), then runs `dop local update` with it; if
+ * that fails, `current` turns back. `dop update` there only takes the new full package.
  * Node's own modules only: the client binary carries this file.
  */
 import { spawnSync } from 'node:child_process';
@@ -26,6 +30,7 @@ import { createInterface } from 'node:readline';
 import { captureRun, type Capture, type Env } from './container-engine.js';
 import { engineFor, IMAGE_NAMES, isCheckout, loadSettings, localDir, localUp, nctx, releaseFiles, runInherit, type LocalCtx, type LocalSettings } from './local-kit.js';
 import { nativePaths, parseEnvFile, pruneApps, selfIn, snapshot, startNative, stopNative, type NativeSettings } from './native-kit.js';
+import { currentVersion, FULL_INSTALL_CMD, fullName, pointCurrent, pruneFull, thisFullInstall, unpackFull, type FullInstall } from './full-install.js';
 import { checked, compareVersions, httpFeed, isVersion, latestVersion, notesBetween, notesLines, parseDigests, parseSums, releaseBase, type Channel, type Feed } from './release-feed.js';
 import { VERSION } from './tui/remote.js';
 
@@ -51,12 +56,15 @@ export interface UpdateCtx extends LocalCtx {
   fromFile?: (argv: string[], env: Env, file: string) => number;
   /** Runs the new binary with the terminal attached (its own `local up`). */
   runBinary?: (bin: string, args: string[]) => number;
+  /** The full package this dop runs from (install.sh --full); null: none (tests). Default: found from this file. */
+  fullInstall?: FullInstall | null;
 }
 
 export const UPDATE_HELP = `usage:
   dop update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge]
       this binary to the newest release: checked against the release's SHA256SUMS, as install.sh does
-      (and its signature with cosign, when cosign is here); the old one is kept as <path>.previous
+      (and its signature with cosign, when cosign is here); the old one is kept as <path>.previous;
+      the full dop (install.sh --full) takes the new full package, the old one stays beside it
   dop local update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge] [--engine docker|podman]
       dop on this machine too: a backup, the new binary and images (pulled by digest), a restart and a
       health check; back to the old binary, images and data by itself if it fails (docs/upgrade.md)
@@ -202,6 +210,37 @@ function swap(self: string, staged: string): void {
   renameSync(staged, self);
 }
 
+const fullOf = (c: UpdateCtx): FullInstall | undefined => (c.fullInstall === undefined ? thisFullInstall() : c.fullInstall ?? undefined);
+
+/** The new full package checked, unpacked beside the old one, run once and made `current`; returns its launcher. */
+async function takeFull(c: UpdateCtx, feed: Feed, fi: FullInstall, target: string): Promise<string> {
+  const file = fullName(target, c.os, c.arch);
+  if (!file) throw new Error(`no full dop for ${c.os ?? process.platform}-${c.arch ?? process.arch}`);
+  const p = await prepare(c, feed, target, { bin: file, images: false });
+  const launcher = unpackFull({ base: fi.base, version: target, tarball: p.bin!, ...(c.capture ? { run: (a: string[]) => c.capture!(a) } : {}) });
+  pointCurrent(fi.base, target);
+  c.io.out(`the full dop ${target} in ${join(fi.base, target)} (${p.how}); ${fi.mark.version} stays beside it (back: ln -sfn ${fi.mark.version} ${fi.current})`);
+  return launcher;
+}
+
+/**
+ * `dop local update` of the full dop when a newer release is out: the new full package first, then `dop local update`
+ * run with it (it updates the native core or the images); if that fails, `current` turns back to this version.
+ */
+async function fullThenLocal(c: UpdateCtx, f: Flags, fi: FullInstall, feed: Feed, target: string, setUp: boolean): Promise<number> {
+  const old = fi.mark.version;
+  let launcher: string;
+  try { launcher = await takeFull(c, feed, fi, target); } catch (e) { c.io.err(`dop local update: ${(e as Error).message}: nothing changed`); return 1; }
+  if (!setUp) { pruneFull(fi.base, [target, old]); c.io.out('dop is not set up on this machine yet: dop local up (or dop local up --native)'); return 0; }
+  const rc = (c.runBinary ?? defaultRunBinary)(launcher, ['local', 'update', '--yes', '--version', target, ...(f.engine ? ['--engine', f.engine] : []), ...(f.release ? ['--release'] : [])]);
+  if (rc !== 0) {
+    if (currentVersion(fi) === target) { pointCurrent(fi.base, old); c.io.err(`dop local update: the full dop is back on ${old} (${target} stays in ${join(fi.base, target)})`); }
+    return rc;
+  }
+  pruneFull(fi.base, [target, old]);
+  return 0;
+}
+
 /** `dop update`: this binary to a new release. */
 export async function selfUpdate(args: string[], c: UpdateCtx): Promise<number> {
   const env = c.env ?? process.env;
@@ -222,7 +261,17 @@ export async function selfUpdate(args: string[], c: UpdateCtx): Promise<number> 
   if (cmp > 0) await printNotes(c, feed, VERSION, target);
   if (f.check) { c.io.out(`to update: dop update${f.version ? ` --version ${target}` : f.channel === 'edge' ? ' --channel edge' : ''}`); return 0; }
   const self = c.self === undefined ? selfBinary() : c.self;
-  if (!self) { c.io.err('dop update: this dop is not the single binary (it runs from the npm package or an image), so it does not replace itself: docs/upgrade.md'); return 2; }
+  const fi = fullOf(c);
+  if (!self && fi) {
+    const ok = await confirm(c, f, `Update the full dop from ${VERSION} to ${target}?`);
+    if (typeof ok === 'string') { c.io.err(`dop update: ${ok}`); return 2; }
+    if (!ok) { c.io.out('nothing changed'); return 1; }
+    try { await takeFull(c, feed, fi, target); } catch (e) { c.io.err(`dop update: ${(e as Error).message}`); return 1; }
+    pruneFull(fi.base, [target, fi.mark.version]);
+    stackHint();
+    return 0;
+  }
+  if (!self) { c.io.err('dop update: this dop is not the single binary (it runs from a checkout or an image), so it does not replace itself: docs/upgrade.md'); return 2; }
   const file = binaryName(c.os, c.arch);
   if (!file) { c.io.err(`dop update: no build for ${c.os ?? process.platform}-${c.arch ?? process.arch}`); return 1; }
   const ok = await confirm(c, f, `Update this binary from ${VERSION} to ${target}?`);
@@ -264,6 +313,23 @@ export async function localUpdate(args: string[], c: UpdateCtx): Promise<number>
   if (isCheckout(cwd) && !f.release) { c.io.err('dop local update: this is a checkout of the repository, whose images are built here: git pull, then dop local up --build. (--release updates the release way\'s dop of this machine from here.)'); return 2; }
   const dir = localDir(env, home);
   const nat0 = loadSettings(dir).native;
+  const fi = c.self ? undefined : fullOf(c);
+  if (fi) {
+    const feed = c.feed ?? httpFeed(releaseBase(env));
+    let target: string;
+    try { target = f.version ?? await latestVersion(feed, f.channel); } catch (e) { c.io.err(`dop local update: the newest version cannot be read: ${(e as Error).message}`); return 1; }
+    if (compareVersions(target, VERSION) > 0) {
+      c.io.out(`this full dop: ${VERSION}`);
+      c.io.out(`${f.version ? 'asked for' : `newest ${f.channel}`}: ${target}`);
+      await printNotes(c, feed, VERSION, target);
+      if (f.check) { c.io.out(`to update: dop local update${f.version ? ` --version ${target}` : f.channel === 'edge' ? ' --channel edge' : ''} (the full dop ${target} first, then dop on this machine)`); return 0; }
+      const setUp = !!nat0 || existsSync(join(dir, 'compose.yaml'));
+      const ok = await confirm(c, f, setUp ? `Update the full dop and dop on this machine from ${VERSION} to ${target}? It stops for about a minute; a backup is taken first.` : `Update the full dop from ${VERSION} to ${target}?`);
+      if (typeof ok === 'string') { c.io.err(`dop local update: ${ok}`); return 2; }
+      if (!ok) { c.io.out('nothing changed'); return 1; }
+      return fullThenLocal(c, f, fi, feed, target, setUp);
+    }
+  }
   if (nat0) return nativeUpdate(f, c, nat0);
   if (!existsSync(join(dir, 'compose.yaml'))) { c.io.err('dop local update: dop is not set up on this machine yet: dop local up'); return 1; }
   const running = stackVersion(dir) ?? VERSION;
@@ -416,14 +482,14 @@ async function nativeUpdate(f: { check: boolean; yes: boolean; version?: string 
   const dir = localDir(env, home), paths = nativePaths(dir), n = nctx(c);
   const full = c.full;
   c.io.out(`native core on this machine: ${nat.version}`);
-  if (!full) { c.io.err('dop local update: this dop runs natively (dop local up --native), from the full dop: run dop local update with the full dop of the new version (this is the client build)'); return 2; }
+  if (!full) { c.io.err(`dop local update: this dop runs natively (dop local up --native), from the full dop, and this is the client build: install the full dop (${FULL_INSTALL_CMD}), then dop local update`); return 2; }
   const target = full.version;
   c.io.out(`this full dop: ${target}`);
   if (f.version && f.version !== target) { c.io.err(`dop local update --version ${f.version}: a native core runs the full dop you have (${target}): install ${f.version} of it, then run dop local update with it`); return 2; }
   const cmp = compareVersions(target, nat.version);
   if (cmp < 0) { c.io.err(`dop local update: this full dop (${target}) is older than the native core (${nat.version}): downgrades are not supported; the backup taken before an update goes back (docs/upgrade.md)`); return 2; }
   if (cmp === 0) {
-    c.io.out(`up to date: the native core runs ${target}. To update: update the full dop (a newer package, or git pull && npm ci && npm run build in the checkout), then dop local update`);
+    c.io.out(`up to date: the native core runs ${target}. A newer release: dop local update takes it by itself with the full dop of install.sh --full; in a checkout: git pull && npm ci && npm run build, then dop local update`);
     return 0;
   }
   if (f.check) { c.io.out(`to update: dop local update (stops core for a minute; a backup first; back by itself if ${target} does not come up)`); return 0; }

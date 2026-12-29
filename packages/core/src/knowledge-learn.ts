@@ -166,7 +166,17 @@ export class Learner {
       on: !why, why: why ?? null, model: s.model, usdPerDay: s.usdPerDay, usdPerItem: s.usdPerItem, minConfidence: s.minConfidence, spentToday: this.spentToday(),
       runs7: runs.length, costPerRun: runs.length ? money(cost / runs.length) : null, start: this.start() ?? null,
       pending: this.pending({ since: this.start() ?? this.now }).length,
+      // where minConfidence is kept: To review's "auto-accept from" saves it there (a config change, its usual approval)
+      policy: this.policyRef(),
     };
+  }
+
+  /** The Policy whose spec.context.learning holds the settings (the Workspace's, else default). */
+  policyRef(): { name: string; workspace: string | null } | null {
+    const cat = this.o.catalogue();
+    const ws = cat.find('Workspace', this.o.workspace, this.o.workspace)?.resource as Workspace | undefined;
+    const e = cat.find('Policy', ws?.spec.policy ?? 'default', this.o.workspace);
+    return e ? { name: e.name, workspace: e.workspace ?? null } : null;
   }
 
   /** When automatic learning began in this profile (work that ended before is learned only by a backfill). */

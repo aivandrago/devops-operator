@@ -133,7 +133,7 @@ describe('what a check may run', () => {
   });
   it('no rules, no ssh host, a host key not pinned, a stopped host: refused with the reason', () => {
     const none = catalogue(undefined);
-    expect(checkPlan({ ...specs(none.cat), names: ['web-1'], workspace: 'acme' })).toMatchObject({ can: false, reason: 'no-rules', why: expect.stringContaining('Settings → Rules') });
+    expect(checkPlan({ ...specs(none.cat), names: ['web-1'], workspace: 'acme' })).toMatchObject({ can: false, reason: 'no-rules', why: expect.stringContaining('Settings → Access → Rules & approvals') });
     const { cat } = catalogue(STARTER_PERMISSIONS);
     expect(checkPlan({ ...specs(cat), names: ['mail-9'], workspace: 'acme' })).toMatchObject({ can: false, reason: 'no-ssh', why: expect.stringMatching(/^no SSH access to this server/) });
     expect(checkPlan({ ...specs(cat), names: ['new-1'], workspace: 'acme' })).toMatchObject({ can: false, reason: 'no-ssh', why: expect.stringContaining('not pinned') });

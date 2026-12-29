@@ -321,7 +321,7 @@ resources and work:
   dop get <dir> [kind] [name] [-o json]    list resources of a folder
   dop task new|list|show|approve|reject|run|resume|tick   work tickets (task help)
   dop source token <name> [--rotate|--revoke]  the webhook token of a pushed Alertmanager source
-  dop operators ls|on|off <name>           switch the operators a workspace reads (Settings → Operators)
+  dop operators ls|on|off <name>           switch the operators a workspace reads (Settings → Infrastructure → Operators)
   dop kube token-manifest <ns>/<sa> …      RBAC for core to mint short tokens of these ServiceAccounts
   dop connection ls|set|test|rm            credentials of a work profile, encrypted in its config.db
   dop findings [--scan]                    where tickets wait and what keeps coming back (draft, dismiss, ticket)

@@ -94,7 +94,7 @@ describe('the client build (dop.ts)', () => {
       expect(r.code, argv.join(' ')).toBe(2);
       expect(r.err, argv.join(' ')).toBe(CLIENT_BUILD_HINT);
     }
-    expect(CLIENT_BUILD_HINT).toMatch(/^this is the client build; install the full dop: https:\/\//);
+    expect(CLIENT_BUILD_HINT).toMatch(/^this is the client build; install the full dop: curl -fsSL https:\/\/\S+\/install\.sh \| sh -s -- --full \(https:\/\//);
   });
 
   it('discover: --print here, names of paths only; the scan goes to dop\'s image', async () => {

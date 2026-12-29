@@ -94,6 +94,11 @@ describe('an unanswered question reminds, escalates and pauses; it never fails t
     w.at(at + 30 * H);
     w.op.questionReminders().tick();
     expect(w.store.auditOf(['question.reminder'], { task: 'OPS-1' }).map((r) => (r.data as { n: number }).n)).toEqual([3]);
+    // the next ticks: that one reminder is the last one (#357 had it written on every tick until there were three)
+    for (const h of [30.1, 30.2, 31, 40]) { w.at(at + h * H); expect(w.op.questionReminders().tick().reminded).toEqual([]); }
+    expect(w.store.auditOf(['question.reminder'], { task: 'OPS-1' })).toHaveLength(1);
+    expect(w.op.questionReminders().waits()[0]).toMatchObject({ reminders: 3 });
+    expect(w.op.questionReminders().waits()[0]!.nextReminder).toBeUndefined();
   });
 
   it('an answer resumes a Waiting task: triage again, it goes on', async () => {

@@ -19,7 +19,7 @@ usage:
       --ws          the profile, when core serves several (/w/<profile>/)
       --token-file  a file with an MCP token (api token add-mcp, or Settings → Access → Tokens for dop → MCP);
                     else DOP_MCP_TOKEN
-  Tools: list_tasks, get_task, list_findings, list_approvals, health, knowledge_search (read),
+  Tools: list_tasks, get_task, list_findings, list_approvals, health, list_pods, knowledge_search (read),
   post_message, propose_plan, open_task (the normal intake). A token approves, runs or reads a secret never;
   voice control is for a person's Claude app connector (OAuth, docs/mcp.md §0), not for this bridge.`;
 

@@ -91,19 +91,16 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
       if (SHOTS) await page.addStyleTag({ content: '#toast{display:none!important}' });
       const shot = async (name: string) => { if (SHOTS) { await page.mouse.move(0, 0); await page.screenshot({ path: join(SHOTS, `${name}.png`) }); } };
 
-      // ---- the tabs of the Inbox: Needs you · Jobs · Findings (N); N as the Fleet findings block counts
+      // ---- the tabs of the Inbox: Needs you · Findings (N) · Jobs (owner 2026-12-29: Findings before Jobs); N as By problem counts
       await page.goto(`${w.url}/#inbox/needs`);
-      await page.waitForSelector('[data-fd-inbox]');
-      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'jobs', 'findings']);
-      const total = await page.getAttribute('[data-fd-inbox]', 'data-fd-inbox');
+      await page.waitForSelector('[data-itab=findings] [data-fd-count]');
+      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
+      const total = await page.getAttribute('[data-itab=findings] [data-fd-count]', 'data-fd-count');
       expect(Number(total)).toBeGreaterThan(0);
-      expect(await page.getAttribute('[data-itab=findings] [data-fd-count]', 'data-fd-count')).toBe(total);
-      // the block stays a short summary that leads to the tab
-      expect(await page.getAttribute('[data-fd-ib-page]', 'href')).toBe('#inbox/findings');
-      expect(await page.textContent('[data-fd-ib-page]')).toBe('All findings →');
-      expect(await page.locator('[data-fd-inbox] [data-finding]').count()).toBe(0);
+      // the Fleet findings block is on the Findings tab now (owner 2026-12-29): nothing of it in Needs you
+      expect(await page.locator('[data-fd-inbox], [data-fd-ib-rule], main [data-finding]').count()).toBe(0);
       const needsBox = await page.$eval('.desk.withchat', (d) => ({ items: d.querySelector(':scope > .items')!.getBoundingClientRect().width, chat: d.querySelector(':scope > [data-chatpanel], :scope > .sidechat')!.getBoundingClientRect().width }));
-      await page.click('[data-fd-ib-page]');
+      await page.click('[data-itab=findings]');
 
       // ---- Proposals (default): By problem, the open findings, the chat column at the same widths as Needs you
       await page.waitForSelector('[data-blk=by-problem] .fd-row');
@@ -111,6 +108,8 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
       expect(await page.getAttribute('[data-itab=findings]', 'aria-selected')).toBe('true');
       expect(await views(page)).toEqual([['proposals', 'true', '4'], ['filed', 'false', '1'], ['resolved', 'false', '1'], ['recipes', 'false', expect.any(String)]]);
       expect(await page.locator('[data-findings] [data-finding]').count()).toBe(OPEN.length);
+      // its numbers head By problem: the same count as the tab
+      expect(await page.getAttribute('[data-fd-sum] [data-fd-open]', 'data-fd-open')).toBe(total);
       expect(await page.locator('[data-filed], [data-resolved], [data-improve]').count()).toBe(0);
       const fdBox = await page.$eval('.desk.withchat', (d) => ({ items: d.querySelector(':scope > .items')!.getBoundingClientRect().width, chat: d.querySelector(':scope > [data-chatpanel], :scope > .sidechat')!.getBoundingClientRect().width }));
       expect(Math.abs(fdBox.items - needsBox.items)).toBeLessThan(2);

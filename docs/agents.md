@@ -22,39 +22,50 @@ problem whose Playbook names it.
   finished runs also says how long it usually takes and how often its estimate held ("usually ~12 min · on time 80%"). **Describe the problem** filters the shelf by the recipes' titles, match hints and
   labels: "certificate expires" finds the agent whose recipe matches it.
 - **An agent's page** (`#settings/ai/agents/<name>`) has:
-  - **Tools and access**: every tool server of the profile as one row, with a plain line of what it gives ("GitHub
-    CLI: read pull requests, issues, CI runs and logs") and a switch **Off · Read · Read + write**. Nothing is typed:
-    **Read** gives the server's tools of tier R; **Read + write** adds its W0 and W1 tools (never X), and the row says
-    that those writes still go through approval steps when they run (W1 waits for a person). A tool server that runs in
-    the agent's worker (cli, mcp-stdio) brings its credential along: the agent gets it with the switch, and Off takes
-    it away again when no other granted server uses it. The switch is an ordinary Agent change: giving more is a
-    proposal, and the row says **Proposed — waits for approval** with a link to it in the Inbox; Off is at once.
-    Rows the profile does not have yet are offered **built in**: the GitHub CLI of the workers' toolbox (gh and git)
-    while no cli server runs gh, and the cluster dop runs in (read-only) while no kubernetes server reads it.
-    Switching one on adds the ToolServer first.
-    - **Needs a sign-in**: a row whose server needs a sign-in it lacks (no credential, or one whose secret is not
-      stored) says so, with **Use the gh sign-in on this machine** and **Add a token** (the connection form). The
-      first connects the sign-in that CLI has on your machine by reference, nothing copied
-      ([cli-credentials.md](cli-credentials.md)), and points the server at it (a normal save); when dop cannot see
-      your machine's sign-ins, it opens Connections → Found on this machine, which says what to run.
-    - **Only these repositories**: when the server's credential lists repositories (a GitHub App, a Gitea token), the
-      row has chips of them and of the profile's repositories inside them. None picked means every repository the
-      credential allows. Picked ones are saved on the grant (`spec.tools[].repositories`), and core narrows the gitea
-      tools and the GitHub App token of the agent's worker to them; a scope outside the credential does not save.
-    - **Connect a system →** under the rows (and beside a missing sign-in) opens the one form for something the
-      profile has no server for yet (GitLab, a cluster, servers over SSH, AWS…), with this agent ticked: its sign-in
-      and its tools in one save ([settings.md](settings.md#connect-a-system-one-form-one-save)).
-    - **Advanced** keeps the fine-grained form: pick single tools of a server or a credential, and access to something
-      dop has no tool for yet (the access card: what it takes). A row whose tools were picked that way says
-      **Custom** with its tools.
-    - The credentials it holds, each with whether it works, when it was last checked, **Test connection** (read only),
-      **Change** and **Remove**.
-    - The same rows are at `GET /api/agents/<name>/tools`; `POST` it `{server, level: off|read|write, repositories?}`
-      to switch one (through the normal save).
-  - **Sources**: the intakes and the auto-filing rule whose ticket labels reach its recipes. **Route here** adds
-    their labels to a recipe's `match`; **Unroute** takes them out again.
-  - **Problems it solves**: its recipes as rows that open to show the match, the steps with their tiers, the checks
-    afterwards and how to undo. **Add a problem** starts a new Playbook with `agent` set to this agent.
+  - One page for the role (owner 2026-12-29): its **Model**, its **Connections** and its **Jobs** are seen and
+    changed together, and what you change is a draft until **Save**. The Save bar at the bottom says how many changes
+    wait, what they need (a dry run: "In force at once", or "One proposal: more access waits for Approve"), and has
+    **Save** and **Discard**. One Save is ONE change set over the resources underneath (the Agent, its Playbooks, the
+    credentials of its connections, a built-in ToolServer it switches on), through the normal save: in force at once
+    when nothing gives more access, or when the only parts that need approval are the agent's own tool grants and you
+    may approve them yourself (two-person rule off, docs/settings.md "Tool switches"), with **Undo** for 10 s;
+    otherwise one proposal, and nothing of it is in force before it is approved. The same change is
+    `POST /api/agents/<name>/save {model?, tools?: [{server, level}], scopes?: [{credential, repositories?,
+    writeRepositories?}], playbooks?: [<Playbook>], why?, dry?}`.
+  - **Model**: a pick of the profile's ModelConfigs, or the profile's default; the line beside it says the model and
+    its route (the Claude subscription, the API billed per token, Bedrock, Vertex, or your own model).
+  - **Connections** ("Systems it may use"): each system the agent may use is one row with a plain line of what it gives and a level
+    **Off · Read · Write · W1-ask**. **Read** gives the server's tools of tier R; **Write** adds its W0 tools (they run
+    as your policy says); **W1-ask** adds its W1 tools too (each waits for a person when it runs). A level the server
+    has no tools for is greyed out with why. A level never gives a tool the server does not have at that tier, and a
+    tool server that runs in the agent's worker (cli, mcp-stdio) brings its credential along (Off takes it away again
+    when no other granted server uses it). An agent has one Gitea (cluster, monitoring) tool server: switching on
+    another one takes its place. **Add a connection** lists the servers of the profile (and dop's built-in ones) by
+    what they are, never a raw name to type; **Connect a system →** is the one form for something not listed.
+    - **May read / May open pull requests in**: for a Gitea or GitHub sign-in, the credential's `repositories` and
+      `writeRepositories` as chips you remove or add (owner/name, or owner/\*). They are the sign-in's lists, so the row
+      says which other agents use it too: a change is theirs as well. A repository it may write in is one it may read.
+      Playbook steps sign in with this connection (SPEC §8.1), so a step's repository must be in these lists.
+    - Hosts of a server over SSH are listed with a link to change them in Connections.
+    - A missing sign-in says so with **Connect <system>**; a proposal that waits shows on its row with **Approve
+      here** (when you may) and **Withdraw**; a server without write commands says why, and where they are.
+    - The rows are at `GET /api/agents/<name>/tools`; `POST` it `{server, level: off|read|write, repositories?}` to
+      switch one at once (Connections → <system> → Tools does that, with Undo on the row).
+  - **Jobs** ("What it does and where the tickets come from"): its playbooks (`spec.agent` is this agent) as rows with the title, the highest tier and the steps in
+    one line ("read R → fix W0 → pr W0"). Opened, a job shows when it is picked and its steps, and its title, the words
+    that pick it, its ticket labels and each step's tier are fields of the same draft. Its steps, checks and undo are
+    **edit (form or YAML)**. **+ New job** starts one from a playbook template with this agent filled in, or **Blank**.
+    Where its work comes from is part of each job, not a block of its own: **Gets tickets from** names the intakes
+    and the auto-filing rule whose ticket labels are in the job's labels (triage also reads the job's words), each
+    with **Unroute** (takes those labels out of the job's labels). Under the jobs, **Unrouted sources** lists the
+    intakes and auto-filing that reach none of its jobs, each with **Route to job…** (adds its labels to the job
+    picked). Routing is a change of the job's labels in the same draft, saved with the page's one **Save**. With no
+    intake or auto-filing rule yet the line links **What dop reads** (`#connections/reads`).
+  - **Advanced** (folded): the resources underneath as raw editors (the Agent, each Playbook, ToolServer and
+    Credential it uses), the fine-grained form (single tools of a server, a credential: a row whose tools were picked
+    that way says **Custom**; a grant narrowed to some repositories, `spec.tools[].repositories`, is in the Agent's
+    editor and the Connections row says so), and the
+    credentials it holds, each with whether it works, **Test connection**, **Change** and **Remove**.
   - **Instructions**: the text the agent works by, its versions, and an edit.
   - **Stats**: plain code over the task history, with no model and no cost. It shows runs and how they ended (done,
     failed, stopped), how often verify passed, rework (retried or replanned), steps people rejected, how often it asked

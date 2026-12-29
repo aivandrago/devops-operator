@@ -41,7 +41,7 @@ export async function operators(args: string[], io: Io): Promise<number> {
     const o = OPERATORS.find((x) => x.type === f.pos[0]);
     if (!o) { io.err(`which one? ${OPERATORS.map((x) => `${x.type} (${x.title})`).join(', ')}`); return 2; }
     io.out([`# ${o.title}: ${o.what}`, `# Needs: ${o.needs}`, ...(o.note ? [`# ${o.note}`] : []), '# Run these with a kubeconfig that may change the cluster:', ...o.install,
-      '# Then let core read it, and connect it in Settings → Operators:', 'dop operators access | kubectl apply -f -'].join('\n'));
+      '# Then let core read it, and connect it in Settings → Infrastructure → Operators:', 'dop operators access | kubectl apply -f -'].join('\n'));
     return 0;
   }
   if (!['ls', 'on', 'off', 'approve', 'reject'].includes(sub ?? '')) { io.err(OPERATORS_HELP); return sub === undefined || sub === 'help' ? 0 : 2; }

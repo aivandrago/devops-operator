@@ -118,7 +118,7 @@ describe.runIf(!!PW)('templates in the browser', () => {
       expect(await page.textContent('[data-profile-card=gh] [data-autonomy]')).toContain('assisted');
       await shot(page, 'profile-template-card');
       // the next step opens the connection form of the new profile with the name the credential expects (the old
-      // address of the form lands on the same place: Connect a system → Something else)
+      // address of the form lands on the same place: its card on Connect a system)
       await page.goto(`${w.url}/w/gh/#connection/new/github/gh-bot`);
       await page.waitForFunction(() => location.hash === '#connect/other/github/gh-bot');
       await page.waitForSelector('[data-field=name]');

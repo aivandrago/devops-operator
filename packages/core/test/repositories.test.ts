@@ -130,10 +130,37 @@ describe('one gitea connection, many repositories', () => {
     expect(row('acme/billing').last).toMatchObject({ what: 'docs', commit: 'abcdef1234567890' });
     expect(row('acme/sandbox').intake).toMatchObject({ doc: 'gitea', as: 'gitea-sandbox', index: 1, labels: ['devops'] });
     expect(row('acme/handbook').accessWhy).toBe('Credential gitea lists it in writeRepositories');
+    // the Credential that gives the access, for the row's link to its connection: the intake's, else the Service's
+    expect(row('acme/ops').credential).toBe('gitea');
+    expect(row('acme/billing').credential).toBe('gitea');
     expect(row('acme/ops').owner.label).toBe('company acme-co');
     // what a repository may be owned by, for the page's Owner list: org units top first, then services
     expect(v.owners.map((o) => o.node)[0]).toBe('org:acme-co');
     expect(v.owners.map((o) => o.node)).toContain('service:billing');
+  });
+
+  it('each role says where it comes from: its own entry, another Intake or a Service (Edit locks those)', () => {
+    const d = dir();
+    writeFileSync(join(d, 'more.yaml'), `${M} Intake\nmetadata: { name: ops, workspace: acme }\nspec: { type: gitea, credential: gitea, repository: acme/handbook, labels: [dop] }\n`);
+    const catalogue = loadCatalogue(d);
+    expect(catalogue.invalid.map((e) => `${e.name}: ${e.errors.join()}`)).toEqual([]);
+    const v = repositoriesView({ catalogue, workspace: 'acme', tree: new KnowledgeTree(catalogue, 'acme') });
+    const row = (r: string) => v.repos.find((x) => x.repo === r)!;
+    // the default role of an entry without roles, a Service's docs
+    expect(row('acme/sandbox').from).toEqual({
+      tickets: [{ kind: 'entry', name: 'gitea', text: 'Intake gitea reads its tickets (the default role)', href: '#config/Intake/gitea' }],
+      knowledge: [{ kind: 'service', name: 'billing', text: 'its Service billing lists it', href: '#config/Service/billing' }],
+    });
+    // roles set on the entry; a second Intake that reads it too adds its tickets (it was dropped before)
+    expect(row('acme/handbook').roles).toEqual(['tickets', 'knowledge', 'skills']);
+    expect(row('acme/handbook').from).toEqual({
+      knowledge: [{ kind: 'entry', name: 'gitea', text: 'set on its entry in Intake gitea', href: '#config/Intake/gitea' }],
+      skills: [{ kind: 'entry', name: 'gitea', text: 'set on its entry in Intake gitea', href: '#config/Intake/gitea' }],
+      tickets: [{ kind: 'intake', name: 'ops', text: 'from Intake ops', href: '#config/Intake/ops' }],
+    });
+    expect(row('acme/handbook').intake!.doc).toBe('gitea');
+    // only a Service: nothing to edit, the role from there
+    expect(row('acme/billing').from).toEqual({ knowledge: [{ kind: 'service', name: 'billing', text: 'its Service billing lists it', href: '#config/Service/billing' }] });
   });
 
   it('switching one repository off writes its entry in the one document', () => {

@@ -162,7 +162,7 @@ export function servicesView(i: ServicesInput): { summary: { ok: number; attenti
     // an own model (SPEC §5.1.1): its ModelProvider is the service; Settings → Agents & models checks it
     if (!m.spec.model.startsWith('claude-')) {
       const prov = m.spec.model.slice(0, m.spec.model.indexOf('/'));
-      get(`model-provider:${prov}`, () => ({ id: `model-provider:${prov}`, title: `Own model ${prov}`, provider: 'model-endpoint' })).items.push({ kind: 'ModelConfig', name: e.name, state: 'unknown', reason: `${m.spec.model}: own model (Settings → Agents & models → Check)` });
+      get(`model-provider:${prov}`, () => ({ id: `model-provider:${prov}`, title: `Own model ${prov}`, provider: 'model-endpoint' })).items.push({ kind: 'ModelConfig', name: e.name, state: 'unknown', reason: `${m.spec.model}: own model (Settings → AI → Models → Check)` });
       continue;
     }
     const svc = m.spec.credential && credService.get(m.spec.credential) ? credService.get(m.spec.credential)!

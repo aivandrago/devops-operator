@@ -5,6 +5,248 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-29
+
+Search in the Inbox; every task that is not moving says why (and a task with no progress is **Stalled**); the Inbox
+stays live and a task its budget stopped has **Retry**; a smarter chat (a $2 cap per reply with **Continue**, budget
+cards, facts with their time); one list to review knowledge, with an auto mode; knowledge bases read from git; facts
+that say who said them, what they rest on and since when they are true; one Agent page and one Gitea connection with
+levels; Connect a system on one page; Repositories in Connections, Devices & sessions in People, Fleet findings on
+Findings; the chat folds away; the MCP tool `list_pods`; a faster Inbox; the full dop as a release package
+(`install.sh --full`) for `dop local up --native` with no checkout and no build, and `--whole-home` with no typed
+confirmation (the Policy's `spec.wholeHome.confirm` brings it back). Nothing needs a step from you: from 1.7.0,
+`dop local update`.
+
+- **`--whole-home` no longer waits for a typed confirmation.** `dop local up --native --whole-home` does not ask a
+  person to type the user's name any more, and sandbox agents start at once, also when the set of sign-ins in that
+  home changes. What agents get (GitHub account and scopes, AWS profiles, kube contexts, ssh keys with fingerprints)
+  stays visible as information: an Inbox card with **Got it**, and the list with its last change in Settings →
+  Health; a change is also a log line. The warnings (a home that looks like a person's, uid 1000/501, sudo, admin or
+  wheel) are notes that block nothing. To get the old gate back, set `spec.wholeHome.confirm: true` in the Policy
+  (default `false`): agents then wait for the typed confirmation, again after each change. See docs/laptop.md, A
+  dedicated dop user.
+- **Facts say what they rest on.** A fact can carry who said it, its grounds (a quote from an imported document or a
+  source, another fact, a system's answer) and since when it is true. Code checks a quote word for word when it is
+  given and again when the document changes; a fact whose grounds are gone is marked **in doubt**, on the node's page
+  (filter In doubt: Still true, No longer true, Never true) and in what steps get, and stays found. `propose_fact`
+  takes a document and its exact words. `GET /api/knowledge/doubts`, and `GET /api/knowledge/as-of?day=…&q=…` for what
+  was held true on a day. Older facts read the same way without a migration. See SPEC §5.6.22.
+- **One Gitea connection with levels.** A profile with a read-only Gitea tool server next to one with write tools is
+  read as one server: the read-only server's agents are granted the other with the same tools, the writing
+  credential lists what both read and each grant is narrowed to what it read before, so no agent gets a tool or a
+  repository it did not have. A migration on load, nothing rewritten: old YAML still reads, a save writes the merged
+  form. `dop.hypersurgery.dev/merge: "no"` on the read-only server keeps the pair; `GET /api/config/migrations` says
+  what was merged and why something was left.
+- **Retry for a task the budget stopped; the Inbox stays live.** A task the task or daily budget stopped between two
+  steps (nothing failed) had no Retry at all: its card only said the budget was spent. Now it offers **Retry**: off
+  while the budget is still spent, with the reason and a link to Settings → Finance → Spend; once the budget allows it
+  again, Retry goes on from the step that was cut, with the same plan (`task.resume`). The Inbox no longer stops
+  updating: a search typed in Jobs held every live redraw, and the event stream, given up by the browser after a 502
+  during a deploy, was never opened again. The stream now has a heartbeat and is opened again when it closes or goes
+  quiet, the Inbox is read every 5 s while it is down, a hidden tab waits and is drawn at once when shown again.
+
+- **Agent page: where the tickets come from is part of Jobs.** The separate **Sources (N routed)** block of an
+  agent's page is gone: it looked like **Connections** with the same number. Connections are the systems it may use;
+  each job of **Jobs** now says where its tickets come from (**Gets tickets from:** the intakes and auto-filing whose
+  labels are in its labels, each with **Unroute**), and a line under the jobs lists the **Unrouted sources** that reach
+  none of its jobs, each with **Route to job…**. Routing is part of the page's draft and its one **Save** (with Undo),
+  no longer a save of its own.
+- **Why a task is not moving.** Every task that has not ended says why, from its own record: who it waits on (a
+  person, dop itself, something outside, or nothing: it works), the reason in one sentence, since when, and the button
+  that moves it on with who may press it. The task page and its job open with a banner ("Stopped: the daily model
+  budget of $10 is spent · since 17:54 · **Raise the daily budget** · Retry", "Waiting: queued: 3 tasks run now …",
+  "dop is working: step research …, last activity 2 min ago"); its Inbox row has the same in one line. A task that
+  should be working with no progress for 15 minutes (Policy `spec.stalls.after`) is **Stalled**, with what it was last
+  doing. A task that waits on a person for something no other row lists (a stall, a failed sign-in) is one row of
+  Needs you; the first time a task waits on a person, or stalls, core writes one notice (`task.why.notice`) and, with
+  `spec.stalls.notify.slack`, one Slack message, held through `notify.quiet`. `GET /api/tasks`, `GET /api/tasks/<key>`
+  and MCP `get_task` carry `why`; `task_status` says "stopped because …, press …".
+- **One Agent page.** An agent's page (Settings → AI → Agents → <agent>) now shows and changes the role's model, its
+  connections and its jobs together, as a draft with one **Save**: the model is a pick with its route; each
+  connection is one row with **Off · Read · Write · W1-ask** (R; R + W0; R + W0 + W1 tools of its server) and, for a
+  Gitea or GitHub sign-in, the repositories it may read and open pull requests in; **Add a connection** picks from
+  what is connected; the jobs (its playbooks) open to their title, the words and labels that pick them and each
+  step's tier, and **+ New job** starts one from a template for this agent. One Save is one change set over the Agent,
+  its Playbooks and credentials (`POST /api/agents/<name>/save`): in force at once when nothing gives more access or
+  you may approve the agent's grants yourself (then **Undo** for 10 s), otherwise one proposal. The raw editors and
+  the single-tools form are under **Advanced**.
+- **Fleet findings live on the Findings tab; Devices & sessions is part of People; Findings before Jobs.** Inbox →
+  Needs you no longer shows the Fleet findings block: its numbers (open, new today, hosts in clusters) head By problem
+  on Inbox → Findings, which already lists the same problems, so none is shown twice; the Findings tab keeps its count.
+  The Inbox tabs are Needs you · Findings · Jobs (the addresses are the same). Settings → Access → Devices & sessions
+  is a section of **People** (`#settings/access/people?devices`): the terminals and browsers with **Revoke** and
+  **Sign out my other browsers** as before, a person's **N sessions** link shows only theirs (`?devices=<name>`, with
+  **All devices**). The old `#settings/access/devices` lands there with its query; Settings no longer lists the item,
+  and its search words (devices, sessions, terminal, login) find People. Help, the person's menu and the terminal
+  sign-in page link the new place.
+- **Knowledge bases in the dashboard.** Connections → Repositories marks a repository **Knowledge base** (also a role
+  under Edit) and shows a sync card per knowledge base: the last commit and when, files taken, chunks, skipped,
+  flagged (a secret-looking string: kind and line, never the value), errors, links resolved and open, the relations
+  links make between nodes, internal files (only their number for a person who may not read them), the push webhook's
+  last ring, and **Read now**. Knowledge has a new tab **From git** (`#knowledge/kb`): a filter by source, **Needs a
+  place** (each file nothing placed, with dop's suggestion: **Place there**, or pick a node and **Place**) and, for one
+  source, its files with where each sits. `GET /api/knowledge/kb/files?source=`. Markdown around a placeholder
+  (`` `password: <your-password>` ``) no longer makes a file look like it holds a secret.
+- **The chat knows what it can do here, what things cost and how fresh its facts are.** Each answer's system
+  prompt has a section generated from the tools the chat is given then and the profile's settings: its tools, the
+  ones not offered now and why, what only a person presses (Approve, Send answer, Apply, Retry, Stop, Continue,
+  settings) and how code ships (the Policy's new `chat.shipping`; default: pull request → CI and tests → merge → the
+  release pipeline builds and deploys, never a build or test on a production host). It reads images, pod readiness,
+  disk, task and pull-request state again before stating them; step results and earlier messages carry their time
+  ("as of 14:02 UTC"). One reply may cost the Policy's new `chat.usdPerReply` (default **$2**, was the chat agent's
+  0.5); a reply that reaches it shows what happened and **Continue (+$2)** instead of "Claude Code returned an error
+  result: Reached maximum budget". Asked to raise a budget, the chat drafts a card — all tasks (the Policy's budgets
+  or the reply cost, a normal Policy proposal) or this task only — with each value before → after; only the person's
+  **Apply** changes it. A task its budget stopped has **Raise this task's budget by $N** (one task, at most $20 a
+  time, audited `task.budget.raised`; `POST /api/tasks/<key>/budget`).
+- **Knowledge review as one list.** Knowledge → To review is one list, and its number (tab, menu, tile) is exactly
+  what it lists. Items are grouped by where they came from: one group per task (with **Accept N** and **Open task**),
+  then the learn step, proposed facts, possible duplicates, the vacuum and the second opinion. Each item is one line
+  with dop's answer preselected; **Accept all recommended (N)** takes them all with one Undo. The header has the auto
+  mode switch and the learn step's confidence threshold, each choice with "≈ N a week to you" from the last 7 days (a
+  change goes through the Policy and may wait for an approval). A chart shows the week per day: decided by dop, by a
+  person, still waiting. **Accepted by dop this week** lists what went in by itself, each with Undo. Quick answers' one
+  card a screen is gone; **Details** stays. Inbox → Needs you puts a task's knowledge on that task's card (approvals
+  first); a task with only knowledge is one row, the rest one dashed row, each counted once. The task page has a
+  **Knowledge** tab next to **Steps**: what the task taught dop with inline answers, what was accepted automatically,
+  the facts it used (still true or changed) and where it lands. An item answered in one place is gone from all. New:
+  `GET /api/knowledge/desk[?task=]`, `GET /api/knowledge/review/stats`, `POST /api/knowledge/quick/undo-auto`,
+  `knowledgeDesk` in `/api/inbox`.
+- **Search in the Inbox.** One field under the tabs of the Inbox (Needs you, Jobs, Findings, Jobs → Why tasks fail),
+  "Search by number or word": a task's key (`OPS-4`, `acme/api#12`, `work-7`, or a bare `15`) or words. It filters the
+  tab as you type, marks the words and says **N of M · Clear**; `/` goes to it and `Esc` clears it (Help → Keyboard
+  shortcuts). A key that the tab does not show (another tab, ended, any state) offers **Open OPS-4**. The words are the
+  address's `?q=`, so a reload, a link and Back keep them. Jobs and Findings use it in place of their own fields.
+  `GET /api/tasks?q=` returns the matching tasks of the profile with `match: { in, text }` (the key; the title; the
+  plan's steps; the questions asked on it; the signed-in person's own chat about it), `GET /api/work?q=` also finds an
+  item by its number; both are plain case-insensitive substring tests (nothing typed becomes a pattern).
+- **Claude can say how the pods are.** The MCP read tool `list_pods` (scope `health:read`) answers how many pods of dop's own cluster run, per namespace, and which are not ready; never logs, env or Secrets.
+- **Findings: a tag's open findings in Recipes and tags.** A What link or a bar of Inbox → Findings → Recipes and
+  tags now stays on that sub-tab (`#inbox/findings?view=recipes&tag=theme:…`) and shows the open findings of the tag
+  right under the table, with select and bulk Mute / ticket; its row is marked and "Show all" clears the tag. The list
+  (and, for an old Proposals `?tag=` link, its filter note) comes to the top of the window with the focus, once per
+  address: Back, Forward and live redraws keep the scroll.
+- **Knowledge bases: push webhook.** `POST /api/hooks/knowledge/<name>` (Gitea or GitHub push, no sign-in) makes dop
+  look at a knowledge base at once instead of at the next poll. It is only a doorbell: dop compares the branch and the
+  commit, then reads the repository itself with its read-only token (at most once in 30 s; bursts get 429; another
+  repository's payload or an unknown name is 404). The Pollers page lists **Knowledge bases** with Run now; the card
+  shows the last ring. Each read that changed files emits a change event (`KbSync.onChange`: files added, changed,
+  removed, renamed, with stable chunk refs `kb:<name>/<path>#<hash>` before and after); a file's page lists each
+  chunk's ref. See docs/knowledge-repos.md.
+- **Knowledge bases in git.** A repository with the new role `knowledge-base` (a handbook, a wiki in git, an Obsidian
+  vault, runbooks, ADRs) is read into the knowledge tree and kept current: one look at its branch every
+  `knowledge.repoEvery` of the Policy (15 min), then only the files whose blob changed; deletes and renames are
+  followed. Files go on nodes by their front matter (service, team, department, owner), by `knowledge.folders` rules,
+  or wait in **Needs a place** with a suggestion until a person picks one. `[[wiki links]]` and relative links are
+  kept and resolved. A file with a secret-looking string is not stored (flagged by kind and line); files labelled
+  internal are left out of every search and read except for the Policy's `knowledge.internal` readers and agents.
+  `GET /api/knowledge/kb`, `/api/knowledge/kb/file`, `POST /api/knowledge/kb/read`, `/api/knowledge/kb/place`; a
+  task's context records the commit and content hash of each knowledge-base chunk it got. See
+  docs/knowledge-repos.md.
+- **Playbook steps sign in with their agent's connection.** A `checkout`, and a pull-request, repository or
+  branch-protection `output`, no longer has to name a `credential`: left out, core uses the one Gitea (or GitHub)
+  sign-in the playbook's agent holds, and the repository must be in what the agent may read there (a checkout) or
+  write in (an output: the credential's `writeRepositories`, narrowed by the agent's grant). A repository outside it
+  blocks the step at plan time with the place to add it, and the task's fix has **Add repo to connection**: one
+  change through the normal save (the credential's list is saved like any credential change; a grant of the agent
+  that narrows the server to some repositories takes it too, and that waits for Approve, or is in force at once for
+  an approver as a tool switch). Steps that name their credential work as before.
+- **Repositories is in Connections.** The list of every repository dop reads (its roles, owner, access and last
+  read) moved from Settings → Infrastructure to **Connections → Repositories** (`#connections/repositories`), a view
+  beside All sign-ins and What dop reads. Each row links to the connection that gives the access (**via gitea →**,
+  its sign-in on the system's page); the Gitea, GitHub and Bitbucket pages of Connections show **Repositories (N)**,
+  which opens the list narrowed to that system (`?host=gitea`, with **Show all**). The old address
+  `#settings/infrastructure/repositories` lands on the new one with its query; Settings no longer lists the item, and
+  its search still finds it by its words. `GET /api/repositories` rows carry `credential`. The page itself works as
+  before.
+- **Softer topic tags.** The topic chips of a chat (and the tag cloud) are pastel now: saturation 35% instead of 70%, a
+  lighter chip with a subtle border, text 5.7:1 or more on its chip for every topic in both themes.
+- **Connect a system: every system on one page, with its own mark.** GitHub, the GitHub App, GitLab, Bitbucket, Gitea,
+  Plain Git, Jenkins, AWS, Azure, Google Cloud, Kubernetes, servers over SSH, Jira, Linear, Slack, Alertmanager,
+  Prometheus, Loki, Grafana, a database, Claude and your own model server are equal cards under Code & CI, Clouds,
+  Clusters & servers, Tickets & chat, Monitoring, Databases and AI models: no **Something else** step any more. Each
+  card has a drawn monochrome mark, a line of what dop does with it and its state: **Connected · N** opens its place
+  in Connections (**+ Another** adds a sign-in), **Needs a look**, **Not set up** opens its form. **Find a system** on
+  top narrows the page (`postgres`, `k8s`, `vllm`…; Enter opens the one match). Two columns on a phone. The old
+  `#connect/other` address opens this page; the forms keep their addresses.
+- **Fixes from the analysis of why tasks failed.** A plan step and the check now read the ticket as it was filed (as
+  data, at most 8 000 characters), not only its comments: a ticket kept in dop has no tracker the agent could read it
+  from, so its steps lost the request after the plan. An approved W1 step that names the host and the exact command
+  now runs it: the model runtime's gate had refused every ssh command that needs a person before `ssh_run` could
+  check the step's approval, so an approved disk cleanup ran none of its commands (and the task-chat card for an
+  unnamed command was never offered). The check after the steps gets `ssh_run` for read-only commands, so a runbook
+  can measure again (`df -h`) instead of failing "not proven". An agent's "repo/ is missing" in a task that never
+  checked a repository out is no longer read as a lost checkout, so autofix no longer retries it "with a fresh
+  checkout".
+- **The chat beside the page folds away.** The chat column of the Inbox and of a job's page has a **Hide chat**
+  button at the top right of its header (and `c` from the keyboard, not while typing). Hidden, it is a slim rail on the
+  right edge with the chat icon and the page takes the width; a click on the rail (or `c` again) opens it. While it is
+  folded, a question dop waits on puts a dot and "dop asked" on the rail and a new answer a dot, so nothing waits
+  unseen; the Inbox item says so too, as before. Asking for the chat on purpose (Job chat, Answer in the chat, Discuss)
+  opens it. The choice is one for both pages, kept per person on the server (`chatFolded`, `GET/PUT /api/me/prefs`)
+  and after a reload. Narrower screens keep their drawer and the phone its full-screen sheet; their **Chat** button
+  carries the same dot. Help → Keyboard shortcuts lists `c`.
+- **Why this playbook, on the task page.** Triage now says in one sentence why it picked the playbook (a new `why`
+  in its answer, redacted, at most 200 characters, kept in the `triage` audit row). The task page shows
+  **Playbook: code-change · agent developer — <why>** under the title, with a fold **Other playbooks offered (N)**: each
+  other playbook with its agent and why it was not picked (another fitted better, a built-in fallback, or left out by
+  the intake before the model was asked). While no step that changes anything has started, **Change playbook** in the
+  fold plans the task again with another one; this now also works for a task that waits for an approval or is blocked
+  after its plan, not only one that needs a playbook. `GET /api/tasks/<key>` has `triage: { playbook, agent, why,
+  offered, leftOut, fallback?, change }`; MCP `get_task` gets `chose` and `triage`, `task_status` adds "dop chose X
+  because …" when a reason was recorded. Tasks triaged before this release show "no reason was recorded".
+- **Pollers: Run now.** Every poller that dop asks (an intake and its comments, a Source, a watch kind with a wait,
+  a cloud account, the flow scan, the credential checks, the docs import) has a **Run now** button on its row of
+  Connections → What dop reads → Pollers, on its page, and on its feed in the Sources tab. It says **Running…**, then
+  what came of the look in place (read, new, or the error), and the row's last and next look follow. Core's loop wakes
+  at once; a poller pod gets the request with its next heartbeat (within 15 s, `now` in its assignment), the Go pods
+  too. `POST /api/pollers/<id>/run`: a person signed in, or a token when the Policy says so
+  (`spec.pollers.tokensRunNow: true`); once in 30 s per poller (429 with Retry-After), refused under the kill switch,
+  for one that is off, pushed (Slack, a pushed Alertmanager), a clock wait, or has nothing to read now, each with its
+  reason; every request is audited (`pollers.run`).
+- **Security folds; Select all in every group of findings.** The Security group of Inbox → Needs you is a fold like
+  the others: folded from 4 findings on until you open it (your choice is kept), with the first one as its preview;
+  **Review →** on its row opens it. Every group of findings with a bulk bar (Security, Inbox → Findings → Proposals,
+  a problem's hosts, an operator page's recommendations) has **Select all (N)** on top (half-ticked when some are), so
+  **Mute…**, **Mark seen** (Security) and **Ticket each** act on the whole group at once; Mute and Mark seen have one
+  **Undo** for the whole batch (`/api/findings/act` takes `seen` and `unseen` for Ward findings).
+- **Needs you: Approve above Answer, knowledge in one click.** Inbox → Needs you is sorted in four groups: what
+  waits for an **Approve** (steps, settings changes, server commands, SQL, issues, profile changes, sign-ins, fixes dop
+  drafted), then what waits for an **answer** (decisions, a task's questions, dop's clarifying questions), then the
+  rest, the knowledge questions last; within a group production first, then urgency, then the oldest. The order is
+  defined once in core (`needs-order.ts`, `/api/inbox` → `needOrder`) and the voice answer `whats_waiting` uses it too.
+  The knowledge group shows its first 8 questions as rows with **Accept** and **Reject** (one click, Undo), and its
+  header has **Accept all recommended (N)** (one click, Undo of the batch), **All suggestions…** (the old preview) and
+  the switch **Auto-accept recommended**. "Recommended" is defined once (`recommendedWhy`, at least 80 % sure, an
+  accept of a learned item, no possible duplicate, nothing a person wrote, no fact replaced, no second opinion against
+  it) and each recommended row says why on hover. The auto mode is a field of the standing auto-apply policy
+  (`recommended`, `perDay` cap 50 a day by default), a person's switch only; on, the recommended ones are accepted at
+  once and listed under **Answered automatically** with Undo; the kill switch, the Policy's dry-run and the daily cap
+  stop it. `/api/inbox` has `knowledgeNeeds`.
+- **Tool switches are in force at once for an approver.** With the two-person rule off, an agent's Off / Read / Read +
+  write switch (the agent's Tools, Connections → <system> → Tools, Connect a system's tools step) no longer makes a
+  proposal you then approve yourself: when you may approve it, it is saved and approved in one step (audited as
+  `config.saved` + `config.approved`, `direct: true`). The row says **Saved — Undo** for 10 s, Off asks once before it
+  takes an agent's last tool of a system, and a proposal that still waits shows on its row with **Approve here** and
+  **Withdraw**. A server without write commands says why Read + write is off and where the write commands are; an
+  agent has one Gitea tool server, so switching on another one takes its place. `Policy.spec.approvals.toolGrants:
+  propose` keeps proposals; with the two-person rule on, a token, MCP or a chat card nothing changes. Only these grants:
+  credentials, the Policy and playbooks keep their approval. Messages and hints that named old menu places (Settings →
+  Rules, Settings → Operators, Settings → Profiles, Sources → Discover, Fleet → Workers…) name the current ones.
+
+- **The full dop without a checkout: `install.sh --full`.** `dop local up --native` needs the full dop (the single
+  binary has no core), which so far meant a checkout and a build. Each release now has the full dop as a package per
+  platform, `dop-full-<version>-<os>-<arch>.tar.gz` (Linux x64 and arm64, macOS arm64 and x64: the built packages and
+  their production dependencies, no sources or tests), listed in `SHA256SUMS` and signed with it.
+  `curl -fsSL https://registry.hypersurgery.dev/dop/install.sh | sh -s -- --full` (or `DOP_FULL=1`) checks it like
+  the binary (and the signature of `SHA256SUMS` with cosign, when cosign is here; the binary's install does that now
+  too), unpacks it in `~/.local/share/dop/<version>` (`DOP_FULL_DIR`), points `~/.local/share/dop/current` at it and
+  links `~/.local/bin/dop` to its launcher, which runs it with the Node of this machine (22.13 or newer, and says so
+  when Node is missing or too old). Without `--full` nothing changes. `dop local update` of a full dop takes the new
+  full package first, then updates the native core (or the images) with it, and turns back when that fails; `dop
+  update` takes the new full package. The single binary's "needs the full dop" messages name `install.sh --full`.
+  See docs/laptop.md §Native and docs/upgrade.md.
+
 ## [1.7.0] - 2026-12-29
 
 - **A fresh install starts empty.** The image used to copy the example resources into `/op/agents`, so a new install

@@ -35,6 +35,7 @@ import { clientScan, clientScanJson, local } from './local-kit.js';
 import { sendScan } from './discover-send.js';
 import { watch } from './watch.js';
 import { selfUpdate } from './update.js';
+import { FULL_INSTALL_CMD } from './full-install.js';
 
 /** Where the full dop is: server, admin and resource commands. */
 export const FULL_DOP = 'https://hypersurgery.dev/dop/install/';
@@ -42,7 +43,7 @@ export const FULL_DOP = 'https://hypersurgery.dev/dop/install/';
 const FULL_ONLY = new Set(['server', 'admin', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings', 'api',
   'serve', 'poller', 'receiver', 'toolbox', 'docker-proxy', 'egress-relay', 'host-helper', 'doctor', 'backup', 'restore', 'migrate-store', 'store', 'migrate-resources',
   'audit', 'secret', 'validate', 'schema', 'config', 'licence', 'mcp', 'up', 'connect', 'helper']);
-export const CLIENT_BUILD_HINT = `this is the client build; install the full dop: ${FULL_DOP}`;
+export const CLIENT_BUILD_HINT = `this is the client build; install the full dop: ${FULL_INSTALL_CMD} (${FULL_DOP})`;
 
 export const DOP_HELP = `dop ${VERSION}: the terminal app of dop
 

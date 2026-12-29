@@ -2,7 +2,7 @@
 # kubernetes/own-model/vllm.yaml. The same shape works for llama.cpp server, LM Studio, TGI, LiteLLM and other
 # OpenAI-compatible gateways: type openai, url = the base that has /chat/completions under it.
 #
-# The key: Sources → Systems → List → Own model endpoint, name vllm-key (the value of VLLM_API_KEY).
+# The key: Settings → AI → Models, its sign-in, name vllm-key (the value of VLLM_API_KEY).
 apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Credential
 metadata: { name: vllm-key, workspace: acme }

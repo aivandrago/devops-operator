@@ -62,6 +62,13 @@ const sameRound = (q: { at: number; ask?: number }) => (r: { data: unknown }) =>
   return d.at === q.at && (d.ask ?? undefined) === (q.ask ?? undefined);
 };
 
+/**
+ * How far the round's reminders went: the highest reminder number written, not how many rows there are. A core that
+ * was down jumps to the newest due reminder (n 3 as its first row), and a count would then see 1 < 3 and write n 3
+ * again on every tick until there were three rows.
+ */
+const remindedUpTo = (rows: { data: unknown }[]): number => rows.reduce((m, r) => Math.max(m, Number((r.data as { n?: number }).n) || 0), 0);
+
 export class QuestionReminders {
   constructor(private readonly o: { store: StateStore; workspace: string; settings: () => QuestionSettings | undefined; now?: () => number; log?: (s: string) => void }) {}
   private now(): number { return (this.o.now ?? Date.now)(); }
@@ -77,8 +84,9 @@ export class QuestionReminders {
       const same = sameRound(q);
       const rem = store.auditOf(['question.reminder'], { task: t.key }).filter(same);
       const esc = store.auditOf(['question.escalated'], { task: t.key }).filter(same).at(-1);
-      const next = plan.remind[rem.length];
-      out.push({ task: t.key, title: t.title, kind: q.kind, ...(q.step ? { step: q.step } : {}), questions: q.questions.map((x) => x.text), at: q.at, reminders: rem.length,
+      const upTo = remindedUpTo(rem);
+      const next = plan.remind[upTo];
+      out.push({ task: t.key, title: t.title, kind: q.kind, ...(q.step ? { step: q.step } : {}), questions: q.questions.map((x) => x.text), at: q.at, reminders: upTo,
         ...(rem.length ? { lastReminder: rem.at(-1)!.at } : {}), ...(next ? { nextReminder: q.at + next.ms } : {}),
         ...(esc ? { escalatedTo: (esc.data as { to?: string[] }).to ?? [] } : {}),
         ...(plan.expire && q.kind === 'clarify' ? { expires: q.at + plan.expire.ms } : {}), ...(t.state === 'Waiting' ? { paused: true } : {}), ...(t.env ? { env: t.env } : {}) });
@@ -98,7 +106,7 @@ export class QuestionReminders {
       const age = now - q.at;
       const same = sameRound(q);
       const base = { at: q.at, kind: q.kind, ...(q.ask !== undefined ? { ask: q.ask } : {}), ...(q.step ? { step: q.step } : {}), questions: q.questions.map((x) => x.text) };
-      const sent = store.auditOf(['question.reminder'], { task: t.key }).filter(same).length;
+      const sent = remindedUpTo(store.auditOf(['question.reminder'], { task: t.key }).filter(same));
       // only the newest due reminder: a core that was down for a day sends one, not three
       const due = plan.remind.filter((r) => age >= r.ms).length;
       if (due > sent) {

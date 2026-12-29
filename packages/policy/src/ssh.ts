@@ -233,6 +233,8 @@ export interface SshDecideInput {
   isDenied?: (keys: string[]) => { key: string; reason: string } | undefined;
   denyKeys?: string[];
   spentUsd?: { task?: number; day?: number };
+  /** USD a person added to this one task's budget (task-budget.ts): the task budget in force is usdPerTask + this. */
+  extraUsdPerTask?: number;
   /** The agent's name, for the messages a person reads. */
   agentName?: string;
   /**
@@ -289,7 +291,8 @@ export function decideSsh(i: SshDecideInput): Decision & { host?: string; user?:
   const blocked = i.isDenied?.([...(i.denyKeys ?? []), sshHostKey(call.server, host), `ssh:${call.server}`]);
   if (blocked) return { ...deny(`blocked by deny entry "${blocked.key}": ${blocked.reason}`, { tool: 'run', tier: c.tier, argv: c.argv }), ...where };
   const b = policy.budgets;
-  if (b?.usdPerTask !== undefined && (i.spentUsd?.task ?? 0) >= b.usdPerTask) return { ...deny(`task budget of $${b.usdPerTask} is spent`), ...where };
+  const perTask = b?.usdPerTask !== undefined ? Math.round((b.usdPerTask + (i.extraUsdPerTask ?? 0)) * 100) / 100 : undefined;
+  if (perTask !== undefined && (i.spentUsd?.task ?? 0) >= perTask) return { ...deny(`task budget of $${perTask} is spent`), ...where };
   if (b?.usdPerDay !== undefined && (i.spentUsd?.day ?? 0) >= b.usdPerDay) return { ...deny(`daily budget of $${b.usdPerDay} is spent`), ...where };
   const ht = hostTier(c.tier, host);
   const twoPerson = i.twoPerson !== false;

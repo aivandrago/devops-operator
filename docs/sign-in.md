@@ -21,8 +21,8 @@ dop admin api user add anna --roles platform-lead
   (the dashboard asks where a person approves) turns it into a 30-day code session.
 - The sessions are kept in `data/browser-sessions.json` (600), with only the SHA-256 of each session id; the person
   or token is checked again on every request, with the roles they have then.
-- **Ending it:** Sign out (the user menu) ends this browser in every profile at once; Settings → Access → Devices →
-  **Sign out my other browsers** ends every other browser signed in with your code (`POST /api/session/others`);
+- **Ending it:** Sign out (the user menu) ends this browser in every profile at once; Settings → Access → People → Devices &
+  sessions → **Sign out my other browsers** ends every other browser signed in with your code (`POST /api/session/others`);
   `api user rm anna` (or removing her in Settings → People) ends all of hers at once.
 - One cookie holds a sign-in per profile: signing in to a second profile on the same address keeps the first one's,
   and a token valid in several profiles never replaces a profile where the browser is signed in with a code.

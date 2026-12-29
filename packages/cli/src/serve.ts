@@ -567,7 +567,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
         joined = true;
         run(x);
         if (grantFrom) listener!.grantSessions(grantFrom, name);
-        io.err(`${name}: profile started (Settings → Profiles)`);
+        io.err(`${name}: profile started (Settings → Workspace → Profiles)`);
       } catch (e) {
         const i = parts.findIndex((p) => p.w === w);
         if (i >= 0) { parts[i]!.ac.abort(); await parts[i]!.done; parts.splice(i, 1); }
@@ -584,7 +584,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
       await listener!.leave(name);
       parts.splice(parts.indexOf(x), 1);
       await closeOne(x.w);
-      io.err(`${name}: profile archived: its loop and pollers stopped (Settings → Profiles)`);
+      io.err(`${name}: profile archived: its loop and pollers stopped (Settings → Workspace → Profiles)`);
     },
   });
   const build = async (w: Opened, later = false): Promise<Part> => {
@@ -653,6 +653,11 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     // fixing failures by itself (SPEC §5.10.22): safe re-runs once per task and cause, config fixes as W1 proposals
     const autofix = new core.AutoFixer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, failures, ops: w.op, config: w.settings as unknown as AutofixConfig, model: w.model, blocked, track: (k, p) => runs.track(k, p), log });
     const failuresLoop = { tick: async () => { const r = await failures.tick(); const a = await autofix.tick(); return { errors: [...r.errors, ...a.errors] }; } };
+    // knowledge bases in git (docs/knowledge-repos.md): a repository with the role knowledge-base, read when its branch moves
+    const kb = new core.KbSync({ know: w.knowledge, store: w.store, catalogue: () => w.settings.catalogue, workspace: w.ws, hostFor: core.docsHostFor(w.connections), pollers: w.pollers, log });
+    // claims (SPEC §5.6.22): what each fact rests on, looked at again when a document changes and once a minute
+    const claims = new core.Claims({ know: w.knowledge, store: w.store, workspace: w.ws, log });
+    kb.onChange(claims.changed);
     const knowSources = new core.KnowledgeSources({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, hostFor: core.docsHostFor(w.connections), log });
     // recheck instead of asking (SPEC §5.6.19): the docs, the node's sources and, in a cluster, its Deployments; read only
     const recheckTree = () => new core.KnowledgeTree(w.settings.catalogue, w.ws, w.knowledge);
@@ -682,7 +687,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
       } });
     // the API server of this profile, made below: the daemon's on-call rounds, the chat and Hyperhands reach it late
     let apiRef: InstanceType<typeof core.ApiServer> | undefined;
-    const daemon = new core.Daemon({ paused: () => core.readOnlyReason(licence()), oncall: { tick: () => apiRef?.oncall.tick() ?? Promise.resolve() }, docs, learn: learner, failures: failuresLoop, vacuum: { tick: async () => { try { await vacuum.tick(); } finally { try { autoApply.tick(); second.tick(); } catch (e) { log(`auto-apply: ${(e as Error).message}`); } try { chatAccess?.tick(); } catch (e) { log(`chat access: ${(e as Error).message}`); } try { chatAnswers.tick(); } catch (e) { log(`chat answers: ${(e as Error).message}`); } void knowSources.tick().catch((e) => log(`knowledge sources: ${(e as Error).message}`)); void recheck.tick().catch((e) => log(`recheck: ${(e as Error).message}`)); void afterTask.tick().catch((e) => log(`knowledge after a task: ${(e as Error).message}`)); void memoryPr.tick().catch((e) => log(`memory pull requests: ${(e as Error).message}`)); } } }, outbox, pollers: w.pollers, operator: w.op, store: w.store, sources, autoFile: autoFiler, watcher: w.watcher, flowScan: { workspace: w.ws, manualMinutes: core.playbookMinutes(() => w.settings.catalogue) }, deliverer: new core.Deliverer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, credential: (n, f) => w.connections.forAgent(n, f), ...(kube ? { kube } : {}) }), trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), runs, settleMs: 1000, taskLink: (k) => core.taskLink(w.settings.catalogue, w.ws, k), ...(w.exec?.broker ? { probes: { broker: w.exec.broker } } : {}), ...(hub ? { pollerHub: hub } : {}), log });
+    const daemon = new core.Daemon({ paused: () => core.readOnlyReason(licence()), oncall: { tick: () => apiRef?.oncall.tick() ?? Promise.resolve() }, docs, learn: learner, failures: failuresLoop, vacuum: { tick: async () => { try { await vacuum.tick(); } finally { try { autoApply.tick(); second.tick(); } catch (e) { log(`auto-apply: ${(e as Error).message}`); } try { chatAccess?.tick(); } catch (e) { log(`chat access: ${(e as Error).message}`); } try { chatAnswers.tick(); } catch (e) { log(`chat answers: ${(e as Error).message}`); } try { claims.tick(); } catch (e) { log(`claims: ${(e as Error).message}`); } void knowSources.tick().catch((e) => log(`knowledge sources: ${(e as Error).message}`)); void kb.tick().catch((e) => log(`knowledge bases: ${(e as Error).message}`)); void recheck.tick().catch((e) => log(`recheck: ${(e as Error).message}`)); void afterTask.tick().catch((e) => log(`knowledge after a task: ${(e as Error).message}`)); void memoryPr.tick().catch((e) => log(`memory pull requests: ${(e as Error).message}`)); } } }, outbox, pollers: w.pollers, operator: w.op, store: w.store, sources, autoFile: autoFiler, watcher: w.watcher, flowScan: { workspace: w.ws, manualMinutes: core.playbookMinutes(() => w.settings.catalogue) }, deliverer: new core.Deliverer({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, credential: (n, f) => w.connections.forAgent(n, f), ...(kube ? { kube } : {}) }), trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), runs, settleMs: 1000, taskLink: (k) => core.taskLink(w.settings.catalogue, w.ws, k), ...(w.exec?.broker ? { probes: { broker: w.exec.broker } } : {}), ...(hub ? { pollerHub: hub } : {}), log });
     hub?.connect({ intakes: daemon, sources, checks: w.watcher });
     if (hub) w.watcher.placedBy(hub);
     // the chat may propose a cluster change: a task that waits for approval, driven by the loop like any other
@@ -698,6 +703,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     let chatAccess: InstanceType<typeof core.ChatAccess> | undefined;
     // answers from the chat (chat-answers.ts): the drafted answers a task waits for as a card; the person's click sends them
     const chatAnswers = new core.ChatAnswers({ store: w.store, workspace: w.ws, log });
+    // budgets from the chat (chat-budget.ts): a budget change as a card; the person's click, the normal Policy approval
+    const chatBudget = new core.ChatBudget({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, settings: () => core.accessSettings(w.settings, w.store), log });
     // a conversation about a node of the knowledge tree (SPEC §5.6.12): answered from its facts and docs, fact changes only proposed
     // "remember: …" in any chat (SPEC §5.6.14): one confirmed fact of the person, Undo and Move on its card
     const memory = new core.ChatMemory({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
@@ -705,7 +712,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const branch = new core.BranchConfirm({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
     const answerKnowledge = new core.AnswerKnowledge({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, log });
     const knowledgeChat: InstanceType<typeof core.KnowledgeChat> = new core.KnowledgeChat({ store: w.store, know: w.knowledge, workspace: w.ws, view: () => knowledge, model: w.model, modelId: (): string => chat.modelOf() ?? core.LEARN_DEFAULTS.model });
-    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, onDuty: (ru) => apiRef?.oncall.whoWords(ru) ?? 'The on-call schedules are not read yet.', blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked(), direct: () => chatDirect, access: () => chatAccess, answers: () => chatAnswers });
+    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, onDuty: (ru) => apiRef?.oncall.whoWords(ru) ?? 'The on-call schedules are not read yet.', blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked(), direct: () => chatDirect, access: () => chatAccess, answers: () => chatAnswers, budget: () => chatBudget });
     chatAccess = new core.ChatAccess({
       store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, settings: () => core.accessSettings(w.settings, w.store), log,
       solo: () => !!apiRef?.solo().on, resume: (id, text) => { chat.resume(id, text); },
@@ -748,9 +755,10 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const quick = new core.QuickReview({ store: w.store, know: w.knowledge, workspace: w.ws, reviewer, learner, model: w.model, log });
     const vacuum = new core.Vacuum({ store: w.store, know: w.knowledge, workspace: w.ws, catalogue: () => w.settings.catalogue, reviewer, blocked, log });
     // Accept all recommended, the standing auto-apply policy (off until a person turns it on) and the second opinion
-    const autoApply = new core.AutoApply({ store: w.store, know: w.knowledge, workspace: w.ws, quick, reviewer, vacuum, log });
+    const autoApply = new core.AutoApply({ store: w.store, know: w.knowledge, workspace: w.ws, quick, reviewer, vacuum, dryRun: () => autofix.dryRun(), log });
     const second = new core.SecondOpinion({ store: w.store, workspace: w.ws, auto: autoApply, reviewer, learner, model: w.model, blocked, log });
     autoApply.onBatch = (b) => second.afterBatch(b);
+    const desk = new core.ReviewDesk({ store: w.store, know: w.knowledge, workspace: w.ws, quick, auto: autoApply, learner });
     // the arbiter: a third opinion on the second opinion's disagreements; it only reads and never applies anything
     const arbiterAgent = () => {
       const e = w.settings.catalogue.ofKind('Agent').find((x) => x.name === core.ARBITER_AGENT && x.resource && (!x.workspace || x.workspace === w.ws));
@@ -790,9 +798,11 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     // the encrypted credentials file (dop local up --creds-file): one per core, locked at start, unlocked by a person
     const credsFile = core.credsFileFromEnv({ statePath: join(dataRoot, 'creds-file.json'), log });
     const credsCtx = { workspace: w.ws, settings: () => w.settings, store: w.store };
-    // a native dop (dop local up --native): its local folders and, with --whole-home, the consent gate of the workers
+    // a native dop (dop local up --native): its local folders and, with --whole-home, what agents get from the home
     const native = core.nativeRuntime();
     native?.configure(dataRoot, log);
+    // the opt-in typed confirmation of --whole-home: when this profile's Policy says spec.wholeHome.confirm: true
+    native?.wholeHome?.confirmWhen(w.ws, () => policyOf(w.settings.catalogue, w.ws)?.spec.wholeHome?.confirm === true);
     const cliCreds = process.env.DOP_CLI_CREDS === 'off' ? undefined : new core.CliCredsService({
       workspace: w.ws, store: w.store, settings: () => w.settings, helper: () => hostHelper, ...(personHelper ? { personHelper: () => personHelper } : {}), runAs: core.runContext(),
       connections: w.connections, statePath: join(dataRoot, w.ws, 'cli-creds.json'), log,
@@ -805,7 +815,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
       ...(cloud ? { cloud } : {}), ...(issuer ? { issuer } : {}),
       licence, hyperhands, prefs, release, transfer, discover, ...(cliCreds ? { cliCreds } : {}), ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
       ...(w.model instanceof core.RoutedModel ? { models: w.model } : {}),
-      replier: (a) => slack.replier(a), sources, chat, chatIssues, chatDirect, chatAccess, chatAnswers, knowledgeChat, memory, answerKnowledge, branch, knowSources, recheck, afterTask, suggester, askSuggester, learner, failures, autofix, reviewer, quick, autoApply, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
+      replier: (a) => slack.replier(a), sources, chat, chatIssues, chatDirect, chatAccess, chatAnswers, chatBudget, knowledgeChat, memory, answerKnowledge, branch, knowSources, kb, claims, recheck, afterTask, suggester, askSuggester, learner, failures, autofix, reviewer, quick, autoApply, desk, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
       build: buildId(), store: w.store, operator: w.op, runs, wip, ...(w.exec?.pools ? { workerPools: w.exec.pools } : {}), sessions, catalogue: w.settings.catalogue, settings: w.settings, connections: w.connections, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}), ...(soloOwner ? { soloOwner } : {}), ...(twoPerson !== undefined ? { twoPerson } : {}),
       trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), filer, autoFiler, outbox, profiles,
       health: () => withGone(core.credentialHealth(w.store, w.ws, (n) => !!w.settings.catalogue.find('Credential', n, w.ws)?.resource), [...(cliCreds?.health() ?? []), ...(credsFile?.health(credsCtx) ?? [])]), log, ui: (p) => uiFile(p),
@@ -837,6 +847,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     x.hyperhands.start(x.ac.signal);
     // the production watch checks every 30 s while the profile runs (the bell, first-seen times, the outward hook)
     x.server.prod.start(x.ac.signal);
+    // why a task is not moving (task-why.ts): the notice once a task waits on a person or stalls, every minute
+    x.server.startWhy(x.ac.signal);
     x.done = Promise.allSettled([x.daemon.serve(everyMs, x.ac.signal), x.slack.run(x.ac.signal), ...(x.cloud && cloudPoll ? [x.cloud.run(x.ac.signal)] : [])].map((p) => p.catch((e) => { stop(); throw e; })));
   };
   try {
@@ -954,7 +966,7 @@ async function profileNames(fl: { f: Record<string, string> }, io: Io): Promise<
   const want = fl.f.ws === 'all' ? [...live, ...k.made] : fl.f.ws ? [...new Set(fl.f.ws.split(',').map((x) => x.trim()).filter(Boolean).map((x) => (have.includes(x) ? x : k.aliases[x] ?? x)))] : [...live.slice(0, 1), ...k.made];
   const no = want.filter((x) => !have.includes(x));
   if (no.length || !want.length) { io.err(`unknown workspace "${no.join(', ')}" (one of ${have.join(', ') || 'none'})`); return undefined; }
-  for (const x of want) if (k.archived.includes(x)) io.err(`warning: profile ${x} is archived in Settings → Profiles; --ws serves it anyway`);
+  for (const x of want) if (k.archived.includes(x)) io.err(`warning: profile ${x} is archived in Settings → Workspace → Profiles; --ws serves it anyway`);
   const left = leftProfiles(fl.f.data ?? 'data', [...have, ...k.archived, ...Object.keys(k.aliases)]);
   if (left.length) io.err(`warning: ${left.join(', ')} ${left.length === 1 ? 'has' : 'have'} a config.db in ${fl.f.data ?? 'data'} but ${left.length === 1 ? 'is' : 'are'} not in the resource folder ${agents}, so ${left.length === 1 ? 'it is' : 'they are'} not served: mount the folder ${left.length === 1 ? 'it' : 'they'} came from at /op/agents (or --agents); the image's own folder starts empty since the examples left it (docs/upgrade.md)`);
   return { names: want, folder: want.filter((x) => k.folder.includes(x)), all: k.folder };

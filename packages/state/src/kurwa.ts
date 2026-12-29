@@ -228,7 +228,7 @@ export class KurwaKnowledgeStore extends KnowledgeStore {
         for (const [id, score] of [...rrf].sort((a, b) => b[1] - a[1]).slice(0, q.limit)) {
           const hit = byId.get(id);
           if (hit) { out.push({ ...hit, score }); continue; }
-          const c = this.getChunk(id);
+          const c = this.getChunk(id, { internal: !!q.internal });
           if (c) out.push({ kind: 'chunk', id: c.id, node: c.node, text: c.text, heading: c.heading, repo: c.repo, path: c.path, score, tokens: c.tokens });
         }
       }

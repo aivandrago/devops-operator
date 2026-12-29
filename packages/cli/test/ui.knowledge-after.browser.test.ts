@@ -94,7 +94,7 @@ describe.runIf(!!PW)('knowledge after a task', () => {
       page.on('pageerror', (e) => errors.push(e.message));
       await signIn(page, url, w.token);
       // the task page: nothing yet, then Check now (a person), as the loop would after the task
-      await page.goto(`${url}/#task/${KEY}`);
+      await page.goto(`${url}/#task/${KEY}?tab=knowledge`);
       await page.waitForSelector('[data-after-none]');
       await page.click(`[data-after-check="${KEY}"]`);
       await page.waitForSelector('[data-after-run]');
@@ -125,7 +125,7 @@ describe.runIf(!!PW)('knowledge after a task', () => {
       await page.click('[data-knode-filter=stale]');
       await page.waitForFunction(() => document.querySelectorAll('[data-knode-fact]').length === 2);
       // a new check stamps it again: fresh
-      await page.goto(`${url}/#task/${KEY}`);
+      await page.goto(`${url}/#task/${KEY}?tab=knowledge`);
       await page.click(`[data-after-check="${KEY}"]`);
       await page.waitForFunction(() => document.querySelectorAll('[data-after-run]').length === 2);
       await page.goto(`${url}/#knowledge/node/service/billing`);
@@ -141,7 +141,7 @@ describe.runIf(!!PW)('knowledge after a task', () => {
       const phone = await b.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
       phone.on('pageerror', (e) => errors.push(e.message));
       await signIn(phone, url, w.token);
-      await phone.goto(`${url}/#task/${KEY}`);
+      await phone.goto(`${url}/#task/${KEY}?tab=knowledge`);
       await phone.waitForSelector('[data-after-run]');
       expect(await overflow(phone)).toBeLessThanOrEqual(0);
       if (SHOTS) await phone.locator('[data-after-run]').first().screenshot({ path: join(SHOTS, 'task-knowledge-after-390-haze.png') });

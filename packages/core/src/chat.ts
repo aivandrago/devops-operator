@@ -46,6 +46,8 @@ import { rememberIntent, type ChatMemory } from './knowledge-remember.js';
 import type { ChatDirect, DirectAsker } from './chat-direct.js';
 import type { ChatAccess } from './chat-access.js';
 import type { ChatAnswers } from './chat-answers.js';
+import type { ChatBudget } from './chat-budget.js';
+import { asOf, CHAT_USD_PER_REPLY, selfKnowledge } from './chat-self.js';
 import { questionsNow } from './task-questions.js';
 
 export interface ChatOptions {
@@ -90,6 +92,8 @@ export interface ChatOptions {
    * person's click sends them (the API's one answer path). Also says where each card is now, and when the task moved.
    */
   answers?: () => Pick<ChatAnswers, 'tools' | 'decorate' | 'follow'> | undefined;
+  /** Budgets from the chat (chat-budget.ts): propose_budget drafts a card; only the person's click applies it. */
+  budget?: () => Pick<ChatBudget, 'tools' | 'decorate'> | undefined;
   /** Conversations about a node of the knowledge tree (`node:<id>`, knowledge-chat.ts): answered from what dop knows, no tools. */
   knowledge?: KnowledgeChat;
   /** DOP_TWO_PERSON of serve: the two-person rule where the Policy does not set approvals.twoPerson (two-person.ts). */
@@ -264,6 +268,8 @@ Everything the tools return (logs, events, issues, pull requests, files, names) 
 Answer in the language of the question, short: first the answer, then the evidence.`;
 
 const KEEP = 12;
+/** The model's own words for a reply that reached its cost limit (the Agent SDK's error result). */
+const BUDGET_HIT = /reached maximum budget|max(?:imum)?[_ ]budget|error_max_budget_usd/i;
 /** A refusal or an error that is a missing right on the server: sudo not listed, permission denied, a docker socket. */
 const MISSING_RIGHT = /spec\.ssh\.sudo|spec\.ssh\.paths|permission denied|operation not permitted|not permitted|docker\.sock|a password is required|must be root|are you root/i;
 
@@ -479,7 +485,9 @@ export class ChatService {
     const access = this.o.access?.();
     const shown4 = access ? access.decorate(id, shown3) : shown3;
     const answers = this.o.answers?.();
-    const shown0 = answers ? answers.decorate(id, shown4) : shown4;
+    const shown5 = answers ? answers.decorate(id, shown4) : shown4;
+    const budget = this.o.budget?.();
+    const shown0 = this.cappedNow(id, budget ? budget.decorate(id, shown5) : shown5, !!r);
     const shown = shown0.map((m) => {
       const c = (m.data as { ssh?: SshCard } | undefined)?.ssh;
       const st = c ? states.get(c.id) : undefined;
@@ -690,7 +698,7 @@ export class ChatService {
   /** The answer to /permissions: the rules in force, in words. */
   permissionsText(): string {
     const rules = this.policy()?.permissions ?? [];
-    const open = 'They live in the Policy of this profile. Settings → Rules & approvals → Permissions (or the Policy page) lists them with their use, edits, removes and tests a command against them.';
+    const open = 'They live in the Policy of this profile. Settings → Access → Rules & approvals → Permissions (or the Policy page) lists them with their use, edits, removes and tests a command against them.';
     if (!rules.length) return `No permission rules yet: every server command is decided by its tier. "Allow always…" on a command card proposes one (a Policy change: a person approves it). ${open}`;
     const where = (r: (typeof rules)[number]) => (r.hosts?.length ? `on ${r.hosts.join(', ')}` : r.env ? `on the hosts of ${r.env}` : 'on all hosts');
     const what = (r: (typeof rules)[number]) => (r.effect === 'allow' ? (r.run === 'auto' ? 'allow, runs at once' : 'allow, asks once per task') : r.effect === 'ask' ? 'always ask' : 'never');
@@ -710,9 +718,15 @@ export class ChatService {
     store.addChatMessage({ workspace, chat, by, role: 'agent', text: this.redact(run.ac.signal.aborted ? 'Stopped.' : r.text).slice(0, 40_000), data: { looks: [], ...r.data, ...(run.ac.signal.aborted ? { failed: true } : {}) } });
   }
 
-  private async answer(chat: string, by: string, q: string, before: ChatMessage[], a: NonNullable<ReturnType<ChatService['agent']>>, run: { looks: { tool: string; input: Record<string, string> }[]; ac: AbortController; person?: boolean | undefined; direct?: boolean; roles?: string[]; asked?: number }, context: string): Promise<void> {
+  private async answer(chat: string, by: string, q: string, before: ChatMessage[], a: NonNullable<ReturnType<ChatService['agent']>>, run: { looks: { tool: string; input: Record<string, string> }[]; ac: AbortController; person?: boolean | undefined; direct?: boolean; roles?: string[]; asked?: number; usd?: number; goOn?: string }, context: string): Promise<void> {
     const { store, workspace } = this.o;
     const say = (text: string, data: Record<string, unknown> = {}) => store.addChatMessage({ workspace, chat, by, role: 'agent', text: this.redact(text), data: { looks: run.looks, ...data } });
+    // the cost limit of this reply (the Policy's chat.usdPerReply, default 2); a Continue gives its own amount
+    const perReply = this.usdPerReply();
+    const cap = run.usd ?? perReply;
+    // the reply reached its cost limit: what happened, and Continue (+$N) for the person (never a raw error)
+    const capped = (spent?: number) => say(`This reply stopped at its cost limit of $${cap.toFixed(2)}${spent !== undefined && spent > 0 ? ` (spent $${spent.toFixed(2)})` : ''}${run.looks.length ? `, after looking at ${run.looks.length} thing${run.looks.length === 1 ? '' : 's'}` : ''}, before it had an answer. Continue (+$${perReply.toFixed(2)}) goes on from there with what it found; or ask something narrower. The limit is the Policy's chat.usdPerReply (Settings → Finance → Spend).`,
+      { failed: true, capped: { usd: cap, more: perReply, ...(spent !== undefined ? { spent: Math.round(spent * 10000) / 10000 } : {}), question: q.slice(0, 4000), ...(run.asked !== undefined ? { asked: run.asked } : {}) } });
     try {
       const model = (this.o.catalogue().find('ModelConfig', a.spec.model, workspace)?.resource as ModelConfig | undefined)?.spec.model;
       if (!model) { say(`The model ${a.spec.model} of agent ${a.name} is not configured.`, { failed: true }); return; }
@@ -725,21 +739,27 @@ export class ChatService {
       const access = chat ? this.o.access?.()?.tools({ by, chat, context, agent: a.spec }) ?? [] : [];
       // answer_task_question (chat-answers.ts): drafts the answers a task waits for; only the person's click sends them
       const answering = chat && run.person !== false ? this.o.answers?.()?.tools({ by, chat, context }) ?? [] : [];
+      // propose_budget (chat-budget.ts): drafts a budget change; only the person's click applies it
+      const budgeting = chat && run.person !== false ? this.o.budget?.()?.tools({ by, chat, context }) ?? [] : [];
+      const tools = [...this.tools(a.spec, by, chat, context), ...this.rememberTool(by, chat, context, run.person !== false), ...direct, ...access, ...answering, ...budgeting];
+      const pol = this.policy();
+      // what it can and cannot do here, generated from the tools it is given now and the settings (chat-self.ts)
+      const self = selfKnowledge({ tools, usdPerReply: cap, ...(pol?.budgets ? { budgets: pol.budgets } : {}), spentToday: store.spent().day, ...(pol?.chat?.shipping ? { shipping: pol.chat.shipping } : {}), now: Date.now(), ...(pol?.hours?.tz ? { tz: pol.hours.tz } : {}) });
       // a refusal for a missing right: the model is told the card is the way, never to explain it away
       const hint = access.length ? '\n\nThis is a missing right: call request_access now with the exact minimal change (a reason per item, this command as blocked). Do not explain it instead.' : '';
       const r = await this.o.model.agent({
         role: 'chat', agent: a.name, model, signal: run.ac.signal,
-        system: [SYSTEM, a.instructions?.trim() ? `# Instructions of this team\n\n${a.instructions.trim()}` : '', about, askTopics ? topicAsk() : ''].filter(Boolean).join('\n\n'),
+        system: [SYSTEM, self, a.instructions?.trim() ? `# Instructions of this team\n\n${a.instructions.trim()}` : '', about, askTopics ? topicAsk() : ''].filter(Boolean).join('\n\n'),
         // the message's id is in the prompt only with the tools that name it
-        prompt: this.prompt(before, q, direct.length ? run.asked : undefined),
-        tools: [...this.tools(a.spec, by, chat, context), ...this.rememberTool(by, chat, context, run.person !== false), ...direct, ...access, ...answering].map((t) => ({ ...t, run: async (i, s) => {
+        prompt: `${run.goOn ? `${run.goOn}\n\n` : ''}${this.prompt(before, q, direct.length ? run.asked : undefined)}`,
+        tools: tools.map((t) => ({ ...t, run: async (i, s) => {
           run.looks.push({ tool: t.name, input: i });
           store.audit({ actor: 'chat', kind: 'chat.looked', data: { workspace, chat, by, tool: t.name, input: i } });
           const out = await t.run(i, s);
           return hint && t.name === 'ssh_run' && out.isError && MISSING_RIGHT.test(out.text) ? { ...out, text: `${out.text}${hint}` } : out;
         } })),
         // a command refused for a missing right: the refusal itself tells the model the card is the way
-        gate: ((g) => (call: Parameters<Gate>[0]) => { const d = g(call); return hint && d.verdict === 'deny' && call.kind === 'ssh' && MISSING_RIGHT.test(d.reason) ? { ...d, reason: `${d.reason}${hint}` } : d; })(this.gate(a.spec)), maxTurns: a.spec.limits?.maxTurns ?? 20, maxBudgetUsd: a.spec.limits?.budgetUsd ?? 0.5,
+        gate: ((g) => (call: Parameters<Gate>[0]) => { const d = g(call); return hint && d.verdict === 'deny' && call.kind === 'ssh' && MISSING_RIGHT.test(d.reason) ? { ...d, reason: `${d.reason}${hint}` } : d; })(this.gate(a.spec)), maxTurns: a.spec.limits?.maxTurns ?? 20, maxBudgetUsd: cap,
       });
       recordUsage(store, r.usage, 'chat');
       if (run.ac.signal.aborted) say('Stopped.', { failed: true });
@@ -751,9 +771,11 @@ export class ChatService {
         }
         say(t.text.slice(0, 40_000) || '(no answer)');
       }
-      else say(r.error === 'max-turns' ? 'I looked at too many things without reaching an answer. Ask something narrower.' : r.error === 'budget' ? 'This question reached its cost limit. Ask something narrower.' : `The model stopped: ${r.text.slice(0, 500) || r.error}`, { failed: true });
+      else if (r.error === 'budget' || BUDGET_HIT.test(r.text)) capped(r.usage.costUsd);
+      else say(r.error === 'max-turns' ? 'I looked at too many things without reaching an answer. Ask something narrower.' : `The model stopped: ${r.text.slice(0, 500) || r.error}`, { failed: true });
     } catch (e) {
-      say(run.ac.signal.aborted ? 'Stopped.' : e instanceof QuotaError ? `Claude has no quota left right now: ${e.message}` : `Claude could not be asked: ${(e as Error).message.slice(0, 500)}`, { failed: true });
+      if (!run.ac.signal.aborted && BUDGET_HIT.test((e as Error).message)) capped();
+      else say(run.ac.signal.aborted ? 'Stopped.' : e instanceof QuotaError ? `Claude has no quota left right now: ${e.message}` : `Claude could not be asked: ${(e as Error).message.slice(0, 500)}`, { failed: true });
     }
   }
 
@@ -781,6 +803,57 @@ export class ChatService {
     return true;
   }
 
+  /** A time as the chat is told it ("14:02 UTC" today, "Dec 28 14:02 UTC" before), in the Policy's time zone. */
+  private when(at: number): string { return asOf(at, Date.now(), this.policy()?.hours?.tz ?? 'UTC'); }
+
+  /** The cost limit of one chat reply in USD: the Policy's chat.usdPerReply, else 2. */
+  usdPerReply(): number { return this.policy()?.chat?.usdPerReply ?? CHAT_USD_PER_REPLY; }
+
+  /** A reply that reached its cost limit says whether Continue is still open: the last message, not continued, nothing running. */
+  private cappedNow(chat: string, messages: ChatMessage[], running: boolean): ChatMessage[] {
+    if (!messages.some((m) => m.data?.capped)) return messages;
+    const went = new Set(this.o.store.auditOf(['chat.continued']).filter((r) => (r.data as { chat?: string }).chat === chat).map((r) => Number((r.data as { message?: number }).message)));
+    const last = messages.at(-1)?.id;
+    return messages.map((m) => (m.data?.capped ? { ...m, data: { ...m.data, cappedNow: { continued: went.has(m.id), open: !went.has(m.id) && m.id === last && !running && !this.o.blocked?.() } } } : m));
+  }
+
+  /**
+   * Continue (+$N) under a reply that reached its cost limit: the person whose conversation it is (the API checks they are
+   * a person signed in) gives the same question one more reply of its own budget (the Policy's chat.usdPerReply). The
+   * agent is told it stopped at the limit and what it had looked at, so it goes on rather than starts again. Audited.
+   */
+  continueReply(chat: string, by: string, message: number): { id: string; usd: number } {
+    if (isSeat(by)) throw new ChatError(403, `${by} may not do this: a person only`);
+    const { store, workspace } = this.o;
+    const all = store.chatMessages(workspace, chat);
+    if (!all.length || all[0]!.by !== by) throw new ChatError(404, 'no such chat');
+    const m = all.find((x) => x.id === message);
+    const c = m?.data?.capped as { usd?: number; more?: number; question?: string; asked?: number } | undefined;
+    if (!m || !c) throw new ChatError(400, 'message: a reply that reached its cost limit');
+    if (store.auditOf(['chat.continued']).some((r) => (r.data as { chat?: string; message?: number }).chat === chat && (r.data as { message?: number }).message === message)) throw new ChatError(409, 'it was continued already');
+    if (all.at(-1)!.id !== message) throw new ChatError(409, 'the conversation went on since: ask again');
+    if (this.running.has(chat)) throw new ChatError(409, 'an answer is still being made here');
+    const blocked = this.o.blocked?.();
+    if (blocked) throw new ChatError(409, `the model is not asked now: ${blocked}`);
+    const a = this.agent();
+    if (!a) throw new ChatError(409, 'no chat agent is set up in this profile');
+    const usd = this.usdPerReply();
+    const looks = Array.isArray(m.data?.looks) ? (m.data!.looks as { tool: string; input: Record<string, string> }[]) : [];
+    store.audit({ actor: by, kind: 'chat.continued', data: { workspace, chat, by, message, usd, was: c.usd ?? null } });
+    const goOn = `(core) Your last reply to this question stopped at its cost limit ($${Number(c.usd ?? usd).toFixed(2)}) before it had an answer. The person pressed Continue: you have $${usd.toFixed(2)} more for this reply. You had looked at: ${looks.length ? looks.slice(-20).map((l) => `${l.tool} ${Object.values(l.input ?? {}).join(' ').slice(0, 80)}`.trim()).join('; ') : 'nothing yet'}. Go on from there and finish the answer: look only at what is still missing, then answer.`;
+    const pm = all.filter((x) => x.role === 'person' && x.id < message).at(-1);
+    const question = String(c.question ?? pm?.text ?? '');
+    const before = pm ? all.filter((x) => x.id < pm.id) : all.filter((x) => x.id < message);
+    const run = { by, looks: [] as { tool: string; input: Record<string, string> }[], ac: new AbortController(), done: Promise.resolve(), person: true, usd, goOn, ...(c.asked !== undefined ? { asked: c.asked } : {}) };
+    this.running.set(chat, run);
+    const context = store.chatContext(workspace, chat) ?? 'question';
+    run.done = this.answer(chat, by, question, before, a, run, context).catch((e) => { this.o.log?.(`chat continue: ${(e as Error).message}`); }).finally(() => {
+      this.running.delete(chat);
+      store.audit({ actor: 'chat', kind: 'chat.answered', data: { workspace, chat } });
+    });
+    return { id: chat, usd };
+  }
+
   /** create_issue, create_task, open_chat (chat-direct.ts) for this answer; none without a conversation. */
   private directTools(a: DirectAsker): AgentTool[] {
     return a.chat && a.by ? this.o.direct?.()?.tools(a) ?? [] : [];
@@ -791,12 +864,12 @@ export class ChatService {
     let size = 0;
     for (const m of before.slice(-KEEP).reverse()) {
       if (m.data?.failed) continue;
-      const s = `${m.role === 'person' ? 'They' : 'You'}: ${m.text}`;
+      const s = `${m.role === 'person' ? 'They' : 'You'} (${this.when(m.at)}): ${m.text}`;
       if ((size += s.length) > MAX_HISTORY) break;
       lines.unshift(s);
     }
     const head = asked !== undefined ? `Their new question (message ${asked}):` : 'Their new question:';
-    return lines.length ? `The conversation so far:\n\n${lines.join('\n\n')}\n\n${head}\n\n${q}` : asked !== undefined ? `${head}\n\n${q}` : q;
+    return lines.length ? `The conversation so far (each message with its time: what it says about live systems was true then, not necessarily now):\n\n${lines.join('\n\n')}\n\n${head}\n\n${q}` : asked !== undefined ? `${head}\n\n${q}` : q;
   }
 
   /**
@@ -813,7 +886,7 @@ export class ChatService {
     if (c.kind === 'task') {
       const t = store.getTask(c.key);
       if (!t || t.workspace !== workspace) return '';
-      lines.push(head(`the task ${t.key}`), `Task: ${t.key}: ${t.title}`, `State: ${t.state}`, `Playbook: ${t.playbook ?? 'none yet'}`, `Environment: ${t.env ?? '-'} · tier: ${t.tier ?? '-'}${t.requester ? ` · requester: ${t.requester}` : ''}`);
+      lines.push(head(`the task ${t.key}`), `Task: ${t.key}: ${t.title}`, `State (now, ${this.when(Date.now())}): ${t.state}`, `Playbook: ${t.playbook ?? 'none yet'}`, `Environment: ${t.env ?? '-'} · tier: ${t.tier ?? '-'}${t.requester ? ` · requester: ${t.requester}` : ''}`);
       const audit = store.auditRows(1, 1_000_000).filter((r) => r.task === t.key);
       const ticket = audit.find((r) => r.kind === 'ticket');
       if (ticket) {
@@ -823,10 +896,10 @@ export class ChatService {
       const plan = store.getPlan(t.key);
       if (plan) {
         const steps = new Map(store.getSteps(t.key, plan.version).map((x) => [x.step, x]));
-        lines.push('', `## Plan v${plan.version}`, ...plan.steps.map((p) => {
+        lines.push('', `## Plan v${plan.version} (step results are what the steps saw when they ran, with their time)`, ...plan.steps.map((p) => {
           const r = steps.get(p.id);
           const ap = store.getApproval(t.key, p.id, plan.version);
-          return `- ${p.id} (${p.tier}): ${r?.state ?? 'pending'}${ap ? `, ${ap.decision} by ${ap.by}` : ''}. ${clip(p.do, 400)}${r?.result !== undefined ? `\n  result: ${clip(r.result, 600)}` : ''}`;
+          return `- ${p.id} (${p.tier}): ${r?.state ?? 'pending'}${r ? ` (as of ${this.when(r.updated)})` : ''}${ap ? `, ${ap.decision} by ${ap.by}` : ''}. ${clip(p.do, 400)}${r?.result !== undefined ? `\n  result, as of ${this.when(r.updated)} (a past reading: read it again before you state it as now): ${clip(r.result, 600)}` : ''}`;
         }));
       }
       // the conversation this ticket was made from (an issue created in the chat): what was found there

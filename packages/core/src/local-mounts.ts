@@ -3,7 +3,7 @@
  * user): `dop local up --native --workspace-dir <path>[:rw]` and `--whole-home`.
  *
  * - A folder is mounted into the task's worker container at /work/local/<name>, read-only unless the person ticked it
- *   read-write (the flag's `:rw`, or the tick in Settings → Repositories → Local folders, a person only).
+ *   read-write (the flag's `:rw`, or the tick in Connections → Repositories → Local folders, a person only).
  * - Never the whole home folder (that is --whole-home, on purpose), never a folder outside the home of the user dop
  *   runs as (unless DOP_WORKSPACE_OUTSIDE_HOME=1 says so), never a folder of another user (its owner must be this uid).
  * - `--whole-home`: the home of the user dop runs as, with its sign-ins, at /work/home, read-only; subfolders ticked
@@ -156,7 +156,7 @@ export class LocalFoldersError extends Error { constructor(readonly status: numb
  * The local folders of a native dop, from its environment (written by `dop local up --native`): DOP_WORKSPACE_DIRS
  * (one per line, `:rw` ticked at up), DOP_WHOLE_HOME=1 with DOP_WHOLE_HOME_RW (subfolders, one per line), the engine
  * (DOP_WORKER_ENGINE docker|podman, DOP_WORKER_ROOTLESS=1). A person may tick a listed folder read-write (or back) in
- * Settings → Repositories → Local folders; that tick is kept in <data>/local-folders.json. Which folders: only the
+ * Connections → Repositories → Local folders; that tick is kept in <data>/local-folders.json. Which folders: only the
  * command line of the person's own terminal says.
  */
 export class LocalFolders {

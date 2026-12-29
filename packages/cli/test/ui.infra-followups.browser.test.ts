@@ -77,7 +77,7 @@ async function stub(page: Page) {
     const n = decodeURIComponent(new URL(r.request().url()).pathname.split('/').slice(-2)[0]!);
     if (r.request().method() === 'POST') { posted.push({ path: new URL(r.request().url()).pathname, body: null }); checked.add(n); return r.fulfill({ json: { check: { ...RESULT, at: Date.now() } } }); }
     if (n === 'web-1') return r.fulfill({ json: { can: true, server: 'ops-ssh', host: 'web-1', commands: plan(n, true), person: true, last: checked.has(n) ? { ...RESULT, at: Date.now() - 2000 } : null, wait: checked.has(n) ? 58_000 : 0 } });
-    if (n === 'stage-db') return r.fulfill({ json: { can: false, reason: 'no-rules', why: "the rules don't let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host (Settings → Rules)", server: 'ops-ssh', host: 'stage-db', commands: plan(n, false), person: true, last: null, wait: 0 } });
+    if (n === 'stage-db') return r.fulfill({ json: { can: false, reason: 'no-rules', why: "the rules don't let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host (Settings → Access → Rules & approvals)", server: 'ops-ssh', host: 'stage-db', commands: plan(n, false), person: true, last: null, wait: 0 } });
     return r.fulfill({ json: { can: false, reason: 'no-ssh', why: 'no SSH access to this server: no ssh tool server lists it (Connections → SSH)', commands: [], person: true, last: null, wait: 0 } });
   });
   await page.route('**/api/fleet/clusters', (r) => r.fulfill({ json: { clusters: CLUSTERS } }));
@@ -159,7 +159,7 @@ describe.runIf(!!PW)('Infrastructure follow-ups: Run check, environment pickers,
     await page.goto(`${w.url}/#knowledge/node/host/stage-db?tab=status`);
     await page.waitForSelector('[data-server-page=stage-db] [data-check-box=stage-db]');
     expect(await page.locator('[data-server-check=stage-db]:disabled').count()).toBe(1);
-    expect(await page.textContent('[data-check-why=no-rules]')).toBe("the rules don't let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host. Settings → Rules");
+    expect(await page.textContent('[data-check-why=no-rules]')).toBe("the rules don't let dop run read-only checks here: no rule runs uptime, free -m or df at once on this host. Settings → Access → Rules & approvals");
     expect(await page.getAttribute('[data-check-rules]', 'href')).toBe('#settings/access/rules/permissions');
     await shot(page, 'status-check-no-rules-1440');
     await page.goto(`${w.url}/#knowledge/node/host/cache-3?tab=status`);

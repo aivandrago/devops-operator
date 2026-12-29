@@ -1,9 +1,10 @@
 /**
- * Inbox → Findings by problem and the Fleet findings block of Inbox → Needs you (owner 2026-12-25), at scale: a
+ * Inbox → Findings by problem, with the numbers of the old Fleet findings block (owner 2026-12-25; the block left Needs
+ * you 2026-12-29), at scale: a
  * generated sample (made up) of 300 servers in 20 clusters, about 2,000 open findings of 46 problems from Ward,
  * Alertmanager and FinOps, served in the shape core sends (page.route; the groups by core's own findingGroups), the
- * rest a real serve. Sort, filter, unfold, the top 5 hosts, the page of one problem, the address; the Inbox block's 5
- * rows, their order, hidden with no finding, never counted in Needs you. Also the page with 10,000 findings.
+ * rest a real serve. Sort, filter, unfold, the top 5 hosts, the page of one problem, the address; Needs you shows no
+ * findings block and counts none, the Findings tab its count. Also the page with 10,000 findings.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the screenshots.
  */
 import { mkdirSync, mkdtempSync } from 'node:fs';
@@ -98,8 +99,8 @@ type Page = import('playwright-core').Page;
 const hash = (page: Page) => page.evaluate(() => decodeURIComponent(location.hash));
 const attrs = (page: Page, sel: string, a: string) => page.$$eval(sel, (xs, n) => xs.map((x) => x.getAttribute(n)!), a);
 
-describe.runIf(!!PW)('Inbox → Findings by problem, and the Fleet findings block of Needs you', () => {
-  it('sort, filter, unfold, the top 5, all hosts of a problem, the address; the Inbox block; 10,000 findings', async () => {
+describe.runIf(!!PW)('Inbox → Findings by problem, and no Fleet findings block in Needs you', () => {
+  it('sort, filter, unfold, the top 5, all hosts of a problem, the address; nothing in Needs you; 10,000 findings', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -142,7 +143,12 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and the Fleet findings bloc
       expect(await rows()).toEqual(G.rules.slice(0, 12).map((g) => g.key));
       expect(await page.getAttribute('[data-fd-rest]', 'data-fd-rest')).toBe('34');
       expect(await page.textContent('[data-fd-rest] > summary')).toMatch(/^Everything else: 34 problems, \d[\d,]* findings on \d+ hosts$/);
-      expect(await page.textContent('[data-fd-sum]')).toContain(`${OPEN.length.toLocaleString('en-US')} open findings · 46 problems · `);
+      expect(await page.textContent('[data-fd-sum]')).toBe(`${OPEN.length.toLocaleString('en-US')} open findings · ${G.new24 ? `+${G.new24.toLocaleString('en-US')}` : '0'} new today · 46 problems · ${G.hosts} hosts in ${G.clusters} clusters`);
+      // the numbers of the Inbox's old Fleet findings block head By problem (owner 2026-12-29), each problem once on the page
+      expect(await page.getAttribute('[data-fd-sum] [data-fd-new]', 'data-fd-new')).toBe(String(G.new24));
+      expect(await page.locator('[data-fd-inbox], [data-fd-ib-rule]').count()).toBe(0);
+      const ruleKeys = await attrs(page, 'main [data-fd-rule]', 'data-fd-rule');
+      expect(new Set(ruleKeys).size).toBe(ruleKeys.length);
       const top = G.rules[0]!;
       expect(await page.getAttribute(`[data-fd-rule="${top.key}"]`, 'open')).toBe('');
       expect(await attrs(page, `[data-fd-top="${top.key}"] [data-fd-top-host]`, 'data-fd-top-host')).toEqual(top.hosts.slice(0, 5).map((x) => x.host));
@@ -244,34 +250,16 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and the Fleet findings bloc
       await page.goto(`${w.url}/#inbox/findings?rule=am:NoSuchAlert`);
       await page.waitForSelector('[data-fd-gone]');
 
-      // ---- the Inbox: three numbers, at most 5 problems by the ranking, not counted in Needs you
+      // ---- the Inbox: no Fleet findings block (owner 2026-12-29: it is on the Findings tab), not counted in Needs you
       await page.goto(`${w.url}/#inbox/needs`);
-      await page.waitForSelector('[data-fd-inbox]');
+      await page.waitForSelector('[data-itab=findings] [data-fd-count]');
       expect(groupAsks.at(-1)).toBe('?hosts=0&order=inbox&limit=5');
-      const ib = G.rules.slice().sort(inboxRank);
-      expect(await attrs(page, '[data-fd-inbox] [data-fd-ib-rule]', 'data-fd-ib-rule')).toEqual(ib.slice(0, 5).map((g) => g.key));
-      // the ranking: severity first, then rising this week, then hosts
-      const r5 = ib.slice(0, 5);
-      for (let i = 1; i < 5; i++) {
-        const [a, c] = [r5[i - 1]!, r5[i]!];
-        expect(a.sev > c.sev || (a.sev === c.sev && (a.wk - a.prev > c.wk - c.prev || (a.wk - a.prev === c.wk - c.prev && a.hostN >= c.hostN)))).toBe(true);
-      }
-      expect(await page.getAttribute('[data-fd-inbox]', 'data-fd-inbox')).toBe(String(OPEN.length));
-      expect(await page.getAttribute('[data-fd-ib-new]', 'data-fd-ib-new')).toBe(String(G.new24));
-      expect(await page.textContent('[data-fd-ib-hosts]')).toBe(`${G.hosts} hosts in ${G.clusters} clusters`);
-      expect(await page.textContent('[data-fd-ib-rest]')).toBe('Everything else: 41 problems on the full page.');
-      expect(await page.getAttribute('[data-fd-ib-page]', 'href')).toBe('#inbox/findings');
-      // not counted: Needs you is still "Nothing needs you", the tab has no number
+      expect(await page.getAttribute('[data-itab=findings] [data-fd-count]', 'data-fd-count')).toBe(String(OPEN.length));
+      expect(await page.locator('[data-fd-inbox], [data-fd-ib-rule], [data-fd-ib-page]').count()).toBe(0);
       expect(await page.getAttribute('[data-needs-top]', 'data-n')).toBe('0');
       expect(await page.textContent('[data-needs-top]')).toBe('Nothing needs you');
       expect(await page.locator('[data-itab=needs] [data-need-count]').count()).toBe(0);
-      // below the rows of Needs you (the production row stays on top of them)
-      expect(await page.$eval('[data-fd-inbox]', (e) => !!(document.querySelector('[data-needs-top]')!.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
-      await shot('inbox-block', { el: '[data-fd-inbox]' });
       await shot('inbox-needs-you');
-      // Open goes to the page of that problem
-      await page.click(`[data-fd-ib-open-rule="${ib[0]!.key}"]`);
-      await page.waitForSelector(`[data-fd-rule-view="${ib[0]!.key}"]`);
 
       // ---- dark, and a phone
       await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
@@ -280,9 +268,6 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and the Fleet findings bloc
       await page.waitForSelector('[data-fd-list] .fd-row');
       await page.$eval('[data-blk=by-problem]', (e) => { e.scrollIntoView({ block: 'start' }); scrollBy(0, -70); });
       await shot('findings-dark');
-      await page.goto(`${w.url}/#inbox/needs`);
-      await page.waitForSelector('[data-fd-inbox]');
-      await shot('inbox-block-dark', { el: '[data-fd-inbox]' });
       await page.evaluate(() => localStorage.setItem('dop-theme', 'light'));
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${w.url}/#inbox/findings`);
@@ -295,10 +280,6 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and the Fleet findings bloc
       expect(sum.h).toBeGreaterThan(60);
       await page.$eval('[data-blk=by-problem]', (e) => { e.scrollIntoView({ block: 'start' }); scrollBy(0, -60); });
       await shot('findings-phone');
-      await page.goto(`${w.url}/#inbox/needs`);
-      await page.waitForSelector('[data-fd-inbox]');
-      expect(await page.$eval('[data-fd-inbox]', (e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
-      await shot('inbox-block-phone', { el: '[data-fd-inbox]' });
       await page.setViewportSize({ width: 1440, height: 900 });
 
       // ---- no open finding: no block; Needs you as before
@@ -332,7 +313,7 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and the Fleet findings bloc
       const sortMs = Date.now() - t;
       t = Date.now();
       await page.goto(`${w.url}/#inbox/needs`);
-      await page.waitForSelector('[data-fd-inbox]');
+      await page.waitForSelector('[data-itab=findings] [data-fd-count]');
       const inboxMs = Date.now() - t;
       process.stdout.write(`\nfindings by problem, ${list.length} findings: page ${pageMs} ms, filter ${filterMs} ms, sort ${sortMs} ms, inbox ${inboxMs} ms\n`);
       expect(pageMs).toBeLessThan(15_000);

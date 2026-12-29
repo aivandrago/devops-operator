@@ -13,8 +13,8 @@ import { serve } from '../src/serve.js';
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const PW = process.env.DOP_PLAYWRIGHT;
 const SHOTS = process.env.DOP_SHOTS;
-const PAGES = ['access/people', 'access/rules', 'access/devices', 'access/tokens', 'infrastructure/operators', 'infrastructure/servers',
-  'infrastructure/workers', 'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands',
+const PAGES = ['access/people', 'access/rules', 'access/tokens', 'infrastructure/operators', 'infrastructure/servers',
+  'infrastructure/workers', 'infrastructure/health', 'infrastructure/hyperhands',
   'finance/spend', 'ai/agents', 'ai/models', 'ai/knowledge', 'ai/findings-tickets', 'workspace/profiles', 'workspace/deleted'];
 
 describe.runIf(!!PW && !!SHOTS)('settings head screenshots', () => {

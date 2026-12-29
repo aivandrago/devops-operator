@@ -1666,9 +1666,9 @@ export class SqliteStateStore implements StateStore {
     return this.all(`SELECT * FROM outbox ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id`, ...p).map((r) => this.toOutbox(r));
   }
 
-  setOutboxText(id: number, t: Pick<OutboxDraft, 'text' | 'source' | 'versions'> & Partial<Pick<OutboxDraft, 'lang'>>): OutboxDraft | undefined {
-    const r = this.run("UPDATE outbox SET text = ?, source = ?, versions = ?, lang = COALESCE(?, lang), updated = ? WHERE id = ? AND status = 'draft'",
-      t.text, t.source, JSON.stringify(t.versions), t.lang, this.now(), id);
+  setOutboxText(id: number, t: Pick<OutboxDraft, 'text' | 'source' | 'versions'> & Partial<Pick<OutboxDraft, 'lang' | 'facts'>>): OutboxDraft | undefined {
+    const r = this.run("UPDATE outbox SET text = ?, source = ?, versions = ?, lang = COALESCE(?, lang), facts = COALESCE(?, facts), updated = ? WHERE id = ? AND status = 'draft'",
+      t.text, t.source, JSON.stringify(t.versions), t.lang, t.facts ? JSON.stringify(t.facts) : null, this.now(), id);
     return Number(r.changes) ? this.getOutbox(id) : undefined;
   }
 

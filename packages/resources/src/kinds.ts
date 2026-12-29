@@ -121,6 +121,8 @@ export const ChatSettingsSchema = Type.Object(
       },
       { ...closed, description: 'the chat drafts the minimal right it misses (sudo for one command, a folder, a read rule) as a card; only the person\'s click applies it, through the normal W1 approval, and it is taken back when it expires (SPEC §5.10.18)' },
     )),
+    usdPerReply: Type.Optional(Type.Number({ minimum: 0.05, maximum: 50, description: 'the most one chat reply may cost, in USD; default 2. A reply that reaches it stops with a Continue (+the same amount) button for the person' })),
+    shipping: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: 'how code ships in this deployment, told to the chat in its own words; default: pull request, CI and tests, merge, then the release pipeline builds and deploys (never build or test on production hosts)' })),
   },
   { ...closed, description: 'the Inbox chat' },
 );
@@ -617,7 +619,7 @@ export const PlaybookSchema = kind(
               {
                 kind: Type.Union([Type.Literal('comment'), Type.Literal('pull-request'), Type.Literal('repository'), Type.Literal('branch-protection'), Type.Literal('access-expiry')], { description: 'what core writes from the draft the agent makes in this step' }),
                 host: Type.Optional(Type.Union([Type.Literal('github'), Type.Literal('gitea')], { description: 'pull-request, repository, branch-protection: where core writes it' })),
-                credential: Type.Optional(Name),
+                credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'pull-request, repository, branch-protection: the sign-in core writes with; left out: the agent\'s own connection for the host, and the repository must be in what the agent may write in there' })),
                 repo: Type.Optional(Type.String({ minLength: 1, description: 'owner/name the step is bound to; may be {{input}}. Without it, any repository of the credential' })),
               },
               { ...closed, description: 'core writes the step\'s result itself (a ticket comment, a pull request, a repository, branch protection, an access expiry); the agent only drafts it. In dry-run the draft is shown and nothing is written (SPEC §8)' },
@@ -625,7 +627,7 @@ export const PlaybookSchema = kind(
             checkout: Type.Optional(Type.Object(
               {
                 host: Type.Union([Type.Literal('github'), Type.Literal('gitea')]),
-                credential: Name,
+                credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'the sign-in core downloads with; left out: the agent\'s own connection for this host (the one credential of it the agent holds), and the repository must be in what the agent may read there' })),
                 repo: Type.String({ minLength: 1, description: 'owner/name; may be {{input}}' }),
                 ref: Type.Optional(Type.String({ minLength: 1, description: 'a branch, tag or commit; may be {{input}}; the default branch when left out or when the ticket does not say' })),
                 pullRequest: Type.Optional(Type.Boolean({ description: 'the branch of the pull request an earlier step of this task opened (an apply after review)' })),
@@ -709,6 +711,11 @@ export const TaskKnowledgeSchema = Type.Object(
     fetchCalls: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: 'fetch_doc calls one task may make; default 10' })),
     fetchChars: Type.Optional(Type.Integer({ minimum: 1000, maximum: 100_000, description: 'the longest text fetch_doc returns, in characters; default 20000' })),
     askCalls: Type.Optional(Type.Integer({ minimum: 0, maximum: 10, description: 'questions to people (ask_person) one task may send while it runs; default 3. 0: never' })),
+    repoEvery: Type.Optional(Type.String({ pattern: '^[0-9]+(m|h)$', description: 'how often a knowledge-base repository (role knowledge-base) is looked at when no push webhook came: one look at its branch head; default 15m, at least 1m (docs/knowledge-repos.md)' })),
+    internal: Type.Optional(Type.Object({
+      readers: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 100, uniqueItems: true, description: 'the people (names or roles) who read the files of a knowledge base labelled internal; default the admins. MCP tokens and the Hyperhands service never do' })),
+      agents: Type.Optional(Type.Array(Name, { maxItems: 100, uniqueItems: true, description: 'the Agents whose tasks are given (and may search and read) internal files; default none' })),
+    }, { ...closed, description: 'who reads what a knowledge base labels internal (docs/knowledge-repos.md). In the Policy, so widening it waits for approval' })),
   },
   { ...closed, description: 'what a task\'s agent may look up while it works (SPEC §5.6.13)' },
 );
@@ -799,13 +806,25 @@ export const PolicySchema = kind(
       approvers: Type.Optional(Type.Object({ W0: Type.Optional(Strings), W1: Type.Optional(Strings), connections: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'who may add, change or delete connections, SSH keys, host keys and source tokens (names or roles); unset or empty: anyone signed in' })) }, closed)),
       approvals: Type.Optional(Type.Object({
         twoPerson: Type.Optional(Type.Boolean({ description: 'true (the default): a W1 change waits for a second person who may approve W1, never its author. false: any person signed in to the dashboard approves any change, their own too (agents, MCP, Hyperhands and API tokens never). Turning it off is W1; on again takes effect at once (SPEC §5.17)' })),
+        toolGrants: Type.Optional(Type.Union([Type.Literal('direct'), Type.Literal('propose')], { description: "an agent's tool switch (Off / Read / Read + write) that gives more: direct (the default while the two-person rule is off) applies it at once when the person clicking may approve it themselves; propose keeps it a proposal for the Inbox. With the two-person rule on it is always a proposal" })),
       }, { ...closed, description: 'the two-person rule (SPEC §5.17); unset: DOP_TWO_PERSON of serve, else on' })),
+      wholeHome: Type.Optional(Type.Object({
+        confirm: Type.Optional(Type.Boolean({ description: 'true: with dop local up --native --whole-home, sandbox agents wait until a person signed in with a one-time code types the user name to confirm what agents get from that home, again after each change. false (the default): nothing waits; the Inbox and Health show the list as information (docs/laptop.md)' })),
+      }, { ...closed, description: 'dop local up --native --whole-home (docs/laptop.md, A dedicated dop user)' })),
       never: Type.Optional(Strings),
       permissions: Type.Optional(Type.Array(PermissionRuleSchema, { maxItems: 300, description: 'permission rules for server commands (SPEC §5.10.17): deny, then ask, then allow' })),
       budgets: Type.Optional(Type.Object({ usdPerTask: Type.Optional(Type.Number({ minimum: 0 })), usdPerDay: Type.Optional(Type.Number({ minimum: 0 })) }, closed)),
       hours: Type.Optional(Type.Object({ tz: Type.String(), W1: Type.Optional(Type.String()) }, closed)),
       wip: Type.Optional(Type.Integer({ minimum: 1 })),
       questions: Type.Optional(QuestionSettingsSchema),
+      stalls: Type.Optional(Type.Object({
+        after: Type.Optional(Wait),
+        notify: Type.Optional(Type.Object({
+          slack: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: 'a Slack channel or user id the connected Slack bot writes the notice to once; unset: the dashboard only' })),
+          quiet: Type.Optional(Type.String({ pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$', description: 'HH:MM-HH:MM in the Policy hours.tz (UTC without it): no Slack notice then; it is sent when the quiet time ends' })),
+          off: Type.Optional(Type.Boolean({ description: 'true: no notice at all (Needs you still lists the task)' })),
+        }, closed)),
+      }, { ...closed, description: 'why a task is not moving: after how long without progress a working task counts as stalled (default 15m), and the notice once a task waits on a person or stalls' })),
       improve: Type.Optional(Type.Object({ autoFile: Type.Optional(AutoFileSchema) }, { ...closed, description: 'Improve (SPEC §5.11): autoFile files matching findings as tickets by itself' })),
       outbox: Type.Optional(OutboxSettingsSchema),
       chat: Type.Optional(ChatSettingsSchema),
@@ -813,6 +832,9 @@ export const PolicySchema = kind(
       models: Type.Optional(ModelsSettingsSchema),
       knowledge: Type.Optional(TaskKnowledgeSchema),
       nightActions: Type.Optional(Type.Array(NightActionSchema, { maxItems: 50, description: 'exact runbook steps an on-duty agent may run without a person (SPEC §5.21.5); empty by default. Being in the Policy, adding one always waits for approval' })),
+      pollers: Type.Optional(Type.Object({
+        tokensRunNow: Type.Optional(Type.Boolean({ description: 'true: API and MCP tokens (and agents) may ask a poller to run now (POST /api/pollers/<id>/run). Default false: only a person signed in' })),
+      }, { ...closed, description: 'the Pollers (SPEC §11.1.2)' })),
     },
     closed,
   ),
@@ -820,7 +842,31 @@ export const PolicySchema = kind(
 
 // ---------------------------------------------------------------- Intake
 /** The roles of a repository (SPEC §5.20.2): tickets (its issues are tasks, findings may be filed there), knowledge, skills. */
-export const REPO_ROLES = ['tickets', 'knowledge', 'skills'] as const;
+export const REPO_ROLES = ['tickets', 'knowledge', 'skills', 'knowledge-base'] as const;
+const KB_NODE = '^(org|service):[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$';
+const KbNode = Type.String({ pattern: KB_NODE, description: 'a node of the knowledge tree: org:<OrgUnit> or service:<Service>' });
+const KbGlob = Type.String({ minLength: 1, maxLength: 200, pattern: '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\x00-\\x1f]+$', description: 'a path pattern: * (within a folder), ** (any folders), ?' });
+/**
+ * A repository that is the company's knowledge base (role knowledge-base, docs/knowledge-repos.md): a handbook, a wiki
+ * in git, an Obsidian vault, runbooks, ADRs. Its Markdown files become document chunks on the nodes of the tree.
+ */
+export const KnowledgeBaseSchema = Type.Object(
+  {
+    ref: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$', description: 'the branch read; the default branch when left out' })),
+    include: Type.Optional(Type.Array(KbGlob, { minItems: 1, maxItems: 50, uniqueItems: true, description: 'the files read; default **/*.md and **/*.markdown' })),
+    exclude: Type.Optional(Type.Array(KbGlob, { maxItems: 50, uniqueItems: true, description: 'files left out (after include), e.g. drafts/**, templates/**; dot folders (.obsidian, .git) always are' })),
+    node: Type.Optional(Type.String({ pattern: KB_NODE, description: 'where a file goes when nothing else places it; default the repository\'s owner. Such files are listed in Needs a place' })),
+    folders: Type.Optional(Type.Array(Type.Object({
+      path: Type.String({ pattern: '^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\x00-\\x1f*?]+/$', description: 'a folder of the repository, ending in /' }),
+      node: KbNode,
+    }, closed), { maxItems: 200, description: 'folder → node: the files under a folder go on that node (the longest folder wins); front matter service/team/department of a file wins over it' })),
+    label: Type.Optional(Type.Union([Type.Literal('team'), Type.Literal('internal')], { description: 'team (default): every agent and person who reads the node reads its files; internal: every file of it is internal' })),
+    internal: Type.Optional(Type.Array(KbGlob, { maxItems: 50, uniqueItems: true, description: 'files labelled internal, e.g. internal/**: only the Policy\'s knowledge.internal readers and agents read them' })),
+    maxFiles: Type.Optional(Type.Integer({ minimum: 1, maximum: 5000, description: 'at most this many files; default 2000' })),
+    maxFileKb: Type.Optional(Type.Integer({ minimum: 1, maximum: 2048, description: 'a larger file is skipped; default 256 KiB' })),
+  },
+  { ...closed, description: 'role knowledge-base: what is read and where it goes (docs/knowledge-repos.md)' },
+);
 /** One repository of a gitea Intake that lists them (SPEC §5.20.1): what it leaves out it takes from the Intake. */
 export const IntakeRepositorySchema = Type.Object(
   {
@@ -832,7 +878,8 @@ export const IntakeRepositorySchema = Type.Object(
     environment: Type.Optional(Type.String({ minLength: 1, maxLength: 63 })),
     coordinator: Type.Optional(Name),
     doneStatus: Type.Optional(Type.String({ minLength: 1 })),
-    roles: Type.Optional(Type.Array(Type.Union(REPO_ROLES.map((r) => Type.Literal(r))), { minItems: 1, uniqueItems: true, description: 'tickets, knowledge, skills (several allowed); default tickets. Without tickets its issues are not read' })),
+    roles: Type.Optional(Type.Array(Type.Union(REPO_ROLES.map((r) => Type.Literal(r))), { minItems: 1, uniqueItems: true, description: 'tickets, knowledge, skills, knowledge-base (several allowed); default tickets. Without tickets its issues are not read; knowledge-base: the whole repository is the company\'s knowledge base (see knowledge)' })),
+    knowledge: Type.Optional(KnowledgeBaseSchema),
     owner: Type.Optional(Type.String({ pattern: '^(org|service):[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$', description: 'the node of the knowledge tree it belongs to: org:<OrgUnit> or service:<Service>; default the Service that lists it, else the company' })),
     enabled: Type.Optional(Type.Boolean({ description: 'false: this repository is not read; default the intake\'s' })),
   },

@@ -113,11 +113,13 @@ describe.runIf(!!PW)('the review desk in the browser', () => {
       await page.goto(`${w.url}/#knowledge/review/details`);
       await page.waitForSelector('[data-review-desk] [data-rv-item] [data-rv-say]');
       expect(await page.textContent('[data-rv-pos]')).toMatch(/^1 of \d+$/);
-      // one number everywhere: the desk's All N = the tab badge = the menu badge = the Overview tile, duplicate pairs included
-      const allN = (await page.getAttribute('[data-rv-all]', 'data-rv-all'))!;
-      expect(await page.textContent('[data-rv-pos]')).toBe(`1 of ${allN}`);
+      // Details counts its own rows (All N: a fact of a duplicate pair has its row, the pair too)
+      const detailsN = (await page.getAttribute('[data-rv-all]', 'data-rv-all'))!;
+      expect(await page.textContent('[data-rv-pos]')).toBe(`1 of ${detailsN}`);
+      // one number for what waits: the list of To review = the tab badge = the menu badge = the Overview tile (a pair once)
+      const allN = String((await w.call('GET', '/api/knowledge/desk')).total);
       expect(await page.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'data-review-n')).toBe(allN);
-      expect(await page.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'title')).toMatch(/possible duplicates .* put aside/);
+      expect(await page.getAttribute('[data-knowledge-tab=review] [data-review-n]', 'title')).toMatch(/possible duplicates .* the vacuum would archive/);
       expect(await page.textContent('nav a[href="#knowledge"] .n')).toBe(allN);
       await page.goto(`${w.url}/#knowledge`);
       await page.waitForSelector('[data-kpi=k-review] .kv');

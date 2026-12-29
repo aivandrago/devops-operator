@@ -25,6 +25,7 @@ export class DualKnowledgeStore extends KnowledgeStore {
   override addFact(i: Parameters<KnowledgeStore['addFact']>[0]): Fact { return this.after(super.addFact(i)); }
   override updateFact(id: number, patch: Parameters<KnowledgeStore['updateFact']>[1], by: string): Fact { return this.after(super.updateFact(id, patch, by)); }
   override decideFact(id: number, to: 'confirmed' | 'retired', by: string): Fact { return this.after(super.decideFact(id, to, by)); }
+  override setClaim(id: number, change: Parameters<KnowledgeStore['setClaim']>[1], by: string, action?: string): Fact { return this.after(super.setClaim(id, change, by, action)); }
   override upsertLearned(i: Parameters<KnowledgeStore['upsertLearned']>[0]) { return this.after(super.upsertLearned(i)); }
   override decideLearned(id: number, by: string, a: Parameters<KnowledgeStore['decideLearned']>[2]): LearnedItem { return this.after(super.decideLearned(id, by, a)); }
   override combine(o: Parameters<KnowledgeStore['combine']>[0]) { return this.after(super.combine(o)); }
@@ -86,7 +87,7 @@ export class DualKnowledgeStore extends KnowledgeStore {
 
   override search(q: KnowledgeQuery): KnowledgeHit[] {
     const a = super.search(q);
-    if ((q.kinds ?? ['fact']).includes('fact')) this.mirror.compareSearch(this.workspace, q.text, 5);
+    if (q.asOf === undefined && (q.kinds ?? ['fact']).includes('fact')) this.mirror.compareSearch(this.workspace, q.text, 5);
     return a;
   }
 }

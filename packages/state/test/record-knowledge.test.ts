@@ -50,6 +50,28 @@ const origin = (ref: string) => ({ kind: 'task' as const, ref, title: ref, at: 1
 
 for (const side of ADDON ? [sqlite, record] : [sqlite]) {
   describe(`knowledge: ${side.name}`, () => {
+    it('claims: kept with the fact through every write, the end of a replaced one, and the past by the day', () => {
+      let t = Date.UTC(2026, 10, 1, 12);
+      const { k, close } = side.know('acme', () => t);
+      const old = k.addFact({ node: 'service:billing', text: 'The billing region is eu-1', status: 'confirmed', source: { ...person, claim: { said: 'ben', from: '2026-01-10' } } });
+      const on = (asOf: string) => k.search({ text: 'billing region', nodes: ['service:billing'], limit: 5, asOf }).map((h) => h.id);
+      k.setClaim(old.id, (c) => ({ ...c, doubt: { at: t, why: 'the page is gone' } }), 'dop', 'in doubt: the page is gone');
+      expect(k.getFact(old.id)).toMatchObject({ updated: old.updated, source: { by: 'anna', claim: { said: 'ben', from: '2026-01-10', doubt: { why: 'the page is gone' } } } });
+      expect(k.search({ text: 'billing region', nodes: ['service:billing'], limit: 5 }).map((h) => h.id)).toEqual([old.id]);
+      t += 3 * 86_400_000;
+      const p = k.addFact({ node: 'service:billing', text: 'The billing region is eu-2', status: 'proposed', source: { ...agent, claim: { from: '2026-10-20' } }, replaces: old.id });
+      expect(on('2026-10-20')).toEqual([old.id]);
+      k.decideFact(p.id, 'confirmed', 'ben');
+      expect(k.getFact(old.id)!.source.claim).toMatchObject({ said: 'ben', to: '2026-10-20' });
+      expect([on('2026-01-09'), on('2026-10-19'), on('2026-10-20'), on('2026-11-04')]).toEqual([[], [old.id], [p.id], [p.id]]);
+      const no = k.addFact({ node: 'service:billing', text: 'The billing region is moon-1', status: 'proposed', source: agent });
+      k.decideFact(no.id, 'retired', 'ben');
+      expect(on('2026-11-04')).toEqual([p.id]);
+      expect(k.history(old.id).map((x) => x.action)).toEqual(['added', 'in doubt: the page is gone', `replaced by #${p.id}`]);
+      expect(() => k.setClaim(999, (c) => c, 'dop')).toThrow(KnowledgeError);
+      close();
+    });
+
     it('facts: confirm, propose, duplicates, history, search by BM25 within nodes, expiry, reads', () => {
       const { k, close } = side.know();
       const a = k.addFact({ node: 'service:billing', text: 'Billing database restarts need the payments team on call', status: 'confirmed', source: person, always: true });
@@ -135,6 +157,38 @@ for (const side of ADDON ? [sqlite, record] : [sqlite]) {
       expect(k.chunks({ service: '.dop:org:platform' }).map((c) => c.node)).toEqual(['org:platform', 'service:billing', 'org:acme']);
       expect(k.search({ text: 'restarts minutes', nodes: ['org:platform'], limit: 3 })[0]).toMatchObject({ kind: 'chunk', node: 'org:platform', path: '.dop/memory/m.md' });
       expect(k.counts()).toEqual({ 'org:acme': { confirmed: 0, proposed: 0, chunks: 1 }, 'org:platform': { confirmed: 0, proposed: 0, chunks: 1 }, 'service:billing': { confirmed: 0, proposed: 0, chunks: 2 } });
+      close();
+    });
+
+    it('a knowledge base: links swap with their file, relink, and internal chunks only when asked (docs/knowledge-repos.md)', () => {
+      const { k, close } = side.know();
+      const repo = 'gitea:acme/handbook';
+      k.putFile({ service: '.kb:hb', repo, path: 'a.md', sha: 'a1', commit: 'c1', bytes: 1, chunks: [{ heading: 'A', text: 'Deploys roll out on Tuesdays.', node: 'org:platform' }],
+        links: [{ target: 'b', kind: 'wiki', to: 'b.md' }, { target: 'gone.md', kind: 'md', to: '' }] });
+      k.putFile({ service: '.kb:hb!internal', repo, path: 'internal/b.md', sha: 'b1', commit: 'c1', bytes: 1, chunks: [{ heading: 'B', text: 'The vault deploys key rotates on Tuesdays.', node: 'org:platform' }],
+        links: [{ target: 'a', kind: 'wiki', to: 'a.md' }] });
+      expect(k.links({ service: '.kb:hb', repo }).map((l) => [l.from, l.ord, l.target, l.to])).toEqual([['a.md', 0, 'b', 'b.md'], ['a.md', 1, 'gone.md', '']]);
+      expect(k.links({ service: '.kb:hb!internal', repo, to: 'a.md' }).map((l) => l.from)).toEqual(['internal/b.md']);
+      k.relink('.kb:hb', repo, [{ from: 'a.md', ord: 0, to: 'internal/b.md' }]);
+      expect(k.links({ service: '.kb:hb', repo, from: 'a.md' }).map((l) => l.to)).toEqual(['internal/b.md', '']);
+      // the file again: its links swap with its chunks (one fewer now)
+      k.putFile({ service: '.kb:hb', repo, path: 'a.md', sha: 'a2', commit: 'c2', bytes: 1, chunks: [{ heading: 'A', text: 'Deploys roll out on Tuesdays.', node: 'org:platform' }], links: [{ target: 'c', kind: 'wiki', to: '' }] });
+      expect(k.links({ service: '.kb:hb', repo }).map((l) => l.target)).toEqual(['c']);
+      // internal: never in a search, a page of chunks or a read unless asked
+      expect(k.search({ text: 'tuesdays deploys', nodes: ['org:platform'], limit: 5 }).map((h) => h.path)).toEqual(['a.md']);
+      expect(k.search({ text: 'tuesdays deploys', nodes: ['org:platform'], limit: 5, internal: true }).map((h) => h.path).sort()).toEqual(['a.md', 'internal/b.md']);
+      expect(k.chunks({ repo }).map((c) => c.path)).toEqual(['a.md']);
+      expect(k.chunks({ service: '.kb:hb!internal' })).toEqual([]);
+      expect(k.chunks({ repo, internal: true }).map((c) => c.path)).toEqual(['a.md', 'internal/b.md']);
+      const id = k.chunks({ service: '.kb:hb!internal', internal: true })[0]!.id;
+      expect(k.getChunk(id)).toBeUndefined();
+      expect(k.getChunk(id, { internal: true })?.path).toBe('internal/b.md');
+      expect(k.counts()['org:platform']!.chunks).toBe(2);
+      k.removeFile('.kb:hb!internal', repo, 'internal/b.md');
+      expect(k.links({ service: '.kb:hb!internal', repo })).toEqual([]);
+      k.dropRepo('.kb:hb', repo);
+      expect(k.links({ service: '.kb:hb', repo })).toEqual([]);
+      expect(k.chunks({ repo, internal: true })).toEqual([]);
       close();
     });
 

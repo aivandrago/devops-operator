@@ -476,7 +476,7 @@ async function tokenCmd(o: Opts, io: WatchIo, env: NodeJS.ProcessEnv, context?: 
   if (verb === 'remove') {
     kc?.remove(`watch:${url}`);
     const t = readTokens(creds); delete t[url]; writeTokens(creds, t);
-    io.out(`dop watch: the token for ${url} is forgotten (revoke it in the dashboard: Settings → MCP)`);
+    io.out(`dop watch: the token for ${url} is forgotten (revoke it in the dashboard: Settings → Access → Tokens for dop → MCP)`);
     return 0;
   }
   if (verb !== 'set' && verb !== 'check') { io.err('usage: dop watch token set [<address>] [--from-file F] | check | remove'); return 2; }

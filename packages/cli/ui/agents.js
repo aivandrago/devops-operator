@@ -78,6 +78,11 @@
 .ag-signin{padding:6px 9px;border-radius:8px;background:var(--youbg);color:var(--yout)}
 .ag-signin .btn{font-size:12px;padding:2px 9px}
 .ag-pend{color:var(--yout)}
+.ag-pend .btn,.ag-undo .btn,.ag-offq .btn{font-size:12px;padding:2px 9px}
+.ag-undo,.ag-offq{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px;padding:5px 9px;border-radius:8px;background:var(--sunk)}
+.ag-undo{color:var(--ink2)}
+.ag-offq{background:var(--youbg);color:var(--yout)}
+.ag-nowrite{font-size:12px}
 .ag-scope .chip{font-size:12px;padding:2px 9px}
 .ag-h3{margin:14px 0 6px;font-size:13px}
 .ag-adv{margin-top:12px}
@@ -96,6 +101,30 @@
 .ag-finds .btn{margin-left:6px}
 [data-stats-recipes],[data-stats-versions]{display:block;overflow-x:auto}
 @media (max-width:640px){.ag-kpis{grid-template-columns:repeat(2,1fr)}.ag-row .agb{padding-left:14px}.ag-kv{grid-template-columns:1fr}.ag-kv dt{margin-top:4px}}
+.ag-model{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px}
+.ag-model select{font-size:13px}
+.ag-scope2{display:flex;flex-direction:column;gap:5px}
+.ag-repos{display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:12.5px}
+.ag-repos input{font-size:12.5px;padding:2px 7px;width:150px}
+.ag-x{border:0;background:none;color:var(--mute);cursor:pointer;padding:0 0 0 2px;font-size:13px;line-height:1}
+.ag-tool[data-changed],.ag-row[data-changed],.ag-model[data-changed]{box-shadow:inset 3px 0 0 var(--you)}
+.ag-tool[data-level=w0]{border-color:var(--focus)}
+.ag-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin:8px 0}
+.ag-f{display:flex;flex-direction:column;gap:2px}
+.ag-from,.ag-unrouted{display:flex;gap:4px 6px;align-items:center;flex-wrap:wrap;margin:2px 0 6px}
+.ag-unrouted{margin-top:10px}
+.ag-src{display:inline-flex;gap:4px;align-items:center;flex-wrap:wrap}
+.ag-src .btn{font-size:12px;padding:2px 9px}
+.ag-f input{font-size:13px}
+.ag-row .agb li select{font-size:12px;padding:1px 4px;margin-right:6px}
+.ag-savebar{position:sticky;bottom:0;z-index:5;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0;padding:10px 14px;border:1px solid var(--focus);border-radius:12px;background:var(--panel);box-shadow:0 -4px 18px rgba(0,0,0,.08)}
+.ag-savebar[hidden]{display:none}
+.ag-savebar input{flex:1;min-width:160px;font-size:13px}
+.ag-savebar [data-agent-save-tier=W1]{color:var(--yout)}
+.ag-savebar [data-agent-save-tier=error]{color:var(--bad)}
+.ag-raw{margin:6px 0 10px;padding-left:18px;font-size:13px}
+.ag-raw li{margin:3px 0}
+@media (max-width:640px){.ag-savebar{padding:8px 10px}.ag-savebar input{flex-basis:100%}.ag-repos input{width:120px}}
 `;
   let styled = false;
   const style = () => { if (styled) return; styled = true; document.head.append(h('style', { 'data-ag-style': '' }, css)); };
@@ -367,15 +396,14 @@
     const r = runsOf(d, rs);
     // what is read from the server first, then the parts that hold the person's state (an open card, a pick) drawn at once:
     // a live redraw that started before a click cannot draw the page as it was before it
-    const [ins, stats, tools] = await Promise.all([instructionsBlock(a), statsBlock(a), api('GET', `/api/agents/${encodeURIComponent(name)}/tools`).then((x) => x.rows).catch((e) => { if (e.message === 'sign in') throw e; return []; })]);
+    const [ins, stats, tools] = await Promise.all([instructionsBlock(a), statsBlock(a), api('GET', `/api/agents/${encodeURIComponent(name)}/tools`).catch((e) => { if (e.message === 'sign in') throw e; return { rows: [] }; })]);
     shell([settingsTabs('ai/agents'), ...head(),
       h('dl', { class: 'ag-kv', 'data-agent-head': '' },
         h('dt', {}, 'Role'), h('dd', {}, s.role || 'task'),
-        h('dt', {}, 'Model'), h('dd', {}, s.model ? h('a', { href: `#config/ModelConfig/${encodeURIComponent(s.model)}` }, s.model) : 'the profile\'s default'),
         h('dt', {}, 'Limits'), h('dd', {}, limitsText(s.limits)),
         h('dt', {}, 'Runs'), h('dd', { 'data-agent-health': '' }, healthLine(r)),
         h('dt', {}, 'Resource'), h('dd', {}, h('a', { href: editHref(a), 'data-agent-edit': '' }, 'Edit the agent (form or YAML)'), a.workspace ? ' · this profile' : ' · shared with every profile')),
-      accessBlock(d, a, tools), problemsBlock(d, a, rs), sourcesBlock(d, a, rs), ins, stats]);
+      ...(await setupBlock(d, a, tools.rows || [], tools.toolGrants)), ins, stats, accessBlock(d, a)]);
   }
 
   /** A built-in agent (the knowledge arbiter): what it is, its read-only tools, and how its verdicts fared. */
@@ -393,7 +421,7 @@
         h('dt', {}, 'Model'), h('dd', {}, s.model || 'the learn step\'s model'),
         h('dt', {}, 'Limits'), h('dd', {}, `${s.limits && s.limits.budgetUsd !== undefined ? `$${Number(s.limits.budgetUsd).toFixed(2)} a disagreement · ` : ''}at most $${ar ? ar.runCapUsd.toFixed(2) : '0.20'} a run · within the second opinion's daily budget`),
         h('dt', {}, 'Tools'), h('dd', { 'data-agent-tools': '' }, (s.tools || []).flatMap((t) => t.allow).map((v) => h('span', { class: 'tier R', style: 'margin-right:6px' }, v)), h('span', { class: 'muted small' }, ' read only: no write tools')),
-        h('dt', {}, 'When'), h('dd', {}, ar && ar.after ? 'on demand, and after each second-opinion run' : 'on demand (Ask the arbiter); after each second-opinion run: off', ' · ', h('a', { href: '#settings/knowledge' }, 'Settings → Knowledge'))),
+        h('dt', {}, 'When'), h('dd', {}, ar && ar.after ? 'on demand, and after each second-opinion run' : 'on demand (Ask the arbiter); after each second-opinion run: off', ' · ', h('a', { href: '#settings/knowledge' }, 'Settings → AI → Knowledge settings'))),
       st ? blk('stats', 'teal', 'How its verdicts fared (30 days)',
         h('div', { class: 'ag-kpis', 'data-arbiter-stats': `${st.agreed}/${st.decided}` },
           kpi('agree', st.rate === null ? '–' : `${st.rate}%`, `your final choice went its way (${st.agreed} of ${st.decided})`),
@@ -408,66 +436,103 @@
   const LEVEL = { off: 'Off', read: 'Read', write: 'Read + write', custom: 'Custom' };
   const LEVEL_LINE = { read: 'read', write: 'read + write', custom: 'custom' };
 
-  /** One switch: the Agent change through the core's Tools path (the normal config save; more access is a proposal). */
-  async function setTool(btn, a, server, level, repositories) {
-    const box = btn.closest('[data-tool-row]');
-    for (const b of box ? box.querySelectorAll('button') : [btn]) b.disabled = true;
-    const t0 = Date.now();
-    try {
-      const r = await api('POST', `/api/agents/${encodeURIComponent(a.name)}/tools`, { server, level, ...(repositories !== undefined ? { repositories } : {}) });
-      toast(r.status === 'proposed' ? `Proposal #${r.id} waits for approval${r.step === 'server' ? ` (first ${server} itself is added)` : ' (more access needs a second person)'}` : level === 'off' ? `${server}: off, at once` : `saved: v${r.version} is in force`);
-      cache = null;
-      refresh(undefined, t0);
-    } catch (err) { failed(err); for (const b of box ? box.querySelectorAll('button') : [btn]) b.disabled = false; }
+  // ---------------------------------------------------------------- one tool switch (here and Connections → <system> → Tools)
+  // owner 2026-12-29: a person who may approve the change applies a switch at once (core
+  // decides: Policy approvals.toolGrants, the two-person rule, how they signed in). The safety instead of a proposal:
+  // "Saved — Undo" for 10 s on the row, and a one-line confirm before Off takes the agent's last tool of a system.
+  const UNDO_MS = 10000;
+  /** The switches just saved, by agent/server: the version before (Undo restores it) and the level it was. */
+  const undos = new Map();
+  const toolUrl = (agent) => `/api/agents/${encodeURIComponent(agent)}/tools`;
+  /** Keep a saved switch's Undo for 10 s; its line goes away by itself after that. */
+  function remember(agent, server, r) {
+    if (r.status !== 'running') return;
+    const key = `${agent}/${server}`;
+    const old = undos.get(key);
+    if (old) clearTimeout(old.timer);
+    const u = { before: r.before, was: r.was, level: r.level, replaced: r.replaced, until: Date.now() + UNDO_MS };
+    u.timer = setTimeout(() => { if (undos.get(key) !== u) return; undos.delete(key); for (const el of document.querySelectorAll('[data-tool-undo]')) if (el.dataset.toolUndo === key) el.remove(); }, UNDO_MS);
+    undos.set(key, u);
   }
-
-  /** A row of Tools: what the server gives, the switch, the note on writes, the sign-in it needs, the repositories. */
-  function toolRow(d, a, r) {
-    const sw = h('div', { class: 'ag-sw', role: 'group', 'aria-label': `${r.title}: access`, 'data-tool-switch': r.server },
-      ['off', 'read', 'write'].map((lv) => {
-        const none = lv === 'read' ? !r.read.length : lv === 'write' ? !r.write.length : false;
-        const b = h('button', { type: 'button', 'data-tool-level': lv, 'aria-pressed': String(r.level === lv), disabled: none || (r.pending && lv !== 'off') ? '' : null, title: none ? `${r.server} has no ${lv === 'read' ? 'read-only' : 'write'} tools` : lv === 'off' ? 'Take it away (at once)' : lv === 'read' ? `Read: ${r.read.join(', ')}` : `Read + write: also ${r.write.map((w) => `${w.name} (${w.tier})`).join(', ')}` }, LEVEL[lv]);
-        b.addEventListener('click', () => { if (r.level === lv) return; setTool(b, a, r.server, lv); });
-        return b;
-      }));
-    const w1 = r.level === 'write' || (r.pending && r.pending.level === 'write');
-    const writes = r.write.length ? h('div', { class: 'muted small', 'data-tool-w1': w1 ? 'on' : 'off', hidden: w1 ? null : '' },
-      'Writes still go through approval steps: ', r.write.map((w) => h('span', { class: `tier ${w.tier}`, style: 'margin-right:4px' }, `${w.name} ${w.tier}`)), ' W1 waits for a person; W0 runs as your policy says.') : null;
-    // no access is made here (owner 2026-12-28: Connections → Agents): a missing sign-in is the Connect a system flow,
-    // for this system and this agent
-    const sys = CN_SYS[r.signIn ? r.signIn.kind : ''] || CN_SYS[r.type] || null;
-    const sign = r.signIn && r.signIn.state !== 'ok' ? h('div', { class: 'ag-signin', 'data-tool-signin': r.signIn.state },
-      h('span', {}, r.signIn.state === 'failing' ? `The ${r.signIn.label} sign-in fails${r.signIn.reason ? `: ${r.signIn.reason}` : ''} → ` : `Needs a ${r.signIn.label} sign-in → `),
-      h('a', { class: 'btn small', href: `#connect${sys ? `/${sys}` : ''}?agent=${encodeURIComponent(a.name)}`, 'data-tool-signin-connect': r.server }, sys ? `Connect ${r.signIn.label}` : 'Connect a system')) : null;
-    const custom = r.level === 'custom' ? h('div', { class: 'small', 'data-tool-custom': '' }, 'Picked tools: ', h('span', { class: 'tchips' }, r.allow.map((v) => h('span', { class: 'tier' }, v))), ' · Read or Read + write replaces them; ', h('a', { href: editHref(a) }, 'or edit them')) : null;
-    const pending = r.pending ? h('div', { class: 'ag-pend', 'data-tool-pending': String(r.pending.id) }, `Proposed — waits for approval (#${r.pending.id}${r.pending.level !== 'off' || !r.builtin ? `: ${LEVEL[r.pending.level]}` : `: add ${r.server}`}). `, h('a', { href: '#inbox/config', 'data-tool-pending-link': '' }, 'Open it in the Inbox →')) : null;
-    let scope = null;
-    if (r.scope && r.level !== 'off' && r.level !== 'custom') {
-      const key = `${a.name}/${r.server}`;
-      const picked = new Set(st.scope.has(key) ? st.scope.get(key) : r.scope.only || []);
-      const changed = () => { const was = new Set(r.scope.only || []); return picked.size !== was.size || [...picked].some((x) => !was.has(x)); };
-      const save = h('button', { class: 'btn small pri', 'data-scope-save': r.server, hidden: changed() ? null : '' }, 'Save');
-      const note = h('span', { class: 'muted small', 'data-scope-note': '' });
-      const say = () => { note.textContent = picked.size ? `only these ${many(picked.size, 'repository')}` : `none picked: every repository ${r.scope.credential} allows (${r.scope.allows.join(', ')})`; save.hidden = !changed(); };
-      const chips = r.scope.choices.map((x) => h('button', { type: 'button', class: 'chip', 'data-scope-repo': x, 'aria-pressed': String(picked.has(x)), onclick: (e) => { if (picked.has(x)) picked.delete(x); else picked.add(x); e.currentTarget.setAttribute('aria-pressed', String(picked.has(x))); st.scope.set(key, [...picked]); say(); } }, x));
-      save.addEventListener('click', () => { st.scope.delete(key); setTool(save, a, r.server, r.level, picked.size ? [...picked].sort() : null); });
-      say();
-      scope = h('div', { class: 'ag-scope', 'data-tool-scope': r.server }, h('span', { class: 'small' }, 'Only these repositories: '), chips.length ? chips : h('span', { class: 'muted small' }, 'no repository to pick'), note, save);
-    }
-    return h('div', { class: 'ag-tool', 'data-tool-row': r.server, 'data-level': r.level, 'data-type': r.type, ...(r.builtin ? { 'data-builtin': '' } : {}) },
-      h('div', { class: 'ag-th' },
-        h('span', { class: `ag-tdot ${r.level === 'off' ? '' : 'on'}`, 'aria-hidden': 'true' }),
-        h('div', { class: 'sp' }, h('div', { class: 'ag-tn' }, h('b', {}, r.title), h('span', { class: 'ag-sn' }, r.server), r.builtin ? h('span', { class: 'ag-store', title: 'dop\'s own: switching it on adds it to this profile' }, 'built in') : null),
-          h('div', { class: 'small', 'data-tool-line': '' }, r.line, sys && !r.builtin ? [' · ', h('a', { href: `#connections/${sys}`, 'data-tool-connection': sys, title: 'Its sign-ins, what dop reads from it and every agent with its tools' }, 'in Connections →')] : null)),
-        sw),
-      writes, custom, sign, scope, pending);
+  /** "Saved — Undo": the row's line while its Undo lasts (null after). */
+  function undoBar(agent, server, redraw) {
+    const key = `${agent}/${server}`;
+    const u = undos.get(key);
+    if (!u || u.until < Date.now()) return null;
+    // a version to go back to (Undo restores the grant exactly), or the switch it was (Off, Read, Read + write)
+    const can = u.before !== undefined || (u.was && u.was !== 'custom');
+    const b = can ? h('button', { type: 'button', class: 'btn small', 'data-tool-undo-btn': key }, 'Undo') : null;
+    if (b) b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        const r = await api('POST', toolUrl(agent), u.before !== undefined ? { server, restore: u.before } : { server, level: u.was });
+        clearTimeout(u.timer);
+        undos.delete(key);
+        toast(r.status === 'proposed' ? `Undo is proposal #${r.id}: it waits for approval` : `Undone: ${server} is ${LEVEL[r.level] || r.level} again for ${agent}`);
+        cache = null;
+        redraw();
+      } catch (e) { failed(e); b.disabled = false; }
+    });
+    return h('div', { class: 'ag-undo', 'data-tool-undo': key, role: 'status' }, h('span', {}, `Saved — ${server} is ${LEVEL[u.level] || u.level} for ${agent}${u.was && u.was !== u.level ? ` (was ${LEVEL[u.was] || u.was})` : ''}${u.replaced ? `, in place of ${u.replaced}` : ''}.`), b);
   }
+  /** The Off confirms shown now, by agent/server: kept while the live updates redraw the page (one at a time). */
+  const offAsks = new Map();
+  /** The confirm line of a row while it is asked (null otherwise). */
+  function offLine(agent, server) {
+    const key = `${agent}/${server}`;
+    const go = offAsks.get(key);
+    if (!go) return null;
+    const yes = h('button', { type: 'button', class: 'btn small', 'data-tool-off-yes': key }, 'Off');
+    const no = h('button', { type: 'button', class: 'btn small', 'data-tool-off-no': '' }, 'Keep it');
+    const line = h('div', { class: 'ag-offq', 'data-tool-off-ask': key, role: 'alert' }, h('span', {}, `${agent} loses ${server}, its last tool of this system — Off?`), yes, no);
+    no.addEventListener('click', () => { offAsks.delete(key); line.remove(); });
+    yes.addEventListener('click', () => { offAsks.delete(key); line.remove(); go(); });
+    return line;
+  }
+  /** A one-line confirm in `slot` before Off takes the last tool of a system: "developer loses gitea-dop — Off?". */
+  function askOff(slot, agent, server, go) {
+    offAsks.clear();
+    offAsks.set(`${agent}/${server}`, go);
+    slot.replaceChildren(offLine(agent, server));
+    const no = slot.querySelector('[data-tool-off-no]');
+    if (no) no.focus();
+  }
+  /**
+   * A waiting proposal of the row (an old one, like a switch from before switches applied at once): what it was,
+   * what is in force now, what waits; Approve here (when this person may) and Withdraw.
+   */
+  function pendingLine(agent, server, p, now, redraw, opts = {}) {
+    const busy = (b, f) => async () => { b.disabled = true; try { await f(); cache = null; redraw(); } catch (e) { failed(e); b.disabled = false; } };
+    const ok = p.mayApprove ? h('button', { type: 'button', class: 'btn small pri', 'data-tool-pending-approve': String(p.id) }, 'Approve here') : null;
+    if (ok) ok.addEventListener('click', busy(ok, async () => { const r = await api('POST', toolUrl(agent), { server, replaces: p.id }); remember(agent, server, r); toast(r.status === 'proposed' ? `Proposal #${r.id} waits for approval` : `#${p.id}: ${server} is ${LEVEL[r.level] || r.level} for ${agent}, in force now`); }));
+    const back = h('button', { type: 'button', class: 'btn small', 'data-tool-pending-withdraw': String(p.id) }, 'Withdraw');
+    back.addEventListener('click', busy(back, async () => { await api('POST', `/api/settings/proposals/${p.id}/reject`, { comment: `withdrawn from the Tools switch of ${agent}` }); toast(`#${p.id} withdrawn: ${server} stays ${LEVEL[now] || now} for ${agent}`); }));
+    return h('div', { class: 'ag-pend', 'data-tool-pending': String(p.id) },
+      h('span', { 'data-tool-pending-text': '' }, `${p.from ? `was ${LEVEL[p.from]} · ` : ''}now ${LEVEL[now] || now} · waiting #${p.id}: ${opts.add ? `add ${server}` : LEVEL[p.level] || p.level}`), ' — ', ok, back,
+      h('a', { href: '#inbox/config', 'data-tool-pending-link': '' }, 'in the Inbox →'));
+  }
+  /**
+   * Why Read + write is off on a server with no write tools (owner 2026-12-29), and
+   * where the write tools of the same system are, if a server has some.
+   */
+  /** Server types core runs itself: an agent has one of each, switching on another one takes its place. */
+  const ONE_KIND = new Set(['gitea', 'kubernetes', 'monitoring']);
+  function noWriteLine(server, o) {
+    const forge = ['gitea', 'github', 'gitlab', 'bitbucket'].includes(o.sys || '');
+    const link = o.sys ? `#connections/${encodeURIComponent(o.sys)}${o.credential ? `?credential=${encodeURIComponent(o.credential)}` : ''}` : '#connections';
+    return h('div', { class: 'muted ag-nowrite', 'data-tool-nowrite': server },
+      'Read + write: this tool server has no write commands',
+      forge && o.credential ? [' — dop opens pull requests itself with the sign-in\'s write access (', h('a', { href: link, 'data-tool-nowrite-link': o.credential }, `Connections → ${o.title || o.sys} → Sign-in → ${o.credential}`), ' → write repositories)'] : '.',
+      o.writeIn && o.writeIn.length ? [' ', h('span', { 'data-tool-write-in': o.writeIn.join(',') }, `Write commands are in ${o.writeIn.join(', ')}: switch it on${ONE_KIND.has(o.type) ? ` (it takes ${server}'s place: an agent has one ${o.title || o.type} tool server)` : ''}.`)] : null);
+  }
+  /** The toast of a saved switch. */
+  const savedWord = (r, server, agent, level) => (r.status === 'proposed' ? `Proposal #${r.id} waits for approval${r.step === 'server' ? ` (first ${server} itself is added)` : ''}` : `${server}: ${LEVEL[level] || level} for ${agent}, in force now${r.replaced ? ` (in place of ${r.replaced})` : ''}`);
 
   /**
-   * Tools and access: every tool server of the profile (and dop's built-in ones) as a row with a switch Off / Read /
-   * Read + write, the credentials the agent holds, and Advanced: the fine-grained form (single tools, a new access).
+   * Advanced of the agent page: the resources underneath as raw editors, the fine-grained form (single tools of a
+   * server, a credential), and the credentials the agent holds.
    */
-  function accessBlock(d, a, rows) {
+  function accessBlock(d, a) {
     const s = a.spec || {};
     const state = (kind, n) => d.items.find((i) => i.kind === kind && i.name === n);
     const test = (c) => {
@@ -507,61 +572,333 @@
     const panel = h('div', { class: 'ag-connect', 'data-agent-connect-panel': '' },
       opts.length ? h('div', { class: 'ag-add' }, h('span', { class: 'muted small' }, 'Single tools, or a credential:'), pick, verbs, connect) : null,
       h('p', { class: 'small', 'data-agent-new-connect': '' }, 'Access to something dop has no tool for yet: ', h('a', { href: `#connect?agent=${encodeURIComponent(a.name)}` }, 'Connect a system →')));
-    const adv = h('details', { class: 'ag-adv', 'data-agent-advanced': '', open: st.connect.has(a.name) ? '' : null, ontoggle: (e) => { if (e.target.open) st.connect.add(a.name); else st.connect.delete(a.name); } },
-      h('summary', { 'data-agent-connect-open': '' }, 'Advanced: pick single tools or a credential'), panel);
-    const on = rows.filter((r) => r.level !== 'off').length;
-    return blk('access', 'slate', `Tools and access (${on} on${creds.length ? ` · ${many(creds.length, 'credential')}` : ''})`,
-      h('p', { class: 'sub' }, 'The tools of what is connected (', h('a', { href: '#connections', 'data-agent-connections': '' }, 'Connections'), '), one switch each: Read gives its read-only tools, Read + write adds the ones that change things (they still wait for approval as their tier says). Taking something away is at once; giving more waits for Approve.'),
-      h('div', { class: 'ag-tools', 'data-agent-tools-list': '' }, rows.length ? rows.map((r) => toolRow(d, a, r)) : h('div', { class: 'empty' }, 'No tool server in this profile yet.')),
-      h('p', { class: 'small', 'data-agent-connect-system': '' }, 'Something not listed (GitLab, a cluster, servers over SSH, AWS…)? ', h('a', { href: `#connect?agent=${encodeURIComponent(a.name)}` }, 'Connect a system →'), ' its sign-in and its tools for this agent in one save.'),
-      creds.length ? [h('h3', { class: 'ag-h3' }, 'Credentials it holds'), h('div', { class: 'ag-acc', 'data-agent-access-list': '' }, creds)] : h('div', { class: 'ag-acc', 'data-agent-access-list': '' }),
-      adv);
+    // the raw editors: the agent, its jobs, the sign-ins and servers it uses, each as a form or YAML
+    const usedServers = (s.tools || []).map((t) => d.tools.get(t.server)).filter(Boolean);
+    const usedCreds = [...new Set([...(s.credentials || []), ...usedServers.map((t) => t.spec && t.spec.credential).filter(Boolean)])].map((n) => d.creds.find((c) => c.name === n)).filter(Boolean);
+    const raw = h('ul', { class: 'ag-raw', 'data-agent-raw': '' },
+      h('li', {}, h('a', { href: editHref(a), 'data-agent-edit-raw': '' }, `Agent ${a.name}`), ' · limits, memory, instructions file, single tools'),
+      (d.of.get(a.name) || []).map((p) => h('li', {}, h('a', { href: editHref(p), 'data-raw': `Playbook/${p.name}` }, `Playbook ${p.name}`))),
+      usedServers.map((t) => h('li', {}, h('a', { href: editHref(t), 'data-raw': `ToolServer/${t.name}` }, `ToolServer ${t.name}`), ` · ${(t.spec && t.spec.tools || []).length} tools`)),
+      usedCreds.map((c) => h('li', {}, h('a', { href: editHref(c), 'data-raw': `Credential/${c.name}` }, `Credential ${c.name}`))));
+    return h('details', { class: 'ag-adv blk', 'data-blk': 'advanced', 'data-agent-advanced': '', open: st.connect.has(a.name) ? '' : null, ontoggle: (e) => { if (e.target.open) st.connect.add(a.name); else st.connect.delete(a.name); } },
+      h('summary', { 'data-agent-connect-open': '' }, 'Advanced: the resources underneath, single tools, credentials'),
+      h('p', { class: 'sub' }, 'The page above saves these. Edit one by hand (form or YAML), pick single tools of a server, or give a credential.'),
+      raw, panel,
+      creds.length ? [h('h3', { class: 'ag-h3' }, 'Credentials it holds'), h('div', { class: 'ag-acc', 'data-agent-access-list': '' }, creds)] : h('div', { class: 'ag-acc', 'data-agent-access-list': '' }));
   }
 
-  /** Sources: the intakes and the auto-filing rule whose ticket labels reach this agent's recipes; route or unroute here. */
-  function sourcesBlock(d, a, rs) {
-    const labelsOf = (p) => (p.spec && p.spec.match && p.spec.match.labels) || [];
+  // ---------------------------------------------------------------- one Agent page (owner 2026-12-29)
+  // The model, the connections with their levels and repositories, and the jobs of a role on one page; what is changed
+  // is a draft until Save, which is ONE change set over the Agent, its Playbooks and its credentials (core: POST
+  // /api/agents/<name>/save): in force at once when nothing gives more access (or the person's tool switches apply at
+  // once), otherwise one proposal that waits for Approve. The raw editors stay under Advanced.
+  const PAGE_LEVEL = { off: 'Off', read: 'Read', w0: 'Write', write: 'W1-ask', custom: 'Custom' };
+  const PAGE_LEVEL_WHY = { off: 'Take it away', read: 'Read: its read-only tools', w0: 'Write: also the writes that run as your policy says (W0)', write: 'W1-ask: also the writes that wait for a person each time (W1)' };
+  /** The four presets of a Tools row (read, R + W0, everything) and which of them its allow list is. */
+  function presets(r) {
+    const w0 = r.write.filter((w) => w.tier === 'W0').map((w) => w.name);
+    const w1 = r.write.filter((w) => w.tier !== 'W0').map((w) => w.name);
+    return { read: r.read, w0: [...r.read, ...w0], write: [...r.read, ...w0, ...w1], hasW0: w0.length > 0, hasW1: w1.length > 0 };
+  }
+  function pageLevel(r) {
+    if (!r.allow || !r.allow.length) return 'off';
+    const p = presets(r);
+    const same = (xs) => xs.length === new Set(r.allow).size && xs.every((x) => r.allow.includes(x));
+    if (p.read.length && same(p.read)) return 'read';
+    if (p.hasW0 && same(p.w0)) return 'w0';
+    if (same(p.write)) return 'write';
+    return 'custom';
+  }
+  const ROUTE_WORD = { subscription: 'through the Claude subscription: no per-token bill', api: 'Claude API: billed per token', bedrock: 'AWS Bedrock: billed per token by AWS', vertex: 'Google Vertex AI: billed per token by Google' };
+  const modelHint = (m) => (m && m.spec ? [m.spec.model, ROUTE_WORD[m.spec.route] || (m.spec.route ? `route ${m.spec.route}` : null), m.spec.provider && m.spec.provider !== 'anthropic' ? `own model (${m.spec.provider}): no per-token bill` : null].filter(Boolean).join(' · ') : '');
+  /** The page's draft per agent: kept while live updates redraw the page (the Save bar holds them back as well). */
+  const drafts = new Map();
+  const draftOf = (name) => { if (!drafts.has(name)) drafts.set(name, { tools: new Map(), scopes: new Map(), jobs: new Map() }); return drafts.get(name); };
+  const dirty = (dr) => dr.model !== undefined || dr.tools.size > 0 || dr.scopes.size > 0 || dr.jobs.size > 0;
+  /** The last Save of a page in force: what Undo puts back, for 10 s. */
+  const pageUndos = new Map();
+
+  /** The agents that sign in with a credential (its granted servers', or held): a credential's lists are theirs too. */
+  function usersOf(d, cred) {
+    return d.agents.filter((x) => x.spec && ((x.spec.credentials || []).includes(cred) || (x.spec.tools || []).some((t) => { const sv = d.tools.get(t.server); return sv && sv.spec && sv.spec.credential === cred; }))).map((x) => x.name);
+  }
+
+  /** Repositories as chips with × and an input that adds one: a list of the draft (`get`/`set`). */
+  function repoList(label, attr, get, set) {
+    const box = h('div', { class: 'ag-repos', [attr]: '' });
+    const draw = () => {
+      const xs = get();
+      box.replaceChildren(...[h('span', { class: 'small' }, label),
+        ...(xs.length ? xs.map((x) => h('span', { class: 'ag-chip', 'data-repo': x }, h('span', { class: 'agct' }, x),
+          h('button', { type: 'button', class: 'ag-x', 'aria-label': `Remove ${x}`, 'data-repo-remove': x, onclick: () => { set(get().filter((y) => y !== x)); draw(); } }, '×'))) : [h('span', { class: 'muted small' }, 'none')]),
+        ...(() => {
+          const i = h('input', { type: 'text', placeholder: 'owner/name', 'aria-label': `${label} add`, 'data-repo-add': '', size: 16 });
+          const add = () => { const v = i.value.trim(); if (!v) return; if (!/^[A-Za-z0-9_.*-]+(\/[A-Za-z0-9_.*-]+)?$/.test(v)) { toast('A repository is owner/name (or owner/*)'); return; } if (!get().includes(v)) set([...get(), v]); draw(); };
+          i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+          return [i, h('button', { type: 'button', class: 'btn small', 'data-repo-add-btn': '', onclick: add }, 'Add')];
+        })()]);
+    };
+    draw();
+    return box;
+  }
+
+  /** One connection of the agent: its level (Off · Read · Write · W1-ask), what it may read and write in, its sign-in. */
+  function connRow(d, a, r, dr, changed) {
+    const was = pageLevel(r);
+    const t = dr.tools.get(r.server);
+    const lv = t ? t.level : was;
+    const p = presets(r);
+    const sys = CN_SYS[r.signIn ? r.signIn.kind : ''] || CN_SYS[r.type] || null;
+    const sw = h('div', { class: 'ag-sw', role: 'group', 'aria-label': `${r.title}: level`, 'data-tool-switch': r.server },
+      ['off', 'read', 'w0', 'write'].map((k) => {
+        const none = k === 'read' ? !p.read.length : k === 'w0' ? !p.hasW0 : k === 'write' ? !p.hasW1 : false;
+        return h('button', { type: 'button', 'data-tool-level': k, 'aria-pressed': String(lv === k), disabled: none ? '' : null,
+          title: none ? (k === 'read' ? `${r.title} has no read-only tools` : k === 'w0' ? `${r.title} has no writes that run by themselves (W0)${r.writeIn ? `: they are in ${r.writeIn.join(', ')}` : ''}` : `${r.title} has no writes that wait for a person (W1)${r.writeIn ? `: they are in ${r.writeIn.join(', ')}` : ''}`)
+            : k === 'off' ? PAGE_LEVEL_WHY.off : `${PAGE_LEVEL_WHY[k]}: ${(k === 'read' ? p.read : k === 'w0' ? p.w0 : p.write).join(', ')}`,
+          onclick: () => { if (k === was && !(t && t.repositories !== undefined)) dr.tools.delete(r.server); else dr.tools.set(r.server, { ...(t || {}), level: k }); changed(); } }, PAGE_LEVEL[k]);
+      }));
+    const tools = lv === 'off' ? [] : lv === 'custom' ? r.allow : p[lv];
+    const what = lv === 'off' ? h('div', { class: 'muted small', 'data-conn-tools': '' }, 'Off: the agent does not use it') : h('div', { class: 'small', 'data-conn-tools': '' }, 'Tools: ',
+      tools.map((n) => { const w = r.write.find((x) => x.name === n); return h('span', { class: `tier ${w ? w.tier : 'R'}`, style: 'margin-right:4px' }, n); }),
+      lv === 'write' || lv === 'w0' ? h('span', { class: 'muted' }, lv === 'write' ? ' · W1 waits for a person each time' : ' · W0 runs as your policy says') : null);
+    // what it may read and write in: the grant narrows inside the credential's lists (repositories, writeRepositories)
+    let repos = null;
+    const cred = r.scope ? r.scope.credential : r.signIn && r.signIn.credential;
+    const ce = cred && d.creds.find((c) => c.name === cred);
+    if (lv !== 'off' && ce && ce.spec && (ce.spec.type === 'gitea-token' || ce.spec.type === 'github-app' || ce.spec.type === 'github-token')) {
+      const sc = () => dr.scopes.get(cred) || { repositories: [...(ce.spec.repositories || [])], writeRepositories: [...(ce.spec.writeRepositories || [])] };
+      const put = (k, xs) => { const v = { ...sc(), [k]: xs }; const same = (a1, b1) => a1.length === b1.length && a1.every((x) => b1.includes(x)); if (same(v.repositories, ce.spec.repositories || []) && same(v.writeRepositories, ce.spec.writeRepositories || [])) dr.scopes.delete(cred); else dr.scopes.set(cred, v); changed(); };
+      const others = usersOf(d, cred).filter((x) => x !== a.name);
+      repos = h('div', { class: 'ag-scope2', 'data-conn-repos': cred },
+        repoList('May read: ', 'data-conn-read', () => sc().repositories, (xs) => put('repositories', xs)),
+        lv === 'w0' || lv === 'write' ? repoList('May open pull requests in: ', 'data-conn-write', () => sc().writeRepositories, (xs) => put('writeRepositories', xs)) : null,
+        h('div', { class: 'muted small', 'data-conn-shared': String(others.length) }, `The sign-in ${cred}'s lists`, others.length ? `, shared with ${others.join(', ')}: a change is theirs too` : '', '.',
+          r.scope && r.scope.only ? ` This agent only: ${r.scope.only.join(', ')} (Advanced).` : ''));
+    }
+    const hosts = lv !== 'off' && d.tools.get(r.server) && d.tools.get(r.server).spec && Array.isArray(d.tools.get(r.server).spec.hosts) ? h('div', { class: 'small', 'data-conn-hosts': '' }, 'Hosts: ', d.tools.get(r.server).spec.hosts.map((x) => (typeof x === 'string' ? x : x.host || x.name)).join(', '), sys ? [' · ', h('a', { href: `#connections/${sys}` }, 'change in Connections')] : null) : null;
+    const sign = r.signIn && r.signIn.state !== 'ok' ? h('div', { class: 'ag-signin', 'data-tool-signin': r.signIn.state },
+      h('span', {}, r.signIn.state === 'failing' ? `The ${r.signIn.label} sign-in fails${r.signIn.reason ? `: ${r.signIn.reason}` : ''} → ` : `Needs a ${r.signIn.label} sign-in → `),
+      h('a', { class: 'btn small', href: `#connect${sys ? `/${sys}` : ''}?agent=${encodeURIComponent(a.name)}`, 'data-tool-signin-connect': r.server }, sys ? `Connect ${r.signIn.label}` : 'Connect a system')) : null;
+    // a proposal that waits (Approve here, Withdraw) and a server without writes say so as on Connections → Tools
+    const pend = r.pending ? pendingLine(a.name, r.server, r.pending, r.level, () => refresh(), { add: r.builtin && r.pending.level === 'off' }) : null;
+    const nowrite = !r.write.length && r.read.length && (lv !== 'off' || r.writeIn) ? noWriteLine(r.server, { sys, type: r.type, title: r.signIn ? r.signIn.label : r.title, credential: r.signIn ? r.signIn.credential : null, writeIn: r.writeIn }) : null;
+    return h('div', { class: 'ag-tool', 'data-tool-row': r.server, 'data-level': lv, 'data-type': r.type, ...(t ? { 'data-changed': '' } : {}), ...(r.builtin ? { 'data-builtin': '' } : {}) },
+      h('div', { class: 'ag-th' },
+        h('span', { class: `ag-tdot ${lv === 'off' ? '' : 'on'}`, 'aria-hidden': 'true' }),
+        h('div', { class: 'sp' }, h('div', { class: 'ag-tn' }, h('b', {}, r.title), r.builtin ? h('span', { class: 'ag-store', title: 'dop\'s own: Save adds it to this profile' }, 'built in') : null),
+          h('div', { class: 'small', 'data-tool-line': '' }, r.line, sys && !r.builtin ? [' · ', h('a', { href: `#connections/${sys}`, 'data-tool-connection': sys }, 'in Connections →')] : null)),
+        sw),
+      what, nowrite, repos, hosts, sign, pend);
+  }
+
+  /** One field of a job's draft: back to what is saved drops it, the job leaves the draft when nothing of it is left. */
+  const setJob = (dr, p, k, v, cur, changed) => { const n = { ...(dr.jobs.get(p.name) || {}) }; if (JSON.stringify(v) === JSON.stringify(cur)) delete n[k]; else n[k] = v; if (Object.keys(n).length) dr.jobs.set(p.name, n); else dr.jobs.delete(p.name); changed(); };
+  /** A job's ticket labels as the draft has them (the saved match otherwise). */
+  const jobLabels = (dr, p) => { const j = dr.jobs.get(p.name) || {}; return j.labels !== undefined ? j.labels : (p.spec && p.spec.match && p.spec.match.labels) || []; };
+  /** Where tickets come from: the intakes and the auto-filing rule; one reaches a job when one of its labels is in the job's labels. */
+  function sourcesOf(d) {
     const routes = [];
     for (const i of d.intakes) if (i.spec) routes.push({ id: `Intake/${i.name}`, e: i, what: `${i.spec.type} intake ${i.name}`, labels: i.spec.labels || [], how: i.spec.type === 'jira' ? `JQL: ${i.spec.jql || '–'}` : i.spec.repository || (i.spec.channels ? 'Slack channels' : '') });
-    for (const p of d.policies) { const af = p.spec && p.spec.improve && p.spec.improve.autoFile; if (af) routes.push({ id: `Policy/${p.name}`, e: p, href: '#settings/ai/findings-tickets', what: `findings → tickets (Policy ${p.name}) through ${af.tracker}`, labels: af.labels || [], how: `findings: ${af.kinds.join(', ')}` }); }
-    const rows = routes.map((x) => {
-      const via = rs.filter((p) => x.labels.some((l) => labelsOf(p).includes(l)));
-      const sel = h('select', { 'aria-label': `Recipe for ${x.what}`, 'data-route-recipe': x.id }, rs.map((p) => h('option', { value: p.name }, recipeTitle(p))));
-      const add = h('button', { class: 'btn', 'data-route-add': x.id, disabled: !x.labels.length || !rs.length ? '' : null, title: x.labels.length ? `adds the labels ${x.labels.join(', ')} to the recipe's match` : 'it has no labels to match by' }, 'Route here');
-      add.addEventListener('click', () => { const p = rs.find((y) => y.name === sel.value); if (p) saveDoc(add, 'Playbook', p, (doc) => { doc.spec.match = { ...(doc.spec.match || {}), labels: [...new Set([...(doc.spec.match && doc.spec.match.labels || []), ...x.labels])] }; }, `route ${x.what} to ${p.name}`); });
-      const del = via.map((p) => { const b = h('button', { class: 'btn', 'data-route-remove': `${x.id}>${p.name}` }, `Unroute from ${recipeTitle(p)}`); b.addEventListener('click', () => saveDoc(b, 'Playbook', p, (doc) => { const ls = (doc.spec.match && doc.spec.match.labels || []).filter((l) => !x.labels.includes(l)); doc.spec.match = { ...(doc.spec.match || {}), labels: ls }; if (!ls.length) delete doc.spec.match.labels; if (!Object.keys(doc.spec.match).length) delete doc.spec.match; }, `unroute ${x.what} from ${p.name}`)); return b; });
-      return h('div', { class: 'ag-ai', 'data-agent-source': x.id, 'data-routed': via.length ? 'yes' : 'no' }, sdot(via.length ? 'ok' : 'unset'),
-        h('div', { class: 'sp' }, h('div', {}, h('a', { href: x.href || cfgHref(x.e) }, x.what)), h('div', { class: 'muted small' }, `${x.labels.length ? `labels ${x.labels.join(', ')}` : 'no labels'}${x.how ? ` · ${x.how}` : ''}`),
-          h('div', { class: 'small' }, via.length ? `Routes to ${via.map(recipeTitle).join(', ')}` : 'Not routed here by labels (triage may still pick a recipe by its hints)')),
-        via.length ? del : rs.length ? [sel, add] : null);
-    });
-    return blk('sources', 'teal', `Sources (${rows.filter((x) => x.dataset.routed === 'yes').length} routed)`,
-      h('p', { class: 'sub' }, 'Where its work comes from: tickets of an intake or of auto-filing reach a recipe when their labels are in its match (triage also reads each recipe\'s hints). Route changes the recipe\'s match through the normal save.'),
-      h('div', { class: 'ag-acc', 'data-agent-sources': '' }, rows.length ? rows : h('div', { class: 'empty' }, 'No intake or auto-filing rule yet. ', h('a', { href: '#connections/reads' }, 'What dop reads →'))));
+    for (const p of d.policies) { const af = p.spec && p.spec.improve && p.spec.improve.autoFile; if (af) routes.push({ id: `Policy/${p.name}`, e: p, href: '#settings/ai/findings-tickets', what: `auto-filing (Policy ${p.name}, findings → ${af.tracker})`, labels: af.labels || [], how: `findings: ${af.kinds.join(', ')}` }); }
+    return routes;
+  }
+  const reaches = (x, labels) => x.labels.some((l) => labels.includes(l));
+
+  /** A job (a playbook of the agent): its title, when it is picked, where its tickets come from, its steps with tiers; opened, the same as fields. */
+  function jobRow(d, a, p, dr, changed, srcs) {
+    const s = p.spec || {};
+    const key = `${a.name}/${p.name}`;
+    const j = dr.jobs.get(p.name) || {};
+    const m = s.match || {};
+    const val = (k, cur) => (j[k] !== undefined ? j[k] : cur);
+    const set = (k, v, cur) => setJob(dr, p, k, v, cur, changed);
+    // routing is part of the draft: Unroute takes the source's labels out of this job's labels, one Save with the rest
+    const labelsNow = jobLabels(dr, p);
+    const via = srcs.filter((x) => reaches(x, labelsNow));
+    const from = h('div', { class: 'ag-from', 'data-job-sources': p.name }, h('b', {}, 'Gets tickets from: '),
+      via.length ? via.map((x, i) => {
+        const un = h('button', { class: 'btn small', 'data-route-remove': `${x.id}>${p.name}`, title: `takes the labels ${x.labels.join(', ')} out of this job's labels (saved with the page)` }, 'Unroute');
+        un.addEventListener('click', () => set('labels', labelsNow.filter((l) => !x.labels.includes(l)), m.labels || []));
+        return h('span', { class: 'ag-src', 'data-job-source': x.id }, i ? ' · ' : null, h('a', { href: x.href || cfgHref(x.e) }, x.what), h('span', { class: 'muted' }, ` (labels ${x.labels.filter((l) => labelsNow.includes(l)).join(', ')})`), ' ', un);
+      }) : h('span', { class: 'muted' }, 'no intake by labels (triage may still pick it by its words)'));
+    const words = (v) => String(v).split(',').map((x) => x.trim()).filter(Boolean);
+    const tiers = (s.steps || []).map((x) => x.tier || 'R');
+    const tierNow = (i) => (j.tiers && j.tiers[i]) || tiers[i];
+    const r = runsOf(d, [p]);
+    const field = (label, attr, v, onv) => h('label', { class: 'ag-f' }, h('span', { class: 'small muted' }, label), h('input', { type: 'text', value: v, [attr]: p.name, onchange: (e) => onv(e.target.value) }));
+    return h('details', { class: 'ag-row', 'data-recipe': p.name, ...(dr.jobs.has(p.name) ? { 'data-changed': '' } : {}), open: st.open.has(key) ? '' : null, ontoggle: (e) => { if (e.target.open) st.open.add(key); else st.open.delete(key); } },
+      h('summary', {}, h('b', {}, val('title', s.title || p.name)), tierBadge(maxTier((s.steps || []).map((x, i) => ({ tier: tierNow(i) })))),
+        h('span', { class: 'muted small', 'data-job-summary': '' }, `${(s.steps || []).map((x, i) => `${x.id} ${tierNow(i)}`).join(' → ') || 'no steps'} · ${healthLine(r)}`),
+        via.length ? h('span', { class: 'muted small', 'data-job-from': '' }, `· from ${via.map((x) => x.e.kind === 'Policy' ? 'auto-filing' : x.e.name).join(', ')}`) : null,
+        p.errors && p.errors.length ? h('span', { class: 'pill bad', title: p.errors.join('\n') }, 'needs a fix') : null),
+      h('div', { class: 'agb' },
+        from,
+        h('div', { 'data-recipe-match': '' }, h('b', {}, 'When: '), [m.labels && m.labels.length ? `labels ${m.labels.join(', ')}` : null, m.hints && m.hints.length ? `words like ${m.hints.map((x) => `“${x}”`).join(', ')}` : null, m.jql ? `JQL ${m.jql}` : null].filter(Boolean).join(' · ') || 'any ticket triage gives it'),
+        h('div', { class: 'ag-fields' },
+          field('Title', 'data-job-title', val('title', s.title || ''), (v) => set('title', v.trim(), s.title || '')),
+          field('Words that pick it (comma)', 'data-job-hints', val('hints', m.hints || []).join(', '), (v) => set('hints', words(v), m.hints || [])),
+          field('Ticket labels (comma)', 'data-job-labels', val('labels', m.labels || []).join(', '), (v) => set('labels', words(v), m.labels || []))),
+        h('ol', { 'data-recipe-steps': '' }, (s.steps || []).map((x, i) => h('li', {},
+          (() => {
+            const sel = h('select', { 'aria-label': `Tier of ${x.id}`, 'data-job-tier': `${p.name}/${x.id}` }, ['R', 'W0', 'W1'].map((tv) => h('option', { value: tv, selected: tierNow(i) === tv ? '' : null }, tv)));
+            sel.addEventListener('change', () => { const all = { ...(j.tiers || {}) }; if (sel.value === tiers[i]) delete all[i]; else all[i] = sel.value; set('tiers', Object.keys(all).length ? all : undefined, undefined); });
+            return sel;
+          })(),
+          ' ', x.do, x.output ? h('span', { class: 'muted small' }, ` · core writes the ${x.output.kind}`) : null, x.run ? h('span', { class: 'muted small' }, ` · core runs ${many(x.run.commands.length, 'command')}`) : null))),
+        s.verify && s.verify.length ? h('div', { 'data-recipe-verify': '' }, h('b', {}, 'Checks afterwards: '), s.verify.join(' · ')) : null,
+        s.rollback ? h('div', { 'data-recipe-rollback': '' }, h('b', {}, 'Undo: '), s.rollback) : null,
+        h('div', { class: 'row', style: 'margin-top:8px' }, h('a', { class: 'btn', href: editHref(p), 'data-recipe-edit': p.name }, 'Steps, checks, undo: edit (form or YAML)'))));
   }
 
-  /** Problems it solves: its recipes as rows that open to their match, steps with tiers, verify and rollback. */
-  function problemsBlock(d, a, rs) {
-    const rows = rs.map((p) => {
-      const s = p.spec || {};
-      const key = `${a.name}/${p.name}`;
-      const r = runsOf(d, [p]);
-      const eta = etaOf(d, p);
-      const m = s.match || {};
-      return h('details', { class: 'ag-row', 'data-recipe': p.name, open: st.open.has(key) ? '' : null, ontoggle: (e) => { if (e.target.open) st.open.add(key); else st.open.delete(key); } },
-        h('summary', {}, h('b', {}, recipeTitle(p)), tierBadge(maxTier(s.steps)), h('span', { class: 'muted small' }, `${many((s.steps || []).length, 'step')} · ${healthLine(r)}${eta ? ` · ${eta}` : ''}${s.manualMinutes ? ` · ${s.manualMinutes} min by hand` : ''}`),
-          p.errors && p.errors.length ? h('span', { class: 'pill bad', title: p.errors.join('\n') }, 'needs a fix') : null),
-        h('div', { class: 'agb' },
-          h('div', { 'data-recipe-match': '' }, h('b', {}, 'When: '), [m.labels && m.labels.length ? `labels ${m.labels.join(', ')}` : null, m.hints && m.hints.length ? `words like ${m.hints.map((x) => `“${x}”`).join(', ')}` : null, m.jql ? `JQL ${m.jql}` : null].filter(Boolean).join(' · ') || 'any ticket triage gives it'),
-          h('ol', { 'data-recipe-steps': '' }, (s.steps || []).map((x) => h('li', {}, tierBadge(x.tier || 'R'), x.do, x.output ? h('span', { class: 'muted small' }, ` · core writes the ${x.output.kind}`) : null, x.run ? h('span', { class: 'muted small' }, ` · core runs ${many(x.run.commands.length, 'command')}`) : null))),
-          s.verify && s.verify.length ? h('div', { 'data-recipe-verify': '' }, h('b', {}, 'Checks afterwards: '), s.verify.join(' · ')) : null,
-          s.rollback ? h('div', { 'data-recipe-rollback': '' }, h('b', {}, 'Undo: '), s.rollback) : null,
-          h('div', { class: 'row', style: 'margin-top:8px' }, h('a', { class: 'btn', href: editHref(p), 'data-recipe-edit': p.name }, 'Edit (form or YAML)'))));
+  /** "+ New job": a playbook template for this agent, or a blank one. */
+  async function newJob(a) {
+    const list = await api('GET', '/api/templates').catch((e) => { if (e.message === 'sign in') throw e; return { templates: [] }; });
+    const pbs = (list.templates || []).filter((t) => t.kind === 'Playbook' && (t.inputs || []).some((i) => i.name === 'agent'));
+    const sel = h('select', { 'aria-label': 'New job from', 'data-job-template': '' }, h('option', { value: '' }, 'From a template…'), pbs.map((t) => h('option', { value: t.id }, t.title)));
+    sel.addEventListener('change', () => { if (sel.value) location.hash = `#config/new/t/${encodeURIComponent(sel.value)}?agent=${encodeURIComponent(a.name)}`; });
+    return h('div', { class: 'ag-add', 'data-job-new': a.name }, h('span', { class: 'small' }, '+ New job:'), sel,
+      h('a', { class: 'btn', href: `#config/new/blank/Playbook?agent=${encodeURIComponent(a.name)}`, 'data-add-problem': a.name }, 'Blank'));
+  }
+
+  /** The change set of the draft, as POST /api/agents/<name>/save takes it (the jobs' documents read fresh). */
+  async function changeOf(a, d, dr, rows) {
+    const body = {};
+    if (dr.model !== undefined) body.model = dr.model;
+    if (dr.tools.size) body.tools = [...dr.tools].map(([server, t]) => ({ server, level: t.level }));
+    if (dr.scopes.size) body.scopes = [...dr.scopes].map(([credential, v]) => ({ credential, repositories: v.repositories, writeRepositories: v.writeRepositories }));
+    if (dr.jobs.size) {
+      body.playbooks = [];
+      for (const [n, j] of dr.jobs) {
+        const p = (d.of.get(a.name) || []).find((x) => x.name === n);
+        const res = await api('GET', `/api/config/resources/Playbook/${encodeURIComponent(n)}${p && p.workspace ? `?workspace=${encodeURIComponent(me.workspace)}` : ''}`);
+        if (!res.doc) throw new Error(`Playbook ${n} does not read: open it in YAML`);
+        const doc = structuredClone(res.doc);
+        if (j.title !== undefined) { if (j.title) doc.spec.title = j.title; else delete doc.spec.title; }
+        for (const k of ['hints', 'labels']) if (j[k] !== undefined) { doc.spec.match = { ...(doc.spec.match || {}) }; if (j[k].length) doc.spec.match[k] = j[k]; else delete doc.spec.match[k]; if (!Object.keys(doc.spec.match).length) delete doc.spec.match; }
+        if (j.tiers) for (const [i, tv] of Object.entries(j.tiers)) if (doc.spec.steps[i]) doc.spec.steps[i].tier = tv;
+        body.playbooks.push(doc);
+      }
+    }
+    void rows;
+    return body;
+  }
+
+  /** What Undo of a Save in force puts back: the model, the levels and lists as they were, the jobs' documents before. */
+  async function inverseOf(a, d, dr, rows) {
+    const s = a.spec || {};
+    const inv = {};
+    if (dr.model !== undefined) inv.model = s.model || null;
+    if (dr.tools.size) inv.tools = [...dr.tools.keys()].map((server) => { const r = rows.find((x) => x.server === server); const lv = r ? pageLevel(r) : 'off'; return { server, level: lv === 'custom' ? 'write' : lv }; }).filter((x) => !(rows.find((r) => r.server === x.server) || {}).builtin || x.level !== 'off');
+    if (dr.scopes.size) inv.scopes = [...dr.scopes.keys()].map((credential) => { const c = d.creds.find((x) => x.name === credential); return { credential, repositories: [...((c && c.spec && c.spec.repositories) || [])], writeRepositories: [...((c && c.spec && c.spec.writeRepositories) || [])] }; });
+    if (dr.jobs.size) {
+      inv.playbooks = [];
+      for (const n of dr.jobs.keys()) { const p = (d.of.get(a.name) || []).find((x) => x.name === n); const res = await api('GET', `/api/config/resources/Playbook/${encodeURIComponent(n)}${p && p.workspace ? `?workspace=${encodeURIComponent(me.workspace)}` : ''}`); if (res.doc) inv.playbooks.push(res.doc); }
+    }
+    // a level put back from Custom cannot be one of the four: Undo leaves that row to Advanced
+    if (inv.tools) inv.tools = inv.tools.filter((x) => { const r = rows.find((y) => y.server === x.server); return !r || pageLevel(r) !== 'custom'; });
+    return inv;
+  }
+
+  /** The Save bar: what changes, whether it needs approval (a dry run), Save and Discard; after a Save in force, Undo. */
+  function saveBar(d, a, dr, rows, grants) {
+    const bar = h('div', { class: 'ag-savebar', 'data-agent-save-bar': '', hidden: '' });
+    const u = pageUndos.get(a.name);
+    if (u && Date.now() < u.until) {
+      const left = Math.max(1, Math.round((u.until - Date.now()) / 1000));
+      const undo = h('button', { class: 'btn small', 'data-agent-undo': '' }, 'Undo');
+      undo.addEventListener('click', async () => {
+        undo.disabled = true;
+        try { const r = await api('POST', `/api/agents/${encodeURIComponent(a.name)}/save`, { ...u.inverse, why: `undo: the page save of ${a.name}` }); pageUndos.delete(a.name); toast(r.status === 'proposed' ? `Undo is proposal #${r.id}: it waits for approval` : 'Put back as it was'); cache = null; refresh(); } catch (e) { failed(e); undo.disabled = false; }
+      });
+      setTimeout(() => { if (pageUndos.get(a.name) === u) { pageUndos.delete(a.name); const x = document.querySelector('[data-agent-undo-bar]'); if (x) x.remove(); } }, u.until - Date.now());
+      return [h('div', { class: 'ag-undo', 'data-agent-undo-bar': '' }, h('span', {}, `Saved — in force now. ${left} s to undo`), undo), bar];
+    }
+    if (!dirty(dr)) return [bar];
+    const n = (dr.model !== undefined ? 1 : 0) + dr.tools.size + dr.scopes.size + dr.jobs.size;
+    const note = h('span', { class: 'small', 'data-agent-save-note': '' }, 'checking…');
+    const why = h('input', { type: 'text', placeholder: 'Why? (optional, kept in the history)', 'aria-label': 'Why', 'data-agent-save-why': '' });
+    const save = h('button', { class: 'btn pri', 'data-agent-save': '' }, 'Save');
+    const discard = h('button', { class: 'btn', 'data-agent-discard': '' }, 'Discard');
+    discard.addEventListener('click', () => { drafts.delete(a.name); refresh(); });
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      const t0 = Date.now();
+      try {
+        const body = await changeOf(a, d, dr, rows);
+        const inverse = await inverseOf(a, d, dr, rows);
+        const r = await api('POST', `/api/agents/${encodeURIComponent(a.name)}/save`, { ...body, ...(why.value.trim() ? { why: why.value.trim() } : {}) });
+        drafts.delete(a.name);
+        if (r.status === 'proposed') toast(`Proposal #${r.id} waits for approval: ${many(r.items.filter((x) => x.status === 'proposed').length, 'change')}, nothing of it is in force before`);
+        else { toast('Saved: in force now'); pageUndos.set(a.name, { until: Date.now() + UNDO_MS, inverse }); }
+        cache = null;
+        refresh(undefined, t0);
+      } catch (e) { failed(e); save.disabled = false; }
     });
-    return blk('problems', 'indigo', `Problems it solves (${rs.length})`,
-      h('p', { class: 'sub' }, 'Its recipes: a known kind of ticket and the steps for it. R only reads; W0 makes small changes; W1 waits for a person when it runs.'),
-      h('div', { class: 'ag-rows', 'data-agent-problems': '' }, rows.length ? rows : h('div', { class: 'empty' }, 'No problem yet.')),
-      h('div', { class: 'row', style: 'margin-top:10px' }, h('a', { class: 'btn pri', href: `#config/new/blank/Playbook?agent=${encodeURIComponent(a.name)}`, 'data-add-problem': a.name }, '+ Add a problem')));
+    bar.removeAttribute('hidden');
+    bar.setAttribute('data-unsaved', String(n));
+    bar.append(h('b', {}, `${many(n, 'change')} not saved`), note, why, save, discard);
+    // a dry run: what it needs (at once, or one proposal), and what would not save
+    changeOf(a, d, dr, rows).then((body) => api('POST', `/api/agents/${encodeURIComponent(a.name)}/save`, { ...body, dry: true })).then((x) => {
+      const bad = x.items.flatMap((i) => i.errors.map((e) => `${i.kind} ${i.name}: ${e}`));
+      note.textContent = bad.length ? `Will not save: ${bad.join(' · ')}` : x.approval ? 'One proposal: more access waits for Approve (nothing of it is in force before)' : x.direct ? 'In force at once (you may approve it yourself); Undo for 10 s' : 'In force at once';
+      note.setAttribute('data-agent-save-tier', bad.length ? 'error' : x.approval ? 'W1' : 'now');
+      save.disabled = bad.length > 0;
+    }).catch((e) => { note.textContent = e.message; note.setAttribute('data-agent-save-tier', 'error'); });
+    void grants;
+    return [bar];
+  }
+
+  /** The page's setup: model, connections, jobs; one Save. */
+  async function setupBlock(d, a, rows, grants) {
+    const s = a.spec || {};
+    const dr = draftOf(a.name);
+    const changed = () => refresh();
+    const models = d.cat.filter((e) => e.kind === 'ModelConfig' && e.spec);
+    const ws = d.cat.find((e) => e.kind === 'Workspace' && e.name === (me && me.workspace));
+    const def = ws && ws.spec && ws.spec.model;
+    const cur = dr.model !== undefined ? dr.model : s.model || null;
+    const pick = h('select', { 'aria-label': 'Model', 'data-agent-model-pick': '' },
+      h('option', { value: '', selected: cur ? null : '' }, `The profile's default${def ? ` (${def})` : ''}`),
+      one(models).map((m) => h('option', { value: m.name, selected: cur === m.name ? '' : null }, m.name)));
+    pick.addEventListener('change', () => { const v = pick.value || null; if (v === (s.model || null)) delete dr.model; else dr.model = v; changed(); });
+    const shown = models.find((m) => m.name === (cur || def));
+    const model = h('div', { class: 'ag-model', 'data-agent-model-row': '', ...(dr.model !== undefined ? { 'data-changed': '' } : {}) }, h('b', {}, 'Model'), pick,
+      h('span', { class: 'muted small', 'data-agent-model-hint': '' }, modelHint(shown)));
+    const on = rows.filter((r) => pageLevel(r) !== 'off' || dr.tools.has(r.server) || r.pending);
+    const off = rows.filter((r) => !on.includes(r));
+    const add = h('select', { 'aria-label': 'Add a connection', 'data-conn-add': '' }, h('option', { value: '' }, 'Add a connection…'),
+      off.map((r) => h('option', { value: r.server }, `${r.title}${r.signIn && r.signIn.state !== 'ok' ? ' (needs a sign-in)' : ''}`)));
+    add.addEventListener('change', () => { const r = off.find((x) => x.server === add.value); if (!r) return; const p = presets(r); dr.tools.set(r.server, { level: p.read.length ? 'read' : p.hasW0 ? 'w0' : 'write' }); changed(); });
+    const rs = d.of.get(a.name) || [];
+    const srcs = sourcesOf(d);
+    const job = await newJob(a);
+    return [
+      blk('setup', 'slate', 'Model', h('p', { class: 'sub' }, 'What it runs on: a model of Settings → AI → Models, or the profile\'s default.'), model),
+      blk('access', 'slate', `Connections (${on.filter((r) => (dr.tools.get(r.server) || { level: pageLevel(r) }).level !== 'off').length})`,
+        h('p', { class: 'sub' }, 'Systems it may use. Each is one row: Off, Read, Write (also the writes that run as your policy says, W0) or W1-ask (also the writes that wait for a person each time). The repositories are what it may read and open pull requests in. ', grants && grants.you ? 'Saved, a change is in force at once (you may approve it yourself).' : `Giving more access waits for Approve${grants && grants.why ? ` (${grants.why})` : ''}; taking away is at once.`),
+        h('div', { class: 'ag-tools', 'data-agent-tools-list': '' }, on.length ? on.map((r) => connRow(d, a, r, dr, changed)) : h('div', { class: 'empty' }, 'No connection yet.')),
+        h('div', { class: 'ag-add' }, off.length ? add : null, h('span', { class: 'small', 'data-agent-connect-system': '' }, 'Not listed? ', h('a', { href: `#connect?agent=${encodeURIComponent(a.name)}` }, 'Connect a system →')))),
+      blk('problems', 'indigo', `Jobs (${rs.length})`,
+        h('p', { class: 'sub' }, 'What it does and where the tickets come from. Each job is a playbook: a kind of ticket and the steps for it. A ticket of an intake or of auto-filing reaches a job when one of its labels is in the job\'s labels (triage also reads the job\'s words). R only reads; W0 makes small changes; W1 waits for a person when it runs.'),
+        h('div', { class: 'ag-rows', 'data-agent-problems': '' }, rs.length ? rs.map((p) => jobRow(d, a, p, dr, changed, srcs)) : h('div', { class: 'empty' }, 'No job yet.')),
+        unroutedLine(rs, dr, changed, srcs),
+        job),
+      ...saveBar(d, a, dr, rows, grants)];
+  }
+
+  /** Under Jobs: the intakes and auto-filing that reach none of its jobs, each with "Route to job…" (into the draft). */
+  function unroutedLine(rs, dr, changed, srcs) {
+    if (!srcs.length) return h('div', { class: 'ag-unrouted small', 'data-agent-unrouted': '' }, 'No intake or auto-filing rule yet. ', h('a', { href: '#connections/reads' }, 'What dop reads →'));
+    const left = srcs.filter((x) => !rs.some((p) => reaches(x, jobLabels(dr, p))));
+    return h('div', { class: 'ag-unrouted small', 'data-agent-unrouted': String(left.length) }, h('b', {}, 'Unrouted sources: '),
+      left.length ? left.map((x, i) => {
+        const why = !x.labels.length ? 'it has no labels to match by' : !rs.length ? 'no job yet' : `adds the labels ${x.labels.join(', ')} to the job's labels (saved with the page)`;
+        const pick = h('select', { 'aria-label': `Route ${x.what} to a job`, 'data-route-pick': x.id, title: why, disabled: !x.labels.length || !rs.length ? '' : null },
+          h('option', { value: '' }, 'Route to job…'), rs.map((p) => h('option', { value: p.name }, recipeTitle(p))));
+        pick.addEventListener('change', () => { const p = rs.find((y) => y.name === pick.value); if (!p) return; setJob(dr, p, 'labels', [...new Set([...jobLabels(dr, p), ...x.labels])], (p.spec && p.spec.match && p.spec.match.labels) || [], changed); });
+        return h('span', { class: 'ag-src', 'data-unrouted-source': x.id }, i ? ' · ' : null, h('a', { href: x.href || cfgHref(x.e) }, x.what), h('span', { class: 'muted' }, ` (${x.labels.length ? `labels ${x.labels.join(', ')}` : 'no labels'}${x.how ? ` · ${x.how}` : ''})`), ' ', pick);
+      }) : h('span', { class: 'muted' }, 'none: every intake reaches a job. '),
+      ' ', h('a', { href: '#connections/reads', 'data-agent-reads': '' }, 'What dop reads →'));
   }
 
   /** A version's why without a local file path ("imported from /tmp/…/agents/x.yaml" → "imported from the resource folder"). */
@@ -651,5 +988,5 @@
     return d.unassigned.includes(p) ? '#settings/ai/agents' : agentHref(p.spec.agent, `?recipe=${encodeURIComponent(name)}`);
   }
 
-  window.dopAgents = { shelf, page, jobLine, landing, titleOf, reset: () => { cache = null; } };
+  window.dopAgents = { shelf, page, jobLine, landing, titleOf, reset: () => { cache = null; }, tools: { remember, undoBar, askOff, offLine, pendingLine, noWriteLine, savedWord, LEVEL } };
 })();

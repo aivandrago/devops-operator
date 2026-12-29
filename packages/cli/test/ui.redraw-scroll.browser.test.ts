@@ -74,6 +74,8 @@ describe.runIf(!!PW)('a live redraw keeps the scroll', () => {
     };
     try {
       const page = await b.newPage({ viewport: { width: 1280, height: 320 }, reducedMotion: 'reduce' });
+      // the Security group folds from 4 findings on (owner 2026-12-29): open, as the person who works it would have it
+      await page.addInitScript(() => { const f = JSON.parse(localStorage.getItem('dop-folds') || '{}'); f['sec:security'] = true; localStorage.setItem('dop-folds', JSON.stringify(f)); });
       page.on('pageerror', (e) => errors.push(e.message));
       await page.addInitScript(COUNT_READS);
       await page.route('**/api/inbox', safeRoute(async (r) => {

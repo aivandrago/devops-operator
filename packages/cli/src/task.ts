@@ -215,7 +215,7 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
   if (m !== 'none') model = new core.RoutedModel({ claude: model, catalogue: () => settings.catalogue, workspace: ws, key: (c, u) => connections.modelKey(c, u), store, log: (l) => io.err(l) });
   const events: string[] = [];
   // what the code-only components did (the Pollers page); serve gives it to the loop, Slack and the API
-  const pollers = new core.Pollers({ store });
+  const pollers = new core.Pollers({ store, workspace: ws });
   const watcher = new core.Watcher({
     store, pollers,
     deps: { fetch: (_svc, url, init) => fetch(url, init) },

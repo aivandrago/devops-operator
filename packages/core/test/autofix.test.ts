@@ -137,12 +137,12 @@ describe('each kind of fix', () => {
   it('infrastructure: one retry of the failed step with a fresh checkout; again: stopped', async () => {
     const w = world();
     await w.start();
-    w.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.' });
+    w.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main' });
     await w.turn();
     expect(w.calls).toEqual(['retry MCP-7 dop-autofix change']);
     expect(w.af.fixOf('MCP-7')).toMatchObject({ action: 'retry', step: 'change', status: 'applied', category: 'infra', code: 'checkout-missing' });
     w.clock.t += 60_000;
-    w.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.' });
+    w.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main' });
     await w.turn();
     expect(w.calls).toHaveLength(1);
     expect(w.af.fixOf('MCP-7')).toMatchObject({ status: 'stopped' });
@@ -150,7 +150,7 @@ describe('each kind of fix', () => {
   it('a retry of a W1 step is a person\'s; a re-plan after a step wrote (a pull request) too', async () => {
     const w = world();
     await w.start();
-    w.block('MCP-9', { step: 'apply', reason: 'no such file or directory: /work/repo', done: ['read', 'change', 'pr'] });
+    w.block('MCP-9', { step: 'apply', reason: 'no such file or directory: /work/repo', checkedOut: 'main', done: ['read', 'change', 'pr'] });
     await w.turn();
     expect(w.calls).toEqual([]);
     expect(w.af.fixOf('MCP-9')).toMatchObject({ action: 'retry', safe: false, status: 'drafted', reason: 'step apply is W1: a person retries it' });
@@ -209,7 +209,7 @@ describe('what stops it', () => {
     for (const [o, why] of [[{ autonomy: null }, /dry-run/], [{ autofix: '{ retry: false }' }, /automatic re-runs are off/]] as const) {
       const w = world(o);
       await w.start();
-      w.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.' });
+      w.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main' });
       await w.turn();
       expect(w.calls).toEqual([]);
       expect(w.af.fixOf('MCP-7')).toMatchObject({ status: 'drafted', reason: expect.stringMatching(why) });
@@ -217,7 +217,7 @@ describe('what stops it', () => {
     const k = world();
     await k.start();
     k.store.addDeny('workspace:acme', 'incident');
-    k.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.' });
+    k.block('MCP-7', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main' });
     await k.turn();
     expect(k.calls).toEqual([]);
     expect(k.af.fixOf('MCP-7')).toMatchObject({ status: 'drafted', reason: 'the kill switch is on' });
@@ -240,7 +240,7 @@ describe('what stops it', () => {
 describe('the failures from before (backfill)', () => {
   it('get a draft only on the first turn; Re-run with fix runs a failed one again as a new task', async () => {
     const w = world();
-    w.block('MCP-12', { step: 'change', reason: 'The checkout is fresh and has none of the edits.', stopIt: true });
+    w.block('MCP-12', { step: 'change', reason: 'The checkout is fresh and has none of the edits.', checkedOut: 'main', stopIt: true });
     w.block('MCP-8', { reason: 'Wrong branch. The ticket says: branch feature/eight.', body: 'branch: feature/eight', stopIt: true });
     await w.fa.tick();
     const r = await w.af.tick();
@@ -312,7 +312,7 @@ describe('the API, the voice and the chat', () => {
   it('GET /api/failures/inbox; the task view carries the fix; POST …/fix: a token may not; the chat\'s fix_failure', async () => {
     const w = world();
     await w.start();
-    w.block('MCP-14', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', stopIt: true });
+    w.block('MCP-14', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main', stopIt: true });
     await w.fa.tick();
     await w.af.tick();
     const dir = mkdtempSync(join(tmpdir(), 'dop-autofix-api-'));
@@ -377,7 +377,7 @@ describe('where failures show (owner 2026-12-28: Needs you rows and Why tasks fa
     const w = world();
     await w.start();
     w.block('MCP-1', { reason: 'The checkout is incomplete: no packages/ folder. I need the right branch.', body: 'Work on branch feature/skins.', checkedOut: 'main' });
-    w.block('MCP-2', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.' });
+    w.block('MCP-2', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main' });
     await w.turn();
     expect(w.af.fixOf('MCP-1')).toMatchObject({ status: 'applied', actor: 'dop-autofix' });
     expect(w.af.fixOf('MCP-2')).toMatchObject({ status: 'applied', action: 'retry' });

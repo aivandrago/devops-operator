@@ -45,7 +45,7 @@ export async function sendScan(scan: unknown, target: string | undefined, io: Se
     return 0;
   } catch (e) {
     if (e instanceof SignInNeeded) { io.err(`${e.message}\nrun: dop login ${remote.url}`); return 1; }
-    if (e instanceof HttpErr && e.status === 409) { io.err(`${remote.url} reads this machine itself (its host helper): open Sources → Discover there and Scan again`); return 1; }
+    if (e instanceof HttpErr && e.status === 409) { io.err(`${remote.url} reads this machine itself (its host helper): open Connections → Found on this machine there and Scan again`); return 1; }
     io.err(`dop discover --send: ${(e as Error).message}`);
     return 1;
   }

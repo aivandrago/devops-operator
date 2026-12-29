@@ -382,7 +382,7 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
       // Permissions is no item of its own any more: one page, Rules & approvals
       await page.goto(`${url}/#settings/access`);
       await page.waitForSelector('[data-set-intro=access]');
-      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/devices', 'access/tokens']);
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/tokens']);
       // the bare address: the first tab; four tabs as a tab list
       await page.goto(`${url}/#settings/access/rules`);
       await page.waitForSelector('[data-page-tabs=rules] [data-page-tab=may-do].on');

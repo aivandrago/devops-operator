@@ -63,6 +63,10 @@ export interface QuickQuestion {
   stamp: string;
   /** A batch: the single questions behind it ("One by one"). */
   parts?: QuickQuestion[];
+  /** An item dop's review drafted: its verdict (accept: good as drafted; edit: a person adds something; reject). */
+  check?: 'accept' | 'edit' | 'reject';
+  /** A fact that replaces another (a correction): the one it replaces. */
+  replaces?: string;
 }
 interface Cached { stamp: string; question: string; why: string; recommended: string; labels: Record<string, string>; model: string; costUsd: number; at: number }
 interface PrepRun { id: string; by: string; total: number; done: number; worded: number; spent: number; at: number; stopped?: string; running: boolean }
@@ -121,7 +125,9 @@ export function itemQuestion(x: ReviewItem): QuickQuestion {
     rec = d?.verdict === 'reject' || (conf !== null && conf < 0.4) ? 'reject' : 'accept';
     why = d?.why ?? x.why ?? `Learned${conf !== null ? `, ${Math.round(conf * 100)}% sure` : ''}.`;
   }
-  return { id: x.ref, kind: 'item', refs: [x.ref], question, detail: [x.kind === 'fact' && text !== x.text ? `Now: ${oneLine(x.text, 200)}` : '', x.kind !== 'fact' && x.where ? `Where: ${x.where}` : ''].filter(Boolean), answers: order(answers, rec), why: oneLine(why, 200), sources, confidence: conf, by: 'code', stamp };
+  const replaces = (x as { replaces?: number | null }).replaces;
+  return { id: x.ref, kind: 'item', refs: [x.ref], question, detail: [x.kind === 'fact' && text !== x.text ? `Now: ${oneLine(x.text, 200)}` : '', x.kind !== 'fact' && x.where ? `Where: ${x.where}` : ''].filter(Boolean), answers: order(answers, rec), why: oneLine(why, 200), sources, confidence: conf, by: 'code', stamp,
+    ...(d ? { check: d.verdict } : {}), ...(typeof replaces === 'number' ? { replaces: `F${replaces}` } : {}) };
 }
 
 /** Turn a possible duplicate or a conflict into a question, by code. Exported for the tests. */
@@ -326,6 +332,8 @@ export class QuickReview {
     })();
     return { ...run };
   }
+  /** The wording run, as the Quick answers page shows it (null: none since the start). */
+  preparing(): PrepRun | null { return this.run ? { ...this.run, spent: money(this.run.spent) } : null; }
   /** Wait for the running wording run (tests). */
   async settle(): Promise<void> { while (this.run?.running) await new Promise((r) => setTimeout(r, 5)); }
 

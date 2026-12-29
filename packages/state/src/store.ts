@@ -106,6 +106,8 @@ export interface StepOutput {
   kind: 'comment' | 'pull-request' | 'repository' | 'branch-protection' | 'access-expiry';
   host?: 'github' | 'gitea';
   credential?: string;
+  /** The credential is the agent's own connection (the step names none): whose, and through which ToolServer. */
+  inherited?: { agent: string; server?: string };
   /** owner/name the step is bound to, filled in from the ticket's inputs. */
   repo?: string;
   /** It could not be planned: the step fails with this before anything is asked. */
@@ -116,6 +118,8 @@ export interface StepOutput {
 export interface StepCheckout {
   host: 'github' | 'gitea';
   credential: string;
+  /** The credential is the agent's own connection (the step names none): whose, and through which ToolServer. */
+  inherited?: { agent: string; server?: string };
   /** owner/name, filled in from the ticket's inputs. */
   repo?: string;
   /** A branch, tag or commit; the default branch when empty. */
@@ -705,8 +709,11 @@ export interface StateStore {
   getOutbox(id: number): OutboxDraft | undefined;
   outboxByOnce(once: string): OutboxDraft | undefined;
   listOutbox(filter?: { workspace?: string; status?: OutboxStatus; task?: string }): OutboxDraft[];
-  /** Change the text (and its history: the new text is the last version) of a draft; undefined when it is no draft any more. */
-  setOutboxText(id: number, t: Pick<OutboxDraft, 'text' | 'source' | 'versions'> & Partial<Pick<OutboxDraft, 'lang'>>): OutboxDraft | undefined;
+  /**
+   * Change the text (and its history: the new text is the last version) of a draft, and its facts when given (a question
+   * asked again updates its open draft); undefined when it is no draft any more.
+   */
+  setOutboxText(id: number, t: Pick<OutboxDraft, 'text' | 'source' | 'versions'> & Partial<Pick<OutboxDraft, 'lang' | 'facts'>>): OutboxDraft | undefined;
   /** Take a draft for sending: true for exactly one caller. A send a crash cut short is taken again after `staleMs`. */
   claimOutbox(id: number, staleMs?: number): boolean;
   /** The end of a send: sent, back to draft with the error, or discarded (only a draft). */

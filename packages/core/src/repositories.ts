@@ -1,12 +1,12 @@
 /**
- * Settings → Repositories (SPEC §5.20.5): every repository the profile knows, from the gitea Intakes (each repository
+ * Connections → Repositories (SPEC §5.20.5): every repository the profile knows, from the gitea Intakes (each repository
  * they list or read) and the Services (their docs), with its roles, owner, access and last read. Plain code over the
  * resources and what the pollers and the docs import recorded; nothing is asked outside.
  */
 import { intakeRepositories, type Catalogue, type Credential, type Entry, type Intake, type Service, type Workspace } from '@devops-operator/resources';
 import type { KnowledgeTree } from './knowledge.js';
 
-export type RepoRole = 'tickets' | 'knowledge' | 'skills';
+export type RepoRole = 'tickets' | 'knowledge' | 'skills' | 'knowledge-base';
 
 export interface RepoOwner {
   /** A node of the knowledge tree (`org:<name>`, `service:<name>`), or none when the tree has no company. */
@@ -17,11 +17,28 @@ export interface RepoOwner {
   how: 'set' | 'service' | 'company' | 'none';
 }
 
+/**
+ * Where one role of a repository comes from: its own entry in the Intake the row edits (`entry`: what Edit changes),
+ * another Intake that lists it too (`intake`) or a Service that reads its docs (`service`). The last two are changed there.
+ */
+export interface RoleFrom {
+  kind: 'entry' | 'intake' | 'service';
+  /** The Intake or Service document. */
+  name: string;
+  /** In words: "set on its entry in Intake gitea", "from Intake ops", "its Service billing lists it". */
+  text: string;
+  /** Where it is changed. */
+  href: string;
+}
+
 export interface RepoRow {
   /** `owner/name` */
   repo: string;
   host: 'gitea' | 'github' | 'bitbucket';
+  /** The roles it has, whatever gives them (the chips). */
   roles: RepoRole[];
+  /** Each role's sources: an `entry` one is the row's own (Edit), the rest come from elsewhere and are changed there. */
+  from: Partial<Record<RepoRole, RoleFrom[]>>;
   owner: RepoOwner;
   access: 'read' | 'read/write';
   /** Why the access is what it is, in words. */
@@ -34,6 +51,8 @@ export interface RepoRow {
   last?: { what: 'issues' | 'docs'; at: number; ok: boolean; commit?: string; error?: string };
   /** Where it is changed in the dashboard. */
   settings: string;
+  /** The Credential that gives the access: the intake's, else the one its Service reads it with. */
+  credential?: string;
 }
 
 export interface RepoConnection {
@@ -82,6 +101,13 @@ export function inRepoList(list: string[] | undefined, repo: string): boolean {
   return (list ?? []).some((x) => { const a = lc(x); return a.endsWith('/*') ? r.startsWith(a.slice(0, -1)) : a === r; });
 }
 
+/** One more source of a role: the role is on (once), the source listed (once per document). */
+function addFrom(row: RepoRow, role: RepoRole, f: RoleFrom): void {
+  if (!row.roles.includes(role)) row.roles.push(role);
+  const xs = (row.from[role] ??= []);
+  if (!xs.some((x) => x.kind === f.kind && x.name === f.name)) xs.push(f);
+}
+
 export function repositoriesView(o: {
   catalogue: Catalogue;
   workspace: string;
@@ -102,9 +128,15 @@ export function repositoriesView(o: {
     const i = e.resource as Intake;
     const list = intakeRepositories(i);
     connections.push({ name: e.name, shared: !e.workspace, ...(i.spec.credential ? { credential: i.spec.credential } : {}), repos: list.length, single: !i.spec.repositories });
+    const href = `#config/Intake/${encodeURIComponent(e.name)}${e.workspace ? '' : '/shared'}`;
     for (const r of list) {
       const key = `gitea:${lc(r.repository)}`;
-      if (rows.has(key)) continue;
+      const have = rows.get(key);
+      if (have) {
+        // a second Intake that lists it too: its roles count (its tickets are read too), changed in that Intake
+        for (const role of r.roles) addFrom(have, role, { kind: 'intake', name: e.name, text: `from Intake ${e.name}`, href });
+        continue;
+      }
       const w = writes(r.repository);
       const tickets = r.roles.includes('tickets');
       const poll = o.polls?.find((p) => p.id === `intake:gitea:${r.name}`)?.last;
@@ -114,8 +146,10 @@ export function repositoriesView(o: {
         accessWhy: tickets ? `the intake's token writes its issues (comments, closing)${w ? `; Credential ${w.name} also writes there` : ''}` : w ? `Credential ${w.name} lists it in writeRepositories` : 'read only',
         intake: { doc: e.name, as: r.name, shared: !e.workspace, listed: !e.workspace ? listed.includes(e.name) || listed.includes(r.name) : true, index: r.index, enabled: r.enabled, labels: r.labels },
         services: [],
+        ...(i.spec.credential ? { credential: i.spec.credential } : {}),
         ...(poll ? { last: { what: 'issues' as const, at: poll.at, ok: poll.ok, ...(poll.error ? { error: poll.error } : {}) } } : {}),
-        settings: `#config/Intake/${encodeURIComponent(e.name)}${e.workspace ? '' : '/shared'}`,
+        settings: href,
+        from: Object.fromEntries(r.roles.map((role) => [role, [{ kind: 'entry' as const, name: e.name, text: i.spec.repositories?.[r.index]?.roles ? `set on its entry in Intake ${e.name}` : `Intake ${e.name} reads its tickets (the default role)`, href }]])),
       });
     }
   }
@@ -126,7 +160,7 @@ export function repositoriesView(o: {
       const docLast = doc ? { what: 'docs' as const, at: doc.at, ok: doc.ok, ...(doc.commit ? { commit: doc.commit } : {}), ...(doc.errors?.length ? { error: doc.errors[0]! } : {}) } : undefined;
       const have = rows.get(key);
       if (have) {
-        if (r.sync !== false && !have.roles.includes('knowledge')) have.roles.push('knowledge');
+        if (r.sync !== false) addFrom(have, 'knowledge', { kind: 'service', name, text: `its Service ${name} lists it`, href: `#config/Service/${encodeURIComponent(name)}` });
         have.services.push(name);
         if (docLast && (!have.last || docLast.at > have.last.at)) have.last = docLast;
         continue;
@@ -134,12 +168,13 @@ export function repositoriesView(o: {
       const w = r.host === 'gitea' ? writes(r.repo) : undefined;
       rows.set(key, {
         repo: r.repo, host: r.host, roles: r.sync === false ? [] : ['knowledge'], owner: repoOwner(tree, r.repo),
+        from: r.sync === false ? {} : { knowledge: [{ kind: 'service', name, text: `its Service ${name} lists it`, href: `#config/Service/${encodeURIComponent(name)}` }] },
         access: w ? 'read/write' : 'read', accessWhy: w ? `Credential ${w.name} lists it in writeRepositories` : `read with Credential ${r.credential}`,
-        services: [name], ...(docLast ? { last: docLast } : {}), settings: `#config/Service/${encodeURIComponent(name)}`,
+        services: [name], ...(docLast ? { last: docLast } : {}), settings: `#config/Service/${encodeURIComponent(name)}`, ...(r.credential ? { credential: r.credential } : {}),
       });
     }
   }
-  const order: Record<string, number> = { tickets: 0, knowledge: 1, skills: 2 };
+  const order: Record<string, number> = { tickets: 0, knowledge: 1, skills: 2, 'knowledge-base': 3 };
   for (const r of rows.values()) r.roles.sort((a, b) => order[a]! - order[b]!);
   // the nodes a repository may be owned by: the org units and services of the tree, top first
   const rank: Record<string, number> = { company: 0, department: 1, team: 2, service: 3 };

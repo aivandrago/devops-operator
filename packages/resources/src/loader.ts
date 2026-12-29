@@ -12,6 +12,7 @@ import { checkReferences } from './refs.js';
 import { expandIntake } from './repos.js';
 import { applyDefaults, type DefaultsContext, type Filled } from './defaults.js';
 import { builtinPlaybook } from './builtin.js';
+import { mergeGiteaPairs, type GiteaMergeReport } from './merge-gitea.js';
 
 export type Status = 'Ready' | 'Invalid' | 'Degraded';
 
@@ -180,6 +181,8 @@ export interface LoadOptions {
 export class Catalogue {
   /** The run-time intakes of gitea Intakes that list repositories (SPEC §5.20), by the Intake's entry. */
   readonly derived: Entry[];
+  /** What the load migrated in memory (merge-gitea.ts): the documents as written are unchanged. */
+  migrations: GiteaMergeReport = { merged: [], skipped: [] };
   constructor(
     readonly root: string,
     /** The documents people wrote: what is edited, saved, exported and copied. */
@@ -290,7 +293,10 @@ export function loadCatalogue(root: string, opts: LoadOptions = {}): Catalogue {
       }
     } else seen.set(k, e);
   }
+  // one Gitea connection per profile: a read-only gitea server is read as part of the one with write tools (merge-gitea.ts)
+  const migrations = mergeGiteaPairs(entries);
   const cat = new Catalogue(root, entries);
+  cat.migrations = migrations;
   checkReferences(cat, (rel) => readText(join(root, rel)), opts.folder === false);
   return cat;
 }
@@ -331,5 +337,7 @@ export function keepLastGood(prev: Catalogue | undefined, next: Catalogue): Cata
     const old = good.get(entryKey(e.kind, e.name, e.workspace));
     return old ? { ...old, stale: true, errors: e.errors, warnings: [...old.warnings, 'serving the last good version: the file on disk is invalid'] } : e;
   });
-  return new Catalogue(next.root, entries);
+  const cat = new Catalogue(next.root, entries);
+  cat.migrations = next.migrations;
+  return cat;
 }

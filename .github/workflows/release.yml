@@ -1,8 +1,10 @@
 name: release
 
 # A tag v<version> makes a release: the images (amd64 + arm64) on ghcr.io, signed with cosign (keyless, GitHub's
-# OIDC identity), the four `dop` binaries with SHA256SUMS, a check that the Linux binary starts dop from the released
-# images with no checkout and no build, and then the GitHub release with all of it. docs/release.md
+# OIDC identity), the four `dop` binaries and the four full dop packages (dop-full-<v>-<os>-<arch>.tar.gz, for
+# `install.sh --full`) with SHA256SUMS, a check that the Linux binary starts dop from the released images with no
+# checkout and no build, a check that install.sh --full installs the full dop, and then the GitHub release with all
+# of it. docs/release.md
 on:
   push:
     tags: ['v*']
@@ -179,6 +181,44 @@ jobs:
           path: dist/
           retention-days: 7
 
+  full:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build the four full dop packages (Node in a container)
+        env:
+          DOP_BUILD_CPUS: '4'
+        run: hack/build-dop-full.sh dist-full
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: install.sh --full installs it; a checksum that does not match installs nothing
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rel=$RUNNER_TEMP/rel; mkdir -p "$rel/v$V"
+          cp dist-full/dop-full-*.tar.gz "$rel/v$V/"
+          (cd "$rel/v$V" && sha256sum dop-full-*.tar.gz > SHA256SUMS)
+          export HOME=$RUNNER_TEMP/home DOP_BASE=file://$rel DOP_VERSION=$V
+          sh hack/install-dop.sh --full
+          "$HOME/.local/bin/dop" version | grep "^dop $V"
+          [ "$(readlink "$HOME/.local/share/dop/current")" = "$V" ]
+          "$HOME/.local/bin/dop" local up --native --help | grep -q -- '--native'
+          # a tampered package: refused, the install before stays
+          echo x >> "$rel/v$V/dop-full-$V-linux-x64.tar.gz"
+          ! sh hack/install-dop.sh --full 2> err.txt
+          grep -q 'checksum mismatch' err.txt
+          "$HOME/.local/bin/dop" version | grep "^dop $V"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full
+          path: dist-full/
+          retention-days: 7
+
   smoke:
     needs: [version, image, host-helper, binaries]
     runs-on: ubuntu-latest
@@ -211,7 +251,7 @@ jobs:
         run: DOP_LOCAL_DIR=$RUNNER_TEMP/dop-local dist/dop-linux-x64 local logs | tail -80
 
   release:
-    needs: [version, image, host-helper, binaries, smoke]
+    needs: [version, image, host-helper, binaries, full, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -223,6 +263,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: binaries
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: full
           path: dist
       - name: The images of this release, by digest
         run: |
@@ -236,7 +280,7 @@ jobs:
         run: |
           set -euo pipefail
           cp CHANGELOG.md dist/CHANGELOG.md
-          (cd dist && sha256sum images.digests CHANGELOG.md >> SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum dop-full-*.tar.gz images.digests CHANGELOG.md >> SHA256SUMS && cat SHA256SUMS)
       - uses: sigstore/cosign-installer@v3
       - name: Sign SHA256SUMS (keyless)
         run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
@@ -254,6 +298,12 @@ jobs:
             echo '```sh'
             echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | DOP_BASE=https://github.com/${GITHUB_REPOSITORY}/releases/download DOP_VERSION=$V sh"
             echo 'dop local up --discover'
+            echo '```'
+            echo
+            echo 'The full dop (for `dop local up --native`, needs Node.js 22.13 or newer):'
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | DOP_BASE=https://github.com/${GITHUB_REPOSITORY}/releases/download DOP_VERSION=$V sh -s -- --full"
             echo '```'
             echo
             echo 'Images (amd64 + arm64, signed keyless with cosign by this workflow):'

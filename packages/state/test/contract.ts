@@ -179,6 +179,23 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
   });
 
   describe(`${name}: audit`, () => {
+    it('rows by kind and time are the same after the clock stepped back', () => {
+      const { s, clock } = fresh();
+      const t0 = clock.t;
+      s.audit({ task: 'PLAT-1', actor: 'core', kind: 'a', data: { i: 1 } });
+      clock.t += 500;
+      s.audit({ task: 'PLAT-1', actor: 'core', kind: 'b', data: { i: 2 } });
+      clock.t -= 300; // the clock stepped back: this row is older than the one before
+      s.audit({ task: 'PLAT-2', actor: 'core', kind: 'a', data: { i: 3 } });
+      clock.t += 1000;
+      s.audit({ actor: 'core', kind: 'a', data: { i: 4 } });
+      const of = (kinds: string[], o: { sinceMs?: number } = {}) => s.auditOf(kinds, o).map((r) => (r.data as { i: number }).i);
+      expect(of(['a'])).toEqual([1, 3, 4]);
+      expect(of(['a', 'b'])).toEqual([1, 2, 3, 4]);
+      expect(of(['a', 'b'], { sinceMs: t0 + 300 })).toEqual([2, 4]);
+      expect(of(['a'], { sinceMs: t0 + 100 })).toEqual([3, 4]);
+    });
+
     it('chains rows and verifies', () => {
       const { s } = fresh();
       for (let i = 0; i < 5; i++) s.audit({ task: 'PLAT-1', actor: 'core', kind: 'decision', data: { i, verdict: 'allow' } });

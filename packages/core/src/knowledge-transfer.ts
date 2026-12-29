@@ -16,11 +16,12 @@
  * - Everything goes through the KnowledgeStore API (the embedded store double-writes behind it), never raw tables.
  */
 import { createHash } from 'node:crypto';
-import { KNOWLEDGE_NODE, KnowledgeError, canonicalJson, factHash, searchWords, type Fact, type FactHistory, type FactSource, type FactStatus, type ItemSnap, type KnowledgeStore, type LearnedHistory, type LearnedItem, type LearnedOrigin, type LearnedStatus, type LearnedType, type StateStore } from '@devops-operator/state';
+import { KNOWLEDGE_NODE, KnowledgeError, MAX_BASIS, groundText, readClaim, type Claim, type Ground, canonicalJson, factHash, searchWords, type Fact, type FactHistory, type FactSource, type FactStatus, type ItemSnap, type KnowledgeStore, type LearnedHistory, type LearnedItem, type LearnedOrigin, type LearnedStatus, type LearnedType, type StateStore } from '@devops-operator/state';
 import { AgeError, decryptAsync, encryptAsync, isAge, parseRecipient, type AgeFrom } from './age.js';
 import type { KnowledgeTree, NodeKind, TreeNode } from './knowledge.js';
 import { makeRedactor, secretKinds } from './redact.js';
 import { isZip, unzipEntries, zip, ZipError, type ZipFile } from './zip.js';
+import { docGround } from './knowledge-claim.js';
 import { DOCS_SERVICE, DOC_EXT, docFiles, docParts, docSections, docTitle, docsAi, extractDocs, placeDocs, planDocFacts, type DocFile, type DocSkip, type DocsDeps, type DocsOptions, type DocsPlan, type Extraction } from './knowledge-doc-import.js';
 import type { ModelPort } from './model.js';
 
@@ -328,8 +329,23 @@ export class KnowledgeTransfer {
     if (out.why) out.why = this.guard(out.why, ref, 'source.why', masked);
     if (out.evidence) out.evidence = out.evidence.map((e, i) => this.guard(e, ref, `source.evidence[${i}]`, masked));
     if (out.merged) out.merged = out.merged.map((m, i) => ({ ...m, text: this.guard(m.text, ref, `source.merged[${i}]`, masked) }));
+    if (out.claim) out.claim = this.guardClaim(out.claim, ref, masked);
     if (out.origin) out.origin = { ...out.origin, title: this.guard(out.origin.title, ref, 'source.origin', masked) };
     return out;
+  }
+
+  private guardClaim(c: Claim, ref: string, masked: Masked[]): Claim {
+    const g = (t: string, f: string) => this.guard(t, ref, `source.claim.${f}`, masked);
+    return { ...c, ...(c.said ? { said: g(c.said, 'said') } : {}),
+      ...(c.basis ? { basis: c.basis.map((b, i) => (b.kind === 'text' ? { ...b, text: g(b.text, `basis[${i}]`) } : 'quote' in b && b.quote ? { ...b, quote: g(b.quote, `basis[${i}]`) } : b)) } : {}) };
+  }
+  /** A claim out of a file: its days and names, and its grounds as text. Their ids and checks are the other profile's. */
+  private foreignClaim(c: Claim, from: string): Claim | undefined {
+    try {
+      const out: Claim = { ...readClaim({ said: c.said, from: c.from }, (m) => new KnowledgeError(400, m)),
+        ...(Array.isArray(c.basis) && c.basis.length ? { basis: c.basis.slice(0, MAX_BASIS).map((b) => ({ kind: 'text' as const, text: b.kind === 'text' ? String(b.text).slice(0, 1000) : `${from}: ${groundText(b)}` })) } : {}) };
+      return Object.keys(out).length ? out : undefined;
+    } catch { return undefined; }
   }
 
   // ---------------------------------------------------------------- export
@@ -688,9 +704,12 @@ export class KnowledgeTransfer {
     if (mode === 'facts') {
       for (const p of pl.facts.filter((x) => x.plan === 'new')) {
         const where = `${p.file}${p.heading ? `#${p.heading}` : ''}`;
+        // the file is a document here, so its words are a ground code can look at (masked text is not quoted)
+        let ground: Ground | undefined;
+        try { ground = docGround(this.o.know, this.o.know.chunks({ service: DOCS_SERVICE, repo, path: p.file, limit: 1 })[0], p.quote, this.now); } catch { /* kept as its evidence */ }
         try {
           const x = this.o.know.addFact({ node: p.node, text: p.text, status: 'proposed',
-            source: { kind: 'import', by, note: `knowledge import ${id} from ${r.file}`, evidence: [where, p.quote], why: `from ${where}`, origin,
+            source: { kind: 'import', by, note: `knowledge import ${id} from ${r.file}`, evidence: [where, p.quote], why: `from ${where}`, origin, ...(ground ? { claim: { basis: [ground] } } : {}),
               imported: { batch: id, from, ref: p.ref, kind: 'import', by, status: 'proposed', note: where } } });
           batch.facts.push({ id: x.id, hash: x.hash });
           batch.counts.facts++;
@@ -769,8 +788,9 @@ export class KnowledgeTransfer {
       const f = xf.get(p.ref)!;
       const status = (keepOn && f.status === 'confirmed' ? 'confirmed' : 'proposed') as 'confirmed' | 'proposed';
       const src = this.guardSource(f.source && typeof f.source === 'object' ? f.source : { kind: 'person', by: f.author }, p.ref, []);
-      const { imported: _prev, ...orig } = src;
-      const source: FactSource = { ...orig, kind: 'import', by, note: `knowledge import ${id} from ${b.profile}`,
+      const { imported: _prev, claim: _claim, ...orig } = src;
+      const claim = _claim && this.foreignClaim(_claim, b.profile);
+      const source: FactSource = { ...orig, ...(claim ? { claim } : {}), kind: 'import', by, note: `knowledge import ${id} from ${b.profile}`,
         imported: { batch: id, from: b.profile, ref: p.ref, kind: f.authorKind ?? orig.kind ?? 'person', by: f.author || orig.by || '?', ...(orig.note ? { note: orig.note } : {}), status: f.status,
           ...(f.confirmedBy ? { confirmedBy: f.confirmedBy } : {}), ...(f.confirmedAt ? { confirmedAt: f.confirmedAt } : {}), ...(f.created ? { created: f.created } : {}), ...(f.updated ? { updated: f.updated } : {}), ...(f.checked ? { checked: f.checked } : {}) } };
       try {

@@ -1,7 +1,9 @@
 /**
- * Settings → Infrastructure → Repositories (SPEC §5.20.5): one Gitea intake lists the repositories of its server; the
- * page shows each with its roles, owner, access and last read, adds repositories ticked from what the token sees and
- * removes one. Findings → tickets (now in AI) offers each repository by the name it is read as.
+ * Connections → Repositories (SPEC §5.20.5; Settings → Infrastructure → Repositories until 2026-12-29, whose address
+ * lands there): one Gitea intake lists the repositories of its server; the page shows each with its roles, owner, access,
+ * last read and the connection that gives the access, adds repositories ticked from what the token sees and removes one.
+ * The Gitea page of Connections counts them and opens the list narrowed to Gitea. Findings → tickets (now in AI) offers each repository by the name it is read as.
+ * Edit shows a role the repository has from elsewhere (its Service, a second intake) ticked and locked, saying where.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the previews (1440 and 390, haze).
  */
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -52,11 +54,11 @@ metadata: { name: platform, workspace: acme }
 spec: { level: team, parent: acme-co, title: Platform }
 `;
 
-async function world() {
+async function world(more = '') {
   const dir = mkdtempSync(join(tmpdir(), 'dop-ui-repos-'));
   const res = join(dir, 'res');
   cpSync(EXAMPLES, res, { recursive: true });
-  writeFileSync(join(res, 'gitea.yaml'), GITEA);
+  writeFileSync(join(res, 'gitea.yaml'), GITEA + more);
   const pol = join(res, 'policy.yaml');
   writeFileSync(pol, readFileSync(pol, 'utf8').replace('  wip: 3\n', '  wip: 3\n  improve:\n    autoFile: { tracker: gitea-sandbox, kinds: [theme, source] }\n'));
   const common = ['--agents', res, '--data', join(dir, 'data')];
@@ -75,7 +77,7 @@ async function world() {
   return { url: `http://127.0.0.1:${port}`, code, stop: async () => { ac.abort(); await done; } };
 }
 
-describe.runIf(!!PW)('Settings → Repositories', () => {
+describe.runIf(!!PW)('Connections → Repositories', () => {
   it('one intake, its repositories with roles, owner, access; add from the server\'s list, remove; Findings → tickets per repository', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
@@ -94,15 +96,45 @@ describe.runIf(!!PW)('Settings → Repositories', () => {
         ['acme/handbook', 'knowledge+skills', 'read/write', 'gitea-handbook'], ['acme/ops', 'tickets', 'read/write', 'gitea-ops'], ['acme/sandbox', 'tickets', 'read/write', 'gitea-sandbox'],
       ]);
 
-      await page.goto(`${w.url}/#settings/infrastructure/repositories`);
+      // the old Settings address lands on Connections → Repositories, its query kept
+      await page.goto(`${w.url}/#settings/infrastructure/repositories?host=gitea`);
+      await page.waitForFunction(() => location.hash === '#connections/repositories?host=gitea');
+      await page.goto(`${w.url}/#connections/repositories`);
       await page.waitForSelector('[data-repos="3"]');
-      expect(await page.textContent('[data-set-title]')).toBe('Repositories');
+      expect(await page.getAttribute('[data-cn-view=repositories]', 'aria-pressed')).toBe('true');
+      expect(await page.getAttribute('nav a.on', 'href')).toBe('#connections');
+      expect(await page.textContent('main h1')).toBe('Connections');
+      // each row links to the connection that gives the access: its sign-in on the Gitea page
+      expect(await page.getAttribute('tr[data-repo="acme/ops"] [data-repo-conn]', 'href')).toBe('#connections?credential=gitea');
+      expect(await page.textContent('tr[data-repo="acme/ops"] [data-repo-conn]')).toBe('via gitea →');
       expect(await page.getAttribute('tr[data-repo="acme/handbook"] [data-roles]', 'data-roles')).toBe('knowledge,skills');
       expect(await page.$$eval('tr[data-repo="acme/handbook"] [data-role]', (xs) => xs.map((x) => x.textContent))).toEqual(['Knowledge', 'Skills']);
       expect(await page.textContent('tr[data-repo="acme/ops"] [data-access]')).toBe('read/write');
       expect(await page.textContent('tr[data-repo="acme/ops"] td:first-child')).toContain('Intake gitea (as gitea-ops)');
       expect(await page.getAttribute('tr[data-repo="acme/ops"] a.key', 'href')).toBe('#config/Intake/gitea');
       await shot(page, 'repositories-1440-haze');
+      await page.click('tr[data-repo="acme/ops"] [data-repo-conn]');
+      await page.waitForFunction(() => location.hash.startsWith('#connections/gitea'));
+      // the Gitea page: Repositories (3), the list narrowed to Gitea
+      await page.waitForSelector('[data-cn-repos]');
+      expect(await page.textContent('[data-cn-repos]')).toBe('Repositories (3) →');
+      expect(await page.getAttribute('[data-cn-repos]', 'href')).toBe('#connections/repositories?host=gitea');
+      await shot(page, 'connection-gitea-1440-haze');
+      await page.click('[data-cn-repos]');
+      await page.waitForSelector('[data-repo-filter=gitea]');
+      expect(await page.textContent('[data-repo-filter]')).toBe('Only Gitea: 3 repositories of 3 · Show all');
+      expect(await page.getAttribute('[data-repos]', 'data-repos')).toBe('3');
+      await shot(page, 'repositories-gitea-1440-haze');
+      await page.click('[data-repo-all]');
+      await page.waitForFunction(() => location.hash === '#connections/repositories' && !document.querySelector('[data-repo-filter]'));
+      await page.waitForSelector('[data-repos="3"]');
+      // Settings no longer lists it; its search still finds it, and leads here
+      await page.goto(`${w.url}/#settings`);
+      await page.waitForSelector('[data-set-over]');
+      expect(await page.locator('[data-set-over] [data-set-card="infrastructure/repositories"]').count()).toBe(0);
+      expect(await page.isVisible('[data-settings-side] [data-set-item="infrastructure/repositories"]')).toBe(false);
+      await page.goto(`${w.url}/#connections/repositories`);
+      await page.waitForSelector('[data-repos="3"]');
 
       // Add: the server's list (the token is not stored in this test: the list is given to the page), tick one
       await page.route('**/api/repositories/available?credential=gitea', (r) => r.fulfill({ json: { credential: 'gitea', more: false, repos: [{ repo: 'acme/new', private: false, allowed: true }, { repo: 'acme/ops', private: true, allowed: true }, { repo: 'other/x', private: false, allowed: false }] } }));
@@ -143,10 +175,14 @@ describe.runIf(!!PW)('Settings → Repositories', () => {
       // a 390 px phone: the table scrolls in its card, nothing wider than the screen
       const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, storageState: await ctx.storageState() })).newPage();
       phone.on('pageerror', (e) => errors.push(e.message));
-      await phone.goto(`${w.url}/#settings/infrastructure/repositories`);
+      await phone.goto(`${w.url}/#connections/repositories`);
       await phone.waitForSelector('[data-repos="3"]');
       expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await shot(phone, 'repositories-390-haze');
+      await phone.goto(`${w.url}/#connections/gitea`);
+      await phone.waitForSelector('[data-cn-repos="3"]');
+      expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      await shot(phone, 'connection-gitea-390-haze');
       expect(errors).toEqual([]);
     } finally {
       await b.close();
@@ -166,7 +202,7 @@ describe.runIf(!!PW)('Settings → Repositories', () => {
       page.on('pageerror', (e) => { errors.push(e.message); console.error('pageerror', e.message); });
       expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
       // a repository's roles and owner: Edit on its row, saved into the intake's list
-      await page.goto(`${w.url}/#settings/infrastructure/repositories`);
+      await page.goto(`${w.url}/#connections/repositories`);
       await page.waitForSelector('[data-repos="3"]');
       expect(await page.getAttribute('tr[data-repo="acme/sandbox"] [data-owner]', 'data-owner')).toBe('org:acme-co');   // the company
       await page.click('[data-repo-edit="acme/sandbox"]');
@@ -232,6 +268,112 @@ describe.runIf(!!PW)('Settings → Repositories', () => {
       await phone.waitForSelector('[data-ft-card]');
       expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await shot(phone, 'findings-by-owner-390-haze');
+      expect(errors).toEqual([]);
+    } finally {
+      await b.close();
+      await w.stop();
+    }
+  }, 120_000);
+  it('Edit: a role from elsewhere is ticked and locked with where it comes from; own roles save alone; Save without a change writes nothing', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    // acme/docs: an old one-repository intake (its Tickets) whose Service lists it (Knowledge); acme/handbook: Knowledge
+    // set on its own entry and given by the Service too
+    const w = await world(`---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Intake
+metadata: { name: docs, workspace: acme }
+spec: { type: gitea, credential: gitea, repository: acme/docs, labels: [dop] }
+---
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Service
+metadata: { name: billing, workspace: acme }
+spec: { title: Billing, team: platform, repos: [{ host: gitea, credential: gitea, repo: acme/docs, docsPath: "" }, { host: gitea, credential: gitea, repo: acme/handbook, docsPath: docs/ }] }
+`);
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    try {
+      const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(20_000);
+      page.on('pageerror', (e) => { errors.push(e.message); console.error('pageerror', e.message); });
+      expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
+      const intake = async (name: string) => ((await (await ctx.request.get(`${w.url}/api/config/resources/Intake/${name}?workspace=acme`)).json()) as { doc: { spec: Record<string, unknown> } }).doc.spec;
+      const docs0 = await intake('docs');
+      const gitea0 = await intake('gitea');
+      await page.goto(`${w.url}/#connections/repositories`);
+      await page.waitForSelector('[data-repos="4"]');
+      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-roles]', 'data-roles')).toBe('tickets,knowledge');
+      // each chip says where its role comes from (tooltip and accessible name)
+      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=knowledge]', 'title')).toBe('Knowledge: its Service billing lists it');
+      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=knowledge]', 'aria-label')).toBe('Knowledge: its Service billing lists it');
+      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=tickets]', 'title')).toBe('Tickets: Intake docs reads its tickets (the default role)');
+
+      // Edit: Tickets is its own (ticked, editable); Knowledge comes from the Service (ticked, locked, says where)
+      await page.click('[data-repo-edit="acme/docs"]');
+      await page.waitForSelector('[data-repo-editor="acme/docs"]');
+      const box = (k: string) => `[data-repo-editor="acme/docs"] [data-repo-edit-role="${k}"]`;
+      expect([await page.isChecked(box('tickets')), await page.isDisabled(box('tickets'))]).toEqual([true, false]);
+      expect([await page.isChecked(box('knowledge')), await page.isDisabled(box('knowledge'))]).toEqual([true, true]);
+      for (const k of ['skills', 'knowledge-base']) expect([await page.isChecked(box(k)), await page.isDisabled(box(k))]).toEqual([false, false]);
+      expect(await page.textContent('[data-repo-editor="acme/docs"] [data-role-note=knowledge]')).toBe('Its Service billing lists it. Change it in Service billing →.');
+      expect(await page.getAttribute('[data-repo-editor="acme/docs"] [data-role-note=knowledge] a', 'href')).toBe('#config/Service/billing');
+      expect(await page.getAttribute(box('knowledge'), 'aria-describedby')).toBe('repo-role-note-knowledge');
+      expect(await page.textContent('[data-repo-editor="acme/docs"] [data-role-note=tickets]')).toBe('');
+      expect(await page.textContent('[data-repo-edit-help]')).toContain('Ticked and locked: a role it has from elsewhere');
+      await shot(page, 'repositories-edit-inherited-1440-haze');
+
+      // Save without a change: nothing is written (the one-repository intake stays as it is)
+      await page.evaluate(() => { const t = document.getElementById('toast')!; t.classList.remove('on'); t.replaceChildren(); });
+      await page.click('[data-repo-edit-save]');
+      await page.waitForSelector('#toast.on');
+      expect(await page.textContent('#toast')).toBe('Nothing changed');
+      await page.waitForFunction(() => !document.querySelector('[data-repo-editor]'));
+      expect(await intake('docs')).toEqual(docs0);
+      expect(docs0.repository).toBe('acme/docs');
+
+      // an own role ticked: saved alone, the inherited Knowledge is not written into the entry
+      await page.click('[data-repo-edit="acme/docs"]');
+      await page.waitForSelector('[data-repo-editor="acme/docs"]');
+      await page.check(box('skills'));
+      await page.evaluate(() => { const t = document.getElementById('toast')!; t.classList.remove('on'); t.replaceChildren(); });
+      await page.click('[data-repo-edit-save]');
+      await page.waitForSelector('#toast.on');
+      expect(await page.textContent('#toast')).toMatch(/Saved/);
+      await page.waitForSelector('tr[data-repo="acme/docs"] [data-roles="tickets,knowledge,skills"]');
+      expect((await intake('docs')).repositories).toEqual([{ repository: 'acme/docs', as: 'docs', roles: ['tickets', 'skills'] }]);
+
+      // an own role the Service gives too: editable; unticked, it says it stays on, and only the own roles are saved
+      await page.click('[data-repo-edit="acme/handbook"]');
+      await page.waitForSelector('[data-repo-editor="acme/handbook"]');
+      const hb = (k: string) => `[data-repo-editor="acme/handbook"] [data-repo-edit-role="${k}"]`;
+      expect([await page.isChecked(hb('knowledge')), await page.isDisabled(hb('knowledge'))]).toEqual([true, false]);
+      expect(await page.textContent('[data-repo-editor="acme/handbook"] [data-role-note=knowledge]')).toBe('also its Service billing lists it: unticking it here leaves it on');
+      await page.uncheck(hb('knowledge'));
+      expect(await page.textContent('[data-repo-editor="acme/handbook"] [data-role-note=knowledge]')).toBe('stays on: its Service billing lists it. Change it in Service billing →.');
+      // the Knowledge base role is an own role like the others: editable, never locked
+      expect([await page.isChecked(hb('knowledge-base')), await page.isDisabled(hb('knowledge-base'))]).toEqual([false, false]);
+      await shot(page, 'repositories-edit-stays-on-1440-haze');
+      await page.evaluate(() => { const t = document.getElementById('toast')!; t.classList.remove('on'); t.replaceChildren(); });
+      await page.click('[data-repo-edit-save]');
+      await page.waitForSelector('#toast.on');
+      await page.waitForFunction(() => !document.querySelector('[data-repo-editor]'));
+      const gitea = await intake('gitea') as { repositories: Record<string, unknown>[] };
+      expect(gitea.repositories[2]).toEqual({ repository: 'acme/handbook', roles: ['skills'] });
+      expect(gitea.repositories.slice(0, 2)).toEqual((gitea0 as { repositories: unknown[] }).repositories.slice(0, 2));
+      expect(await page.getAttribute('tr[data-repo="acme/handbook"] [data-roles]', 'data-roles')).toBe('knowledge,skills');   // still from the Service
+
+      // a 390 px phone: Edit brings its form into view (the table had scrolled to the buttons), nothing wider than the screen
+      const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, storageState: await ctx.storageState() })).newPage();
+      phone.on('pageerror', (e) => errors.push(e.message));
+      await phone.goto(`${w.url}/#connections/repositories`);
+      await phone.waitForSelector('[data-repos="4"]');
+      await phone.click('[data-repo-edit="acme/docs"]');
+      await phone.waitForSelector('[data-repo-editor="acme/docs"]');
+      expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      const r = await phone.locator('[data-repo-editor="acme/docs"] [data-repo-role=knowledge]').boundingBox();
+      expect(r!.x).toBeGreaterThanOrEqual(0);
+      expect(r!.x + r!.width).toBeLessThanOrEqual(390);
+      await shot(phone, 'repositories-edit-inherited-390-haze');
       expect(errors).toEqual([]);
     } finally {
       await b.close();

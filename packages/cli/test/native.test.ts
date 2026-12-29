@@ -125,7 +125,7 @@ describe('dop local up --native', () => {
   it('--whole-home: warned, and in core\'s env; --install writes a systemd --user unit; --uninstall removes it', async () => {
     const w = world();
     expect(await local(['up', '--native', '--whole-home', '--whole-home-rw', 'src', '--install'], w.c)).toBe(0);
-    expect(w.err.join('\n')).toMatch(/--whole-home: the whole home .* read-only into each worker, once a person confirms/);
+    expect(w.err.join('\n')).toMatch(/--whole-home: the whole home .* read-only into each worker; the Inbox and Health show what agents get/);
     const unit = join(w.home, '.config', 'systemd', 'user', 'dop-core.service');
     expect(readFileSync(unit, 'utf8')).toMatch(/EnvironmentFile=.*core\.env[\s\S]*ExecStart=.*server.*serve/);
     expect(w.units).toContainEqual(['systemctl', '--user', 'enable', 'dop-core.service']);

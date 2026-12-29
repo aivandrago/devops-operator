@@ -352,7 +352,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('[data-fold-toggle=proposals]');
       await page.waitForSelector('[data-findings] [data-finding="approval-wait"]');
       expect(await page.$$eval('nav a', (xs) => xs.map((x) => x.getAttribute('href')))).not.toContain('#improve');
-      // the tab's count: the open findings, as the Fleet findings block counts them (none here: no operator finding)
+      // the tab's count: the open findings, as By problem counts them (none here: no operator finding)
       expect(await page.locator('[data-itab="findings"] [data-fd-count]').count()).toBe(1);
       // its tiles: the open proposals, the filed ones, the themes that come back, people's hours a month
       expect(await page.textContent('[data-pattern-tiles] [data-kpi="p-open"] .kv')).toBe(String(await page.locator('[data-findings] [data-finding]').count()));
@@ -425,16 +425,20 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.waitForFunction(() => location.hash === '#inbox/findings?group=bottleneck');
       await page.waitForSelector('[data-cloud-filter]:not([hidden])');
       await page.click('[data-cloud-clear]');
-      // a bar or a row of a tag in Recipes and tags opens the proposals of that tag; a playbook's has nothing to select
+      // a bar or a row of a tag in Recipes and tags shows the open findings of that tag under the table, on the same
+      // sub-tab (owner 2026-12-29); a playbook's has nothing to select
       await page.goto(`http://127.0.0.1:${port}/#inbox/findings?view=recipes`);
       await page.waitForSelector('[data-improve-bar="vpn issues"]');
-      expect(await page.getAttribute('[data-improve-tag="theme:vpn issues"]', 'href')).toBe('#inbox/findings?tag=theme%3Avpn+issues');
+      expect(await page.getAttribute('[data-improve-tag="theme:vpn issues"]', 'href')).toBe('#inbox/findings?view=recipes&tag=theme%3Avpn+issues');
       expect(await page.locator('[data-improve-tag="theme:p6-terraform-change"]').count()).toBe(0);
       await page.click('[data-improve-bar="vpn issues"]');
-      await page.waitForFunction(() => /Showing "vpn issues" only/.test(document.querySelector('[data-cloud-filter]:not([hidden])')?.textContent || ''));
+      await page.waitForFunction(() => /Showing "vpn issues" only/.test(document.querySelector('[data-fd-tag-findings] [data-cloud-filter]')?.textContent || ''));
+      expect(await page.isVisible('[data-blk=recipes-and-tags] [data-improve]')).toBe(true);
       expect(await page.isVisible('[data-findings] [data-finding="approval-wait"]')).toBe(false);
-      expect(await H()).toBe('#inbox/findings?tag=theme%3Avpn+issues');
+      expect(await H()).toBe('#inbox/findings?view=recipes&tag=theme%3Avpn+issues');
       await page.click('[data-cloud-clear]');
+      await page.waitForSelector('[data-fd-tag-findings]', { state: 'detached' });
+      expect(await H()).toBe('#inbox/findings?view=recipes');
       // a topic narrows the proposals too
       await page.goto(`http://127.0.0.1:${port}/#inbox/findings?topic=other`);
       await page.waitForSelector('[data-cloud-filter]:not([hidden])');
@@ -940,12 +944,12 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       expect(await page.$$eval('[data-set-group]', (xs) => xs.map((x) => x.getAttribute('data-set-group')))).toEqual(['access', 'infrastructure', 'finance', 'ai', 'workspace']);
       // Connections (the top bar) and Appearance (the person's menu) are found by the search only (owner 2026-12-29)
       expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual([
-        'access/people', 'access/rules', 'access/devices', 'access/tokens',
+        'access/people', 'access/rules', 'access/tokens',
         'infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers',
-        'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands',
+        'infrastructure/health', 'infrastructure/hyperhands',
         'finance/spend', 'ai/agents', 'ai/models', 'ai/knowledge', 'ai/findings-tickets',
         'workspace/profiles', 'workspace/deleted']);
-      expect(await page.locator('[data-set-over] [data-set-card]').count()).toBe(17);
+      expect(await page.locator('[data-set-over] [data-set-card]').count()).toBe(15);
       // the stored connections are Connections → All sign-ins → Stored by dop (owner 2026-12-28): the old address lands there
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/connections`);
       await page.waitForFunction(() => location.hash === '#connections/sign-ins/stored');
@@ -958,7 +962,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       // Security address lands there); nothing waits for approval, so the rules page has no line for it
       await page.click('[data-set-group=infrastructure] .sg-gl');
       await page.waitForSelector('[data-set-intro=infrastructure]');
-      expect(await page.$$eval('.sg-main [data-set-card]', (xs) => xs.map((x) => x.getAttribute('data-set-card')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands']);
+      expect(await page.$$eval('.sg-main [data-set-card]', (xs) => xs.map((x) => x.getAttribute('data-set-card')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/health', 'infrastructure/hyperhands']);
       await page.goto(`http://127.0.0.1:${port}/#settings/security`);
       await page.waitForURL(/#settings\/access\/rules$/);
       await page.waitForSelector('[data-q=rules]');
@@ -1294,8 +1298,8 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
 
       // the review queue: the possible duplicate side by side; confirming empties it and the badge goes
       await page.click('[data-knowledge-tab=review]');
-      // the tab opens Quick answers; the detailed list is one click away
-      await page.waitForSelector('[data-quick-card], [data-quick-done]');
+      // the tab opens the list; Details is one click away
+      await page.waitForSelector('[data-desk-total]');
       await page.click('[data-review-mode=details]');
       await page.waitForSelector('[data-dup]', { state: 'attached' }); // in the item's Details, folded
       expect(await page.textContent('[data-dup]')).toContain('Rolling the billing node group takes ten minutes.');
@@ -1410,7 +1414,7 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('[data-kmap-shape=rings]');
       await page.waitForSelector('[data-kmap-shape=rings][aria-pressed=true]');
       // a tab of Knowledge, next to the tree
-      expect(await page.$$eval('[data-knowledge-tab]', (xs) => xs.map((x) => x.getAttribute('data-knowledge-tab')))).toEqual(['map', 'tree', 'review']);
+      expect(await page.$$eval('[data-knowledge-tab]', (xs) => xs.map((x) => x.getAttribute('data-knowledge-tab')))).toEqual(['map', 'tree', 'review', 'kb']);
       expect(await page.getAttribute('[data-knowledge-tab=map]', 'aria-selected')).toBe('true');
       // the 19 org units and services are drawn (repositories and environments live in the card, 2026-12-26); the list holds the same 19
       await drawn(page, 19);
@@ -2300,14 +2304,13 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.goto(`http://127.0.0.1:${port}/#settings/infrastructure/connections`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
-      // the one add is + Connect a system (owner 2026-12-28); a system without a card there is stored as a connection from it
+      // the one add is + Connect a system (owner 2026-12-28); every system is a card on it (owner 2026-12-29), the ones
+      // stored as a connection too
       await page.click('.phd [data-add="#connect"]');
-      await page.click('[data-connect-other-link]');
       await page.waitForSelector('[data-provider=jenkins]');
       if (shot) await page.screenshot({ path: join(shot, 'connect.png'), fullPage: true });
-      // Git over HTTPS has its card (GitLab), which takes a new token in its own step 1; its bare form is still there,
-      // as the old address of "Connect a service" leads (a connection stored under a name of its own)
-      expect(await page.locator('[data-provider=git]').count()).toBe(0);
+      // GitLab takes a new Git token in its own step 1; Plain Git is a card of its own whose form stores it under a name
+      expect(await page.getAttribute('[data-provider=git] .cn-pmain', 'href')).toBe('#connect/other/git');
       await page.goto(`http://127.0.0.1:${port}/#connection/new/git/git`);
       await page.waitForFunction(() => location.hash === '#connect/other/git/git');
       await page.waitForSelector('#connsave');
@@ -2394,10 +2397,12 @@ describe.runIf(!!PW)('dashboard in a browser', () => {
       await page.click('button:has-text("Sign in")');
       // the one add is + Connect a system (owner 2026-12-28); a system without a card there is stored as a connection from it
       await page.click('.phd [data-add="#connect"]');
-      await page.click('[data-connect-other-link]');
-      await page.waitForSelector('h2:has-text("Monitoring (read-only, optional)")');
-      for (const p of ['prometheus', 'loki', 'grafana']) await page.waitForSelector(`[data-provider=${p}]`);
-      await page.click('[data-provider=prometheus]');
+      await page.waitForSelector('[data-connect-group=monitoring] h2:has-text("Monitoring")');
+      for (const p of ['loki', 'grafana']) await page.waitForSelector(`[data-connect-group=monitoring] [data-provider=${p}]`);
+      // Prometheus is one card: its tools for agents, and from its step 1 the login dop itself queries with
+      await page.click('[data-connect-group=monitoring] [data-connect-system=prometheus]');
+      await page.click('[data-connect-add-token]');
+      await page.waitForFunction(() => location.hash === '#connect/other/prometheus');
       await page.fill('[data-field=name]', 'prom');
       await page.fill('[data-field=url]', promUrl);
       await page.fill('[data-field=allow]', '^up$\n^sum');
@@ -3801,8 +3806,7 @@ spec: { type: db-login, source: { store: orders-login } }
       await page.click('button:has-text("Sign in")');
       // the login: Sources → Systems → List → Database login; the password is never shown again
       await page.click('.phd [data-add="#connect"]', { timeout: 30_000 });
-      await page.click('[data-connect-other-link]');
-      await page.waitForSelector('[data-provider=database]');
+      await page.waitForSelector('[data-connect-group=data] [data-provider=database]');
       await page.click('[data-provider=database]');
       await page.fill('[data-field=name]', 'orders-login');
       await page.fill('[data-field=user]', 'dop_rw');

@@ -30,7 +30,7 @@ const ROUTES: Record<string, { menu: string } | { from: string } | { lands: stri
   task: { from: 'Inbox → Jobs: a job row' },
   op: { from: 'Settings → Infrastructure → Operators: an operator\'s dashboard' },
   config: { from: 'the editors of a resource, and "+ Add" (#config/new) in the Settings head' },
-  connect: { from: 'Connections: + Connect a system (and its Something else: #connect/other)' },
+  connect: { from: 'Connections: + Connect a system (every system a card on one page; #connect/other lands there)' },
   connection: { from: 'Connections → All sign-ins: a stored connection (Edit); #connection/new… lands on #connect' },
   device: { from: 'a terminal (dop login, dop tui) shows this link to confirm its sign-in' },
   invite: { from: 'Settings → Access → People: the one-time invite link' },
@@ -53,7 +53,7 @@ describe('the router and the menus', () => {
     expect(views.filter((v) => !(v in ROUTES)), 'routes with no menu place: give them one, or list them in ROUTES').toEqual([]);
     expect(Object.keys(ROUTES).filter((v) => !views.includes(v)), 'ROUTES names a view the router no longer takes').toEqual([]);
   });
-  it('one connect flow: the page sends a provider where core does (a system that takes a token, else Something else)', () => {
+  it('one connect flow: the page sends a provider where core does (a system that takes a token, else its own form)', () => {
     // the page's own copy of which providers a system takes a new token for (index.html CN_TOKEN_SYS)
     const m = /const CN_TOKEN_SYS = (\{[^}]*\});/.exec(HTML);
     expect(m, 'CN_TOKEN_SYS in index.html').not.toBeNull();
@@ -73,7 +73,7 @@ const OLD: [string, RegExp][] = [
   ['#pollers', /^#connections\/reads\/pollers$/], ['#settings/infrastructure/pollers', /^#connections\/reads\/pollers$/], ['#settings/pollers', /^#connections\/reads\/pollers$/], ['#services', /^#connections$/], ['#hyperhands', /^#settings\/infrastructure\/hyperhands$/], ['#mcp', /^#settings\/access\/tokens\/mcp$/],
   ['#settings/access/connections', /^#connections$/], ['#settings/connections', /^#connections\/sign-ins\/stored$/],
   ['#settings/deleted', /^#settings\/workspace\/deleted$/], ['#connection/new', /^#connect$/], ['#connection/new/gitea', /^#connect\/gitea\?token=gitea$/],
-  ['#connection/new/jenkins', /^#connect\/other\/jenkins$/], ['#connection/new/github/gh-bot', /^#connect\/other\/github\/gh-bot$/],
+  ['#connection/new/jenkins', /^#connect\/other\/jenkins$/], ['#connect/other', /^#connect$/], ['#connection/new/github/gh-bot', /^#connect\/other\/github\/gh-bot$/],
   ['#settings/finance', /^#settings\/finance\/spend$/], ['#canvas', /^#inbox/], ['#nothing-here', /^#inbox/],
 ];
 
@@ -115,8 +115,8 @@ describe.runIf(!!PW)('every screen of the menus', () => {
       await page.click('[data-user-menu] .um-btn');
       const person = await links('[data-user-panel] a[href]');
       await page.keyboard.press('Escape');
-      // a person's menu link that is a shortcut to a Settings page, on purpose
-      const SHORTCUTS = new Set(['#settings/access/devices']);
+      // a person's menu link that is a shortcut to a Settings page, on purpose (Devices & sessions: a section of People)
+      const SHORTCUTS = new Set(['#settings/access/people']);
       const where = new Map<string, string>();
       for (const [menu, items] of [['top bar', top], ['Settings', side.map(([l, h]) => [l, h.startsWith('#') ? h : `#settings/${h}`] as [string, string])], ['person menu', person]] as const) {
         for (const [label, href] of items) {
@@ -164,6 +164,7 @@ describe.runIf(!!PW)('every screen of the menus', () => {
         ['connections-sign-ins', '#connections/sign-ins', 'Connections', '[data-cn-view=sign-ins].on'],
         ['connections-reads', '#connections/reads', 'Connections', '[data-cn-view=reads].on'],
         ['connections-reads-pollers', '#connections/reads/pollers', 'Connections', '[data-reads-tab=pollers].on'],
+        ['connections-repositories', '#connections/repositories', 'Connections', '[data-cn-view=repositories].on'],
         ['connections-found', '#connections/found', 'Connections', '[data-cn-view=found].on'],
         ['knowledge', '#knowledge', 'Knowledge', '[data-knowledge-tab=map][aria-selected=true]'],
         ['knowledge-tree', '#knowledge/tree', 'Knowledge', '[data-knowledge-tab=tree][aria-selected=true]'],
@@ -171,9 +172,8 @@ describe.runIf(!!PW)('every screen of the menus', () => {
         ['knowledge-learned', '#knowledge/learned', 'Knowledge', 'main h1'],
         ['knowledge-transfer', '#knowledge/transfer', 'Knowledge', 'main h1'],
         ['settings', '#settings', 'Settings', '[data-set-over]'],
-        // the deep pages of the one add of Connections: Connect a system and its Something else
+        // the deep page of the one add of Connections: Connect a system, every system on it
         ['connect', '#connect', 'Connect a system', '[data-connect-systems]'],
-        ['connect-other', '#connect/other', 'Something else', '[data-connect-other-page]'],
         ['help', '#help', 'Help', '[data-help-section]'],
       ];
       const screens: [string, string, string, string, boolean][] = [

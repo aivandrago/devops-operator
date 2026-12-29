@@ -75,7 +75,7 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       // Access: by who and by direction
       await page.goto(`${w.url}/#settings/access`);
       await page.waitForSelector('[data-set-intro=access]');
-      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/devices', 'access/tokens']);
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/tokens']);
       expect(await page.$$eval('[data-settings-side] [data-set-item^="infrastructure/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['infrastructure/operators', 'infrastructure/servers', 'infrastructure/workers', 'infrastructure/pollers', 'infrastructure/repositories', 'infrastructure/health', 'infrastructure/hyperhands']);
       expect(await page.$$eval('[data-settings-side] [data-set-item^="ai/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['ai/agents', 'ai/models', 'ai/knowledge', 'ai/findings-tickets']);
       expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="workspace/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['workspace/profiles', 'workspace/deleted']);

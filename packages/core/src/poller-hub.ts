@@ -35,6 +35,11 @@ export interface Assignment {
   /** The waits this pod looks at once now (group checks): only due ones, each with the sign-in of its own service. */
   checks: RemoteCheck[];
   /**
+   * Run now (SPEC §11.1.2): the ids of this assignment's intakes and sources a person asked to run; the pod runs them in
+   * this round whatever their interval. Left out when there is none.
+   */
+  now?: string[];
+  /**
    * DOP_POLLER_EGRESS=proxy: every call of this pod to a service goes through core's egress proxy with this sign-in;
    * the proxy lets it reach only the hosts of this assignment.
    */
@@ -137,6 +142,8 @@ export class PollerHub {
   private checks?: CheckPort;
   /** Per group: who ran it at the last look, so a change is logged and audited once. */
   private readonly lastSaid = new Map<PollerGroup, string>();
+  /** Run now: the intakes and sources asked to run, and when; handed to their pod with its next heartbeat. */
+  private readonly wakes = new Map<string, number>();
 
   constructor(private readonly o: PollerHubOptions) {
     this.mode = o.mode;
@@ -202,9 +209,24 @@ export class PollerHub {
     });
   }
 
-  /** The Pollers page shows where each component runs and the pods' heartbeats. */
-  showOn(p: Pick<Pollers, 'placedBy'>): void {
+  /** The Pollers page shows where each component runs and the pods' heartbeats; Run now reaches the pods through here. */
+  showOn(p: Pick<Pollers, 'placedBy'> & Partial<Pick<Pollers, 'onRun'>>): void {
     p.placedBy({ of: (d) => this.placement(d), pods: () => ({ mode: this.mode, pods: this.podList(), groups: this.status() ?? [] }) });
+    p.onRun?.((id) => this.wake(id));
+  }
+
+  /**
+   * Run now (SPEC §11.1.2) of an intake (or its comments) or a source: the pod that runs it gets it in `now` with its
+   * next heartbeat (within heartbeatMs). A request no pod took in two minutes is dropped: core ran it meanwhile, or no
+   * pod runs it. The waits (checks) need nothing here: they are due in core already, and a pod gets due waits.
+   */
+  wake(id: string): void {
+    if (this.mode !== 'external') return;
+    const key = id.startsWith('comments:') ? `intake:${id.slice('comments:'.length)}` : id;
+    if (!key.startsWith('intake:') && !key.startsWith('source:')) return;
+    const now = this.now();
+    for (const [k, at] of this.wakes) if (now - at > 120_000) this.wakes.delete(k);
+    this.wakes.set(key, now);
   }
 
   podList(): PodState[] {
@@ -248,7 +270,10 @@ export class PollerHub {
     const sources = want.includes('sources') && this.sources ? this.sources.remoteSources().filter((x) => mine('sources', x.id)) : [];
     const checks = want.includes('checks') && this.checks ? await this.checks.remoteChecks(pod, (id) => mine('checks', id), this.heartbeatMs * this.missed) : [];
     const egress = this.o.egress ? this.grant(pod, intakes, sources, checks) : undefined;
-    return { pod, heartbeatMs: this.heartbeatMs, missed: this.missed, intakes, sources, checks, ...(egress ? { egress } : {}) };
+    // Run now: what this pod was given and a person asked to run goes now, once
+    const run = [...intakes, ...sources].map((x) => x.id).filter((id) => { const at = this.wakes.get(id); return at !== undefined && now - at <= 120_000; });
+    for (const id of run) this.wakes.delete(id);
+    return { pod, heartbeatMs: this.heartbeatMs, missed: this.missed, intakes, sources, checks, ...(run.length ? { now: run } : {}), ...(egress ? { egress } : {}) };
   }
 
   /**

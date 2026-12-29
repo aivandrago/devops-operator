@@ -231,7 +231,7 @@ describe.skipIf(!PW)('Why tasks failed', () => {
     await page.goto(`${w.url}/#inbox/needs`);
     await page.waitForSelector('[data-fail-need="fix-ready"]');
     // no Failures tab any more
-    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'jobs', 'findings']);
+    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
     const rows = await page.$$eval('[data-needs-top] [data-sec=failures]', (xs) => xs.map((x) => `${x.getAttribute('data-fail-task')}:${x.getAttribute('data-fail-need')}`));
     expect(rows.sort()).toEqual(['FIX-2:same-cause', 'MCP-4:needs-playbook', 'MCP-7:draft-fix', 'OPS-3:fix-ready']);
     const btns = (k: string) => page.$$eval(`[data-fail-task="${k}"] > .nline .nact > *`, (xs) => xs.map((x) => x.textContent));

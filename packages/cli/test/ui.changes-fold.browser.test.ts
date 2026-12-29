@@ -117,7 +117,7 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       expect(await page.locator('[data-recently-deleted]').count()).toBe(0);
       expect(await page.getAttribute('[data-set-card="workspace/deleted"]', 'href')).toBe('#settings/workspace/deleted');
       expect(await page.locator('[data-set-group=security]').count()).toBe(0);
-      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/devices', 'access/tokens']);
+      expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="access/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['access/people', 'access/rules', 'access/tokens']);
       await page.goto(`${w.url}/#settings/security`);
       await page.waitForFunction(() => location.hash === '#settings/access/rules');
       await page.goto(`${w.url}/#settings/security/rules`);

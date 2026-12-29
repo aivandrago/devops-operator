@@ -167,7 +167,7 @@ export function stopHost(store: StateStore, workspace: string, server: string, h
     workspace, kind: 'alert', key: `ssh-hostkey:${server}/${host.name}`, figure: 5, hours: null,
     title: `SSH host key of ${host.name} changed: dop stopped every command there`,
     data: { source: 'ssh', severity: 'critical', state: 'firing', server, host: host.name, address: host.address, labels: { alertname: 'SshHostKeyChanged', severity: 'critical', host: host.name } },
-    proposal: `The server answered with a host key that is not the one a person confirmed. That is a reinstalled server, or someone in between. Ask who runs ${host.address}; print its key there (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), and only when it matches what dop shows, pin it again in Settings → Tools → ${server} → Add host. Until then nothing runs on ${host.name}.`,
+    proposal: `The server answered with a host key that is not the one a person confirmed. That is a reinstalled server, or someone in between. Ask who runs ${host.address}; print its key there (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), and only when it matches what dop shows, pin it again in Connections → ${server} → Add host. Until then nothing runs on ${host.name}.`,
   });
   store.audit({ actor, kind: 'ssh.hostkey-changed', data: { workspace, server, host: host.name, address: host.address, stopped: key } });
 }

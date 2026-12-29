@@ -68,7 +68,7 @@ describe.runIf(!!PW)('easier facts in the browser', () => {
       await page.waitForSelector('[data-tree] [data-node="org:globex"]');
       await page.goto(`${w.url}/#knowledge`);
       await page.waitForSelector('[data-knowledge-map] canvas');
-      expect(await page.$$eval('[data-knowledge-tab]', (xs) => xs.map((x) => [x.getAttribute('data-knowledge-tab'), x.textContent!.replace(/\d+$/, '').trim()]))).toEqual([['map', 'Overview'], ['tree', 'Tree'], ['review', 'To review']]);
+      expect(await page.$$eval('[data-knowledge-tab]', (xs) => xs.map((x) => [x.getAttribute('data-knowledge-tab'), x.textContent!.replace(/\d+$/, '').trim()]))).toEqual([['map', 'Overview'], ['tree', 'Tree'], ['review', 'To review'], ['kb', 'From git']]);
       expect(await page.getAttribute('[data-knowledge-tab=map]', 'href')).toBe('#knowledge');
       expect(await page.getAttribute('[data-knowledge-tab=map]', 'aria-selected')).toBe('true');
 

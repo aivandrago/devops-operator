@@ -47,11 +47,11 @@ function fakeGitea() {
 }
 
 const M = 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind:';
-function catalogue(extra = '') {
+function catalogue(extra = '', policy = '') {
   const dir = mkdtempSync(join(tmpdir(), 'dop-pollers-'));
   cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
   const p = join(dir, 'policy.yaml');
-  writeFileSync(p, readFileSync(p, 'utf8').replace('metadata: { name: default }\nspec:\n', 'metadata: { name: default }\nspec:\n  autonomy: auto\n'));
+  writeFileSync(p, readFileSync(p, 'utf8').replace('metadata: { name: default }\nspec:\n', `metadata: { name: default }\nspec:\n  autonomy: auto\n${policy}`));
   writeFileSync(join(dir, 'pollers.yaml'), `${M} Credential
 metadata: { name: gitea-intake, workspace: acme }
 spec: { type: gitea-token, source: { store: gitea-write }, repositories: [acme/*] }
@@ -82,9 +82,9 @@ const script: Script = {
 const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 });
 
 /** Core as serve builds it with DOP_POLLERS=external: store, connections, daemon, sources, the hub and the API. */
-function core(o: { mode?: 'inline' | 'external'; graceMs?: number; extra?: string } = {}) {
+function core(o: { mode?: 'inline' | 'external'; graceMs?: number; extra?: string; policy?: string } = {}) {
   const { g, f, said } = fakeGitea();
-  const cat = catalogue(o.extra);
+  const cat = catalogue(o.extra, o.policy);
   let clock = Date.now();
   const now = () => clock;
   const store = new SqliteStateStore(':memory:');
@@ -190,6 +190,58 @@ describe('poller hub: who runs a poller', () => {
     // an error of the pod is shown, with no secret in it
     await c.hub.push('pods', { pod: 'p1', once: 'run1-0004', poller: 'intake:gitea:issues', kind: 'error', error: 'Gitea answered 502' });
     expect(c.store.pollerRuns('intake:gitea:issues')[0]).toMatchObject({ ok: false, error: 'Gitea answered 502' });
+  });
+});
+
+describe('Run now (SPEC §11.1.2)', () => {
+  const sessionOf = async (url: string, token: string) => (await fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })).headers.get('set-cookie')!.split(';')[0]!;
+  const asked = (url: string, id: string, cookie: string) => fetch(`${url}/api/pollers/${encodeURIComponent(id)}/run`, { method: 'POST', headers: { Cookie: cookie, 'X-DOP': '1', 'Content-Type': 'application/json' }, body: '{}' });
+
+  it('a person asks; the pod that runs the intake gets it with its next heartbeat and reads it at once, once; an API token is refused; again within 30 s; the kill switch', async () => {
+    const c = core();
+    const url = await listen(c.api());
+    const pod = new PollerRunner({ core: url, token: c.pt, pod: 'pollers-0', groups: ['intakes'], serviceFetch: c.f as never, sleep: async () => undefined });
+    expect((await pod.cycle()).ran.sort()).toEqual(['intake:gitea:docs', 'intake:gitea:issues']);
+    await c.daemon.tick();                                                // the intakes are on the Pollers page now
+    c.later(10);
+    expect((await pod.cycle()).ran).toEqual([]);                          // not due
+    const t = await post(`${url}/api/pollers/${encodeURIComponent('intake:gitea:issues')}/run`, c.person, {});
+    expect(t.status).toBe(403);
+    expect(t.body.error).toContain('spec.pollers.tokensRunNow');
+    const cookie = await sessionOf(url, c.person);
+    const r = await asked(url, 'intake:gitea:issues', cookie);
+    expect(r.status).toBe(202);
+    expect(await r.json()).toMatchObject({ poller: 'intake:gitea:issues', where: { at: 'pod', pod: 'pollers-0' }, said: 'poller pod pollers-0 runs it at its next heartbeat' });
+    const before = c.g.calls.length;
+    const r2 = await pod.cycle();
+    expect(r2.assignment.now).toEqual(['intake:gitea:issues']);
+    expect(r2.ran).toEqual(['intake:gitea:issues']);                      // docs keeps its interval
+    expect(c.g.calls.slice(before).some((x) => x.path.startsWith('/repos/acme/infra/issues?'))).toBe(true);
+    expect((await pod.cycle()).assignment.now).toBeUndefined();           // handed over once
+    const r3 = await asked(url, 'intake:gitea:issues', cookie);
+    expect(r3.status).toBe(429);
+    expect(r3.headers.get('retry-after')).toMatch(/^[1-9]\d*$/);
+    expect(((await r3.json()) as { error: string }).error).toMatch(/once in 30 s, again in \d+ s/);
+    c.store.addDeny('workspace:acme', 'stop (anna)');
+    const r4 = await asked(url, 'intake:gitea:docs', cookie);
+    expect(r4.status).toBe(409);
+    expect(((await r4.json()) as { error: string }).error).toContain('the kill switch is on');
+    expect(c.store.auditOf(['pollers.run']).map((x) => [x.actor, x.data])).toEqual([['anna', { poller: 'intake:gitea:issues', where: 'pod:pollers-0' }]]);
+  });
+
+  it('a token runs one when the Policy says so; comments go to the pod as their intake; a request no pod took is dropped after two minutes', async () => {
+    const c = core({ policy: '  pollers: { tokensRunNow: true }\n' });
+    const url = await listen(c.api());
+    await c.hub.beat('pods', [], { pod: 'p1', groups: ['intakes'] });
+    await c.daemon.tick();
+    const t = await post(`${url}/api/pollers/${encodeURIComponent('intake:gitea:docs')}/run`, c.person, {});
+    expect(t.status).toBe(202);
+    c.hub.wake('comments:gitea:issues');
+    c.hub.wake('watch:http');                                             // a wait is due in core already: nothing to hand over
+    expect((await c.hub.beat('pods', [], { pod: 'p1', groups: ['intakes'] })).now?.sort()).toEqual(['intake:gitea:docs', 'intake:gitea:issues']);
+    c.hub.wake('intake:gitea:docs');
+    c.later(120_001);
+    expect((await c.hub.beat('pods', [], { pod: 'p1', groups: ['intakes'] })).now).toBeUndefined();
   });
 });
 
