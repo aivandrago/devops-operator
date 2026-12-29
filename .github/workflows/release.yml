@@ -31,7 +31,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - name: The tag, the client's VERSION and the package versions agree
@@ -69,19 +69,19 @@ jobs:
       dop: ${{ steps.out.outputs.dop }}
       dop-toolbox: ${{ steps.out.outputs.dop-toolbox }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push (amd64 + arm64)
         id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -118,19 +118,19 @@ jobs:
     outputs:
       ref: ${{ steps.out.outputs.ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push (amd64 + arm64), from the core and toolbox images just pushed
         id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: images/host-helper/Dockerfile
@@ -161,7 +161,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - name: Build the four binaries (Bun in a container; the macOS ones carry an ad-hoc signature)
@@ -175,7 +175,7 @@ jobs:
           file dist/dop-darwin-arm64 | grep -q 'Mach-O 64-bit.*arm64'
           file dist/dop-darwin-x64 | grep -q 'Mach-O 64-bit.*x86_64'
           dist/dop-linux-x64 version | grep -x "dop ${{ needs.version.outputs.version }} (linux-x64)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: binaries
           path: dist/
@@ -186,14 +186,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - name: Build the four full dop packages (Node in a container)
         env:
           DOP_BUILD_CPUS: '4'
         run: hack/build-dop-full.sh dist-full
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - name: install.sh --full installs it; a checksum that does not match installs nothing
         env:
@@ -213,7 +213,7 @@ jobs:
           ! sh hack/install-dop.sh --full 2> err.txt
           grep -q 'checksum mismatch' err.txt
           "$HOME/.local/bin/dop" version | grep "^dop $V"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: full
           path: dist-full/
@@ -224,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: binaries
           path: dist
@@ -257,14 +257,14 @@ jobs:
       contents: write
       id-token: write   # the keyless signature of SHA256SUMS
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: binaries
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: full
           path: dist
