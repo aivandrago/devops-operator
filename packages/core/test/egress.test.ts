@@ -135,7 +135,8 @@ describe('the worker pool hands the task its proxy, and takes it back', () => {
       async exec(_i, r) { execs.push(r); return { code: 0, stdout: Buffer.from((r.env ?? []).join('\n')), stderr: Buffer.alloc(0) }; },
       async remove(id) { containers.delete(id); }, async list() { return [...containers.entries()].map(([id, s]) => ({ id, labels: s.labels })); }, async inspect() { return undefined; },
     };
-    const proxy = new EgressProxy();
+    // no live DNS in a unit test: a lookup on a busy CI runner can fail now and then (the real network is the e2e below)
+    const proxy = new EgressProxy({ resolve: async () => ['192.0.2.10'] });
     const pool = new WorkerPool({ docker, workspace: 'acme', image: 'x', network: 'dop-acme-egress', egress: { proxy, url: 'http://dop-egress:3128' } });
     const r = await pool.run('PLAT-1', ['curl', 'https://api.github.com'], { redact: makeRedactor(), grant: { egress: ['api.github.com'] } });
     const env = execs[0]!.env!;
@@ -144,7 +145,7 @@ describe('the worker pool hands the task its proxy, and takes it back', () => {
     const token = proxyLine.split(':')[2]!.split('@')[0]!;
     expect(r.stdout).not.toContain(token);
     expect(containers.get('c1')!.network).toBe('dop-acme-egress');
-    expect(await proxy.decide({ task: 'PLAT-1', workspace: 'acme', hosts: ['api.github.com'] }, 'api.github.com', 443)).toMatchObject({ ok: true });
+    expect(await proxy.decide({ task: 'PLAT-1', workspace: 'acme', hosts: ['api.github.com'] }, 'api.github.com', 443)).toMatchObject({ ok: true, ip: '192.0.2.10' });
     await pool.release('PLAT-1');
     expect(proxy.grant({ task: 'PLAT-1', workspace: 'acme', hosts: [] })).not.toBe(token); // the old token is gone
   });
