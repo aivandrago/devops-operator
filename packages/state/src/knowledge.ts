@@ -104,7 +104,7 @@ export interface Combine {
 export interface LearnedOrigin { kind: 'task' | 'chat' | 'work' | 'cluster' | 'import'; ref: string; title: string; at: number }
 
 export type LearnedStatus = 'accepted' | 'review' | 'rejected';
-export type LearnedType = 'service' | 'host' | 'cluster' | 'runner' | 'team';
+export type LearnedType = 'service' | 'host' | 'cluster' | 'runner' | 'team' | 'department';
 /**
  * A node or an edge of the knowledge graph that the learn step found in finished work (SPEC §5.6.5). A node has its own
  * node id (`service:<name>`, `host:<name>`, `cluster:<name>`, `runner:<label>`, `org:<name>`); an edge links two node
@@ -286,6 +286,9 @@ export class KnowledgeError extends Error {
   constructor(readonly status: 400 | 404 | 409 | 429 | 502, message: string) { super(message); this.name = 'KnowledgeError'; }
 }
 
+/** Facts that share less than this of their words with a new one are not shown as close to it (0 to 1). */
+export const CLOSE_WORDS = 0.25;
+
 /** The knowledge of a profile; its rows are the store's (record-knowledge.ts). */
 export abstract class KnowledgeStore implements KnowledgeIndex {
   constructor(readonly workspace: string) {}
@@ -318,6 +321,12 @@ export abstract class KnowledgeStore implements KnowledgeIndex {
   abstract history(id: number): FactHistory[];
   /** Confirmed facts close to this text on the same node (the possible duplicates of a proposal), best first. */
   abstract similar(node: string, text: string, limit?: number): { fact: Fact; score: number }[];
+  /**
+   * Confirmed facts in force on these nodes that share the most words with a new text (rare words weigh more), best
+   * first, from CLOSE_WORDS on; 1 is the same words. For the writer to judge ("the same", "corrects it" or "new"):
+   * nothing is decided by it. A store that cannot tell answers none.
+   */
+  abstract closeFacts(nodes: string[], text: string, limit?: number): { fact: Fact; score: number }[];
   /** Counted when an item goes into a prompt or an agent reads it. */
   abstract markRead(kind: 'fact' | 'chunk', ids: number[]): void;
   /** Confirmed, not expired, always-on facts of these nodes. */
@@ -366,7 +375,8 @@ export abstract class KnowledgeStore implements KnowledgeIndex {
    * Combine review items, in one transaction, kept with the state before and after (undo restores it):
    * - `merge`: `keep` stays (its text becomes `text` when given; a proposal is confirmed) and carries the provenance of the
    *   others, which are retired (facts) or rejected (learned items). `keep` may be a node of the tree that is not learned
-   *   (`service:x`): the learned items that are the same are rejected.
+   *   (`service:x`): the learned items that are the same are rejected. The facts on a merged learned node move with it
+   *   to `keep`'s node (one with the same text there already is retired), so a node found by an import keeps its facts.
    * - `keep`: `keep` stays as it is (a proposal is confirmed), the others are set aside.
    * - `archive`: every item is set aside (`note` says why).
    * Facts and learned items are not mixed. A person's merge confirms; a vacuum run (`run`) never confirms a proposal.

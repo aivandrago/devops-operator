@@ -620,9 +620,12 @@ export class App {
     const errs: number[] = hist?.errors ?? [];
     const sl = read.length ? spark(read, this.g.bars).map((ch, i) => p.fg(errs[i] ? 'bad' : 'teal', errs[i] && this.g.bars === 'ascii' ? '!' : ch)).join('') : p.fg('mute', (this.g.bars === 'ascii' ? '_' : '▁').repeat(24));
     const unit = (n: number) => `${n} ${c?.unit ? (n === 1 ? c.unit : `${c.unit}s`) : n === 1 ? 'event' : 'events'}`;
+    // an intake: its open tickets and the new ones today, not the sum of every look (2 open × 962 looks is no "1924 tickets")
+    const tix = c?.tickets ? (c.tickets.open === null || c.tickets.open === undefined ? `${Number(c.tickets.newToday ?? 0)} new today` : `${Number(c.tickets.open)} open · ${Number(c.tickets.newToday ?? 0)} new today`) : null;
+    const day = c?.today ? ` · ${tix ?? `${unit(Number(c.today.read ?? 0))} today`}` : '';
     const lastText = !c?.last ? 'not read yet' : `last ${c.kind === 'filter' || !c.everyMs ? 'event' : 'look'} ${ago(c.last.at, this.now())} ago`;
     const err = c?.last && !c.last.ok ? clean(c.last.error || 'the last look failed') : null;
-    const line = err ? p.fg('bad', err) : o.pending ? p.fg('violet', `proposal #${o.pending.id} waits for approval`) : p.fg('mute', `${lastText}${c?.today ? ` · ${unit(Number(c.today.read ?? 0))} today` : ''}`);
+    const line = err ? p.fg('bad', err) : o.pending ? p.fg('violet', `proposal #${o.pending.id} waits for approval`) : p.fg('mute', `${lastText}${day}`);
     const name = clean(o.name);
     const acts: Action[] = o.pending ? [] : [{ key: 'o', label: o.enabled ? 'turn off' : 'turn on', run: () => this.switchFeed(o) }];
     const rows: Row[] = [{
@@ -634,7 +637,7 @@ export class App {
       const sub = (t: string) => rows.push({ id: `s:${key}:${rows.length}`, text: `      ${t}`, plain: '', header: true });
       const owner = o.changed && o.changed.by !== 'import' ? o.changed : null;
       sub(p.fg('mute', `${clean(o.type ?? '')} ${o.kind === 'Intake' ? 'intake' : 'source'}${o.shared ? ' · shared by all profiles' : ''}${o.impact ? ` · ${clean(o.impact)}` : ''}`));
-      sub(`${lastText}${c?.today ? ` · ${unit(Number(c.today.read ?? 0))} today` : ''}${hist ? p.fg('mute', ` · 24 h: ${read.reduce((a, b) => a + b, 0)} read, ${errs.reduce((a, b) => a + b, 0)} errors`) : ''}`);
+      sub(`${lastText}${day}${hist ? p.fg('mute', ` · 24 h: ${read.reduce((a, b) => a + b, 0)} read, ${errs.reduce((a, b) => a + b, 0)} errors`) : ''}`);
       if (owner) sub(p.fg('mute', `switched ${o.enabled ? 'on' : 'off'} by ${clean(owner.by)} ${ago(owner.at, this.now())} ago${owner.why ? `: ${clean(owner.why)}` : ''}`));
       if (!err && o.enabled && c && (c.warn || !c.on) && c.why) sub(p.fg('warn', clean(c.why)));
       if (!err && o.enabled && !c) sub(p.fg('warn', 'No poller reads it yet: its connection is missing or it waits for the next loop.'));

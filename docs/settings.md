@@ -139,8 +139,10 @@ dop connection ls                              # names, public fields, last test
   there is exactly one of the type.
 - AWS, GitHub, Bitbucket, git over HTTPS are for agents. Being connected gives an agent nothing: that takes a
   `Credential` that names the connection and an `Agent` that is granted it; the grant is a W1 change.
-- Anyone signed in stores, tests or deletes connections (also SSH key pairs, host keys and source tokens); each is audited by name.
-  To limit it, list names or roles in the Policy's `approvers.connections`.
+- Who stores, replaces or deletes connections (also SSH key pairs and host keys): the names or roles in the Policy's
+  `approvers.connections`, else its W1 approvers; anyone signed in only when the Policy names neither. An API token
+  needs one of those roles on the token itself (`dop admin api token add <name> --roles <role>`); its name alone is
+  not enough. Any person of the profile runs *Test*. Each step is audited by name.
 - `dop admin doctor --online` runs the test of every connection at once.
 - Gitea's test reads the token's own user. A token with repository scope but no `read:user` gets 403 there; that is
   fine for reading, so the test then reads the first repository named by a Credential on the connection
@@ -210,8 +212,11 @@ The ServiceAccount, the Secret and Lease made in advance, and a Role limited to 
 >     - An admin can add, change and remove people right there. An admin is a person signed in with a code who holds a W1 approver role of the Policy. The change is immediate, needs no second person (owner decision 2026-12-22), and is audited as `people.add`, `people.role`, `people.email`, `people.invite` or `people.remove`.
 >     - Tokens, MCP tokens, agents and Hyperhands seats get 403.
 >     - The last admin can be neither removed nor demoted (409).
->     - Removing a person ends their sessions.
+>     - Removing a person ends their sessions and devices, and deletes their own Jira and Slack sign-ins (My sign-ins), revoked at Slack (`auth.revoke`); Atlassian has no revoke call, so the row is deleted and the answer says so (the person removes the app under their Atlassian account). Audit: `people.remove` with the services, `signin.removed` by the admin.
+>     - **Revoke Jira / Slack sign-in** (an admin, per person): deletes that person's own sign-in and revokes it where the provider can, without showing the token to anyone (`people.signin.revoked`).
 >     - **Add** makes a one-time invite link (`#invite/<token>`, 24 hours, works once) for the admin to pass on; nothing is mailed. The link shows the new person a QR code and their key once, then stops working. A new link gives the person a new key, and the old link and key stop working.
+>     - **New invite link** for a person who has signed in already (owner 2026-12-31): whoever opens it signs in as them, so with the two-person rule on it waits for a second admin (*New invite links waiting for a second admin*, `POST /api/people-requests/<id>/approve|reject`; the solo owner approves their own with the explicit confirmation). Once approved, the admin who asked makes it within an hour; then every session and terminal of that person ends, and they are told: the audit (`people.invite` with `active`), a Needs you item only they answer at their next sign-in, and a mail when this install sends mail. A person who never signed in gets a new link at once.
+>     - A person's own sign-ins belong to that person, not to the name: each row carries the person's immutable id (made when they are added). A person removed and a new one added with the same name share nothing. Rows of before get the id at the first start when they are younger than the person; an older row stays unused until an admin revokes it.
 >     - People are kept in the profile's store, with their seeds encrypted under the key of the credential store. `dop admin api user add|rm|ls` still works: `add` writes the older `api-users.json`, which a running core takes in when it changes; `rm` removes the person from both.
 >   - **Credentials** (now **Connections → Every sign-in**, `#connections/audit`; All sign-ins `#connections/sign-ins` until 2026-12-30; called *Sign-ins* until 2026-12-26; `#settings/access/credentials[/…]` and `#settings/access/sign-ins[/…]` still land there with what follows and the query) is how dop signs in to other things (dop → them). It has three groups, with chips at the top to show one: **Stored by dop** (`…/credentials/stored`: the connections dop keeps in its encrypted store for this profile, as the table of Connections → Every sign-in, with Edit, Test and Delete; its count is the *Connections: N set* of the profile's card on Settings → Profiles, which links here), **Tokens & keys** (`…/keys`: each with what uses it, or *unused*) and **Keyless / cloud** (`…/cloud`). The settings search finds it by *connections*, *connection* and *stored secrets* too. Whether each works now is on Connections → Every sign-in → Checks. The person's own sign-in (the login page, the MCP sign-in page) keeps its name.
 >   - **Tokens for dop** is what lets other things into dop (others → dop): MCP clients and Alertmanager webhooks.
@@ -242,7 +247,7 @@ and tiers (and which agents have them), and the Intakes and Sources that read th
 | Off | grey | everything that uses it is switched off |
 
 A Claude subscription has no free test call: its card says when the model last answered in a task, or that it was
-not used yet. *Test* runs the connection's read-only test (the same rule as in Connections: anyone signed in, unless the Policy lists `approvers.connections`).
+not used yet. *Test* runs the connection's read-only test (the same rule as in Connections: any person of the profile; an API token only with a connections or W1 approver role).
 
 Each card says its check: the credential checks of its credentials ("Credential check: ok · checked 5m ago",
 *failing* or *not checked*), else the last test of its connection. **Checks** (`#connections/audit/checks`, a filter
@@ -1055,12 +1060,16 @@ When the knowledge tree is empty, the Knowledge page offers **Start from a templ
 | Product company: platform + two product teams, five services | a platform team with a shared service, two product teams with two services each |
 | Agency: one team per client | a team and a service for each client (two, a third if you name it), so that one client's knowledge never reaches another's tasks |
 
-You give the company, team and service names and each service's repository (`owner/name`, optional): it becomes the
+Only the company name is needed (its short name in the tree is made from it, or given under the fold), and **Create
+company** makes just the company node. Everything else is optional and folded under **Add more now (optional)**, part
+by part: team names, service names, each service's repository (`owner/name`) and the starter facts. A part left empty
+makes nothing, and a service filled in without its team is marked on the field. A repository becomes the
 service's `match.repos`, so that tickets of that repository are about the service. (Docs are imported once the
 repository is added with a credential under `spec.repos`.) On a team of the tree, **+ Service** (a service from a template) adds one
 service with the team filled in: *Web service or API* or *Background worker*.
 
-Each template also brings a few **starter facts**: placeholders, never invented facts, such as "Production changes
+Each template can also bring a few **starter facts** (ticked under the fold: off for the company templates, on for
+the service templates): placeholders, never invented facts, such as "Production changes
 need approval from [to fill: who approves them] before they start" or "The on-call rotation lives in [to fill: …]".
 They come as proposals under **To review**, marked *to fill*; *Confirm* stays off until a person has replaced the
 `[to fill: …]` part with Edit (core refuses to confirm one that still has it), so no step is given a placeholder. The
@@ -1096,6 +1105,10 @@ templates as `rules`, ModelConfig templates as `models`, the org starter pack as
 entry under `knowledge:` with `scope` (`company`: offered while the tree is empty; `team`: on a team), `inputs`, `items`
 of OrgUnit and Service templates only, and `facts` (`node`: `org:<name>` or `service:<name>`, `text` with at least one
 `[to fill: …]` part, `always`, `when`). The catalogue test checks all of them: every node is one the template makes.
+Only the inputs of the first item (the top node) may be required; every other input is `optional`, and an input with a
+`section` is folded under that heading. `from: <input>` makes an empty input from another (a `name` input as its short
+name), `requires: <input>` marks a filled one whose part is missing, `example` shows in the empty field, and a bool input
+named `facts` turns the starter facts on. An item whose name is left empty is not made, nor a fact on its node.
 
 ## Fewer fields: what may be left out
 
@@ -1452,6 +1465,26 @@ takes it**.
   Dry-run and the kill switch file nothing. Creating needs the Policy's W0 approvers (else W1) when they are listed.
 - The chat agent may suggest one: a card "Create an issue?". It creates one itself only when you ask for it in your
   own words (below).
+
+### Archived conversations
+
+The chat's list in the Inbox keeps what is current. A task's conversation leaves it by itself once the task is
+finished (Done, Failed or stopped, or gone), nothing in it is unread, waiting for you or running, and nothing happened
+in it for 3 days. Anything new said in it, or the task starting again, brings it back. Per profile:
+
+```yaml
+kind: Workspace
+spec:
+  chat:
+    keepDoneDays: 7     # 0 to 3650; 0: at once; default 3
+```
+
+**Archive** in a conversation's header (beside **+ Issue**) takes any conversation out of your list, with **Undo** in
+the message at the bottom; something new said in it brings it back. Under each group, **N older · Show** lists the
+archived ones (also on the rail of the full-width chat); open one and **Unarchive** keeps it in the list. The group
+counts are of the rows shown; the history search finds archived conversations too. Nothing is deleted. API:
+`GET /api/chat?archived=1`, `POST /api/chat/<id>/archive` and `/unarchive` (a person signed in with a code; an API
+token, MCP or an agent gets 403); audit `chat.archived`, `chat.unarchived`. The details: SPEC §5.10.8.
 
 ### The chat creates when you ask
 

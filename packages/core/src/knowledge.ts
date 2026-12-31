@@ -72,10 +72,11 @@ export class KnowledgeTree {
    * else under the one company; a learned service gets its repositories as children, so tasks of them match it.
    */
   private addLearned(items: LearnedItem[]): void {
+    const org = (t: string) => (t === 'department' ? 2 : t === 'team' ? 1 : 0);
     const companies = [...this.nodes.values()].filter((n) => n.kind === 'company');
     const top = companies.length === 1 ? companies[0]!.id : undefined;
     const mark = (it: LearnedItem): LearnedMark => ({ id: it.id, at: it.created, confidence: it.confidence, sources: it.sources });
-    const nodes = items.filter((i) => i.kind === 'node').sort((a, b) => Number(b.type === 'team') - Number(a.type === 'team') || a.id - b.id);
+    const nodes = items.filter((i) => i.kind === 'node').sort((a, b) => org(b.type) - org(a.type) || a.id - b.id);
     for (const it of nodes) {
       const have = this.nodes.get(it.node);
       if (have) { have.learned ??= mark(it); continue; }
@@ -546,7 +547,7 @@ export function knowledgeTools(o: { tree: KnowledgeTree; know: KnowledgeStore; s
       description: `Propose one short fact in plain words that the next task would need (a person confirms it before anyone reads it). Never a secret, a token, a password, personal data or raw log lines. Where: ${where.join(', ')}.`,
       schema: s({ text: 'the fact, one or two sentences', where: `${where.join(', ')} (default ${where[0]})`, replaces: 'optional: the id of a fact it corrects, e.g. F12',
         doc: 'optional: the id of the document that says it, e.g. D12; needs quote', quote: 'with doc: the exact words of that document that say it, copied (checked by code)',
-        rests_on: 'optional: a confirmed fact it follows from, e.g. F12', said: 'optional: the person who said it, when one did', since: 'optional: the day it became true, 2026-12-31' }, ['text']),
+        new: 'optional: "true" when you were shown close facts and this is a different one', rests_on: 'optional: a confirmed fact it follows from, e.g. F12', said: 'optional: the person who said it, when one did', since: 'optional: the day it became true, 2026-12-31' }, ['text']),
       run: async (i) => {
         const node = targets[i.where ?? where[0]!];
         if (!node) return { text: `you may propose only to: ${where.join(', ')}`, isError: true };
@@ -556,6 +557,14 @@ export function knowledgeTools(o: { tree: KnowledgeTree; know: KnowledgeStore; s
         const rep = i.replaces ? Number(/^F?(\d{1,12})$/i.exec(i.replaces.trim())?.[1]) : undefined;
         try {
           const basis = [...(i.doc || i.quote ? [{ doc: i.doc ?? '', quote: i.quote }] : []), ...(i.rests_on ? [{ fact: i.rests_on }] : [])];
+          // known already in other words? The agent is shown the closest facts it may read and says which it is (nothing is
+          // decided by the likeness: two facts on one subject are close too)
+          const close = rep || i.new === 'true' ? [] : know.closeFacts(readable, text);
+          if (close.length && !know.duplicateOf(node, text)) {
+            o.audit('knowledge.close', { step: o.step, node, text: text.slice(0, 300), facts: close.map((c) => `F${c.fact.id}`) });
+            return { text: ['Not proposed yet: the team knows something close.', ...close.map((c) => factLine(c.fact, o.tree.labelOf(c.fact.node))),
+              'If one says the same, there is nothing to propose: cite it. If yours corrects one, propose it again with replaces set to its id. If yours is a different fact, propose it again with new "true".'].join('\n') };
+          }
           const { claim } = newClaim(know, { said: i.said, from: i.since, basis }, Date.now(), (n) => readable.includes(n));
           const f = know.addFact({ node, text, status: 'proposed', source: { kind: 'agent', by: o.agent, task: o.task, step: o.step, ...(claim ? { claim } : {}) }, ...(rep && know.getFact(rep) ? { replaces: rep } : {}) });
           o.audit('knowledge.proposed', { step: o.step, id: f.id, node, text: text.slice(0, 300) });

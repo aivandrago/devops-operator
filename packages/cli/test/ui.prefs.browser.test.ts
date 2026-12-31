@@ -29,14 +29,22 @@ async function world() {
   const out: string[] = [];
   await run(['api', 'user', 'add', 'anna', '--roles', 'platform-lead', '--ws', 'acme', ...common], { out: (s) => out.push(s), err: () => undefined });
   const secret = /secret=([A-Z2-7]+)/.exec(out.join('\n'))![1]!;
+  // a second person approves an export with secrets
+  out.length = 0;
+  await run(['api', 'user', 'add', 'boris', '--roles', 'platform-lead', '--ws', 'acme', ...common], { out: (s) => out.push(s), err: () => undefined });
+  const borisSecret = /secret=([A-Z2-7]+)/.exec(out.join('\n'))![1]!;
   const ac = new AbortController();
   let done!: Promise<number>;
   const port = await new Promise<number>((r) => { done = serve(['--listen', '127.0.0.1:0', '--every', '1s', '--model', 'none', '--store-key', join(dir, 'k'), ...common], { out: () => undefined, err: () => undefined }, { signal: ac.signal, onListen: r }); });
   // each code once: the step before now unless taken, else the next one (one step either side is accepted); a slow
   // machine that passes a step boundary between two codes still gets one in the window
   let last = -Infinity;
-  const code = () => { const now = stepAt(Date.now()); last = Math.max(now - 1, last + 1); if (last > now + 1) throw new Error('no fresh code in this step'); return totp(secret, last); };
-  return { url: `http://127.0.0.1:${port}`, code, stop: async () => { ac.abort(); await done; } };
+  const code = () => { const now = stepAt(Date.now()); const n = Math.max(now - 1, last + 1); if (n > now + 1) throw new Error('no fresh code in this step'); last = n; return totp(secret, last); };
+  // the same, waiting for the next step when this one's codes are used up
+  const codeWait = async () => { for (;;) { try { return code(); } catch { await new Promise((r) => setTimeout(r, 1000)); } } };
+  let lastB = -Infinity;
+  const borisCode = () => { const now = stepAt(Date.now()); lastB = Math.max(now - 1, lastB + 1); if (lastB > now + 1) throw new Error('no fresh code in this step'); return totp(borisSecret, lastB); };
+  return { url: `http://127.0.0.1:${port}`, code, codeWait, borisCode, stop: async () => { ac.abort(); await done; } };
 }
 
 describe.runIf(!!PW)('preferences and profile export in the browser', () => {
@@ -95,6 +103,14 @@ describe.runIf(!!PW)('preferences and profile export in the browser', () => {
       await p2.fill('[data-enc-code]', w.code());
       await into(p2, '[data-export]');
       await shot(p2, 'export-1440-light');
+      // the first click asks: the request waits for a second person, who approves it; then the export goes
+      await p2.click('[data-export-encrypted]');
+      await expect.poll(async () => ((await (await two.request.get(`${w.url}/api/profile/exports`)).json()).requests as { status: string }[]).map((r) => r.status), { timeout: 30_000 }).toEqual(['waiting']);
+      const bc = await b.newContext();
+      expect((await bc.request.post(`${w.url}/api/session`, { data: { name: 'boris', code: w.borisCode() } })).status()).toBe(200);
+      expect((await bc.request.post(`${w.url}/api/profile/exports/1/approve`, { data: {}, headers: { 'X-DOP': '1' } })).status()).toBe(200);
+      await bc.close();
+      await p2.fill('[data-enc-code]', await w.codeWait());
       const [dl2] = await Promise.all([p2.waitForEvent('download', { timeout: 90_000 }), p2.click('[data-export-encrypted]')]);
       expect(dl2.suggestedFilename()).toBe('acme.dop.age');
       const file = readFileSync((await dl2.path())!);

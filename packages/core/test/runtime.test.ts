@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { memState } from '../../state/test/stores.js';
 import type { Decision } from '@devops-operator/policy';
 import {
-  AgentSdkModel, ScriptedModel, UnderBookedLog, bookedCost, estimateCostUsd, TransitionError, canMove, gateToolCall, makeRedactor, move, runArgv, sdkEnv,
+  AgentSdkModel, ClaudeNotConnectedError, claudeLoginError, ScriptedModel, UnderBookedLog, bookedCost, estimateCostUsd, TransitionError, canMove, gateToolCall, makeRedactor, move, runArgv, sdkEnv,
   type AgentTool, type Gate,
 } from '../src/index.js';
 
@@ -173,6 +173,43 @@ describe('AgentSdkModel (fake SDK)', () => {
     expect(ran).toEqual(['aws s3 ls']);
     expect(res.denied).toEqual([]);
     expect(res.sessionId).toBe('s1');
+  });
+});
+
+describe('AgentSdkModel without a Claude sign-in (owner 2026-12-31: never "internal error")', () => {
+  /** A fake SDK that throws as the real one does when Claude Code has no sign-in, after its error result. */
+  const loginSdk = (o: { throwIt?: boolean; text?: string } = {}) => ({
+    tool: () => ({}),
+    createSdkMcpServer: () => ({}),
+    query: () => (async function* () {
+      const text = o.text ?? 'Not logged in · Please run /login';
+      yield { type: 'result', subtype: 'success', is_error: true, result: text };
+      if (o.throwIt !== false) throw new Error(`Claude Code returned an error result: ${text}`);
+    })(),
+  });
+  const req = { role: 'learn', model: 'claude-opus-5-6', system: 's', prompt: 'p', schema: { type: 'object' } } as const;
+
+  it('a structured call and a step say Claude is not connected in this profile, with the link, and tell the state', async () => {
+    const seen: (string | undefined)[] = [];
+    const m = new AgentSdkModel({ sdk: loginSdk() as never, onSignIn: (e) => seen.push(e?.reason) });
+    const e = await m.structured(req as never).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ClaudeNotConnectedError);
+    expect(e).toMatchObject({ code: 'claude-not-connected', reason: 'missing', link: '#connections/add/other/claude', message: expect.stringMatching(/^Claude is not connected in this profile/) });
+    const a = await m.agent({ role: 'execute', model: 'm', system: '', prompt: 'p', tools: [], gate: () => allow() }).catch((x: unknown) => x);
+    expect(a).toBeInstanceOf(ClaudeNotConnectedError);
+    // the result alone (no throw after it) means the same
+    const b = await new AgentSdkModel({ sdk: loginSdk({ throwIt: false }) as never }).agent({ role: 'execute', model: 'm', system: '', prompt: 'p', tools: [], gate: () => allow() }).catch((x: unknown) => x);
+    expect(b).toBeInstanceOf(ClaudeNotConnectedError);
+    expect(seen).toEqual(['missing', 'missing']);
+  });
+
+  it('a refused token is "connect again"; other errors stay what they were', async () => {
+    const r = await new AgentSdkModel({ sdk: loginSdk({ text: 'OAuth token has expired' }) as never }).structured(req as never).catch((x: unknown) => x);
+    expect(r).toMatchObject({ reason: 'refused', message: expect.stringMatching(/refused the sign-in of this profile.*connect Claude again/) });
+    const other = await new AgentSdkModel({ sdk: loginSdk({ text: 'Reached maximum budget ($0.5)' }) as never }).structured(req as never).catch((x: unknown) => x);
+    expect(other).not.toBeInstanceOf(ClaudeNotConnectedError);
+    expect(claudeLoginError('Not logged in · Please run /login')?.reason).toBe('missing');
+    expect(claudeLoginError('the deploy has 401 pods')).toBeUndefined();
   });
 });
 

@@ -104,7 +104,7 @@ const TITLE: Record<string, string> = {
   'expired-session': 'A session or token expired', throttled: 'The provider throttled the calls', 'tools-failed': 'Every tool call of the step failed',
   'budget-spent': 'The budget is spent', 'step-budget': 'The step reached its cost limit', 'max-turns': 'The step ran out of turns',
   'question-unanswered': 'Its question was not answered', 'not-approved': 'Its step was never approved', rejected: 'A person rejected a step', stopped: 'A person stopped it',
-  'needs-decision': 'It waits for a person\'s decision', 'source-off': 'A source it needs is off',
+  'needs-decision': 'It waits for a person\'s decision', 'in-doubt': 'Core stopped during a call that changes something', 'source-off': 'A source it needs is off',
   'repo-scope': 'The repository is not in the agent\'s connection', 'no-connection': 'The agent has no sign-in for the code host',
   exception: 'dop raised an error',
 };
@@ -223,6 +223,8 @@ function blockCause(rec: FailureRecord, row: FailureRecord['audit'][number]): Ca
     const text = str(d, 'reason');
     const sev = ev(sb, text);
     if (d.by === 'core') {
+      // the step journal (SPEC §5.7.5): core stopped during a changing call; a person looks, never an automatic re-run
+      if (/may have run, or half ran/i.test(text)) return out('human', 'in-doubt', clip(text, 400), [sev]);
       if (/every tool call of this step was refused or failed/i.test(text)) {
         const dc = denied[0] ? denialCause(denied[0].reason) : undefined;
         return dc ? out(dc.category, dc.code, firstSentence(text), [sev, ...deniedEv], true, dc.server ? { server: dc.server } : {}) : out('infra', 'tools-failed', firstSentence(text), [sev]);
@@ -301,6 +303,7 @@ export function fixOf(category: FailureCategory, code: string, c: FixContext, ex
     case 'not-approved': case 'rejected': case 'needs-decision': return F('A person decides on the task: answer, approve or change the plan, then retry.', 'The task', taskPage);
     case 'source-off': return F('Turn the source on again; the task goes on by itself.', 'Operators', '#settings/infrastructure/operators');
     case 'stopped': return F('Nothing to fix in dop: a person stopped it.', 'The task', null);
+    case 'in-doubt': return F('Core stopped while a call that changes something ran, so it may have run, or half ran. Look at the target the step names, put it right if needed, then retry the step: nothing runs again by itself.', 'The task', taskPage);
     case 'exception': return F('A dop error, not the task: report it with the task key and the step log; a retry may not help.', 'The step log', `${taskPage}`);
     default: return F(CATEGORY_LABEL[category], 'The task', taskPage);
   }
@@ -330,6 +333,7 @@ export function fixVerb(code: string): string {
     case 'step-budget': case 'max-turns': return 'Raise the agent\'s limits';
     case 'not-approved': case 'rejected': case 'needs-decision': return 'Decide on the task';
     case 'source-off': return 'Turn the source on';
+    case 'in-doubt': return 'Check the target, then retry';
     case 'exception': return 'Report the dop error';
     default: return '';
   }

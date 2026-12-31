@@ -60,7 +60,7 @@ describe.runIf(!!PW)('easier facts in the browser', () => {
       await page.click('[data-tree-start]');
       await page.waitForSelector('[data-tree-empty] [data-knowledge-template]');
       expect(await page.getAttribute('[data-knowledge-tab=tree]', 'aria-selected')).toBe('true');
-      const made = await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } });
+      const made = await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: 'acme/shop', facts: true } });
       expect(made.facts.filter((f: { status: string }) => f.status === 'proposed').length).toBe(6);
 
       // the Overview is the map, the first tab; #knowledge/map is the same page

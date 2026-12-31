@@ -3,7 +3,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { connectionStoreFor, openProfileConfig, openProfileState } from '@devops-operator/state';
+import { connectionStoreFor, openProfileConfig, openProfileState, profileMaster } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -70,7 +70,8 @@ describe('renaming a profile (Workspace spec.aliases)', () => {
       st.audit({ actor: 'core', kind: 'cred.probe', data: { workspace: 'acme', credential: 'gh-app', ok: true } });
       st.close();
       const db = openProfileConfig(data, 'acme');
-      connectionStoreFor(db, 'acme', () => key).put({ name: 'linear', provider: 'linear', public: { site: 'x' }, secret: { token: SECRET }, by: 'anna' });
+      // the profile has a key of its own since its first run (issue 574)
+      connectionStoreFor(db, 'acme', profileMaster(db, () => key)).put({ name: 'linear', provider: 'linear', public: { site: 'x' }, secret: { token: SECRET }, by: 'anna' });
       db.close();
     }
     const chainBefore = openProfileState(data, 'acme');
@@ -121,7 +122,7 @@ describe('renaming a profile (Workspace spec.aliases)', () => {
       expect(st.verifyAudit()).toMatchObject({ ok: true });
       st.close();
       const db = openProfileConfig(data, 'hs');
-      expect(connectionStoreFor(db, 'hs', () => key).open('linear').secret.token).toBe(SECRET);
+      expect(connectionStoreFor(db, 'hs', profileMaster(db, () => key)).open('linear').secret.token).toBe(SECRET);
       expect(() => connectionStoreFor(db, 'acme', () => key).open('linear')).toThrow();
       const ws = db.running().filter((v) => v.kind === 'Workspace');
       expect(ws.map((w) => w.name)).toContain('hs');
@@ -145,7 +146,7 @@ describe('renaming a profile (Workspace spec.aliases)', () => {
     expect((await (await fetch(`${s.url}/w/acme/api/me`, { headers: bearer })).json() as { workspace: string }).workspace).toBe('acme');
     await s.stop();
     const db = openProfileConfig(data, 'acme');
-    expect(connectionStoreFor(db, 'acme', () => key).open('linear').secret.token).toBe(SECRET);
+    expect(connectionStoreFor(db, 'acme', profileMaster(db, () => key)).open('linear').secret.token).toBe(SECRET);
     db.close();
     const st = openProfileState(data, 'acme');
     expect(st.getTask('T-1')).toMatchObject({ workspace: 'acme' });

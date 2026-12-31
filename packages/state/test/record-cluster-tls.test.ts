@@ -53,6 +53,38 @@ describe.skipIf(!BIN || !ADDON)('the store cluster over mutual TLS with a client
     s.close();
   }, 60_000);
 
+  it('close facts over the cluster: found, or none from a client or replicas older than the question; never an error', () => {
+    writeFileSync(tok, `${good}\n`);
+    const s = open('close', { DOP_STORE_CLUSTER_TLS_DIR: client, DOP_STORE_CLUSTER_TOKEN_FILE: tok });
+    try {
+      const k = s.knowledge('acme');
+      const f = k.addFact({ node: 'service:billing', text: 'Backups are kept for 30 days on the second server', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
+      const got = k.closeFacts(['service:billing'], 'On the second server backups are kept for 14 days').map((x) => x.fact.id);
+      if (process.env.DOP_TEST_KURWA_NO_ALIKE) expect(got).toEqual([]); else expect([[], [f.id]]).toContainEqual(got);
+    } finally { s.close(); }
+  }, 60_000);
+
+  it('two profiles in one cluster: the metrics of each are its own; nothing that counts the whole cluster is answered', () => {
+    writeFileSync(tok, `${good}\n`);
+    const env = { DOP_STORE_CLUSTER_TLS_DIR: client, DOP_STORE_CLUSTER_TOKEN_FILE: tok };
+    const a = open('iso-a', env), b = open('iso-b', env);
+    try {
+      for (let i = 0; i < 3; i++) a.audit({ actor: 'anna', kind: 'api.call', data: { i } });
+      for (let i = 0; i < 40; i++) b.audit({ actor: 'bob', kind: 'api.call', data: { secret: `iso-b-${i}` } });
+      const ma = a.storeMetrics(), mb = b.storeMetrics();
+      for (const [m, s, other] of [[ma, a, 'iso-b'], [mb, b, 'iso-a']] as const) {
+        expect(m).toMatchObject({ mode: 'record', backend: 'kurwa', cluster: { addrs: 3, reachable: 3 } });
+        // the engine's numbers and the cluster's whole view (indexes, term, snapshot) are every profile's together
+        expect(m).not.toHaveProperty('engine');
+        expect(m).not.toHaveProperty('view');
+        expect(m.records!.audit).toBe(s.verifyAudit().rows);
+        expect(JSON.stringify(m)).not.toContain(other);
+        expect(JSON.stringify(m.cluster)).not.toMatch(/applied|snapshot|term|namespace/);
+      }
+      expect(ma.records!.audit).toBeLessThan(mb.records!.audit);
+    } finally { a.close(); b.close(); }
+  }, 60_000);
+
   it('without TLS, or with a certificate that is not let in, nothing is opened', () => {
     expect(() => open('plain', { DOP_STORE_CLUSTER_TOKEN_FILE: tok })).toThrow();
     expect(() => open('other', { DOP_STORE_CLUSTER_TLS_DIR: join(root, 'kc-client-other'), DOP_STORE_CLUSTER_TOKEN_FILE: tok })).toThrow();

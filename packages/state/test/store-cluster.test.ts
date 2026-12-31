@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CLUSTER_TIMEOUT_MS, ClusterError, ClusterKv, StateError, clusterConfig, isUnavailable, loadKurwa, namespaceOf, recordMode, storeAway } from '../src/index.js';
+import { CLUSTER_TIMEOUT_MS, ClusterError, ClusterKv, StateError, clusterConfig, isUnavailable, loadKurwa, namespaceClash, namespaceName, namespaceOf, NAMESPACE_MAX, recordMode, storeAway } from '../src/index.js';
+import { createHash } from 'node:crypto';
 
 // The settings of the store cluster (DOP_STORE=kurwa); the cluster itself: record-state.test.ts and record-cluster-tls.test.ts.
 const dir = () => mkdtempSync(join(tmpdir(), 'dop-cl-'));
@@ -85,6 +86,20 @@ describe('the cluster settings', () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it('close facts: a client or replicas older than the question answer none; any other failure is an error', () => {
+    const ask = (alike: string) => {
+      const d = dir();
+      writeFileSync(join(d, 'cluster.js'), `module.exports = { clusterFeatures: [], ClusterStore: class {}, open: async () => ({ close() {}, count: async () => 7${alike} }) };`);
+      const kv = new ClusterKv(clusterConfig({ DOP_STORE_CLUSTER: '127.0.0.1:1' }), { namespace: 'x', clientJs: join(d, 'cluster.js') });
+      try { expect(kv.count('facts')).toBe(7); return kv.alike('facts', { terms: ['a'], k: 3 }); } finally { kv.close(); rmSync(d, { recursive: true, force: true }); }
+    };
+    const fails = (code: string, why: string) => `, alike: async () => { const e = new Error(${JSON.stringify(why)}); e.code = ${JSON.stringify(code)}; throw e; }`;
+    expect(ask(', alike: async (c, q) => [{ id: 1, score: /^x.facts$/.test(c) && q.k === 3 ? 0.5 : 0 }]')).toEqual([{ id: 1, score: 0.5 }]);
+    expect(ask('')).toEqual([]);
+    expect(ask(fails('KURWA_INVALID', 'unknown method "alike"'))).toEqual([]);
+    expect(() => ask(fails('KURWA_INVALID', 'a filter needs a field'))).toThrow(/a filter needs a field/);
+  });
+
   it('a profile is a namespace (a linked profile is the one it links to); none keeps the names', () => {
     const d = dir();
     mkdirSync(join(d, 'hs'));
@@ -93,6 +108,45 @@ describe('the cluster settings', () => {
     expect(namespaceOf(join(d, 'sandbox'), { ns: 'profile' })).toBe('hs');
     expect(namespaceOf(join(d, 'hs'), { ns: 'none' })).toBe('');
     expect(namespaceOf('/x/.odd name', { ns: 'profile' })).toBe('p_odd_name');
+    rmSync(d, { recursive: true, force: true });
+  });
+
+  it('a short name keeps the namespace it always had (short names like hs and cloud); a long one is shortened without a clash', () => {
+    // live clusters hold these names: they must never change
+    expect(namespaceName('hs')).toBe('hs');
+    expect(namespaceName('cloud')).toBe('cloud');
+    expect(namespaceOf('/data/hs', { ns: 'profile' })).toBe('hs');
+    expect(namespaceOf('/data/cloud', { ns: 'profile' })).toBe('cloud');
+    // up to 40 characters: the old form (slice(0, 40), a p before an odd start) exactly
+    const old = (n: string) => { const x = n.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40); return /^[A-Za-z0-9]/.test(x) ? x : `p${x}`; };
+    for (const n of ['a', 'client-b', 'x1', 'a'.repeat(39), 'b'.repeat(40), `${'c'.repeat(20)}-${'d'.repeat(19)}`, '.odd name', `_${'e'.repeat(39)}`]) expect(namespaceName(n), n).toBe(old(n));
+    expect(NAMESPACE_MAX).toBe(40);
+    // two profiles that share their first 40 characters (names go up to 63) shared one namespace before
+    const a = `${'team-platform-production-eu-west-'.padEnd(40, 'x')}-alpha`, b = `${'team-platform-production-eu-west-'.padEnd(40, 'x')}-beta`;
+    expect(old(a)).toBe(old(b));
+    expect(namespaceName(a)).not.toBe(namespaceName(b));
+    for (const n of [a, b, 'z'.repeat(63)]) {
+      const ns = namespaceName(n);
+      expect(ns).toBe(`${n.slice(0, 31)}-${createHash('sha256').update(n).digest('hex').slice(0, 8)}`);
+      expect(ns.length).toBe(40);
+      expect(ns).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
+      expect(namespaceName(n)).toBe(ns);   // stable
+    }
+    expect(namespaceName(`.${'o'.repeat(50)}`)).toMatch(/^p_o{29}-[0-9a-f]{8}$/);
+  });
+
+  it('two profiles in one namespace, or several with DOP_STORE_CLUSTER_NS=none, are refused', () => {
+    const d = dir();
+    mkdirSync(join(d, 'hs'));
+    mkdirSync(join(d, 'cloud'));
+    symlinkSync(join(d, 'hs'), join(d, 'sandbox'));
+    expect(namespaceClash([join(d, 'hs'), join(d, 'cloud')], { ns: 'profile' })).toBeUndefined();
+    expect(namespaceClash([join(d, 'hs')], { ns: 'none' })).toBeUndefined();
+    expect(namespaceClash([join(d, 'hs'), join(d, 'sandbox')], { ns: 'none' })).toBeUndefined();   // one profile, two names
+    expect(namespaceClash([join(d, 'hs'), join(d, 'cloud')], { ns: 'none' })).toMatch(/DOP_STORE_CLUSTER_NS=none .*one profile only, and 2 are open here \(hs, cloud\)/);
+    // a 40-character name that is the shortened form of a longer one
+    const long = 'q'.repeat(50), short = namespaceName(long);
+    expect(namespaceClash([join(d, long), join(d, short)], { ns: 'profile' })).toBe(`the profiles ${long} and ${short} would share the store cluster's namespace "${short}" and so each other's state: rename one of them`);
     rmSync(d, { recursive: true, force: true });
   });
 

@@ -6,14 +6,14 @@
  * Encrypted values stay encrypted under keys derived from the install's master key, the
  * same nonces, authenticated data and ciphertext; the store keeps the bytes as they are and never sees a key.
  */
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ConfigStoreApi, ConfigInput, ConfigStatus, ConfigVersion } from './config.js';
 import { ConnectionError, ConnectionStore, type Connection, type OpenedConnection } from './connections.js';
 import { canonicalJson, sha256 } from './hash.js';
 import { PeopleError, PeopleStore, type Person } from './people.js';
-import { cmp, type RecTable, type RecordDb, type Row } from './record-db.js';
+import { cmp, type RecTable, type RecordDb, type Row, type Tx } from './record-db.js';
 import { RecordProfile, recordMode } from './record-profile.js';
 import { CONFIG_SCHEMA } from './record-schema.js';
 import { StateError } from './store.js';
@@ -152,11 +152,25 @@ export class RecordConfigStore implements ConfigStoreApi {
 
 const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
 
-/** The people of a profile in the record (people.ts: the same seeds, keys and invites). */
+/** The meta key of a person's roles seal, and the one that says every person of the workspace was sealed. */
+export const rolesMacKey = (ws: string, name: string) => `people.roles-mac/${ws}/${name}`;
+export const rolesSealedKey = (ws: string) => `people.roles-sealed/${ws}`;
+
+/**
+ * The people of a profile in the record (people.ts: the same seeds, keys and invites).
+ *
+ * Roles (owner 2026-12-31): the `roles` column is not inside the seed's authenticated data, so a direct edit of the
+ * store could make anyone an approver. Each person's roles are bound to the workspace and name by an HMAC under a key
+ * derived from the master key, kept in the config's meta (`people.roles-mac/<ws>/<name>`), written with every change.
+ * Additive: the rows and their seeds are as before, so an older dop still reads them (a rollback). The first start
+ * with the key seals the rows already there and marks the workspace sealed; from then on a person whose seal is
+ * missing or does not match has no roles (fails closed) and shows `rolesUnsealed` until an admin sets them again.
+ */
 export class RecordPeopleStore extends PeopleStore {
   private readonly clock: () => number;
   private readonly people: RecTable;
   private readonly invites: RecTable;
+  private readonly meta: RecTable;
   private readonly rdb: RecordDb;
 
   constructor(profile: RecordProfile, private readonly ws: string, private readonly master: (create: boolean) => Buffer | undefined, opts: { now?: () => number } = {}) {
@@ -165,6 +179,58 @@ export class RecordPeopleStore extends PeopleStore {
     this.rdb = profile.config;
     this.people = this.rdb.t('people');
     this.invites = this.rdb.t('people_invites');
+    this.meta = this.rdb.t('meta');
+  }
+
+  /** The key of the roles seal, or undefined without the master key (then nothing is checked: nothing signs in either). */
+  private macKey(): Buffer | undefined {
+    let m: Buffer | undefined;
+    try { m = this.master(false); } catch { return undefined; }
+    if (!m || m.length !== 32) return undefined;
+    return Buffer.from(hkdfSync('sha256', m, Buffer.alloc(0), `devops-operator/people/v1/roles-mac/${this.ws}`, 32));
+  }
+  private rolesMac(key: Buffer, name: string, roles: string): string {
+    return createHmac('sha256', key).update(canonicalJson({ workspace: this.ws, name, roles: JSON.parse(roles) as unknown })).digest('base64url');
+  }
+  private metaGet(k: string): string | undefined { const r = this.meta.get(k); return r ? String(r.value) : undefined; }
+  private metaSet(w: Tx, k: string, v: string): void {
+    const r = this.meta.get(k);
+    if (r) w.update(this.meta, r, { value: v }); else w.insert(this.meta, { key: k, value: v });
+  }
+  /** Seal one person's roles (inside a write). */
+  private sealIn(w: Tx, key: Buffer | undefined, name: string, roles: string): void {
+    if (key) this.metaSet(w, rolesMacKey(this.ws, name), this.rolesMac(key, name, roles));
+  }
+
+  /**
+   * The first start with the key: every person of the workspace gets the seal of the roles they have now, and the
+   * workspace is marked sealed. Nothing when it is sealed already, without the key, or for a read-only opener.
+   */
+  sealRoles(): { sealed: number } {
+    const key = this.macKey();
+    if (!key || this.rdb.readOnly || this.metaGet(rolesSealedKey(this.ws)) === '1') return { sealed: 0 };
+    let n = 0;
+    this.rdb.tx((w) => {
+      for (const r of this.people.where((x) => x.workspace === this.ws)) { this.sealIn(w, key, String(r.name), String(r.roles)); n++; }
+      this.metaSet(w, rolesSealedKey(this.ws), '1');
+    });
+    return { sealed: n };
+  }
+
+  /** The roles of a row, as they may be trusted: [] when the workspace is sealed and this row's seal is missing or wrong. */
+  private trustedRoles(r: Row): { roles: string[]; unsealed?: true } {
+    const roles = JSON.parse(String(r.roles)) as string[];
+    const key = this.macKey();
+    if (!key) return { roles };
+    if (this.metaGet(rolesSealedKey(this.ws)) !== '1') {
+      // not sealed yet: seal now (the first start with the key), then check as usual
+      if (this.rdb.readOnly) return { roles };
+      this.sealRoles();
+    }
+    const want = Buffer.from(this.rolesMac(key, String(r.name), String(r.roles)));
+    const got = Buffer.from(this.metaGet(rolesMacKey(this.ws, String(r.name))) ?? '');
+    if (got.length === want.length && timingSafeEqual(got, want)) return { roles };
+    return { roles: [], unsealed: true };
   }
 
   private rKey(create: boolean): { key: Buffer; id: string } {
@@ -179,8 +245,9 @@ export class RecordPeopleStore extends PeopleStore {
     const now = this.clock();
     let inv: number | undefined;
     for (const x of this.invites.all()) if (x.workspace === this.ws && x.name === r.name && Number(x.expires) > now) inv = Math.max(inv ?? -Infinity, Number(x.expires));
+    const t = this.trustedRoles(r);
     return {
-      name: String(r.name), roles: JSON.parse(String(r.roles)) as string[], created: Number(r.created), seeded: Number(r.seeded),
+      name: String(r.name), roles: t.roles, ...(t.unsealed ? { rolesUnsealed: true } : {}), created: Number(r.created), seeded: Number(r.seeded),
       ...(r.email ? { email: String(r.email) } : {}), ...(r.last_signin !== null && r.last_signin !== undefined ? { lastSignIn: Number(r.last_signin) } : {}),
       ...(inv !== undefined ? { invite: inv } : {}),
     };
@@ -197,13 +264,19 @@ export class RecordPeopleStore extends PeopleStore {
     c.setAAD(this.rAad(i.name));
     const data = Buffer.concat([c.update(i.secret, 'utf8'), c.final(), c.getAuthTag()]);
     const at = this.clock();
+    const mk = this.macKey();
+    // roles kept from before only when they are trusted (a broken seal is not carried into a new one); read before the
+    // write, which may seal the workspace first
+    const before = this.rRow(i.name);
+    const kept = before ? this.trustedRoles(before).roles : [];
     this.rdb.tx((w) => {
       const old = this.rRow(i.name);
-      const roles = i.roles ?? (old ? (JSON.parse(String(old.roles)) as string[]) : []);
+      const roles = i.roles ?? (old ? kept : []);
       const email = i.email === undefined ? (old?.email ?? null) : i.email;
       const set = { roles: JSON.stringify(roles), email, key_id: id, nonce, data, seeded: i.seeded ?? at, last_step: null, fails: '[]' };
       if (old) w.update(this.people, old, set);
       else w.insert(this.people, { workspace: this.ws, name: i.name, ...set, created: i.created ?? at, last_signin: null });
+      this.sealIn(w, mk, i.name, set.roles);
     });
     return this.get(i.name)!;
   }
@@ -211,12 +284,25 @@ export class RecordPeopleStore extends PeopleStore {
   private rSet(name: string, set: Record<string, unknown>): boolean {
     return this.rdb.tx((w) => { const r = this.rRow(name); if (!r) return false; w.update(this.people, r, set); return true; });
   }
-  override setRoles(name: string, roles: string[]): boolean { return this.rSet(name, { roles: JSON.stringify(roles) }); }
+  override setRoles(name: string, roles: string[]): boolean {
+    const mk = this.macKey();
+    if (!mk && this.metaGet(rolesSealedKey(this.ws)) === '1') throw new PeopleError('no-key', 'the key of the credential store is missing: roles cannot be sealed');
+    return this.rdb.tx((w) => {
+      const r = this.rRow(name);
+      if (!r) return false;
+      const v = JSON.stringify(roles);
+      w.update(this.people, r, { roles: v });
+      this.sealIn(w, mk, name, v);
+      return true;
+    });
+  }
   override setEmail(name: string, email: string | null): boolean { return this.rSet(name, { email }); }
 
   override remove(name: string): boolean {
     return this.rdb.tx((w) => {
       for (const x of this.invites.all()) if (x.workspace === this.ws && x.name === name) w.delete(this.invites, x);
+      const m = this.meta.get(rolesMacKey(this.ws, name));
+      if (m) w.delete(this.meta, m);
       const r = this.rRow(name);
       return r ? w.delete(this.people, r) : false;
     });

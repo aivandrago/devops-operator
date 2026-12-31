@@ -9,9 +9,10 @@
  *   so the policy engine decides even if the SDK's permission flow changes;
  * - the subprocess gets an allow-listed environment only.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import type { AgentRequest, AgentResult, AgentTool, Gate, ModelPort, StructuredRequest, StructuredResult } from './model.js';
-import { QuotaError, checkToolInput, type Usage } from './model.js';
+import { ClaudeNotConnectedError, QuotaError, checkToolInput, claudeLoginError, type Usage } from './model.js';
 import { buildInfo } from './build-info.js';
 
 const SERVER = 'ops';
@@ -66,6 +67,66 @@ export function routeWarning(route: ClaudeRoute, source: NodeJS.ProcessEnv = pro
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
 
+/**
+ * How many Claude Code processes may run at once (each model call is one, about 150-250 MiB). Calls over the limit wait
+ * their turn, oldest first. A call made from inside a running one (a tool of an agent asks the model) never waits: it
+ * would wait for its own parent. Size 0 or less: no limit.
+ */
+export class ProcessSlots {
+  private busy = 0;
+  private readonly waiting: (() => void)[] = [];
+  private readonly inside = new AsyncLocalStorage<true>();
+
+  constructor(readonly size: number) {}
+
+  /** Calls running now (in a slot) and calls waiting for one. */
+  get running(): number { return this.busy; }
+  get queued(): number { return this.waiting.length; }
+
+  /**
+   * Run `fn` in a slot. `signal` aborted while it waits: the wait ends and `onAbort` answers instead (fn never runs).
+   */
+  async run<T>(fn: () => Promise<T>, o: { signal?: AbortSignal; onAbort?: () => T } = {}): Promise<T> {
+    if (this.size <= 0 || this.inside.getStore()) return fn();
+    if (this.busy < this.size) this.busy++;
+    else {
+      const got = await new Promise<boolean>((ok) => {
+        const take = () => { o.signal?.removeEventListener('abort', give); ok(true); };
+        const give = () => { const i = this.waiting.indexOf(take); if (i >= 0) this.waiting.splice(i, 1); ok(false); };
+        if (o.signal?.aborted) return ok(false);
+        o.signal?.addEventListener('abort', give, { once: true });
+        this.waiting.push(take);
+      });
+      // a released slot is handed over as it is (busy stays): the waiter owns it now
+      if (!got) {
+        if (o.onAbort) return o.onAbort();
+        throw new Error('aborted while waiting for a model slot');
+      }
+    }
+    try {
+      return await this.inside.run(true, fn);
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next(); else this.busy--;
+    }
+  }
+}
+
+/** The default limit of a core: DOP_MODEL_PROCESSES, else 4 (0: no limit). */
+export function modelProcessesFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DOP_MODEL_PROCESSES?.trim();
+  if (!raw) return 4;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : 4;
+}
+
+/** One limit for the whole process: every profile of a core shares it, as they share its memory. */
+let sharedSlots: ProcessSlots | undefined;
+function processSlots(): ProcessSlots {
+  return (sharedSlots ??= new ProcessSlots(modelProcessesFromEnv()));
+}
+
+
 export interface AgentSdkOptions {
   /** Override for tests or a non-default install. */
   sdk?: Sdk;
@@ -80,6 +141,10 @@ export interface AgentSdkOptions {
   warn?: (line: string) => void;
   /** The clock for that once-a-day rule; for tests. */
   now?: () => Date;
+  /** Told when Claude Code says it has no sign-in, or refused the one it got (the profile's Claude state). */
+  onSignIn?: (e: ClaudeNotConnectedError | undefined) => void;
+  /** How many Claude Code processes run at once; default the one limit of the process (DOP_MODEL_PROCESSES). */
+  slots?: ProcessSlots;
 }
 
 export interface ResultLike {
@@ -278,30 +343,58 @@ export class AgentSdkModel implements ModelPort {
     };
   }
 
-  private static finish(r: ResultLike | undefined): ResultLike {
+  private finish(r: ResultLike | undefined): ResultLike {
     if (!r) throw new Error('the agent ended without a result');
     if (r.api_error_status === 429 || r.api_error_status === 529) throw new QuotaError(`Claude is rate limited or over quota (${r.api_error_status})`);
+    if (r.is_error || r.subtype !== 'success') {
+      const login = claudeLoginError([r.result, ...(r.errors ?? [])].filter(Boolean).join('; ')) ?? (r.api_error_status === 401 ? new ClaudeNotConnectedError('refused', 'HTTP 401') : undefined);
+      if (login) throw this.signIn(login);
+    }
+    this.signIn(undefined);
     return r;
   }
 
+  /** A sign-in problem goes to the profile's Claude state; a call that answered clears it. */
+  private signIn<E extends ClaudeNotConnectedError | undefined>(e: E): E {
+    try { this.opts.onSignIn?.(e); } catch { /* the state only */ }
+    return e;
+  }
+
+  /** "Claude Code returned an error result: Not logged in · Please run /login" and the like, as the error they mean. */
+  private mapped(e: unknown): unknown {
+    if (e instanceof ClaudeNotConnectedError) return e;
+    const login = claudeLoginError(e instanceof Error ? e.message : String(e));
+    return login ? this.signIn(login) : e;
+  }
+
+  private slots(): ProcessSlots {
+    return this.opts.slots ?? processSlots();
+  }
+
   async structured<T>(req: StructuredRequest): Promise<StructuredResult<T>> {
+    return this.slots().run(() => this.structuredNow<T>(req));
+  }
+
+  private async structuredNow<T>(req: StructuredRequest): Promise<StructuredResult<T>> {
     const { query } = await this.sdk();
     let result: ResultLike | undefined;
-    for await (const m of query({
-      prompt: req.prompt,
-      options: {
-        ...this.base(),
-        model: req.model,
-        systemPrompt: req.system,
-        maxTurns: 4,
-        outputFormat: { type: 'json_schema', schema: req.schema as Record<string, unknown> },
-        ...(req.maxBudgetUsd !== undefined ? { maxBudgetUsd: req.maxBudgetUsd } : {}),
-        persistSession: false,
-      },
-    })) {
-      if ((m as { type: string }).type === 'result') result = m as unknown as ResultLike;
-    }
-    const r = AgentSdkModel.finish(result);
+    try {
+      for await (const m of query({
+        prompt: req.prompt,
+        options: {
+          ...this.base(),
+          model: req.model,
+          systemPrompt: req.system,
+          maxTurns: 4,
+          outputFormat: { type: 'json_schema', schema: req.schema as Record<string, unknown> },
+          ...(req.maxBudgetUsd !== undefined ? { maxBudgetUsd: req.maxBudgetUsd } : {}),
+          persistSession: false,
+        },
+      })) {
+        if ((m as { type: string }).type === 'result') result = m as unknown as ResultLike;
+      }
+    } catch (e) { throw this.mapped(e); }
+    const r = this.finish(result);
     if (r.is_error || r.subtype !== 'success' || r.structured_output === undefined) {
       throw new Error(`structured ${req.role} answer failed: ${r.subtype}${r.errors?.length ? ` (${r.errors.join('; ')})` : ''}`);
     }
@@ -312,6 +405,11 @@ export class AgentSdkModel implements ModelPort {
   }
 
   async agent(req: AgentRequest): Promise<AgentResult> {
+    const aborted = (): AgentResult => ({ ok: false, text: '', usage: usageOf(undefined, req.model, this.warn), denied: [], error: 'aborted' });
+    return this.slots().run(() => this.agentNow(req), { ...(req.signal ? { signal: req.signal } : {}), onAbort: aborted });
+  }
+
+  private async agentNow(req: AgentRequest): Promise<AgentResult> {
     const { query, tool, createSdkMcpServer } = await this.sdk();
     const denied: AgentResult['denied'] = [];
     // One refusal is reported once, under the tool's own name, even when several gates saw it.
@@ -403,10 +501,10 @@ export class AgentSdkModel implements ModelPort {
         }
       }
     } catch (e) {
-      if (!result || result.subtype === 'success') throw e;
+      if (!result || result.subtype === 'success') throw this.mapped(e);
     }
     if (abort.signal.aborted) return { ok: false, text: '', usage: usageOf(result, req.model, this.warn), denied, error: 'aborted' };
-    const r = AgentSdkModel.finish(result);
+    const r = this.finish(result);
     const usage = usageOf(r, req.model, this.warn);
     const base = { usage, denied, ...(r.session_id ? { sessionId: r.session_id } : {}), ...(r.num_turns !== undefined ? { turns: r.num_turns } : {}) };
     if (r.subtype === 'success' && !r.is_error) return { ok: true, text: r.result ?? '', ...base };

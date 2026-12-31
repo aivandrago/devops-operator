@@ -16,7 +16,7 @@ export interface RecordPart extends RawPart { sig: string }
 
 const RAW: Record<'rows' | 'config', RawPart> = {
   rows: {
-    userVersion: 29,
+    userVersion: 31,
     tables: [
       {
         name: 'approvals', pk: ['task', 'step', 'plan_version'], id: 'hash',
@@ -85,6 +85,10 @@ const RAW: Record<'rows' | 'config', RawPart> = {
           { name: 'by', type: 'TEXT', notnull: true, dflt: null },
           { name: 'context', type: 'TEXT', notnull: true, dflt: null },
           { name: 'seen', type: 'INTEGER', notnull: true, dflt: "0" },
+          // 31: the person archived the conversation by hand (out of their list, SPEC §5.10.8), or brought it back (kept:
+          // the automatic rule leaves it shown until it is archived again); empty: neither
+          { name: 'archived_at', type: 'INTEGER', notnull: false, dflt: null },
+          { name: 'kept_at', type: 'INTEGER', notnull: false, dflt: null },
         ],
       },
       {
@@ -589,6 +593,29 @@ const RAW: Record<'rows' | 'config', RawPart> = {
           { name: 'task', type: 'TEXT', notnull: true, dflt: null },
           { name: 'day', type: 'TEXT', notnull: true, dflt: null },
           { name: 'usd', type: 'REAL', notnull: true, dflt: null },
+        ],
+      },
+      // 30: the step journal (SPEC §5.7.5): one row per changing tool call of an agent step, its intent before the call
+      {
+        name: 'step_journal', pk: ['task', 'plan_version', 'step', 'n'], id: 'hash',
+        cols: [
+          { name: 'task', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'plan_version', type: 'INTEGER', notnull: true, dflt: null },
+          { name: 'step', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'n', type: 'INTEGER', notnull: true, dflt: null },
+          { name: 'attempt', type: 'INTEGER', notnull: true, dflt: null },
+          { name: 'session', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'tool', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'target', type: 'TEXT', notnull: false, dflt: null },
+          { name: 'tier', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'args_hash', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'args', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'state', type: 'TEXT', notnull: true, dflt: null },
+          { name: 'intent_at', type: 'INTEGER', notnull: true, dflt: null },
+          { name: 'result', type: 'TEXT', notnull: false, dflt: null },
+          { name: 'ended_at', type: 'INTEGER', notnull: false, dflt: null },
+          { name: 'fence', type: 'INTEGER', notnull: true, dflt: null },
+          { name: 'expires', type: 'INTEGER', notnull: true, dflt: null },
         ],
       },
       {

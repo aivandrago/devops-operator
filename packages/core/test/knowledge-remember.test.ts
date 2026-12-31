@@ -67,6 +67,19 @@ describe('remember: where it goes', () => {
 });
 
 describe('remember: the fact, its card, Undo and Move', () => {
+  it('kept at once, and the close facts of its node are shown for the person to judge', () => {
+    const w = world();
+    const add = (node: string, text: string) => w.know.addFact({ node, text, status: 'confirmed', source: { kind: 'person', by: 'ben' } });
+    const old = add('host:build-1', 'Backups of build-1 go to store-2 at 02:00');
+    add('host:store-2', 'Backups of build-1 go to store-2 at 04:00');
+    const { id } = w.chat.ask('anna', 'remember: backups of build-1 go to store-2 at 03:15');
+    const m = w.chat.get(id, 'anna').messages[1]!;
+    const card = m.data!.remembered as { fact: number };
+    expect(card).toMatchObject({ state: 'saved', close: [{ fact: old.id, text: old.text }] });
+    expect(m.text).toBe(`Remembered on build-1: backups of build-1 go to store-2 at 03:15\nClose to what is there already:\nF${old.id}: ${old.text}`);
+    expect(w.know.getFact(card.fact)!.status).toBe('confirmed');
+  });
+
   it('a confirmed fact of the person on the node the text names, audited; no model is called', async () => {
     const w = world();
     const { id } = w.chat.ask('anna', 'запомни: бэкапы build-1 в 03:15 уходят на store-2');

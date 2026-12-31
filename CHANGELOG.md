@@ -6,6 +6,288 @@ one file per pull request; `hack/changelog-fold.mjs` moves them here at release 
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-31
+
+**Security:** each profile has a key of its own, and a profile's store or the store key no longer opens another
+profile; people, roles and every kind of token are sealed, so editing the store cannot add a person or raise a role;
+one store-cluster namespace per profile; the store's page shows only its own profile; shared connections are changed by
+approvers only; an export with secrets needs a second person. **dop link:** your credentials stay on your laptop, and a
+task's or the chat's commands run there with your yes (ssh, short-lived copies, Move to my laptop, delegation).
+**Knowledge:** an import of your own documents finds the services and teams it is about; a node's **⋯** menu,
+**Delete** and **Undo**; templates ask only for the top node; confirm a whole import at once. **Chat:** softer colours,
+no blink on every event, **Allow all for this task** on W1 command cards, and finished task conversations leave the list
+by themselves (state schema 31). **Fixes:** one driver per task, the step journal (state schema 30), core no longer runs
+out of memory when model calls overlap, a new profile signs in to Claude with its own connection, the intake counts.
+**Some items need a step from you** (they are marked below): the first start gives every profile its key, and a
+version before 1.10.0 cannot read it (restore the backup or run `dop admin api key to-master` before a rollback); adding
+people and tokens needs the store key; tokens that change connections need the role; the core memory limits; the proxy
+body sizes for knowledge import; a scripted `dop profile export --encrypt` waits for its approval.
+
+The store engine is KurwaDB 0.3.0: the store module `node-v0.3.0` (pinned by SHA-256 in `hack/store-module.json`) in the
+core image and the full packages.
+
+### Added
+
+- **Finished task conversations leave the Inbox list (state schema 31).** A task's conversation leaves the chat's list
+  by itself once the task is finished (Done, Failed or stopped, or gone), nothing in it is unread, waiting for you or
+  running, and nothing happened for 3 days (the Workspace's `spec.chat.keepDoneDays`; 0: at once). Anything new said
+  in it, or the task starting again, brings it back. **Archive** in a conversation's header takes any conversation out
+  of your list by hand, with **Undo**; **Unarchive** keeps one in the list. Under each group, **N older · Show** lists
+  them (in the full-width chat's rail too); the group counts are of the rows shown, and the search still finds them.
+  API: `GET /api/chat?archived=1`, `POST /api/chat/<id>/archive` and `/unarchive` (a person signed in with a code; an
+  API token, MCP or an agent gets 403), audited as `chat.archived` and `chat.unarchived`. The store adds two empty
+  columns (an additions-only step); a build before refuses a record of schema 31: to go back, restore the backup taken
+  before the upgrade.
+- **Known already in other words.** An agent that proposes a fact is shown up to three confirmed facts that share the
+  most words with it, and says whether it is the same, corrects one or is new; until now only the same text was caught.
+  "Remember this" in the chat shows them on its card too, with Undo beside it.
+- **dop link: ssh_run on your laptop.** An ssh tool server whose credential is kept on the laptops (`heldBy: link`,
+  tool `ssh`) runs a task's commands with your own account and key or agent of your `~/.ssh/config` Host of that
+  name, only to the address that Host points to, trusting only the host keys pinned in dop. Core reads no key.
+- **dop link: you say yes to W1 commands.** A command of tier W1 or higher that runs through your link asks you in the
+  terminal first; no answer in 2 minutes is no. It is an extra check by you, after dop's policy and approvers.
+  Audited as `link.approved` or `link.refused`.
+- **dop link survives a restart of dop.** The list of links (names only, never a key) is kept in the profile's store.
+  After a restart a link shows "reconnecting" until its laptop links again by itself, and a task waits for it instead
+  of failing.
+- **dop link: another name on your laptop.** `dop link --alias kubectl:my-prod=prod` offers your context `my-prod` as
+  dop's `kubectl:prod`.
+- **Links in Settings → People.** Each person's line: "linked: <laptop>, N credentials, online/offline/reconnecting,
+  last seen", with the count only. An admin, or the person, ends a link with End link; the laptop stops (audited as
+  `link.ended`). Removing a person ends their link too.
+- **dop link in the chat.** When your chat's answer needs a command on a tool server whose credential is kept on the
+  laptops, it runs on your own laptop through your link (`run` of a cli server, `ssh_run` of an ssh server): a read at
+  once, a change after its approval card and, for W1 and higher, your yes in the terminal. The answer says "ran on your
+  laptop <name>"; when your link is not up, the chat tells you to start `dop link`.
+- **A short-lived copy for one step.** A credential marked `linkCopy` is minted by your laptop for one step of a
+  worker, after your yes: AWS STS of 15 minutes, a kube token of the context's exec plugin or a TokenRequest, or an SSH
+  certificate of your own CA (`dop link --ssh-ca`). Never a long-lived secret, never kept, dropped when the step ends;
+  audited as `link.copied` and `link.dropped`.
+- **Move to my laptop.** My sign-ins lists your personal sign-ins stored in dop that your link can hold. Move, with
+  the name typed to confirm, makes the credential use your link and deletes a stored copy from dop. Shared credentials
+  are not moved. Audited as `link.moved`.
+- **Delegation of a link credential.** With the Policy's `links.delegation` on (off by default), you let named
+  colleagues' tasks use one of your link credentials for up to 24 hours; every use asks you in the terminal. Revoke
+  ends it at once. Audited as `link.delegated` and `link.revoked`.
+- **Tray app specified.** SPEC §9.1.9 describes a desktop tray app for dop link (status icon, approve and deny popups,
+  start at login); not built yet.
+- **dop link: your credentials stay on your laptop.** `dop link` in a terminal signs in as you (the device code of
+  `dop login`), lists what the laptop is signed in to by name only (kube contexts, AWS profiles, gcloud
+  configurations, gh and glab hosts, ssh Hosts) and offers the ones you select. While it runs, a command of your tasks
+  whose tool server uses a credential with `heldBy: link` runs on your laptop with kubectl, helm, aws, terraform,
+  gcloud, gh, glab or ssh only, in an empty folder, with your selection pinned there; only the result (capped and
+  redacted) goes back to dop. The link is one outbound connection with signed calls; no port opens on the laptop.
+  Ctrl+C or closing the terminal ends it, and dop then refuses those credentials. Nobody else's task can use your link.
+  The audit has who, which credential, which task and step, the command and the size of the result, never a value.
+  Connections → My sign-ins shows "linked: <laptop>, N credentials, online/offline". See docs/link.md.
+- **Your own documents find their services and teams.** A knowledge import of your own Markdown, text or a zip of them
+  now puts each fact on the node it is about, not only on its file's node: the read is given the nodes of the tree
+  (names, kinds, aliases; capped, one call per part as before, the same estimate), and a fact that names a service,
+  team, department, host or cluster here goes on it. Parts the text names that are not on the tree are listed in the
+  plan as **New parts found (N)**, with their facts and where they come from: rename, merge into a node here, change
+  the kind or where it hangs, or leave them out. On importing they come in as learned nodes to review (never accepted
+  by an import), with their facts proposed; **Undo** takes them back unless they have facts of their own since. The
+  switch **Find services and teams in the text** (on by default) turned off keeps the import as it was.
+- **Delete** for a company, department, team or service of the knowledge tree, also one a knowledge template made.
+  A short dialog says how many facts go with it; a node with nodes under it is refused until those are deleted.
+  A node of a Service or OrgUnit resource goes through the config Delete (Settings → Recently deleted keeps it), a node
+  only the learn step knows is rejected; its facts are retired with it, so it is gone from the Tree, search and what
+  steps get. **Undo** in the toast; **Restore** in Recently deleted brings back the node and its facts as they were.
+  Audited as `knowledge.node.archived` and `knowledge.node.restored`. API: `GET /api/knowledge/nodes/archive?node=`
+  (what goes with it), `POST /api/knowledge/nodes/archive` and `/restore`, `GET /api/knowledge/nodes/archived`.
+- **Undo for Archive on a fact.** The toast has **Undo**: the fact goes back to the status it had, audited as
+  `knowledge.fact.restored` with the archive it undoes. Later, the node's new **Archived** filter lists its archived
+  facts with **Restore** (`POST /api/knowledge/facts/:id` with `action: restore`).
+- **Confirm a whole import at once.** Knowledge → To review groups the facts a knowledge import proposed by import (its file, date and count), each group with one **Confirm all N from <file>**; the bar has **Confirm all on this page** (or **matching the filter**). One dialog gives the count, how many look risky, and what is held back: a fact that looks like it held a secret or conflicts with another stays in the list for a person. The server confirms them in one request (hundreds at once), with Undo for 7 days. A person signed in only; API and MCP tokens get 403.
+- **Connect Claude, per profile.** If a profile has no Claude sign-in, or Claude refused it, Inbox → Needs you shows
+  a "Connect Claude in this profile" row (in the Approve group). Knowledge → Import, the Chat and Settings → AI →
+  Models show the same line, with a link to Connections → Add → Claude. Until then the document import offers
+  "Store as documents only" and says why it cannot read the files. `GET /api/claude` gives the state (connected, none
+  or refused, and where the sign-in comes from). A new profile made without a model template lists "Connect Claude" in
+  its next steps.
+- **The step journal: a step started again after core stopped neither repeats a change nor forgets it.** Every call of
+  an agent step that changes something (`run` and `ssh_run` above tier R, MCP and Gitea write tools) is written to the
+  store before it runs and its result after it, fenced by the step's claim (state schema 30, a new table, nothing of
+  before changes). When the step starts again after a deploy, a crash or a claim taken over: a call that has no result
+  blocks the step for a person, with a Needs-you item that names the call (it may have run, or half ran; nothing runs
+  again by itself); otherwise the new session is told what already ran, and an identical call gets its recorded result
+  instead of running a second time (`journal.replayed`). A re-run of an approved step never sends an approved SSH
+  command twice. Arguments and results in the journal are redacted. SPEC §5.7.5.
+- **The step journal no longer hides a needed re-run.** A command whose effect depends on the work folder carries that
+  state in its identity: `git push` the local HEAD and remote refs, other git writes the worker and its status, and
+  `kubectl apply -f`, `helm install/upgrade -f` and `terraform apply <plan>` the hash of their files. A push after new
+  commits, or an apply of an edited manifest, is a new call and runs. The agent can also run a call the recap lists
+  again on purpose, with `rerun` and a reason, on `run`, `ssh_run` and MCP write tools: only after a recap, audited as
+  `journal.rerun`, and through the same rules and approvals as any call.
+- **Charts on the store's page.** Settings → Operators → the store's card → Dashboard now shows, per hour for the last
+  24 hours or 7 days, the changes written, the time of a write, the knowledge searches and how many records are kept,
+  with the exact numbers under the pointer or the arrow keys. Beside them: what the engine reports of itself (records,
+  vectors, write log, audit chain) and the records of every table, the largest first. The history starts with this
+  version and survives a restart; it holds counts only.
+- **Allow all for this task.** A W1 command card in the chat, the task or the Inbox has a button "Allow all for this task" next to Run (a production host is named on it). It runs the command, and the next W1 commands of the same task on the same hosts run without a card: never deletes, stops, secrets, other hosts or anything above W1, and only while the two-person rule is off (with it on the button is not shown). It ends with the task, after Policy `approvals.taskGrantHours` (default 4, at most 24), or with End on the card or the task header ("Allowance on: W1 on db-1 until 21:00 · End"). Only a person signed in with a one-time code can make one; each command run under it is audited as `approval.granted_by_task` and shown in the conversation.
+
+### Changed
+
+- **Quieter colours in the Inbox chat.** The topic chips are now lightly tinted from the page's own colour instead of white (Haze) or dark (Dusk) pills. The active filter shows as a stronger fill and bold text instead of a ring. The CRITICAL, HIGH and "waits for you" badges are muted, and the level edges, unread dots and the selected conversation's edge are softer. All text stays at 4.5:1 or more, and edges and dots at 3:1 or more, in every theme.
+- **Needs a step from you:** the Kubernetes manifest gives core 512Mi requested and a 2Gi limit (was 128Mi / 768Mi),
+  and its probes wait 5 s instead of 1 s. An install with its own copy of `kubernetes/base/core.yaml` should take the
+  same values.
+- **Merging a learned node moves its facts.** Merging a learned node into another one (Review learned knowledge) now
+  moves its proposed and confirmed facts to the node that stays (one with the same text there is retired); undoing the
+  merge moves them back.
+- **The settings page of a Service or an OrgUnit leads back to its Knowledge Tree node.** The breadcrumb on `#config/Service/<name>` and `#config/OrgUnit/<name>` reads Knowledge › Knowledge Tree and opens that node in the Tree, instead of plain Settings.
+- **A knowledge node's row is shorter.** On a node's page and in the Tree's drawer the row shows **+ Fact**, **Ask
+  about this**, **Add a source**, and **Confirm all (N)** only when something waits. **Upload files (Markdown,
+  zip)…**, **Docs from its repositories…** (was Docs import), **Move knowledge to another profile or file…** (was
+  Export / Import), **Settings of this node…** (its Service or OrgUnit) are in a **⋯** menu at its end (keyboard: Enter, ↓/↑, Esc;
+  a click outside closes it). A quiet **Delete** sits before ⋯ (in ⋯ on a phone). Every + Add and Export / Import menu now closes on Esc and on a click outside too.
+- **Knowledge templates ask only for the top node.** A company template needs one field, the company name (its short
+  name in the tree is made from it), and **Create company** makes just the company node. Teams, services, repositories
+  and the starter facts are folded under **Add more now (optional)**, part by part, and a part left empty makes nothing:
+  no placeholder teams or services. The service templates need only the service name. The plan and apply API take the
+  same minimal input (`{"companyTitle": "ACME"}`); a service filled in without its team is marked on the field.
+- **Store module 0.3.0.** Search by meaning is as exact as the vectors it was given: a store keeps finer copies of new
+  vectors on disk and scores the best results again with them. Records written before keep working and get
+  theirs when they are written again. The store's format does not change, so an image from before opens it.
+
+### Fixed
+
+- **The open chat and the "Just approved" card no longer blink on every event.** With a task chat open in the Inbox,
+  each event redrew the conversation and the card from scratch: the card's lines faded in again one by one and its
+  steps were read again after it was on screen, so the page flashed every few seconds. Now an event that changes
+  nothing on screen leaves the conversation, the chat list and the full-width rail as they are (only the "12s ago"
+  times move on), and the card stays the same for its 90 seconds: a step that changed is updated in its own line.
+- **Connections: a system's reader lines no longer overlap.** Under "What dop takes from it" (for example on Code & repositories), the name, its state, today's count, the last look and Turn off ran over each other since the systems became rows. Each now has its own column: a long name ends in an ellipsis with the full name on hover, the counts stay whole, and Turn off and the fold arrow sit at the same place on every line (a line without a switch keeps its place empty). On a phone the state and the numbers wrap under the name.
+- **Core no longer runs out of memory when several model calls overlap.** Every Claude call is a Claude Code process of
+  150-250 MiB next to core. Calls of tasks, chat, knowledge and suggestions could all run at once, and at the old 768Mi
+  limit two of them were enough for the kernel to kill core, which then re-ran the same step and was killed again. Core
+  now runs at most `DOP_MODEL_PROCESSES` (default 4, all profiles together; 0 = no limit) of them at once; the others
+  wait their turn, and a step stopped while it waits ends without starting one.
+- **Profiles: every profile card has the same width.** With a second profile the card of the profile you are in spanned
+  the whole page in Settings → Workspace → Profiles. All cards now share one even grid; the one you are in keeps its
+  "this one" mark, and its settings are a card of their own under the grid.
+- **Knowledge import takes files up to 25 MB, and says so.** The page states the limit beside the file picker and
+  refuses a larger file before sending it. Core reads an import body of up to about 34.4 MB (the file in base64), as it
+  comes, and answers `413` with the limit for a larger one; the zip limits (64 MB unpacked, 5000 entries, 8 MB of text)
+  are unchanged. A `413` from a proxy in front of dop (an HTML answer, not core's) is now shown as "the server in front
+  of dop refused it as too large", not as a bare HTTP status. `GET /api/knowledge/imports` gives `maxBytes`.
+- **Needs a step from you:** if a reverse proxy in front of dop limits body sizes, allow `35m` on
+  `/api/knowledge/import` and `/api/knowledge/import/plan` (nginx: `client_max_body_size 35m;` in a location for
+  those paths), `12m` on `/api/profile/import(/plan)` and `1m` on `/api/knowledge/sources`. See
+  docs/knowledge-export.md, "Upload size".
+- **An intake's row says its tickets as a person counts them.** Connections → Connected showed "1924 tickets today"
+  for an intake with two open tickets: the number added up every open ticket of every look, about once a minute. The
+  reader rows, their details, a poller's row and page and the terminal UI now say "2 open · 0 new today": the open
+  tickets of the last good look and the tickets seen for the first time today. The pollers keep their own read counters
+  (`GET /api/pollers` adds `tickets: { open, newToday }` to every intake).
+- **A fact without a claim no longer shows "null"** under its text on a node's page.
+- **A toast's Undo stays clickable over a drawer** (the Tree's, the chat's): the toast is drawn above it.
+- **A new profile signs in to Claude with its own connection.** A profile with no ModelConfig (an empty new profile)
+  ignored the Claude connection stored in it, so every model call failed with "Not logged in". It now uses its one
+  Claude connection, of either kind (subscription token or API key). With two Claude connections and no ModelConfig to
+  pick one, it uses neither. Profiles that have a ModelConfig behave as before. One profile never uses another
+  profile's Claude.
+- **"Claude is not connected in this profile" instead of "internal error".** When Claude Code says it has no sign-in,
+  or refuses the one it got (an expired or revoked token, a wrong key), the API answers 409 with
+  `code: claude-not-connected` and the link to connect it. Before, that was a bare "internal error" (Knowledge → Import
+  → Extract facts, the Chat, background jobs). A model route with an own model falls back to it in that case.
+- **One driver per task.** Two runs of the same task could go at once: an automatic replan called the operator directly
+  while the loop's next pass started its own run of the task, now back in Triaged. Both wrote a plan (two versions
+  seconds apart), both ran the steps of their own version, and each asked for the same approval. A task now has one
+  driver at a time: in one core a second run waits for the first and goes on from where it left the task; across cores
+  a driver lease in the store (renewed while the run goes, given back when it ends, running out after 60 s if its core
+  died) parks the task in the other core until the loop comes back to it. A plan that comes back after its task moved
+  on is no longer kept, and an approval is asked once per task, step and plan version, fenced in the store.
+- **A card no longer says a permission rule "runs it at once" while it asks.** An allow rule for a write never runs it by itself on production or in dry-run; the card now says that instead.
+
+### Security
+
+- **One store-cluster namespace per profile.** In cluster mode (`DOP_STORE=kurwa`) a profile name longer than 40
+  characters no longer loses its end: two profiles that shared their first 40 characters shared all their state. Such a
+  name is now its first 31 characters, a dash and 8 hex characters of its SHA-256. Names of 40 characters or fewer keep
+  exactly the namespace they had, so nothing moves for them. `dop serve` now refuses at the start two profiles in one
+  namespace, and `DOP_STORE_CLUSTER_NS=none` with more than one profile; a new profile that would land in an existing
+  profile's namespace is refused. The pollers use the same names.
+- **Needs a step from you:** only in cluster mode, and only for a profile whose folder name is longer than 40
+  characters: it opens empty after the update, because its namespace is the new form. Its data is not deleted; it
+  stays under the old, cut-off prefix. Profiles with names of 40 characters or fewer are not affected.
+- **Shared connections are changed by approvers only.** Without `approvers.connections` in the Policy, anyone signed
+  in, API tokens included, could save, replace or delete a shared connection. Now the W1 approvers do when the Policy
+  has no `approvers.connections`; anyone only when it names neither list. Test stays open to every person of the
+  profile. An API token needs the role on the token itself (its name is not enough) and is refused when the Policy
+  names nobody. **Needs a step from you:** a script that saves or deletes connections with an API token needs a token
+  made with the role, e.g. `dop admin api token add ci --roles platform-lead`.
+- **A person's own sign-in never becomes a Credential.** Handing out a connection's secret now refuses the person-owned
+  kinds (`jira-user`, `slack-user`, and staged import rows) by name, before anything is decrypted, and audits
+  `connection.refused`; before, only the provider table happened to keep them out.
+- **An export with secrets needs the connections approver role and a second person.** Settings → Profiles → Export
+  encrypted (and `dop profile export --encrypt`) used to need only a person and a fresh one-time code, and the file
+  holds every secret of the profile. Now the person must hold the connections approver role (`approvers.connections`,
+  else the W1 approvers), and the first click opens an export request that another approver approves in Settings →
+  Profiles; the author then exports once, within an hour, to the same target. The solo owner approves their own with
+  the explicit button; with the two-person rule off the author's own request is approved at once. Every export with
+  secrets raises a high-urgency decision in Inbox → Needs you for the approvers (who, who approved, the connections,
+  the file's sha256). An export without secrets is unchanged. **Needs a step from you:** scripts that run
+  `dop profile export --encrypt` now get exit 3 and a note on the first run; run it again after the approval.
+- **Only a person archives, rejects, edits or restores facts.** `POST /api/knowledge/facts/:id` with `retire`,
+  `reject`, `edit` or `restore`, and the node archive routes, answer 403 to API tokens, MCP tokens, seats and agents,
+  as the review questions do. dop's own parts (the knowledge worker, auto-discard, recheck, vacuum, the chat's fact
+  cards, MCP `reject_fact` after the person's confirmation) change facts in process and are not affected.
+- **The store's page shows only its own profile.** The page `#op/kurwadb/<profile>` listed every profile the browser
+  was signed in to as a picker, and opened another profile's page from its address. It now shows only the profile it is
+  opened in: no picker, another profile's name in the address opens this profile's page, and it never asks another
+  profile's API. On a store cluster, `GET /api/store/metrics` no longer answers numbers that count the whole cluster,
+  every profile's writes together: the engine's totals (records, vectors, write log, audit chain) and the cluster's
+  full view (log and snapshot indexes, term, learners). The cluster stays as its health: replicas answering, leader,
+  voters, each replica in step or behind, placement and connection. The endpoint takes no profile: its namespace is the
+  profile of the request's address.
+- **Removing a person removes their own sign-ins.** Settings → Access → People → Remove left the person's own Jira
+  and Slack sign-ins (My sign-ins) in the store, and a new person added with the same name took them over. Now
+  removal deletes them and revokes the Slack token at Slack (Atlassian has no revoke call: the row is deleted and the
+  answer says so). Each sign-in is bound to the person's immutable id, not the name, so a new person of the same name
+  inherits nothing; the sign-ins stored before are bound at the first start when they are younger than their person.
+  An admin can also revoke a person's sign-in from People, without the token being shown.
+- **A new invite link for a person who signs in already needs a second admin.** It gives a new seed, so the admin who
+  opens the link could sign in as that person. With the two-person rule on it now waits for a second admin's
+  approval in People; once made, every session and terminal of that person ends, and they are told (the audit, a
+  Needs you item at their next sign-in, and a mail where the install sends mail). The link still shows the seed once.
+- **Each profile has a key of its own.** The secrets and seals of a profile (its connections and the person's own
+  sign-ins, the people's codes and the seal of their roles, every token file, the older people file) used keys made
+  straight from the one store key. They now derive from a random key of that profile, kept wrapped under the store key
+  in the profile's own store and bound to the profile's id. The store key and one profile's store no longer open
+  another profile, and a connection, person or token copied from one profile into another no longer works there.
+- The first start of this version with the store key gives every profile its key and encrypts and seals its data
+  again, in one write per profile; a stop on the way is finished at the next start. `dop admin api key rotate` gives
+  one profile a new key and touches only that profile.
+- **Rollback:** a version before this one cannot read a profile once it has its key. Either restore the store taken
+  before the update (the release train does this by itself when a rollout fails), or run
+  `dop admin api key to-master --ws <profile>` for each profile with this version and roll back before it starts
+  again (its next start gives the profiles their keys again).
+- **Roles can no longer be raised by editing the store.** A person's roles and an API token's roles sat outside what
+  the store key authenticates, so someone who could write the store (but had no key) could make anyone an approver.
+  Both are now sealed with an HMAC under a key derived from the store key: a role changed outside dop fails closed (the
+  token is refused; the person signs in with no roles, and Settings → Access → People says so until an admin sets
+  them again). The first start of this version seals the people and tokens already there; nothing else changes in
+  the rows, so an older version still reads them. **Needs a step from you:** after a rollback to an older version,
+  a person or token whose roles were changed or added by that older version has no roles (or no token) again once
+  you update: set those roles again in People, and make those tokens again (`dop admin api token add`, with
+  `--store-key` or `DOP_STORE_KEY_FILE` so the new token is sealed).
+- **A person can no longer be added by writing the store.** The older people file (`api-users.json`, what
+  `dop admin api user add` writes) was taken in with its seed and roles as they were, so someone who could write the
+  store, without the key, could add a person with a seed they know and any roles. Its entries are now sealed with the
+  store key like the tokens: the first start of this version seals the people there, and after that an entry without
+  a seal that holds is refused and audited (`people.legacy.refused`).
+- **Every kind of token is sealed.** MCP, poller, machine and source tokens now carry the same seal as API tokens: one
+  edited in the store stops working.
+- **A token's name no longer counts as its role** for joining clusters, linking the team service, making MCP and
+  source tokens and disconnecting someone else's Claude connector, as for connections since the last release. With
+  no `approvers.connections` in the Policy its W1 approvers decide (before: anyone). API tokens made before with no
+  roles get their name as their role once at the first start, so they keep working.
+- **Needs a step from you:** once this version has started, `dop admin api user add`, `dop admin api token add`
+  (and `add-mcp`, `add-poller`), `dop admin api machine add` and `dop source token` need the store key
+  (`--store-key` or `DOP_STORE_KEY_FILE`, as `dop serve` has it). After a rollback to an older version, a person or
+  token added by that version has no seal and is refused once you update again: add it again with the key.
+
 ## [1.9.0] - 2026-12-31
 
 The dashboard loads in parts (faster reloads) and keeps everything in its own store, with the clusters of the DOP

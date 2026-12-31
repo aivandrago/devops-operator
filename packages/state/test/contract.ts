@@ -3,7 +3,7 @@
  * `make` gets a fake clock; the store must read time only from it.
  */
 import { describe, expect, it } from 'vitest';
-import { DAY, StateError, type StateStore } from '../src/store.js';
+import { DAY, StateError, type JournalCall, type StateStore } from '../src/store.js';
 
 export interface Clock { t: number }
 
@@ -79,6 +79,29 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.renewStep('k', 'w1', a.fence, 1000)).toBe(true);
       clock.t += 900;
       expect(s.claimStep('k', 'w2', 1000).won).toBe(false);
+    });
+
+    it('a lease given back is free at once; only its owner with its fence gives it back', () => {
+      const { s, clock } = fresh();
+      const a = s.claimStep('drive:T-1', 'w1', 60_000);
+      expect(s.releaseStep('drive:T-1', 'w2', a.fence)).toBe(false);
+      expect(s.releaseStep('drive:T-1', 'w1', a.fence + 1)).toBe(false);
+      expect(s.claimStep('drive:T-1', 'w2', 60_000).won).toBe(false);
+      expect(s.releaseStep('drive:T-1', 'w1', a.fence)).toBe(true);
+      expect(s.getClaim('drive:T-1')).toBeUndefined();
+      const b = s.claimStep('drive:T-1', 'w2', 1000);
+      expect(b.won).toBe(true);
+      // a lease that ran out and was taken over: the old owner cannot give the new one back
+      clock.t += 1001;
+      const c = s.claimStep('drive:T-1', 'w3', 1000);
+      expect(c).toMatchObject({ won: true, owner: 'w3' });
+      expect(s.releaseStep('drive:T-1', 'w2', b.fence)).toBe(false);
+      expect(s.getClaim('drive:T-1')).toMatchObject({ owner: 'w3' });
+      // a done step is never given back
+      const d = s.claimStep('k', 'w1', 1000);
+      s.completeStep('k', 'w1', d.fence, true);
+      expect(s.releaseStep('k', 'w1', d.fence)).toBe(false);
+      expect(s.getClaim('k')).toMatchObject({ state: 'done' });
     });
 
     it('sweep never removes a running claim', () => {
@@ -398,6 +421,63 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       clock.t += 1001;
       expect(s.sweep()).toBe(2);
       expect(s.getCheckpoint('A')).toBeUndefined();
+    });
+  });
+
+  describe(`${name}: the step journal`, () => {
+    const call = (o: Partial<JournalCall> = {}): JournalCall => ({ attempt: 0, session: 's1', tool: 'run', target: 'kube', tier: 'W0', argsHash: 'h1', args: '{"command":"kubectl apply -f a.yaml"}', ...o });
+    const claimOf = (s: StateStore, owner: string, lease = 1000) => {
+      const c = s.claimStep('PLAT-1#1#change', owner, lease);
+      return { key: 'PLAT-1#1#change', owner, fence: c.fence, task: 'PLAT-1', planVersion: 1, step: 'change' };
+    };
+
+    it('an intent, then its result: numbered in the step, oldest first; kept per task, version and step', () => {
+      const { s, clock } = fresh();
+      const c = claimOf(s, 'w1');
+      expect(s.journalIntent(c, call())).toBe(1);
+      clock.t += 5;
+      expect(s.journalIntent(c, call({ argsHash: 'h2' }))).toBe(2);
+      expect(s.journalOf('PLAT-1', 1, 'change').map((r) => [r.n, r.state, r.result])).toEqual([[1, 'intent', undefined], [2, 'intent', undefined]]);
+      clock.t += 5;
+      expect(s.journalResult(c, 1, { ok: true, result: 'exit 0' })).toBe(true);
+      expect(s.journalResult(c, 2, { ok: false, result: 'exit 1' })).toBe(true);
+      // a result is written once
+      expect(s.journalResult(c, 1, { ok: false, result: 'again' })).toBe(false);
+      const rows = s.journalOf('PLAT-1', 1, 'change');
+      expect(rows[0]).toMatchObject({ task: 'PLAT-1', planVersion: 1, step: 'change', n: 1, attempt: 0, session: 's1', tool: 'run', target: 'kube', tier: 'W0', argsHash: 'h1', state: 'done', result: 'exit 0', intentAt: clock.t - 10, endedAt: clock.t, fence: 1 });
+      expect(rows[1]).toMatchObject({ n: 2, state: 'error', result: 'exit 1' });
+      expect(s.journalOf('PLAT-1', 2, 'change')).toEqual([]);
+      expect(s.journalOf('PLAT-1', 1, 'other')).toEqual([]);
+    });
+
+    it('every write is fenced by the step\'s claim: a core whose claim was taken over writes nothing', () => {
+      const { s, clock } = fresh();
+      const old = claimOf(s, 'w1');
+      expect(s.journalIntent(old, call())).toBe(1);
+      clock.t += 1001;
+      const now = claimOf(s, 'w2');
+      expect(now.fence).toBe(2);
+      expect(s.journalIntent(old, call({ argsHash: 'h2' }))).toBeUndefined();
+      expect(s.journalResult(old, 1, { ok: true, result: 'late' })).toBe(false);
+      expect(s.journalOf('PLAT-1', 1, 'change').map((r) => [r.n, r.state])).toEqual([[1, 'intent']]);
+      // the new holder numbers on
+      expect(s.journalIntent(now, call({ session: 's2' }))).toBe(2);
+      // a step that is done takes no more rows; no claim at all neither
+      expect(s.completeStep(now.key, 'w2', now.fence, true)).toBe(true);
+      expect(s.journalIntent(now, call())).toBeUndefined();
+      expect(s.journalIntent({ ...now, key: 'nope' }, call())).toBeUndefined();
+    });
+
+    it('kept 90 days, then swept', () => {
+      const { s, clock } = fresh();
+      const c = claimOf(s, 'w1');
+      s.journalIntent(c, call());
+      clock.t += 89 * DAY;
+      s.sweep();
+      expect(s.journalOf('PLAT-1', 1, 'change')).toHaveLength(1);
+      clock.t += 2 * DAY;
+      s.sweep();
+      expect(s.journalOf('PLAT-1', 1, 'change')).toEqual([]);
     });
   });
 

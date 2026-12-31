@@ -185,6 +185,37 @@ export interface Approval {
   comment?: string;
 }
 
+/** The claim a journal write is fenced by: the step's once_step key, and who holds it with which fence. */
+export interface JournalClaim { key: string; owner: string; fence: number; task: string; planVersion: number; step: string }
+/** A changing call as the journal keeps it: the tool, where, its tier, the hash of its arguments and their redacted text. */
+export interface JournalCall {
+  /** Which run of the step: the audit seq of its last retry (0: none). A person's retry starts a new attempt. */
+  attempt: number;
+  /** The model session that made the call (one per agent session of the step). */
+  session: string;
+  tool: string;
+  target?: string;
+  tier: string;
+  argsHash: string;
+  /** The arguments, redacted and cut. */
+  args: string;
+}
+/** `intent`: written before the call and no result yet (core stopped during it, or it still runs); then `done` or `error`. */
+export type JournalState = 'intent' | 'done' | 'error';
+export interface JournalRow extends JournalCall {
+  task: string;
+  planVersion: number;
+  step: string;
+  /** The call's sequence number in its step (all attempts). */
+  n: number;
+  state: JournalState;
+  intentAt: number;
+  /** The result as the agent got it, redacted and cut. */
+  result?: string;
+  endedAt?: number;
+  fence: number;
+}
+
 export interface ClaimResult {
   /** True when this caller now owns the step. */
   won: boolean;
@@ -264,7 +295,11 @@ export interface ChatMessage { id: number; chat: string; by: string; role: 'pers
  */
 /** Topic tags of a conversation kept in the store: found in its text, named by the model, and a person's own (SPEC §5.10.8). */
 export interface ChatTags { text: string[]; model: string[]; added: string[]; removed: string[]; at: number }
-export interface ChatSummary { id: string; title: string; at: number; context: string; unread: number }
+/**
+ * `last`: the newest message of the conversation (a question or an answer); `archivedAt`: when
+ * the person archived it by hand (SPEC §5.10.8); `keptAt`: when they brought it back (Unarchive). Absent: not done.
+ */
+export interface ChatSummary { id: string; title: string; at: number; context: string; unread: number; last: number; archivedAt?: number; keptAt?: number }
 /** resolved: an alert that stopped firing (kept, so it can be read and reopens when it fires again). */
 export type FindingStatus = 'open' | 'dismissed' | 'ticketed' | 'resolved';
 export interface Finding {
@@ -612,6 +647,11 @@ export interface StateStore {
   renewStep(key: string, owner: string, fence: number, leaseMs: number): boolean;
   completeStep(key: string, owner: string, fence: number, ok: boolean, result?: unknown): boolean;
   getClaim(key: string): (ClaimResult & { leaseUntil: number; result?: unknown }) | undefined;
+  /**
+   * Give a lease back before it runs out (a task's driver lease when the run ends): the row goes, so the next claim
+   * wins at once. Only its owner with its fence can; a lease taken over meanwhile stays. A done or failed step stays.
+   */
+  releaseStep(key: string, owner: string, fence: number): boolean;
   /** A person retries a failed step: its claim opens again with a new fence. A done step never reopens. */
   reopenStep(key: string): boolean;
   /**
@@ -619,6 +659,17 @@ export interface StateStore {
    * it is done. Only for a step that writes a plan and changes nothing; the operator checks that.
    */
   reopenPlanStep(key: string): boolean;
+
+  // the step journal (SPEC §5.7.5): every changing tool call of an agent step, its intent before and its result after
+  /**
+   * The intent of a call, before it runs: the row's sequence number in its step. Fenced by the step's claim: undefined
+   * (nothing written) when `claim.owner` and `claim.fence` no longer hold the step's once_step row.
+   */
+  journalIntent(claim: JournalClaim, call: JournalCall): number | undefined;
+  /** The result of the call `n` of the step, after it ran; fenced like journalIntent (false: nothing written). */
+  journalResult(claim: JournalClaim, n: number, outcome: { ok: boolean; result: string }): boolean;
+  /** The journal of one step of one plan version, oldest call first. */
+  journalOf(task: string, planVersion: number, step: string): JournalRow[];
 
   // deny list checked before every tool call
   addDeny(key: string, reason: string): void;
@@ -663,7 +714,7 @@ export interface StateStore {
   auditTail(n: number): AuditRow[];
   /** The store, for Health. */
   storeHealth?(): StoreHealthView | undefined;
-  /** The embedded store's metrics (GET /api/store/metrics); undefined for a store that has none. */
+  /** The store's numbers and, unless `series` is false, their history per hour (GET /api/store/metrics); undefined for a store that has none. */
   storeMetrics?(range?: '24h' | '7d', o?: { series?: boolean }): StoreMetricsView | undefined;
   /** Cluster mode: where the store cluster's pods run (core reads it from Kubernetes, DOP_STORE_CLUSTER_PODS). */
   setStorePlacement?(p: { pods: number; ready: number; nodes: number; error?: string }): void;
@@ -749,6 +800,14 @@ export interface StateStore {
   chatAbout(workspace: string, by: string, context: string): string | undefined;
   /** The person has read the conversation up to this message id. */
   markChatSeen(workspace: string, chat: string, upTo: number): void;
+  /**
+   * The person archives their conversation by hand (`at`), or brings it back (null: kept from now on, the automatic rule
+   * leaves it shown until it is archived again). Kept on its `chat_about` row (made, as a question, for a chat from
+   * before contexts, with what was read so far); the chat and its messages stay.
+   */
+  setChatArchived(workspace: string, chat: string, by: string, at: number | null): void;
+  /** What setChatArchived left on a conversation. */
+  chatArchive(workspace: string, chat: string): { archivedAt?: number; keptAt?: number };
   /** The topic tags kept for a conversation; undefined: none kept (only its context's). */
   chatTags(workspace: string, chat: string): ChatTags | undefined;
   /** Sets some of them; the rest stay. */
@@ -930,4 +989,4 @@ export class StateError extends Error {
 }
 
 export const DAY = 24 * 60 * 60 * 1000;
-export const TTL = { seen: 30 * DAY, oncePost: 7 * DAY, onceStep: 90 * DAY, checkpointAfterDone: 30 * DAY } as const;
+export const TTL = { seen: 30 * DAY, oncePost: 7 * DAY, onceStep: 90 * DAY, stepJournal: 90 * DAY, checkpointAfterDone: 30 * DAY } as const;

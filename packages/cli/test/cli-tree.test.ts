@@ -119,7 +119,7 @@ describe('the client build (dop.ts)', () => {
     expect(one.out).not.toContain('eu-west-1');
   });
 
-  it('pulls in nothing but Node, its own files and core/discover-paths (the single binary carries no core)', () => {
+  it('pulls in nothing but Node, its own files, core/discover-paths and core/link-kit (the single binary carries no core)', () => {
     const src = resolve(import.meta.dirname, '../src');
     const seen = new Set<string>();
     const bare = new Set<string>();
@@ -134,10 +134,15 @@ describe('the client build (dop.ts)', () => {
       }
     };
     walk(join(src, 'dop.ts'));
-    expect([...bare].filter((x) => !x.startsWith('node:'))).toEqual(['@devops-operator/core/discover-paths']);
+    expect([...bare].filter((x) => !x.startsWith('node:')).sort()).toEqual(['@devops-operator/core/discover-paths', '@devops-operator/core/link-kit']);
     expect([...seen].some((f) => f.endsWith('/main.ts') || f.endsWith('/commands.ts'))).toBe(false);
     const paths = readFileSync(resolve(src, '../../core/src/discover-paths.ts'), 'utf8');
     expect([...paths.matchAll(/from '([^']+)'/g)].map((m) => m[1]).every((x) => x!.startsWith('node:'))).toBe(true);
+    // dop link's shared rules: Node and core's dependency-free redact.ts only (hack/build-dop-binary.sh copies both)
+    const kit = readFileSync(resolve(src, '../../core/src/link-kit.ts'), 'utf8');
+    expect([...kit.matchAll(/from '([^']+)'/g)].map((m) => m[1]).filter((x) => !x!.startsWith('node:'))).toEqual(['./redact.js']);
+    const red = readFileSync(resolve(src, '../../core/src/redact.ts'), 'utf8');
+    expect([...red.matchAll(/from '([^']+)'/g)]).toEqual([]);
   });
 });
 

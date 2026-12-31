@@ -1,8 +1,8 @@
 /**
  * Settings regrouped (owner 2026-12-22): Access is People · Permissions · Devices & sessions · Credentials (dop → others:
  * stored tokens and keys, keyless cloud accounts) · Tokens for dop (others → dop: MCP, webhooks); auto-filing is
- * AI → Findings → tickets (Infrastructure until 2026-12-27), Infrastructure → Repositories; Workspace has one Profiles item, the current profile first and open
- * with its settings. Every old address lands on the new page.
+ * AI → Findings → tickets (Infrastructure until 2026-12-27), Infrastructure → Repositories; Workspace has one Profiles item, the current profile first, its
+ * settings in a card of their own under the profile cards. Every old address lands on the new page.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the previews (1440, dusk).
  */
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -151,12 +151,13 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       expect(await page.isVisible('[data-ft-fields]')).toBe(false);
       await shot(page, 'findings-tickets-off-1440-dusk');
       await page.unroute('**/api/findings?limit=1');
-      // Profiles: the current one first and open with its settings
+      // Profiles: the current one first, its settings in their own card under the cards
       await page.goto(`${w.url}/#settings/workspace/profiles`);
-      await page.waitForSelector('[data-profile-card=acme][data-current] [data-profile-settings]');
+      await page.waitForSelector('[data-profile-card=acme][data-current]');
+      await page.waitForSelector('[data-profile-settings=acme]');
       expect(await page.getAttribute('[data-profiles] > [data-profile-card]:first-child', 'data-profile-card')).toBe('acme');
-      expect(await page.locator('[data-profile-card=acme] [data-profile-settings] [data-kind=Workspace]').count()).toBe(1);
-      expect(await page.textContent('[data-profile-card=acme] [data-profile-line=acme]')).toMatch(/own credentials, models, agents, rules and data/);
+      expect(await page.locator('[data-profile-settings=acme] [data-kind=Workspace]').count()).toBe(1);
+      expect(await page.textContent('[data-profile-settings=acme] [data-profile-line=acme]')).toMatch(/own credentials, models, agents, rules and data/);
       expect(errors).toEqual([]);
     } finally {
       await b.close();

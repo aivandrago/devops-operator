@@ -236,6 +236,20 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         const t = e.resource as ToolServer;
         need(e, 'Credential', t.spec.credential, 'spec.credential');
         const credOf = (n: string) => resolve(e, 'Credential', n)?.resource as Credential | undefined;
+        // dop link: the commands of a server whose credential stays on a person's laptop run there (cli only, no folder)
+        // (an ssh server: ssh_run on its pinned hosts with the person's own key; each host is the laptop's ssh:<host name>)
+        const lc = t.spec.credential ? credOf(t.spec.credential) : undefined;
+        // (linkCopy: the commands run in a worker with a short-lived copy the laptop mints for the step)
+        if (lc?.spec.heldBy === 'link' && !lc.spec.linkCopy) {
+          const tool = lc.spec.fromHostConfig?.tool;
+          if (t.spec.type === 'ssh') {
+            if (tool !== 'ssh') e.errors.push(`spec.credential: "${t.spec.credential}" is a ${tool} sign-in of the laptop; an ssh server through a dop link needs one of tool ssh`);
+            if (lc.spec.fromHostConfig?.host) e.errors.push(`spec.credential: "${t.spec.credential}" names one Host; for an ssh server leave host out (each host of the server is offered as ssh:<host name>)`);
+          } else if (t.spec.type !== 'cli') e.errors.push(`spec.credential: "${t.spec.credential}" is kept on a person's laptop (heldBy link); only a cli or an ssh server runs commands through a dop link`);
+          else if (tool === 'ssh' && !lc.spec.fromHostConfig?.host) e.errors.push(`spec.credential: "${t.spec.credential}" names no Host; a cli server runs ssh through a link only with one (fromHostConfig.host)`);
+          if (t.spec.workdir) e.errors.push('spec.workdir: commands through a dop link run in an empty folder on the laptop');
+        }
+        if (lc?.spec.heldBy === 'link' && lc.spec.linkCopy && t.spec.type !== 'cli') e.errors.push(`spec.credential: "${t.spec.credential}" is copied for a step (linkCopy): only a cli server runs commands in a worker with it`);
         if (t.spec.type === 'cli') {
           t.spec.tools.forEach((tool, i) => { if (!tool.match) e.errors.push(`spec.tools[${i}] (${tool.name}): a cli tool needs "match"`); });
           if (!t.spec.image) e.warnings.push('spec.image: no image, the default toolbox image is used');
@@ -307,9 +321,9 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         if (t.spec.type === 'ssh') {
           if (!e.workspace) e.errors.push('metadata.workspace: an ssh server uses a credential, so it must belong to a workspace');
           if (!t.spec.ssh) e.errors.push('spec.ssh: an ssh server needs its hosts (spec.ssh.hosts)');
-          if (!t.spec.credential) e.errors.push('spec.credential: an ssh server needs an ssh-key credential');
+          if (!t.spec.credential) e.errors.push('spec.credential: an ssh server needs an ssh-key credential (or one of tool ssh kept on the laptop, heldBy link)');
           const c = t.spec.credential ? credOf(t.spec.credential) : undefined;
-          if (c && c.spec.type !== 'ssh-key') e.errors.push(`spec.credential: "${t.spec.credential}" is a ${c.spec.type} credential; an ssh server signs in with an ssh-key`);
+          if (c && c.spec.type !== 'ssh-key' && c.spec.heldBy !== 'link') e.errors.push(`spec.credential: "${t.spec.credential}" is a ${c.spec.type} credential; an ssh server signs in with an ssh-key`);
           if (t.spec.url || t.spec.agentCard || t.spec.image || t.spec.command) e.errors.push('spec: an ssh server is reached by core over SSH; it takes no url, agentCard, image or command');
           if (t.spec.tools.some((x) => x.name !== 'run')) e.errors.push('spec.tools: an ssh server has one tool, "run" (its tier is the highest a command may have here)');
           const hosts = t.spec.ssh?.hosts ?? [];
@@ -401,6 +415,7 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         } else if (c.spec.kubeServiceAccount) e.errors.push('spec.kubeServiceAccount: only for type kubeconfig');
         if (c.spec.mintTier === 'X') e.errors.push('spec.mintTier: X would make the credential unusable; remove the resource instead');
         if (c.spec.fromHostConfig && c.spec.type !== 'host-config') e.errors.push('spec.fromHostConfig: only for type host-config');
+        if (c.spec.heldBy === 'link' && c.spec.type !== 'host-config') e.errors.push('spec.heldBy: link only for type host-config (a sign-in of the person\'s laptop, by name)');
         if (c.spec.type === 'host-config') {
           const h = c.spec.fromHostConfig;
           if (c.spec.source) e.errors.push('spec.source: a host-config credential keeps no secret: it names the sign-in of the person\'s machine (fromHostConfig)');
@@ -408,6 +423,12 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
           if (h?.tool === 'kubectl' && !h.context) e.errors.push('spec.fromHostConfig.context: required for tool kubectl');
           if (h?.tool === 'file' && (!h.file || !h.values || !Object.keys(h.values).length)) e.errors.push('spec.fromHostConfig: tool file needs file and values');
           if (h && h.tool !== 'file' && (h.file || h.values)) e.errors.push('spec.fromHostConfig: file and values are only for tool file');
+          if (h && (h.tool === 'ssh' || h.tool === 'glab') && c.spec.heldBy !== 'link') e.errors.push(`spec.fromHostConfig.tool: ${h.tool} only with heldBy link (dop link runs it on the person's laptop)`);
+          if (c.spec.heldBy === 'link' && h?.tool === 'file') e.errors.push('spec.heldBy: link runs CLIs on the laptop; tool file is not one');
+          if (c.spec.heldBy === 'link' && h?.tool === 'gcloud' && !h.configuration) e.errors.push('spec.fromHostConfig.configuration: required for tool gcloud with heldBy link');
+          if (c.spec.linkCopy && (c.spec.heldBy !== 'link' || !h || !['aws', 'kubectl', 'ssh'].includes(h.tool))) e.errors.push('spec.linkCopy: only for heldBy link with tool aws, kubectl or ssh (the kinds a laptop can mint a short-lived copy of)');
+          if (typeof c.spec.linkCopy === 'object' && c.spec.linkCopy.serviceAccount && h?.tool !== 'kubectl') e.errors.push('spec.linkCopy.serviceAccount: only for tool kubectl (a TokenRequest)');
+          if (c.spec.linkCopy && h?.tool === 'ssh' && !h.host) e.errors.push('spec.linkCopy: an SSH certificate is for one Host: fromHostConfig.host');
         }
         break;
       }

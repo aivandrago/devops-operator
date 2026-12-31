@@ -18,6 +18,7 @@ import { RecordProfile } from './record-profile.js';
 export const PROFILE_FILES = new Set([
   'api-tokens.json', 'api-users.json', 'machine-tokens.json', 'source-tokens.json', 'poller-tokens.json', 'mcp-tokens.json',
   'device-sessions.json', 'hyperhands.json', 'imports.json', 'discover.json', 'prod.json', 'cli-creds.json',
+  'second-approvals.json', 'links.json',
 ]);
 
 export interface ProfileFile {

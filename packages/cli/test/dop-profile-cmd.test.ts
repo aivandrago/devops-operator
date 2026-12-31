@@ -11,6 +11,7 @@ import { identityIn, isAge, planLines, profile, type Plan, type ProfileIo } from
 
 const PASS = 'correct horse battery staple';
 const AGE = Buffer.concat([Buffer.from('age-encryption.org/v1\n-> scrypt c2FsdA 18\nbW9jaw\n--- aGVhZA\n'), Buffer.from([0, 1, 2, 250, 251])]);
+const WAIT = `age1${'z'.repeat(58)}`;
 
 const plan: Plan = {
   name: 'hs', from: 'hs', encrypted: true, secrets: true, facts: 2,
@@ -37,6 +38,7 @@ function stand(o: { workspace?: string; url?: string } = {}) {
     if (p === '/api/profile/export') return Response.json({ name: 'hs', yaml: 'kind: Workspace\nmetadata:\n  name: hs\n', placeholders: 2, facts: u.searchParams.get('facts') ? 3 : 0 });
     if (p === '/api/profile/export/encrypted') {
       if (body.totp !== '123456') return Response.json({ error: 'wrong one-time code' }, { status: 403 });
+      if (body.recipient === WAIT) return Response.json({ name: 'hs', waiting: true, request: 4, approvers: ['platform-lead'], note: 'export request #4 waits for a second person (platform-lead): they approve it in Settings → Profiles; then export again within an hour, to the same target' });
       return Response.json({ name: 'hs', file: AGE.toString('base64'), bytes: AGE.length, sha256: 'ab12' });
     }
     if (p === '/api/profile/import/plan') return Response.json(plan);
@@ -86,6 +88,14 @@ describe('dop profile export', () => {
     expect(s.sent.at(-1)).toEqual({ method: 'POST', path: '/api/profile/export/encrypted', body: { facts: false, passphrase: PASS, totp: '123456' } });
     expect(s.err[0]).toContain('WITH its secrets');
     expect(s.all()).not.toContain(PASS);
+  });
+
+  it('--encrypt that waits for a second person: the note on stderr, exit 3, nothing written', async () => {
+    const s = stand();
+    s.answers.push('123456');
+    expect(await profile(['export', 'hs', '--encrypt', '--recipient', WAIT], s.io)).toBe(3);
+    expect(s.written).toEqual([]);
+    expect(s.err[0]).toBe('profile hs: export request #4 waits for a second person (platform-lead): they approve it in Settings → Profiles; then export again within an hour, to the same target');
   });
 
   it('--encrypt refuses a terminal as stdout, two different or short passphrases, a wrong code; --recipient asks no passphrase', async () => {

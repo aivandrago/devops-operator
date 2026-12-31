@@ -34,6 +34,8 @@ export interface RememberCard {
   where?: string;
   /** Why this node (named in the text, the task's service, …). */
   why?: string;
+  /** state saved: up to three facts there that share the most words with it, for the person to judge. */
+  close?: { fact: number; text: string }[];
   /** state ask: where it may go, the first is the suggestion. */
   choices?: { node: string; where: string }[];
   /** The person's message it was taken from (the Remember button). */
@@ -160,6 +162,7 @@ export class ChatMemory {
     const where = this.where(tree, node);
     const dup = this.o.know.duplicateOf(node, text);
     if (dup) return { text: `I know that already: F${dup.id} on ${where}.`, card: { ...base, state: 'duplicate', fact: dup.id, node, where, why } };
+    const close = this.o.know.closeFacts([node], text).map((c) => ({ fact: c.fact.id, text: c.fact.text }));
     let f: Fact;
     try {
       f = this.o.know.addFact({ node, text, status: 'confirmed', source: { kind: 'person', by, note: `remembered (${via})`, ...(ctx.task ? { task: ctx.task } : {}), ...(o.chat ? { origin: { kind: 'chat', ref: o.chat, title: 'remembered in the chat', at: Date.now() } } : {}) } });
@@ -168,7 +171,8 @@ export class ChatMemory {
       throw e;
     }
     audit('knowledge.remember', { fact: f.id, node, why, ...(o.ask ? { ask: o.ask } : {}), ...(o.of ? { of: o.of } : {}) });
-    return { text: `Remembered on ${where}: ${text}`, card: { ...base, state: 'saved', fact: f.id, node, where, why, choices } };
+    return { text: [`Remembered on ${where}: ${text}`, ...(close.length ? ['Close to what is there already:', ...close.map((c) => `F${c.fact}: ${c.text}`)] : [])].join('\n'),
+      card: { ...base, state: 'saved', fact: f.id, node, where, why, choices, ...(close.length ? { close } : {}) } };
   }
 
   /** Undo: the fact is archived (its history keeps it). Only its author, while it is theirs as remembered. */

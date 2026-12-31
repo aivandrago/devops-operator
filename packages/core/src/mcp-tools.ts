@@ -12,6 +12,7 @@
  * - An `mcp-http` server is reached by core; its credential comes from the broker and goes only to its own address.
  *   An `mcp-stdio` server runs as a process in the task's worker, with the task's grant; core never starts one.
  */
+import { RERUN_DESCRIPTION, RERUN_FIELD } from './step-journal.js';
 import { createHash } from 'node:crypto';
 import { canonicalJson, globMatch, type Agent, type Tool, type ToolServer } from '@devops-operator/resources';
 import type { AgentTool, Gate } from './model.js';
@@ -138,11 +139,16 @@ function toolFor(o: McpToolsOptions, server: string, client: McpClient, t: McpTo
     description,
     schema: {
       type: 'object',
-      properties: { arguments: { type: 'string', description: 'the arguments as one JSON object, e.g. {"owner":"acme"}; {} or empty when there are none' } },
+      properties: {
+        arguments: { type: 'string', description: 'the arguments as one JSON object, e.g. {"owner":"acme"}; {} or empty when there are none' },
+        // a write may be run again after the journal recap (step-journal.ts); a read is never journaled
+        ...(entry.tier !== 'R' ? { [RERUN_FIELD]: { type: 'string' as const, description: `optional, ${RERUN_DESCRIPTION}` } } : {}),
+      },
       required: [],
       additionalProperties: false,
     },
     toCall: () => call,
+    journal: () => (entry.tier !== 'R' && o.gate(call).verdict === 'allow' ? { tier: entry.tier, target: server } : undefined),
     run: async (input, signal) => {
       const started = Date.now();
       let args: Record<string, unknown>;

@@ -62,6 +62,8 @@ export interface Decision {
   permission?: { id: string; effect: 'deny' | 'ask' | 'auto' | 'once'; command: string };
   /** ssh, two-person rule off: a production host; the one approver types this host name to confirm. */
   confirm?: string;
+  /** ssh: a person's task allowance (core task-allowance.ts) lets this command run without a card: its id. */
+  allowance?: string;
 }
 
 const STRICTEST = { W0: 'approve', W1: 'approve', fourEyes: true } as const;

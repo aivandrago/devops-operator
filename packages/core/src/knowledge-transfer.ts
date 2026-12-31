@@ -22,11 +22,20 @@ import type { KnowledgeTree, NodeKind, TreeNode } from './knowledge.js';
 import { makeRedactor, secretKinds } from './redact.js';
 import { isZip, unzipEntries, zip, ZipError, type ZipFile } from './zip.js';
 import { docGround } from './knowledge-claim.js';
-import { DOCS_SERVICE, DOC_EXT, docFiles, docParts, docSections, docTitle, docsAi, extractDocs, placeDocs, planDocFacts, type DocFile, type DocSkip, type DocsDeps, type DocsOptions, type DocsPlan, type Extraction } from './knowledge-doc-import.js';
+import { DOCS_SERVICE, DOC_EXT, docFiles, docParts, docSections, docTitle, docsAi, extractDocs, placeDocs, planDocFacts, routeDocFacts, type DocFile, type DocSkip, type DocsDeps, type DocsOptions, type DocsPlan, type Extraction } from './knowledge-doc-import.js';
 import type { ModelPort } from './model.js';
 
 export const KNOWLEDGE_SCHEMA = 'dop.knowledge/v1';
 export const MAX_EXPORT_FACTS = 20_000;
+/**
+ * The largest file one import takes (a zip, an export, a Markdown file; encrypted or not): 25 MB. The dashboard says it
+ * before the upload and refuses a larger file itself; what a zip holds is limited further (64 MB unpacked, 5000 entries,
+ * 8 MB of text for a person's own documents).
+ */
+export const IMPORT_FILE_BYTES = 25 * 1024 * 1024;
+/** The request body of an import: the file in base64 (4/3) and the rest of the JSON (a map, a passphrase, the plan's choices). */
+export const IMPORT_BODY_BYTES = Math.ceil(IMPORT_FILE_BYTES / 3) * 4 + 1024 * 1024;
+const mb = (n: number) => `${(Math.round((n / 1024 / 1024) * 10) / 10).toString()} MB`;
 /** How alike two texts on one node are (shared words over all words) before the plan calls one a duplicate. */
 export const DUPLICATE_SCORE = 0.6;
 const DRAFT = 'I:';
@@ -84,7 +93,7 @@ export interface ImportBatch {
   /** A document import: the files stored as documents (service DOCS_SERVICE, repo import:<id>). */
   docs?: { repo: string; path: string; node: string }[];
   facts: { id: number; hash: string }[]; learned: number[]; nodes: number[]; replaced: ItemSnap[];
-  counts: { facts: number; confirmed: number; learned: number; nodes: number; masked: number; failed: number; docs?: number };
+  counts: { facts: number; confirmed: number; learned: number; nodes: number; masked: number; failed: number; docs?: number; found?: number };
   undone?: { at: number; by: string; left: string[] };
 }
 export interface ImportOptions { keepStatus?: boolean; map?: Record<string, string>; include?: string[] }
@@ -304,6 +313,7 @@ export interface KnowledgeTransferOptions {
   /** Plain documents are read with the learn step's model, inside its budget (knowledge-doc-import.ts). */
   model?: ModelPort;
   learn?: DocsDeps['learn'];
+  claude?: DocsDeps['claude'];
 }
 /** An upload that is a dop export. */
 export type ExportRead = { kind?: 'export'; bundle: KnowledgeBundle; format: 'json' | 'md'; encrypted: boolean; sha256: string; digest: 'ok' | 'edited' };
@@ -452,6 +462,8 @@ export class KnowledgeTransfer {
     else if (typeof input.text === 'string') raw = Buffer.from(input.text, 'utf8');
     else throw new KnowledgeTransferError(400, 'text (the JSON), file (base64: JSON, zip, Markdown, text or an age file) or files ([{ path, text }]) is needed');
     if (raw && !raw.length) throw new KnowledgeTransferError(400, `${name || 'the file'} is empty`);
+    if (raw && raw.length > IMPORT_FILE_BYTES) throw new KnowledgeTransferError(413, `${name || 'the file'} is ${mb(raw.length)}: an import takes files up to ${mb(IMPORT_FILE_BYTES)}`);
+    if (files && files.reduce((n, f) => n + Buffer.byteLength(f.text), 0) > IMPORT_FILE_BYTES) throw new KnowledgeTransferError(413, `the files are more than ${mb(IMPORT_FILE_BYTES)} in all: an import takes up to ${mb(IMPORT_FILE_BYTES)}`);
     if (raw && isAge(raw)) {
       const from: AgeFrom | undefined = typeof input.passphrase === 'string' && input.passphrase ? { passphrase: input.passphrase } : typeof input.identity === 'string' && input.identity ? { identities: input.identity } : undefined;
       if (!from) throw new KnowledgeTransferError(400, 'the file is encrypted: give its passphrase or the identity (AGE-SECRET-KEY-1…) it was made for');
@@ -622,7 +634,7 @@ export class KnowledgeTransfer {
   private extracted = new Map<string, Extraction>();
   private docsDeps(): DocsDeps {
     return { know: this.o.know, store: this.o.store, tree: this.o.tree(), workspace: this.o.workspace, guard: (t, ref, field, m) => this.guard(t, ref, field, m), redact: this.redact,
-      alike, duplicateScore: DUPLICATE_SCORE, ...(this.o.model ? { model: this.o.model } : {}), ...(this.o.learn ? { learn: this.o.learn } : {}) };
+      alike, duplicateScore: DUPLICATE_SCORE, ...(this.o.model ? { model: this.o.model } : {}), ...(this.o.learn ? { learn: this.o.learn } : {}), ...(this.o.claude ? { claude: this.o.claude } : {}) };
   }
   private placed(r: DocsRead, o: DocsOptions) {
     try { return placeDocs({ tree: this.o.tree() }, r.docs, o); } catch (e) { const st = (e as { status?: number }).status; if (st === 400) throw new KnowledgeTransferError(400, (e as Error).message); throw e; }
@@ -640,10 +652,13 @@ export class KnowledgeTransfer {
     const kept = r.docs.filter((f) => nodeOf.has(f.path));
     const parts = docParts(kept);
     let ai = docsAi(d, parts.length);
+    // a read that asked what each fact is about serves the switch off too; one that did not is read again only on asking
+    const find = o.find !== false;
     let ex = this.extracted.get(r.sha256);
+    if (ex && find && !ex.found && o.extract) ex = undefined;
     if (o.extract && !ex) {
       const tree = d.tree;
-      try { ex = await extractDocs(d, kept, (file) => { const n = nodeOf.get(file); return n ? { node: n, title: tree.nodes.get(n)?.title ?? pl.nodes.find((x) => x.to === n)?.title ?? n } : undefined; }); } catch (e) {
+      try { ex = await extractDocs(d, kept, (file) => { const n = nodeOf.get(file); return n ? { node: n, title: tree.nodes.get(n)?.title ?? pl.nodes.find((x) => x.to === n)?.title ?? n } : undefined; }, find); } catch (e) {
         const st = (e as { status?: number }).status;
         if (st === 409) throw new KnowledgeTransferError(409, (e as Error).message);
         throw e;
@@ -652,15 +667,28 @@ export class KnowledgeTransfer {
       for (const k of [...this.extracted.keys()].slice(0, Math.max(0, this.extracted.size - 20))) this.extracted.delete(k);
     }
     const masked: Masked[] = [];
-    const facts = planDocFacts(d, ex, (file) => nodeOf.get(file), new Set(o.include ?? []), masked);
+    let routed: ReturnType<typeof routeDocFacts>;
+    try { routed = routeDocFacts(d, ex, (file) => nodeOf.get(file), { find, root: pl.root, ...(o.parts ? { edits: o.parts } : {}), taken: new Set(pl.nodes.map((x) => x.to).filter((x): x is string => !!x)) }); } catch (e) {
+      if ((e as { status?: number }).status === 400) throw new KnowledgeTransferError(400, (e as Error).message);
+      throw e;
+    }
+    const facts = planDocFacts(d, ex, routed.at, new Set(o.include ?? []), masked);
+    // the new parts count the facts that would come in on them; a node here, the new facts it gets
+    const found = routed.parts.map((p) => { const mine = facts.filter((f) => f.part === p.key && f.plan === 'new'); return { ...p, facts: mine.length, sample: mine.slice(0, 2).map((f) => f.text.length > 160 ? `${f.text.slice(0, 160)}…` : f.text) }; });
+    const made = new Set(found.filter((p) => p.action === 'create').map((p) => p.node));
+    const on = new Map<string, number>();
+    for (const f of facts) if (f.plan === 'new' && !made.has(f.node)) on.set(f.node, (on.get(f.node) ?? 0) + 1);
+    const titleOf = (id: string) => d.tree.nodes.get(id)?.title ?? pl.nodes.find((x) => x.to === id)?.title ?? this.o.know.learnedByKey(`node:${id}`)?.title ?? id;
+    const onNodes = [...on].map(([node, n]) => ({ node, title: titleOf(node), facts: n })).sort((a, b) => b.facts - a.facts);
     if (ex) ai = { ...ai, extracted: true, costUsd: ex.costUsd, dropped: ex.dropped.slice(0, 50), unread: ex.unread + Math.max(0, parts.length - ex.read - ex.unread) };
     const tree = d.tree;
     const files = pl.files.map(({ f, node, why }) => ({ path: f.path, title: docTitle(f), bytes: f.bytes, encoding: f.encoding, sections: docSections(f).length, chars: f.text.length, action: node ? 'use' as const : 'skip' as const, ...(node ? { node } : {}), ...(why ? { why } : {}) }));
-    const counts = { files: files.filter((f) => f.action === 'use').length, sections: files.reduce((a, f) => a + (f.action === 'use' ? f.sections : 0), 0), new: 0, same: 0, duplicate: 0, invalid: 0, masked: masked.length, create: pl.nodes.filter((n) => n.action === 'create').length };
+    const counts = { files: files.filter((f) => f.action === 'use').length, sections: files.reduce((a, f) => a + (f.action === 'use' ? f.sections : 0), 0), new: 0, same: 0, duplicate: 0, invalid: 0, masked: masked.length, create: pl.nodes.filter((n) => n.action === 'create').length,
+      parts: found.filter((p) => p.action === 'create' && p.facts > 0).length };
     for (const f of facts) counts[f.plan]++;
     return {
       kind: 'documents', name: this.o.workspace, file: r.file, format: r.format, encrypted: r.encrypted, layout: o.layout === 'one' ? 'one' : 'folders', root: pl.root, rootTitle: tree.nodes.get(pl.root)?.title ?? pl.root,
-      nodes: pl.nodes, files, skipped: r.skipped, facts, ai, counts,
+      nodes: pl.nodes, files, skipped: r.skipped, facts, find, parts: found, onNodes, ai, counts,
       ...(!counts.files ? { empty: pl.root ? 'every file is left out: pick a node for at least one' : 'this profile has no knowledge tree yet: add a company or a service first' } : {}),
     };
   }
@@ -691,6 +719,21 @@ export class KnowledgeTransfer {
         if (it.created) batch.nodes.push(it.item.id);
       } catch (e) { failed.push(`node ${nd.to}: ${(e as Error).message}`); }
     }
+    // the parts the text names that are not here: learned nodes to review (an import never accepts one), the higher kinds first
+    if (mode === 'facts') {
+      const want = pl.parts.filter((p) => p.action === 'create' && p.facts > 0);
+      for (let grew = true; grew;) { grew = false; for (const p of pl.parts) if (p.action === 'create' && !want.includes(p) && want.some((c) => c.parent === p.node)) { want.push(p); grew = true; } }
+      const rank = { department: 0, team: 1, service: 2, host: 3, cluster: 3 } as const;
+      let found = 0;
+      for (const p of want.sort((a, b) => rank[a.kind] - rank[b.kind])) {
+        try {
+          const it = this.o.know.upsertLearned({ kind: 'node', type: p.kind, name: p.node!.replace(/^[a-z]+:/, ''), title: this.guard(p.title, p.key, 'title', masked).slice(0, 200), node: p.node!, status: 'review', confidence: 0.6,
+            ...(p.parent ? { parent: p.parent } : {}), evidence: p.evidence.map((e) => this.guard(e, p.key, 'evidence', masked)), why: `named in ${r.file} (knowledge import ${id})`, source: origin, by });
+          if (it.created) { batch.nodes.push(it.item.id); found++; }
+        } catch (e) { failed.push(`part ${p.node}: ${(e as Error).message}`); }
+      }
+      if (found) batch.counts.found = found;
+    }
     // every file as a document on its node: searchable, and what a fact of it is quoted from
     const repo = `import:${id}`;
     for (const f of pl.files.filter((x) => x.action === 'use')) {
@@ -708,6 +751,7 @@ export class KnowledgeTransfer {
         let ground: Ground | undefined;
         try { ground = docGround(this.o.know, this.o.know.chunks({ service: DOCS_SERVICE, repo, path: p.file, limit: 1 })[0], p.quote, this.now); } catch { /* kept as its evidence */ }
         try {
+          if (p.part && pl.parts.some((x) => x.key === p.part && x.action === 'create') && !this.o.know.learnedByKey(`node:${p.node}`)) throw new Error('its new part was not created');
           const x = this.o.know.addFact({ node: p.node, text: p.text, status: 'proposed',
             source: { kind: 'import', by, note: `knowledge import ${id} from ${r.file}`, evidence: [where, p.quote], why: `from ${where}`, origin, ...(ground ? { claim: { basis: [ground] } } : {}),
               imported: { batch: id, from, ref: p.ref, kind: 'import', by, status: 'proposed', note: where } } });
@@ -824,7 +868,8 @@ export class KnowledgeTransfer {
 
   /**
    * Take a whole import back, in one transaction: its facts retired, its learned nodes and links rejected, the facts it
-   * replaced back as they were. A fact edited since is left as it is (listed in `left`).
+   * replaced back as they were. A fact edited since is left as it is (listed in `left`), and so is a node it created
+   * that has facts of its own now (not of this import).
    */
   undo(id: string, by: string): ImportBatch {
     const rec = this.o.know.getDraft<ImportBatch>(`${DRAFT}${id}`)?.draft;
@@ -841,6 +886,7 @@ export class KnowledgeTransfer {
         before.push({ ...s, status: 'retired' }); after.push(s);
       } else {
         if (s.status === 'rejected') continue;
+        if (rec.nodes.includes(Number(s.ref.slice(1))) && s.node && this.o.know.listFacts({ nodes: [s.node], status: ['proposed', 'confirmed'], limit: 5000 }).some((f) => !hashes.has(`F${f.id}`) || left.includes(`F${f.id}`))) { left.push(s.ref); continue; }
         before.push({ ...s, status: 'rejected' }); after.push(s);
       }
     }

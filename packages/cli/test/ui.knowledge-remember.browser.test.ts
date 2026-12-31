@@ -69,6 +69,7 @@ describe.runIf(!!PW)('remember this in the chat', () => {
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector('[data-chatpanel] [data-chatgroup=questions]');
 
+      const old = w.k.addFact({ node: 'host:build-1', text: 'Бэкапы build-1 уходят на store-2 в 02:00', status: 'confirmed', source: { kind: 'person', by: 'ben' } });
       // ---- the prefix: one confirmed fact on the host the text names, at once, no model
       await page.fill('[data-chatpanel] #chatbox', 'запомни: бэкапы build-1 в 03:15 уходят на store-2');
       await page.press('[data-chatpanel] #chatbox', 'Enter');
@@ -79,6 +80,8 @@ describe.runIf(!!PW)('remember this in the chat', () => {
       const fact = Number(await page.getAttribute(card, 'data-fact'));
       expect(w.k.getFact(fact)).toMatchObject({ status: 'confirmed', node: 'host:build-1', by: 'anna' });
       expect(w.model.log).toEqual([]);
+      // what was there already and is close to it, for the person to judge
+      expect((await page.textContent(`${card} [data-remember-close]`))!.replace(/\s+/g, ' ')).toBe(`Close to what is there already. The same? Undo.F${old.id}: ${old.text}`);
       // the person's message has no Remember button any more: it is kept
       expect(await page.locator('[data-chatpanel] [data-remember-msg]').count()).toBe(0);
       await shot(page, '1-remember-chat-1440.png');

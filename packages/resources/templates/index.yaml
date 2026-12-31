@@ -1287,17 +1287,18 @@ knowledge:
   - id: knowledge-small-company
     scope: company
     title: "Small company: one platform team, two services"
-    description: A company, its platform team and two services the team owns, with starter facts to fill in.
+    description: "Only the company name is needed: its platform team, two services and starter facts can be added now or later."
     tags: [knowledge, org]
     inputs:
-      - { name: company, label: Company (name), type: name, default: acme }
-      - { name: companyTitle, label: Company, type: text, default: ACME }
-      - { name: team, label: Team (name), type: name, default: platform }
-      - { name: teamTitle, label: Team, type: text, default: Platform team }
-      - { name: service1, label: First service, type: name, default: billing }
-      - { name: repo1, label: Its repository, optional: true, default: acme/billing, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/billing." }
-      - { name: service2, label: Second service, type: name, default: shop }
-      - { name: repo2, label: Its repository, optional: true, default: acme/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: companyTitle, label: Company name, type: text, default: "", from: company, example: ACME }
+      - { name: company, label: Short name in the tree, type: name, default: "", from: companyTitle, section: Company, hint: "Made from the name when left empty." }
+      - { name: teamTitle, label: Team, type: text, optional: true, default: "", from: team, section: Team, example: "Platform team" }
+      - { name: team, label: Short name in the tree, type: name, optional: true, default: "", from: teamTitle, section: Team, hint: "Made from the name when left empty." }
+      - { name: service1, label: First service, type: name, optional: true, default: "", requires: teamTitle, section: Team, example: billing }
+      - { name: repo1, label: Its repository, optional: true, default: "", requires: service1, section: Team, example: acme/billing, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: service2, label: Second service, type: name, optional: true, default: "", requires: teamTitle, section: Team, example: shop }
+      - { name: repo2, label: Its repository, optional: true, default: "", requires: service2, section: Team, example: acme/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: facts, label: Add starter facts to fill in, type: bool, optional: true, default: false, section: Starter facts, hint: "Placeholders such as who approves production changes; they wait under To review until you fill them in." }
     items:
       - { template: org-company, inputs: { name: "${{ company }}", title: "${{ companyTitle }}" } }
       - { template: org-team, inputs: { name: "${{ team }}", title: "${{ teamTitle }}", parent: "${{ company }}" } }
@@ -1313,27 +1314,28 @@ knowledge:
   - id: knowledge-product-company
     scope: company
     title: "Product company: platform + two product teams, five services"
-    description: A platform team with a shared service and two product teams with two services each, with starter facts to fill in.
+    description: "Only the company name is needed: a platform team with a shared service and two product teams with two services each can be added now or later."
     tags: [knowledge, org]
     inputs:
-      - { name: company, label: Company (name), type: name, default: acme }
-      - { name: companyTitle, label: Company, type: text, default: ACME }
-      - { name: platform, label: Platform team (name), type: name, default: platform }
-      - { name: platformTitle, label: Platform team, type: text, default: Platform team }
-      - { name: team1, label: First product team (name), type: name, default: payments }
-      - { name: team1Title, label: First product team, type: text, default: Payments team }
-      - { name: team2, label: Second product team (name), type: name, default: storefront }
-      - { name: team2Title, label: Second product team, type: text, default: Storefront team }
-      - { name: service1, label: Platform service, type: name, default: gateway }
-      - { name: repo1, label: Its repository, optional: true, default: acme/gateway, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
-      - { name: service2, label: First service of team 1, type: name, default: billing }
-      - { name: repo2, label: Its repository, optional: true, default: acme/billing, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
-      - { name: service3, label: Second service of team 1, type: name, default: invoices }
-      - { name: repo3, label: Its repository, optional: true, default: acme/invoices, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
-      - { name: service4, label: First service of team 2, type: name, default: shop }
-      - { name: repo4, label: Its repository, optional: true, default: acme/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
-      - { name: service5, label: Second service of team 2, type: name, default: search }
-      - { name: repo5, label: Its repository, optional: true, default: acme/search, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: companyTitle, label: Company name, type: text, default: "", from: company, example: ACME }
+      - { name: company, label: Short name in the tree, type: name, default: "", from: companyTitle, section: Company, hint: "Made from the name when left empty." }
+      - { name: platformTitle, label: Platform team, type: text, optional: true, default: "", from: platform, section: Platform team, example: "Platform team" }
+      - { name: platform, label: Short name in the tree, type: name, optional: true, default: "", from: platformTitle, section: Platform team, hint: "Made from the name when left empty." }
+      - { name: service1, label: Its shared service, type: name, optional: true, default: "", requires: platformTitle, section: Platform team, example: gateway }
+      - { name: repo1, label: Its repository, optional: true, default: "", requires: service1, section: Platform team, example: acme/gateway, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: team1Title, label: First product team, type: text, optional: true, default: "", from: team1, section: First product team, example: "Payments team" }
+      - { name: team1, label: Short name in the tree, type: name, optional: true, default: "", from: team1Title, section: First product team, hint: "Made from the name when left empty." }
+      - { name: service2, label: Its first service, type: name, optional: true, default: "", requires: team1Title, section: First product team, example: billing }
+      - { name: repo2, label: Its repository, optional: true, default: "", requires: service2, section: First product team, example: acme/billing, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: service3, label: Its second service, type: name, optional: true, default: "", requires: team1Title, section: First product team, example: invoices }
+      - { name: repo3, label: Its repository, optional: true, default: "", requires: service3, section: First product team, example: acme/invoices, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: team2Title, label: Second product team, type: text, optional: true, default: "", from: team2, section: Second product team, example: "Storefront team" }
+      - { name: team2, label: Short name in the tree, type: name, optional: true, default: "", from: team2Title, section: Second product team, hint: "Made from the name when left empty." }
+      - { name: service4, label: Its first service, type: name, optional: true, default: "", requires: team2Title, section: Second product team, example: shop }
+      - { name: repo4, label: Its repository, optional: true, default: "", requires: service4, section: Second product team, example: acme/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: service5, label: Its second service, type: name, optional: true, default: "", requires: team2Title, section: Second product team, example: search }
+      - { name: repo5, label: Its repository, optional: true, default: "", requires: service5, section: Second product team, example: acme/search, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: facts, label: Add starter facts to fill in, type: bool, optional: true, default: false, section: Starter facts, hint: "Placeholders such as who approves production changes; they wait under To review until you fill them in." }
     items:
       - { template: org-company, inputs: { name: "${{ company }}", title: "${{ companyTitle }}" } }
       - { template: org-team, inputs: { name: "${{ platform }}", title: "${{ platformTitle }}", parent: "${{ company }}" } }
@@ -1354,23 +1356,24 @@ knowledge:
   - id: knowledge-agency
     scope: company
     title: "Agency: one team per client"
-    description: A team for each client with the client's service, so that the knowledge of one client never reaches another's tasks. A third client is optional.
+    description: "Only the agency name is needed: a team and a service for each client, so that the knowledge of one client never reaches another's tasks, can be added now or later."
     tags: [knowledge, org, agency]
     inputs:
-      - { name: company, label: Agency (name), type: name, default: studio }
-      - { name: companyTitle, label: Agency, type: text, default: Studio }
-      - { name: client1, label: First client (name), type: name, default: client-a }
-      - { name: client1Title, label: First client, type: text, default: Client A }
-      - { name: client1Service, label: Its service, type: name, default: client-a-site }
-      - { name: client1Repo, label: Its repository, optional: true, default: client-a/site, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
-      - { name: client2, label: Second client (name), type: name, default: client-b }
-      - { name: client2Title, label: Second client, type: text, default: Client B }
-      - { name: client2Service, label: Its service, type: name, default: client-b-shop }
-      - { name: client2Repo, label: Its repository, optional: true, default: client-b/shop, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
-      - { name: client3, label: Third client (name), type: name, optional: true, default: "", hint: "Empty: two clients." }
-      - { name: client3Title, label: Third client, type: text, optional: true, default: "" }
-      - { name: client3Service, label: Its service, type: name, optional: true, default: "" }
-      - { name: client3Repo, label: Its repository, optional: true, default: "", pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: companyTitle, label: Agency name, type: text, default: "", from: company, example: Studio }
+      - { name: company, label: Short name in the tree, type: name, default: "", from: companyTitle, section: Agency, hint: "Made from the name when left empty." }
+      - { name: client1Title, label: First client, type: text, optional: true, default: "", from: client1, section: First client, example: "Client A" }
+      - { name: client1, label: Short name in the tree, type: name, optional: true, default: "", from: client1Title, section: First client, hint: "Made from the name when left empty." }
+      - { name: client1Service, label: Its service, type: name, optional: true, default: "", requires: client1Title, section: First client, example: client-a-site }
+      - { name: client1Repo, label: Its repository, optional: true, default: "", requires: client1Service, section: First client, example: client-a/site, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: client2Title, label: Second client, type: text, optional: true, default: "", from: client2, section: Second client, example: "Client B" }
+      - { name: client2, label: Short name in the tree, type: name, optional: true, default: "", from: client2Title, section: Second client, hint: "Made from the name when left empty." }
+      - { name: client2Service, label: Its service, type: name, optional: true, default: "", requires: client2Title, section: Second client, example: client-b-site }
+      - { name: client2Repo, label: Its repository, optional: true, default: "", requires: client2Service, section: Second client, example: client-b/site, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: client3Title, label: Third client, type: text, optional: true, default: "", from: client3, section: Third client, example: "Client C" }
+      - { name: client3, label: Short name in the tree, type: name, optional: true, default: "", from: client3Title, section: Third client, hint: "Made from the name when left empty." }
+      - { name: client3Service, label: Its service, type: name, optional: true, default: "", requires: client3Title, section: Third client, example: client-c-site }
+      - { name: client3Repo, label: Its repository, optional: true, default: "", requires: client3Service, section: Third client, example: client-c/site, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name." }
+      - { name: facts, label: Add starter facts to fill in, type: bool, optional: true, default: false, section: Starter facts, hint: "Placeholders such as who approves production changes; they wait under To review until you fill them in." }
     items:
       - { template: org-company, inputs: { name: "${{ company }}", title: "${{ companyTitle }}" } }
       - { template: org-team, inputs: { name: "${{ client1 }}", title: "${{ client1Title }}", parent: "${{ company }}" } }
@@ -1388,15 +1391,16 @@ knowledge:
   - id: knowledge-service-web
     scope: team
     title: "Web service or API"
-    description: A service that answers requests, with starter facts about its deploys, runbooks and health check.
+    description: "A service that answers requests. Only its name is needed; starter facts about its deploys, runbooks and health check are optional."
     tags: [knowledge, service]
     inputs:
-      - { name: team, label: Team, type: ref, ref: OrgUnit, default: platform }
-      - { name: name, label: Name, type: name, default: api }
-      - { name: title, label: Title, type: text, default: API }
-      - { name: repo, label: Repository, optional: true, default: "", pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/api." }
-      - { name: environments, label: Environments, type: list, optional: true, default: [staging, prod] }
-      - { name: namespaces, label: Namespaces, type: list, optional: true, default: [], hint: "Kubernetes namespaces it runs in, comma separated." }
+      - { name: team, label: Team, type: ref, ref: OrgUnit, default: "" }
+      - { name: name, label: Service name, type: name, default: "", example: api }
+      - { name: title, label: Title, type: text, optional: true, default: "", from: name, section: More about it, hint: "The name when left empty." }
+      - { name: repo, label: Repository, optional: true, default: "", section: More about it, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/api." }
+      - { name: environments, label: Environments, type: list, optional: true, default: [staging, prod], section: More about it }
+      - { name: namespaces, label: Namespaces, type: list, optional: true, default: [], section: More about it, hint: "Kubernetes namespaces it runs in, comma separated." }
+      - { name: facts, label: Add starter facts to fill in, type: bool, optional: true, default: true, section: Starter facts, hint: "Placeholders about its deploys and runbooks; they wait under To review until you fill them in." }
     items:
       - { template: org-service, inputs: { name: "${{ name }}", title: "${{ title }}", team: "${{ team }}", repos: ["${{ repo }}"], environments: "${{ environments }}", namespaces: "${{ namespaces }}" } }
     facts:
@@ -1407,15 +1411,16 @@ knowledge:
   - id: knowledge-service-worker
     scope: team
     title: "Background worker"
-    description: A service that works off a queue or a schedule, with starter facts about its queue, backlog and deploys.
+    description: "A service that works off a queue or a schedule. Only its name is needed; starter facts about its queue, backlog and deploys are optional."
     tags: [knowledge, service]
     inputs:
-      - { name: team, label: Team, type: ref, ref: OrgUnit, default: platform }
-      - { name: name, label: Name, type: name, default: worker }
-      - { name: title, label: Title, type: text, default: Worker }
-      - { name: repo, label: Repository, optional: true, default: "", pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/worker." }
-      - { name: environments, label: Environments, type: list, optional: true, default: [staging, prod] }
-      - { name: namespaces, label: Namespaces, type: list, optional: true, default: [], hint: "Kubernetes namespaces it runs in, comma separated." }
+      - { name: team, label: Team, type: ref, ref: OrgUnit, default: "" }
+      - { name: name, label: Service name, type: name, default: "", example: worker }
+      - { name: title, label: Title, type: text, optional: true, default: "", from: name, section: More about it, hint: "The name when left empty." }
+      - { name: repo, label: Repository, optional: true, default: "", section: More about it, pattern: "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", patternHint: "owner/name, e.g. acme/worker." }
+      - { name: environments, label: Environments, type: list, optional: true, default: [staging, prod], section: More about it }
+      - { name: namespaces, label: Namespaces, type: list, optional: true, default: [], section: More about it, hint: "Kubernetes namespaces it runs in, comma separated." }
+      - { name: facts, label: Add starter facts to fill in, type: bool, optional: true, default: true, section: Starter facts, hint: "Placeholders about its deploys and runbooks; they wait under To review until you fill them in." }
     items:
       - { template: org-service, inputs: { name: "${{ name }}", title: "${{ title }}", team: "${{ team }}", repos: ["${{ repo }}"], environments: "${{ environments }}", namespaces: "${{ namespaces }}" } }
     facts:

@@ -259,7 +259,7 @@ export async function sample(o: { killed?: string | null; mayStart?: boolean; qu
   ];
   const vol = (base: number[]) => base.map((x) => x);
   const comps = [
-    { id: 'intake:jira:jira-platform', on: true, last: { at: now - 3 * m, ok: true }, everyMs: 5 * m, kind: 'poll', unit: 'ticket', today: { read: 14 } },
+    { id: 'intake:jira:jira-platform', on: true, last: { at: now - 3 * m, ok: true }, everyMs: 5 * m, kind: 'poll', unit: 'ticket', today: { read: 14 }, tickets: { open: 3, newToday: 1 } },
     { id: 'slack:slack-ops', on: true, last: { at: now - 1 * m, ok: true }, kind: 'filter', unit: 'message', today: { read: 52 } },
     { id: 'source:skt', on: true, last: { at: now - 4 * m, ok: true }, everyMs: 10 * m, kind: 'poll', today: { read: 6 } },
     { id: 'source:alert-prod', on: true, last: { at: now - 2 * m, ok: false, error: 'HTTP 401 from the Alertmanager API: the token was rotated' }, everyMs: 1 * m, kind: 'poll', unit: 'alert', today: { read: 9 } },

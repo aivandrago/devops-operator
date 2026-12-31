@@ -16,7 +16,7 @@ import {
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
   type Ask, type AskDraft, type OutboxDraft, type OutboxInput, type OutboxStatus, type Finding, type FindingInput, type FindingMute, type FindingLink, type ChatMessage, type ChatSummary, type ChatTags, type FindingStatus, type AskReply, type AskStatus, type Lease, type LeaseStatus, type PollerBucket, type PollerRunInput, type PollerRunRow, type PollerStats, type SessionEvent, type SessionEventInput, type SessionSummary, type StateStore, type StepRecord, type Task, type TaskState, type TaskTimes, type TaskEstimateRecord, type Watch, type WatchStatus,
   type DecisionRecord, type DecisionEvent, type DecisionInput, type DecisionStatus, type StoreHealthView, type StoreMetricsView,
-  type WorkItem, type WorkInput, type WorkChange, type WorkEvent, type WorkLink, type WorkStatus, type WorkLogInput, type WorkLogLine, type WorkLogStream, type WorkMessage, type ClusterRow, WORK_FINISHED, mergeLinks,
+  type WorkItem, type WorkInput, type WorkChange, type WorkEvent, type WorkLink, type WorkStatus, type WorkLogInput, type WorkLogLine, type WorkLogStream, type WorkMessage, type ClusterRow, type JournalCall, type JournalClaim, type JournalRow, type JournalState, WORK_FINISHED, mergeLinks,
 } from './store.js';
 
 const QUARTER = 15 * 60_000;
@@ -142,6 +142,15 @@ export class RecordStateStore implements StateStore {
     });
   }
 
+  releaseStep(key: string, owner: string, fence: number): boolean {
+    const t = this.t('once_step');
+    return this.tx((w) => {
+      const r = t.get(key);
+      if (!r || r.owner !== owner || Number(r.fence) !== fence || r.state !== 'claimed') return false;
+      return Boolean(w.delete(t, r));
+    });
+  }
+
   reopenStep(key: string): boolean { return this.reopen(key, ['failed']); }
   reopenPlanStep(key: string): boolean { return this.reopen(key, ['done', 'failed']); }
   private reopen(key: string, states: string[]): boolean {
@@ -158,6 +167,50 @@ export class RecordStateStore implements StateStore {
     const r = this.t('once_step').get(key);
     if (!r) return undefined;
     return { won: false, owner: String(r.owner), fence: Number(r.fence), state: String(r.state) as ClaimResult['state'], leaseUntil: Number(r.lease_until), result: parse(r.result) };
+  }
+
+  // ------------------------------------------------------------------ the step journal (SPEC §5.7.5)
+  /** The step's claim still held by `c` (owner and fence), read inside the transaction that writes. */
+  private holds(c: JournalClaim): boolean {
+    const r = this.t('once_step').get(c.key);
+    return !!r && r.owner === c.owner && Number(r.fence) === c.fence && r.state === 'claimed';
+  }
+
+  journalIntent(c: JournalClaim, call: JournalCall): number | undefined {
+    const t = this.t('step_journal');
+    return this.tx((w) => {
+      if (!this.holds(c)) return undefined;
+      const now = this.now();
+      const n = Math.max(0, ...this.journalRows(c.task, c.planVersion, c.step).map((r) => Number(r.n))) + 1;
+      w.insert(t, {
+        task: c.task, plan_version: c.planVersion, step: c.step, n, attempt: call.attempt, session: call.session, tool: call.tool, target: call.target ?? null,
+        tier: call.tier, args_hash: call.argsHash, args: call.args, state: 'intent', intent_at: now, fence: c.fence, expires: now + TTL.stepJournal,
+      });
+      return n;
+    });
+  }
+
+  journalResult(c: JournalClaim, n: number, outcome: { ok: boolean; result: string }): boolean {
+    const t = this.t('step_journal');
+    return this.tx((w) => {
+      const r = t.get(c.task, c.planVersion, c.step, n);
+      if (!r || r.state !== 'intent' || !this.holds(c)) return false;
+      w.update(t, r, { state: outcome.ok ? 'done' : 'error', result: outcome.result, ended_at: this.now() });
+      return true;
+    });
+  }
+
+  journalOf(task: string, planVersion: number, step: string): JournalRow[] {
+    return this.journalRows(task, planVersion, step).map((r) => ({
+      task: String(r.task), planVersion: Number(r.plan_version), step: String(r.step), n: Number(r.n), attempt: Number(r.attempt), session: String(r.session),
+      tool: String(r.tool), ...(nn(r.target) ? { target: String(r.target) } : {}), tier: String(r.tier), argsHash: String(r.args_hash), args: String(r.args),
+      state: String(r.state) as JournalState, intentAt: Number(r.intent_at), ...(nn(r.result) ? { result: String(r.result) } : {}),
+      ...(nn(r.ended_at) ? { endedAt: Number(r.ended_at) } : {}), fence: Number(r.fence),
+    }));
+  }
+
+  private journalRows(task: string, planVersion: number, step: string): Row[] {
+    return this.t('step_journal').where((r) => r.task === task && Number(r.plan_version) === planVersion && r.step === step).sort(by((r) => Number(r.n)));
   }
 
   // ------------------------------------------------------------------ deny
@@ -903,7 +956,9 @@ export class RecordStateStore implements StateStore {
       const all = this.t('chat').range('chat', { prefix: [workspace, chat] });
       const about = this.t('chat_about').get(workspace, chat);
       const unread = about ? all.filter((c) => c.role === 'agent' && Number(c.id) > Number(about.seen)).length : 0;
-      return { id: chat, title: String(all[0]?.text ?? '').slice(0, 120), at: own.reduce((m, r) => Math.max(m, Number(r.at)), 0), context: about?.context ? String(about.context) : 'question', unread };
+      const archived = about ? this.archiveOf(about) : {};
+      return { id: chat, title: String(all[0]?.text ?? '').slice(0, 120), at: own.reduce((m, r) => Math.max(m, Number(r.at)), 0), context: about?.context ? String(about.context) : 'question', unread,
+        last: all.reduce((m, r) => Math.max(m, Number(r.at)), 0), ...archived };
     });
   }
   private aboutUnique(workspace: string, by: string, context: string, except?: string): boolean {
@@ -958,6 +1013,24 @@ export class RecordStateStore implements StateStore {
   markChatSeen(workspace: string, chat: string, upTo: number): void {
     const t = this.t('chat_about');
     this.tx((w) => { const r = t.get(workspace, chat); if (r) w.update(t, r, { seen: Math.max(Number(r.seen), upTo) }); });
+  }
+  private archiveOf(r: Row): { archivedAt?: number; keptAt?: number } {
+    return { ...(nn(r.archived_at) ? { archivedAt: Number(r.archived_at) } : {}), ...(nn(r.kept_at) ? { keptAt: Number(r.kept_at) } : {}) };
+  }
+  setChatArchived(workspace: string, chat: string, by: string, at: number | null): void {
+    const t = this.t('chat_about');
+    const v = at === null ? { archived_at: null, kept_at: this.now() } : { archived_at: at, kept_at: null };
+    this.tx((w) => {
+      const r = t.get(workspace, chat);
+      if (r) { w.update(t, r, v); return; }
+      // a chat from before contexts has no row: a question, read up to its last message (as it was: no unread)
+      const last = this.t('chat').range('chat', { prefix: [workspace, chat] }).reduce((m, x) => Math.max(m, Number(x.id)), 0);
+      w.insert(t, { workspace, chat, by, context: 'question', seen: last, ...v });
+    });
+  }
+  chatArchive(workspace: string, chat: string): { archivedAt?: number; keptAt?: number } {
+    const r = this.t('chat_about').get(workspace, chat);
+    return r ? this.archiveOf(r) : {};
   }
 
   // ------------------------------------------------------------------ machines (skt-agent reports)
@@ -1646,7 +1719,7 @@ export class RecordStateStore implements StateStore {
   // ------------------------------------------------------------------ housekeeping
   sweep(): number {
     const now = this.now();
-    const pd = this.t('poller_day'), ph = this.t('poller_hour'), pr = this.t('poller_run'), seen = this.t('seen'), op = this.t('once_post'), os = this.t('once_step'), cp = this.t('checkpoints'), wl = this.t('work_log'), wi = this.t('work_items');
+    const pd = this.t('poller_day'), ph = this.t('poller_hour'), pr = this.t('poller_run'), seen = this.t('seen'), op = this.t('once_post'), os = this.t('once_step'), cp = this.t('checkpoints'), sj = this.t('step_journal'), wl = this.t('work_log'), wi = this.t('work_items');
     return this.tx((w) => {
       let n = 0;
       const dayCut = new Date(now - 90 * 86_400_000).toISOString().slice(0, 10);
@@ -1657,6 +1730,7 @@ export class RecordStateStore implements StateStore {
       for (const id of seen.rangeIds('expires', { lte: now })) n += Number(w.delete(seen, id));
       for (const r of op.where((x) => Number(x.expires) <= now)) n += Number(w.delete(op, r));
       for (const r of os.where((x) => Number(x.expires) <= now && x.state !== 'claimed')) n += Number(w.delete(os, r));
+      for (const r of sj.where((x) => Number(x.expires) <= now)) n += Number(w.delete(sj, r));
       for (const r of cp.where((x) => nn(x.expires) && Number(x.expires) <= now)) n += Number(w.delete(cp, r));
       const items = wi.where((x) => nn(x.finished) && Number(x.finished) < now - 30 * 86_400_000).map((x) => Number(x.id));
       for (const it of items) for (const id of wl.rangeIds('item', { prefix: [it] })) n += Number(w.delete(wl, id));
@@ -1679,7 +1753,7 @@ export class RecordStateStore implements StateStore {
     return { ...this.profile.health(), auditChain: this.sh.chainOn };
   }
   /** The store's page and its card in the record mode: Health's numbers, a status, the whole cluster view. */
-  storeMetrics(): StoreMetricsView { return this.profile.metrics(); }
+  storeMetrics(range: '24h' | '7d' = '24h', o: { series?: boolean } = {}): StoreMetricsView { return this.profile.metrics(range, o); }
   /** Where the store cluster's pods run (core's look at DOP_STORE_CLUSTER_PODS): shown in Health. */
   setStorePlacement(p: { pods: number; ready: number; nodes: number; error?: string }): void { this.profile.placement = p; }
 

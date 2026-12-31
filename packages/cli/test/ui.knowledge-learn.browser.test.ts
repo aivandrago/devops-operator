@@ -33,7 +33,14 @@ async function world() {
     const r = await fetch(url + path, { method, headers: { Authorization: `Bearer ${anna}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return await r.json() as any;
   };
-  return { url, anna, call, data: join(dir, 'data'), stop: async () => { ac.abort(); await done; } };
+  // a person signed in (a cookie): only a person archives, rejects or edits facts; an API token gets 403
+  const cookie = (await fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: anna }) })).headers.get('set-cookie')!.split(';')[0]!;
+  const person = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(url + path, { method, headers: { Cookie: cookie, 'X-DOP': '1', 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
+    return await r.json() as any;
+  };
+  return { url, anna, call, person, data: join(dir, 'data'), stop: async () => { ac.abort(); await done; } };
 }
 
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }); };
@@ -68,8 +75,8 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
     const b = await chromium.launch();
     const errors: string[] = [];
     try {
-      const made = await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } });
-      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.call('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
+      const made = await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: 'acme/shop', facts: true } });
+      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.person('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
       seed(w.data);
       const page = await b.newPage({ viewport: { width: 1360, height: 900 } });
       page.on('pageerror', (e) => errors.push(e.message));
@@ -209,7 +216,7 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
     const b = await chromium.launch();
     const errors: string[] = [];
     try {
-      await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } });
+      await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: 'acme/shop', facts: true } });
       seed(w.data);
       const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
       page.on('pageerror', (e) => errors.push(e.message));
@@ -295,7 +302,7 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
       await page.goto(`${w.url}/#config/new/for/knowledge`);
       await page.click('[data-add-more] > summary');
       await page.click('[data-add-starter] [data-knowledge-template=knowledge-small-company]');
-      await page.waitForSelector('[data-summary] [data-plan-item]');
+      await page.waitForSelector('[data-summary] h3');
       // no "← Back to …" line, after a click or a typed address (owner 2026-12-22)
       expect(await page.locator('[data-nav-back]').count()).toBe(0);
       await page.goto(`${w.url}/#knowledge/tree`);

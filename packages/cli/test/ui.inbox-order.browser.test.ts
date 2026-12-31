@@ -40,7 +40,14 @@ async function world() {
     const r = await fetch(url + path, { method, headers: { Authorization: `Bearer ${anna}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() as any };
   };
-  return { url, anna, call, data: join(dir, 'data'), stop: async () => { ac.abort(); await done; } };
+  // a person signed in (a cookie): only a person archives, rejects or edits facts; an API token gets 403
+  const cookie = (await fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: anna }) })).headers.get('set-cookie')!.split(';')[0]!;
+  const person = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(url + path, { method, headers: { Cookie: cookie, 'X-DOP': '1', 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
+    return await r.json() as any;
+  };
+  return { url, anna, call, person, data: join(dir, 'data'), stop: async () => { ac.abort(); await done; } };
 }
 
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }); };
@@ -97,8 +104,8 @@ describe.runIf(!!PW)('Needs you: Approve above Answer, knowledge in one click', 
     const b = await chromium.launch();
     const errors: string[] = [];
     try {
-      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } })).body;
-      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.call('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
+      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: 'acme/shop', facts: true } })).body;
+      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.person('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
       const id = seed(w.data);
       // the order and the knowledge, as core gives them
       const ib = (await w.call('GET', '/api/inbox')).body;

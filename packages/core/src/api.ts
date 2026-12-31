@@ -9,8 +9,9 @@
  * - Nothing secret is served: the catalogue and the connections have names and public fields only, and audit rows are redacted when written.
  */
 import type { PoolView } from './placement.js';
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { profileFile } from '@devops-operator/state';
+import { createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { canonicalJson, profileFile } from '@devops-operator/state';
+import { basename } from 'node:path';
 import http from 'node:http';
 import type net from 'node:net';
 import { jsonSchemas, type Agent, type Catalogue, type Credential, type Intake, type ModelConfig, type ModelProvider, type PermissionRule, type Policy, type Source, type ToolServer, type Workspace } from '@devops-operator/resources';
@@ -28,7 +29,7 @@ import { servicesView } from './services.js';
 import { agentToolRows, builtinServers, builtinSpec, levelOf, presetOf, swappedBy, withLevel, type AgentToolRow } from './agent-tools.js';
 import { agentChangeSet, ChangeError, type AgentChange } from './agent-page.js';
 import { SYSTEMS, connectionCards, planBundle, removalPlan, signInHow, systemOf, systemsView, type BundleContext, type BundleRequest, type ConnectionCard, type ReadState, type SystemsView } from './connect-system.js';
-import type { ConnectionService } from './connection-service.js';
+import { connectionChangers, type ClaudeStatus, type ConnectionService } from './connection-service.js';
 import { People, PERSON_NAME, type UserDirectory } from './people.js';
 import { dayView, fleetView, improveView } from './views.js';
 import { type AuditTaskIndex, auditKinds, auditTasks, auditTop } from './audit-scan.js';
@@ -38,6 +39,7 @@ import { Estimates, etaText, playbookEstimate, type EtaView } from './estimates.
 import { agentStats } from './agent-stats.js';
 import { ticketTracker, type Tracker } from './tracker.js';
 import { ChatError, isTaskKey, type CardViewer, type ChatService } from './chat.js';
+import { activeAllowance, AllowanceError, allowanceView, endAllowance } from './task-allowance.js';
 import { AccessError, accessCard, checkRequest, requestOfCredential, type AccessCard, type AccessCredential, type AccessRequest } from './access.js';
 import { checkRules, cleanupChange, cleanupSuggestions, permissionHits, PermissionError, ruleFromCard, ruleId, ruleView, STARTER_PERMISSIONS, testCommand, withRules } from './permissions.js';
 import { parseArgv } from './ssh-tools.js';
@@ -78,7 +80,8 @@ import { ReceiverSeen } from './receiver.js';
 import { componentsHealth } from './components.js';
 import { ProfileError, PROFILE_COPY_KINDS, profileTier, type ProfileManager } from './profiles.js';
 import type { KnowledgeView } from './knowledge-view.js';
-import { KnowledgeTransferError } from './knowledge-transfer.js';
+import { IMPORT_BODY_BYTES, IMPORT_FILE_BYTES, KnowledgeTransferError } from './knowledge-transfer.js';
+import { PART_KINDS, type PartKind } from './knowledge-doc-import.js';
 import { FACT_FILTERS, FACT_GROUPS, type FactFilter, type FactGroup } from './knowledge-node.js';
 import { nodeOfContext, type KnowledgeChat } from './knowledge-chat.js';
 import { factOfMessage, pickNode, RememberError, type ChatMemory, type RememberCard } from './knowledge-remember.js';
@@ -108,7 +111,7 @@ import { AutoFixer, AutofixError, WEEK_DAYS, failureNeeds, fixLine, type Autofix
 import { TaskCloseError, TaskCloser, bulkKeys, closedOf, closedTasks } from './task-close.js';
 import { isProdEnv, needOrderView, sortNeeds } from './needs-order.js';
 import { KnowledgeError, StateError, storeAway } from '@devops-operator/state';
-import { SoloError, soloState, type SoloApproval, type SoloState } from './solo.js';
+import { SoloError, checkSolo, soloState, type SoloApproval, type SoloState } from './solo.js';
 import { twoPersonRule, type TwoPersonRule } from './two-person.js';
 import { DbError, type DbService } from './db-service.js';
 import { DopMcpServer, McpToolError, isMcpScope, STATIC_SCOPES, READ_SCOPES, type McpActor, type McpBackend, type McpScope, type McpVoice, type RpcMessage } from './mcp-server.js';
@@ -116,6 +119,7 @@ import { levelScopes, type OAuthStore } from './oauth.js';
 import { OAuthHttp } from './oauth-http.js';
 import { Confirmations, ConfirmError, matchStep, matchTask, spokenAgo, spokenList, spokenTask, type VoiceAnswer } from './voice.js';
 import { SeatError, isSeat, refuseSeat } from './seats.js';
+import { ClaudeNotConnectedError } from './model.js';
 import { DecisionError, Decisions, type DecisionAsk } from './decisions.js';
 import { ASK_KINDS, AskError, askView, asksOfRows, gapsOfNode, getAsk } from './task-knowledge.js';
 import { STARTER_DOC_SITES, taskKnowledge } from './doc-fetch.js';
@@ -125,12 +129,15 @@ import { makeRedactor } from './redact.js';
 import type { HyperhandsLink } from './hyperhands.js';
 import { DeviceError, DeviceLogins, type DeviceView } from './devices.js';
 import { ClusterError, ClusterHub } from './cluster-hub.js';
+import { LinkError, type LinkHub } from './link-hub.js';
+import { LinkMove, LinkMoveError } from './link-move.js';
 import { operatorSummary } from './operator-summary.js';
 import { dashboardUrl } from './links.js';
 import { MonError, downsample, labelText, stats, type MonitoringService } from './monitoring.js';
 import { sameWorkspace, workspaceAliases } from './profile-rename.js';
 import { PrefError, type UiPrefs } from './prefs.js';
 import { TransferError, type ProfileTransfer } from './profile-transfer.js';
+import { SecondApprovals, SecondError, type SecondRequest } from './second-approval.js';
 import { DiscoverError, type DiscoverService } from './discover-service.js';
 import { CliCredsError, type CliCredsService } from './cli-creds-service.js';
 import { CredsFileLockedError, type CredsFileService } from './creds-file-service.js';
@@ -167,7 +174,33 @@ const SIGNIN_FAILED = /^(Your (Jira|Slack) sign-in|Jira refused the comment from
 
 // ---------------------------------------------------------------- tokens
 
-interface TokenEntry { name: string; hash: string; roles?: string[]; created: number }
+interface TokenEntry { name: string; hash: string; roles?: string[]; created: number; /** The seal of name, hash, roles and time (TokenSeal). */ mac?: string }
+
+/**
+ * The seal of a token file (owner 2026-12-31): each entry's name, hash, roles and time bound by an HMAC under a key
+ * derived from the install's master key, so a role written into the store by hand is refused (fails closed). The mark
+ * that the file was sealed is kept outside the file (the profile's config meta): an entry without a seal after that is
+ * not a token. The first start with the key seals the entries already there. Additive: an older dop reads the file as
+ * before and ignores the seals (a rollback); a token it adds meanwhile has none and is refused after the roll forward.
+ */
+export interface TokenSeal {
+  /** The install's master key (the credential store's), or undefined when this process has none. */
+  key(): Buffer | undefined;
+  /** Has this file been sealed? */
+  sealed(): boolean;
+  markSealed(): void;
+  /**
+   * May this process seal the file (serve, which holds the key the tokens are checked with)? false for a command
+   * (`dop admin api token add|ls`): it may run with another key, or none, and must never mark the file sealed.
+   */
+  writer?: boolean;
+  /**
+   * API tokens only (owner 2026-12-31): a token's name never counts as a role where its role is asked for, so a token
+   * made before with no roles, whose name was its role, gets its name as an explicit, sealed role once (`done`/`mark`:
+   * the mark of that step, outside the file). A token edited by hand gets nothing: only entries whose seal holds.
+   */
+  nameRoles?: { done(): boolean; mark(): void };
+}
 
 const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -178,7 +211,67 @@ export class ApiTokens {
   /** Tokens of this run only (from the environment, or made at the start): in memory, never written to the file. */
   private readonly run: TokenEntry[] = [];
 
-  constructor(private readonly path: string, private readonly now: () => number = Date.now) {}
+  constructor(private readonly path: string, private readonly now: () => number = Date.now, private readonly seal?: TokenSeal) {}
+
+  private macKey(): Buffer | undefined {
+    let k: Buffer | undefined;
+    try { k = this.seal?.key(); } catch { return undefined; }
+    if (!k || k.length !== 32) return undefined;
+    return Buffer.from(hkdfSync('sha256', k, Buffer.alloc(0), `devops-operator/api-tokens/v1/${basename(this.path)}`, 32));
+  }
+
+  private macOf(key: Buffer, e: TokenEntry): string {
+    return createHmac('sha256', key).update(canonicalJson({ name: e.name, hash: e.hash, roles: e.roles ?? [], created: e.created })).digest('base64url');
+  }
+
+  private sealOk(key: Buffer, e: TokenEntry): boolean {
+    const want = Buffer.from(this.macOf(key, e));
+    const got = Buffer.from(e.mac ?? '');
+    return got.length === want.length && timingSafeEqual(got, want);
+  }
+
+  /**
+   * The first start with the key: every entry of the file sealed as it is now, and the file marked sealed. Nothing when
+   * there is no seal, no key, or it is sealed already. Returns how many entries were sealed.
+   */
+  sealAll(): number {
+    const key = this.macKey();
+    if (!this.seal || this.seal.writer === false || !key || this.seal.sealed()) return 0;
+    const list = this.read().map((e) => ({ ...e, mac: this.macOf(key, e) }));
+    // a process that only reads the profile (a command while serve runs) cannot seal: the writer does at its start
+    try { if (list.length) this.write(list); this.seal.markSealed(); } catch { return 0; }
+    this.nameRolesOnce();
+    return list.length;
+  }
+
+  /**
+   * Once, after the seal (see TokenSeal.nameRoles): each sealed token with no roles gets its name as its role, sealed
+   * again. Returns the names it changed; nothing for a command, without the key, or when done before.
+   */
+  nameRolesOnce(): string[] {
+    const n = this.seal?.nameRoles;
+    const key = this.macKey();
+    if (!this.seal || !n || this.seal.writer === false || !key || !this.seal.sealed() || n.done()) return [];
+    const changed: string[] = [];
+    const list = this.read().map((e) => {
+      if ((e.roles ?? []).length || !this.sealOk(key, e)) return e;
+      changed.push(e.name);
+      const x: TokenEntry = { ...e, roles: [e.name] };
+      return { ...x, mac: this.macOf(key, x) };
+    });
+    try { if (changed.length) this.write(list); n.mark(); } catch { return []; }
+    return changed;
+  }
+
+  /** The entries that count: all of them before the file is sealed; after, only those whose seal holds. */
+  private trusted(): TokenEntry[] {
+    if (!this.seal) return this.read();
+    if (!this.seal.sealed()) { this.sealAll(); if (!this.seal.sealed()) return this.read(); }
+    const key = this.macKey();
+    if (!key) return [];
+    // read after the seal: the first look seals the file first
+    return this.read().filter((e) => this.sealOk(key, e));
+  }
 
   /** Accept a token while this process runs. Without one a random token is made and returned. */
   forThisRun(name: string, roles: string[] = [], token?: string): string {
@@ -203,8 +296,15 @@ export class ApiTokens {
   add(name: string, roles: string[] = [], prefix = 'dop_'): string {
     if (!TOKEN_NAME.test(name)) throw new Error('a token name is a person or role name: letters, digits, . _ -');
     const token = `${prefix}${randomBytes(24).toString('base64url')}`;
+    // the entries there keep their own seals (a broken one is not made good by writing the file again). Only a file
+    // marked sealed gets a sealed entry: before, it is added as it is and serve seals the file at its next start with
+    // its own key (a command run with another key, or none, never marks it)
     const list = this.read().filter((e) => e.name !== name);
-    list.push({ name, hash: hashOf(token), ...(roles.length ? { roles } : {}), created: this.now() });
+    const e: TokenEntry = { name, hash: hashOf(token), ...(roles.length ? { roles } : {}), created: this.now() };
+    const sealed = !!this.seal?.sealed();
+    const key = sealed ? this.macKey() : undefined;
+    if (sealed && !key) throw new Error('the key of the credential store is missing: a new token cannot be sealed (give --store-key or DOP_STORE_KEY_FILE)');
+    list.push(key ? { ...e, mac: this.macOf(key, e) } : e);
     this.write(list);
     return token;
   }
@@ -217,24 +317,26 @@ export class ApiTokens {
     return true;
   }
 
-  list(): { name: string; roles: string[]; created: number }[] {
-    return this.read().map((e) => ({ name: e.name, roles: e.roles ?? [], created: e.created }));
+  /** Every entry of the file; `unsealed`: its seal does not hold, so it is not a token (changed outside dop). */
+  list(): { name: string; roles: string[]; created: number; unsealed?: true }[] {
+    const ok = new Set(this.trusted());
+    return this.read().map((e) => ({ name: e.name, roles: e.roles ?? [], created: e.created, ...(this.seal && ![...ok].some((x) => x.hash === e.hash && x.name === e.name) ? { unsealed: true as const } : {}) }));
   }
 
   /** The names and roles of every token taken now: those kept and those of this run only (forThisRun), never a hash. */
   roles(): { name: string; roles: string[] }[] {
-    return [...this.run, ...this.read()].map((e) => ({ name: e.name, roles: e.roles ?? [] }));
+    return [...this.run, ...this.trusted()].map((e) => ({ name: e.name, roles: e.roles ?? [] }));
   }
 
   /** The token with this hash, while it still exists: a session made with a removed or rotated token ends with it. */
   byHash(hash: string): { name: string; roles: string[] } | undefined {
-    const e = [...this.run, ...this.read()].find((x) => x.hash === hash);
+    const e = [...this.run, ...this.trusted()].find((x) => x.hash === hash);
     return e ? { name: e.name, roles: e.roles ?? [] } : undefined;
   }
 
   verify(token: string): { name: string; roles: string[] } | undefined {
     const h = Buffer.from(hashOf(token), 'hex');
-    const e = [...this.run, ...this.read()].find((x) => { const b = Buffer.from(x.hash, 'hex'); return b.length === h.length && timingSafeEqual(b, h); });
+    const e = [...this.run, ...this.trusted()].find((x) => { const b = Buffer.from(x.hash, 'hex'); return b.length === h.length && timingSafeEqual(b, h); });
     return e ? { name: e.name, roles: e.roles ?? [] } : undefined;
   }
 }
@@ -356,6 +458,8 @@ export interface ApiOptions {
   issuer?: OidcIssuer;
   /** Own models and routing (SPEC §5.1.1): Settings → Agents & models, the health check of a ModelProvider. */
   models?: Pick<RoutedModel, 'view' | 'check'>;
+  /** This profile's Claude sign-in state (ConnectionService.claudeStatus); only when the model is Claude. */
+  claudeStatus?: () => ClaudeStatus;
   health?: () => CredentialProbe[];
   /** Shared with the other profiles of this server. */
   sessions?: Sessions;
@@ -428,12 +532,23 @@ export interface ApiOptions {
   /** Other clusters through the DOP Cluster Agent (cluster-hub.ts, SPEC §5.10.16). Without it /api/clusters and /api/cluster-agent/… answer 404. */
   clusters?: ClusterHub;
   /**
+   * dop link (link-hub.ts, SPEC §9.1.9): a person's laptop runs their tasks' commands with credentials that stay on it.
+   * /api/link/v1/… (a terminal signed in as the person, the calls signed with the link's key) and GET /api/me/link.
+   * Without it those answer 404.
+   */
+  links?: LinkHub;
+  /**
    * Per-person UI preferences (prefs.ts, SPEC §11.5), shared by the profiles of one server: GET/PUT /api/me/prefs.
    * Without it those answer 404 and the dashboard keeps its choices in the browser.
    */
   prefs?: UiPrefs;
   /** Profile export and import (profile-transfer.ts, docs/profile-export.md): /api/profile/export|import… */
   transfer?: ProfileTransfer;
+  /**
+   * Where the requests that wait for a second person are kept (second-approval.ts: an export with secrets, a new invite
+   * for a person who signs in already): the profile's `second-approvals.json`. Without it they are kept in memory.
+   */
+  secondPath?: string;
   /** Sources → Discover (discover-service.ts, docs/discover.md): /api/discover… */
   discover?: DiscoverService;
   /** Credentials from the person's own CLIs, with consent (cli-creds-service.ts, docs/cli-credentials.md): /api/cli-creds… */
@@ -531,6 +646,8 @@ export class ApiServer {
   private readonly pollers: Pollers;
   /** Decisions (SPEC §5.15): questions for this profile's people, asked through MCP, answered in the Inbox. */
   readonly decisions: Decisions;
+  /** Requests that wait for a second person (second-approval.ts). */
+  readonly second: SecondApprovals;
   /** The work board "Our development" (SPEC §5.16): what the team's helpers report they work on, through MCP. */
   readonly work: WorkBoard;
   /** Ends every waiting request (a decision's long poll) when the server closes. */
@@ -545,6 +662,7 @@ export class ApiServer {
   constructor(private readonly o: ApiOptions) {
     this.now = o.now ?? Date.now;
     this.work = new WorkBoard({ store: o.store, workspace: o.workspace, now: this.now, proposal: (id) => o.settings?.proposalStatus(id) });
+    this.second = new SecondApprovals({ workspace: o.workspace, store: o.store, now: this.now, ...(o.secondPath ? { path: o.secondPath } : {}) });
     this.decisions = new Decisions({ store: o.store, workspace: o.workspace, now: this.now, defaults: () => (this.twoPerson().on ? [...(this.policySpec()?.approvers?.W1 ?? []), ...(o.soloOwner ? [o.soloOwner] : [])] : []) });
     this.filer = o.filer ?? new FindingFiler(o.store);
     this.mutes = new FindingMutes({ store: o.store, workspace: o.workspace, now: this.now });
@@ -919,6 +1037,18 @@ export class ApiServer {
     }
   }
 
+  /**
+   * This profile's Claude state (ConnectionService.claudeStatus), for Inbox → Needs you ("Connect Claude") and the
+   * banners: only when Claude cannot sign in, unless `always`. Each profile connects its own Claude (owner 2026-12-31).
+   */
+  private claudeNeed(always = false): { claude?: ClaudeStatus } {
+    if (!this.o.claudeStatus) return {};
+    try {
+      const c = this.o.claudeStatus();
+      return always || c.state !== 'connected' ? { claude: c } : {};
+    } catch { return {}; }
+  }
+
   private connections(): ConnectionService {
     if (!this.o.connections) throw new HttpError(409, 'connections are not available on this server');
     return this.o.connections;
@@ -1152,6 +1282,8 @@ export class ApiServer {
       triage: this.triageView(key),
       // how long its question waits, the reminders sent, who else was asked, when it pauses (SPEC §7.4)
       questionWait: this.questionWaits().find((w) => w.task === key) ?? null,
+      // "Allow all for this task" in force: W1 on which hosts, until when (the header shows it with End)
+      allowance: (() => { const a = activeAllowance(store, this.o.workspace, `task:${key}`); return a ? allowanceView(a) : null; })(),
       // a person paused it (SPEC §5.13): who, when, at which step, and whether the step already waits for Resume
       paused: (() => { try { return this.o.operator.pauseState(key) ?? null; } catch { return null; } })(),
       // what people wrote to the agent that it has not read yet
@@ -1516,6 +1648,9 @@ export class ApiServer {
     if (nd) return this.knowledgeNode(k, nd[1]!, decodeURIComponent(nd[2]!), url, who);
     const sv = /^\/api\/knowledge\/services\/([a-z0-9-]+)$/.exec(p);
     if (sv) return k.service(sv[1]!);
+    // a node's archive: what it takes with it (?node=), and the archives not restored yet
+    if (p === '/api/knowledge/nodes/archive') { const node = url.searchParams.get('node') ?? ''; if (!node) throw new HttpError(400, 'node'); return k.nodeArchiver().plan(node); }
+    if (p === '/api/knowledge/nodes/archived') return k.nodeArchiver().archived();
     const fh = /^\/api\/knowledge\/facts\/(\d+)\/history$/.exec(p);
     if (fh) return k.history(Number(fh[1]));
     throw new HttpError(404, 'not found');
@@ -1551,7 +1686,12 @@ export class ApiServer {
     // the questions this person asked about it (their conversation about the node), for "Earlier questions about this"
     const chat = who && this.o.chat && this.o.knowledgeChat ? this.o.store.chatAbout(this.o.workspace, who.name, `node:${v.entity.id}`) : undefined;
     const earlier = chat && who ? this.o.knowledgeChat!.earlier(who.name, chat) : [];
-    return { ...v, findings, counts: { ...v.counts, findings: findings.length }, chat: { on: !!(this.o.chat && this.o.knowledgeChat), id: chat ?? null, earlier }, gaps: gapsOfNode(this.o.operator.gaps(), v.entity.id) };
+    // the Service or OrgUnit resource it is made of (⋯ → Settings of this node…): this profile's, else the shared one
+    const ck = v.entity.kind === 'service' ? 'Service' : ['company', 'department', 'team'].includes(v.entity.kind) ? 'OrgUnit' : null;
+    const cn = v.entity.id.replace(/^(service|org):/, '');
+    const ce = ck ? this.catalogue.entries.find((e) => e.kind === ck && e.name === cn && e.workspace === this.o.workspace && e.resource) ?? this.catalogue.entries.find((e) => e.kind === ck && e.name === cn && !e.workspace && e.resource) : undefined;
+    const config = ce ? { kind: ck!, name: cn, shared: !ce.workspace } : null;
+    return { ...v, config, findings, counts: { ...v.counts, findings: findings.length }, chat: { on: !!(this.o.chat && this.o.knowledgeChat), id: chat ?? null, earlier }, gaps: gapsOfNode(this.o.operator.gaps(), v.entity.id) };
   }
 
   /** Settings → Knowledge → Allowed doc sites: the Policy's list in force, the starter list, a change that waits. */
@@ -1613,6 +1753,8 @@ export class ApiServer {
     }
     if (p === '/api/knowledge/quick/answer') return this.o.autoApply ? this.o.autoApply.answer(by, b) : this.quickOf().answer(by, b);
     if (p === '/api/knowledge/quick/undo-auto') return this.deskOf().undoAccepted(by, b);
+    // Confirm all from an import, on this page, matching the filter (owner 2026-12-31): one request, Undo per batch; a person only (the guard above)
+    if (p === '/api/knowledge/quick/confirm-all') return this.deskOf().confirmAll(by, b);
     // what dop added by itself, seen and fine (Undo per item: undo); a person only (the guard above)
     if (p === '/api/knowledge/quick/seen') return this.deskOf().markSeen(by, b);
     // Check all N (SPEC §5.22.8): the looks again for every waiting fact; what passes is added as this person's answer
@@ -1662,6 +1804,9 @@ export class ApiServer {
     if (p === '/api/knowledge/facts/fill') return k.fillMany(by, b.items);
     const fa = /^\/api\/knowledge\/facts\/(\d+)$/.exec(p);
     if (fa && b.action === 'fill') return k.fill(by, Number(fa[1]), { answers: b.answers, text: b.text });
+    // Archive (retire a confirmed fact, reject a proposed one): its id comes back for Undo; restore puts it back as it was
+    if (fa && (b.action === 'retire' || b.action === 'reject')) { const r = k.archiveFact(by, Number(fa[1]), b.action as 'retire' | 'reject'); return { ...r.fact, archive: r.archive }; }
+    if (fa && b.action === 'restore') { const r = k.restoreFact(by, Number(fa[1]), Number.isInteger(b.archive) ? b.archive as number : undefined); return { ...r.fact, archive: r.archive, restored: true }; }
     if (fa) return k.act(by, Number(fa[1]), { ...(str('day') ? { day: str('day')! } : {}), ...(str('action') ? { action: str('action')! } : {}), ...(typeof b.text === 'string' ? { text: b.text } : {}), ...(str('node') ? { node: str('node')! } : {}), ...(typeof b.always === 'boolean' ? { always: b.always } : {}), ...(typeof b.expires === 'number' || b.expires === null ? { expires: b.expires as number | null } : {}), ...(str('service') ? { service: str('service')! } : {}), ...(str('task') && isTaskKey(str('task')!) ? { task: str('task')! } : {}) });
     // the learn step: a person decides on a learned node or edge; a backfill over finished work (within the budget)
     const ld = /^\/api\/knowledge\/learned\/(\d+)$/.exec(p);
@@ -1755,7 +1900,7 @@ export class ApiServer {
     const outbox = store.listOutbox({ workspace: this.o.workspace, status: 'draft' }).filter((d) => !waiting.has(d.id) && !isAutoDraftMoot(d, (id) => store.getFinding(id))).map((d) => this.outboxView(d));
     // Ward's findings that are new or changed since a person marked them seen, by rank (SPEC §5.11.2)
     const sec = this.securityInbox();
-    return { approvals, sshCommands: this.o.chat?.sshPending() ?? [], sql: this.o.db?.pending() ?? [], issues, security: sec.items, securityMore: sec.more, securityMuted: sec.muted, blocked, needsPlaybook, waitingQuestions, asks, outbox, answeredAutomatically: answered, config: this.o.settings?.proposals({ open: !this.twoPerson().on }) ?? [], profiles: (this.o.profiles?.waiting(this.o.workspace) ?? 0) + (this.o.transfer?.requests({ open: true }).length ?? 0), killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
+    return { approvals, sshCommands: this.o.chat?.sshPending() ?? [], sql: this.o.db?.pending() ?? [], issues, security: sec.items, securityMore: sec.more, securityMuted: sec.muted, blocked, needsPlaybook, waitingQuestions, asks, outbox, answeredAutomatically: answered, config: this.o.settings?.proposals({ open: !this.twoPerson().on }) ?? [], profiles: (this.o.profiles?.waiting(this.o.workspace) ?? 0) + (this.o.transfer?.requests({ open: true }).length ?? 0) + this.second.list({ open: true, kind: 'export-secrets' }).length, killed: store.isDenied([`workspace:${this.o.workspace}`]) ?? null };
   }
 
   /** Open Ward findings new or changed since seen: critical first, then by Ward's rank; at most 20 shown. */
@@ -3133,10 +3278,22 @@ export class ApiServer {
     if (!who) throw new HttpError(401, 'an API token is needed (dop admin api token add <name>)');
     if (method !== 'GET' && who.via === 'cookie' && req.headers['x-dop'] !== '1') throw new HttpError(403, 'missing X-DOP header');
     const roles = [who.name, ...who.roles];
+    // dop link (SPEC §9.1.9): the person's own terminal only; it changes no setting, so an ended licence does not stop it
+    const lk = /^\/api\/link\/v1\/(hello|poll|report|bye)$/.exec(p);
+    if (lk) return this.linkApi(req, res, method, lk[1] as 'hello' | 'poll' | 'report' | 'bye', who);
+    if (p === '/api/me/link') {
+      if (method !== 'GET') throw new HttpError(405, 'GET', { Allow: 'GET' });
+      if (!this.o.links) return { off: true, link: null };
+      const L = this.o.links;
+      const movable = this.personSession(who) && this.o.settings ? this.linkMove().movable(who.name) : [];
+      return { off: false, me: who.name, link: L.view(who.name) ?? null, movable, delegation: !!L.delegationAllowed(), delegations: L.delegations(who.name), delegatedToMe: L.delegatedToMe(who.name) };
+    }
     // an ended licence or trial: reading, signing out and stopping things still work, nothing else changes
     const ro = method !== 'GET' && this.o.licence ? readOnlyReason(this.o.licence()) : undefined;
     if (ro && !(p === '/api/kill' || p === '/api/knowledge/export' || p === '/api/chat/stop' || /^\/api\/tasks\/[^/]+\/stop$/.test(p))) throw new HttpError(402, ro);
 
+    // My laptop: Move to my laptop changes a Credential, a delegation a grant: not with an ended licence
+    if (p.startsWith('/api/me/link/')) return this.linkMine(req, method, p, who, roles);
     if (p === '/api/me/prefs' || p.startsWith('/api/profile/')) return this.personal(req, method, p, url, who, roles);
     if (p === '/api/me/signins' || p.startsWith('/api/me/signins/')) return this.signinsApi(req, method, p, who, roles);
     // knowledge export and import (knowledge-transfer.ts, docs/knowledge-export.md): a person of the profile only
@@ -3475,7 +3632,7 @@ export class ApiServer {
         // each waiting command card says whether this person may approve it here, and how (cardApproval)
         const cv = this.cardViewer(who);
         const chat = this.o.chat;
-        const sshCommands = chat ? ib.sshCommands.map((c) => ({ ...c, ...chat.cardView(c, cv) })) : ib.sshCommands;
+        const sshCommands = chat ? ib.sshCommands.map((c) => ({ ...c, ...chat.cardView(c, cv, c.chat) })) : ib.sshCommands;
         // the sign-ins found on this person's machine, as cards (docs/cli-credentials.md): only a person connects them
         let cliCreds: unknown[] = [];
         try { cliCreds = this.o.cliCreds && !isSeat(who.name) && !who.roles.some(isSeat) ? this.o.cliCreds.inbox({ canConnect: this.directPerson(who) }) : []; } catch { /* left out */ }
@@ -3497,7 +3654,7 @@ export class ApiServer {
             ...questions.map((q) => q.task), ...ib.outbox.map((d) => d.task ?? ''), ...(failures as { task?: string }[]).map((x) => x.task ?? '')]);
           whyNeeds = [...this.whyAll().values()].filter((w) => needsPerson(w) && !listed.has(w.task)).map((w) => ({ task: w.task, title: store.getTask(w.task)?.title ?? w.task, why: w }));
         } catch { /* left out */ }
-        return { ...ib, failures, failuresFixed, whyNeeds, cliCreds, credsFile, sshCommands, ...(this.o.settings ? { config: this.o.settings.proposals({ open: pv.open, viewer: pv }) } : {}), decisions: open.filter((d) => d.you), decisionsOthers: open.filter((d) => !d.you).length, decided: answered, work, knowledgeQuick, knowledgeAuto, knowledgeNeeds, knowledgeDesk, questions, questionsAnswered, needOrder: needOrderView() };
+        return { ...ib, failures, failuresFixed, whyNeeds, cliCreds, credsFile, sshCommands, ...(this.o.settings ? { config: this.o.settings.proposals({ open: pv.open, viewer: pv }) } : {}), decisions: open.filter((d) => d.you), decisionsOthers: open.filter((d) => !d.you).length, decided: answered, work, knowledgeQuick, knowledgeAuto, knowledgeNeeds, knowledgeDesk, questions, questionsAnswered, needOrder: needOrderView(), ...this.claudeNeed() };
       }
       if (p === '/api/work') {
         const group = url.searchParams.get('status') ?? 'active';
@@ -3576,7 +3733,8 @@ export class ApiServer {
       if (p === '/api/chat/issue/labels') return this.issuing(async (x) => ({ labels: await x.labels(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
       if (p === '/api/chat/issue/assignees') return this.issuing(async (x) => ({ assignees: await x.assignees(url.searchParams.get('target') ?? '', url.searchParams.get('repo') ?? undefined) }));
       const ch = /^\/api\/chat(?:\/([0-9a-f-]{36}))?$/.exec(p);
-      if (ch) return this.chatting((c) => (ch[1] ? c.get(ch[1], who.name, true, this.cardViewer(who)) : c.list(who.name, url.searchParams.get('tag') || undefined)));
+      // ?archived=1: the conversations out of the list (archived by hand, or a finished task's after spec.chat.keepDoneDays)
+      if (ch) return this.chatting((c) => (ch[1] ? c.get(ch[1], who.name, true, this.cardViewer(who)) : c.list(who.name, url.searchParams.get('tag') || undefined, { archived: url.searchParams.get('archived') === '1' })));
       if (p === '/api/operators/catalog') {
         const have = this.settings().list().filter((x) => x.kind === 'Source');
         // a Source that is only proposed (its first version waits for approval): Connect again would only hit it
@@ -3594,7 +3752,9 @@ export class ApiServer {
       const od = /^\/api\/operators\/([a-z0-9-]+)\/(dashboard|settings)$/.exec(p);
       if (od) return this.operatorPage(od[1]!, od[2] as 'dashboard' | 'settings');
       if (p === '/api/connections') return { providers: this.connections().providers(), connections: this.connections().list(), intakes: this.connections().intakes(), placeholders: this.o.profiles?.info(this.o.workspace)?.placeholders ?? [] };
-      if (p === '/api/models') return this.o.models?.view() ?? { ...modelsInForce(this.catalogue, this.o.workspace), providers: [] };
+      if (p === '/api/models') return { ...(this.o.models?.view() ?? { ...modelsInForce(this.catalogue, this.o.workspace), providers: [] }), ...this.claudeNeed(true) };
+      // whether this profile's model can sign in to Claude: the banners of Knowledge import and the Chat
+      if (p === '/api/claude') return this.claudeNeed(true).claude ?? { state: 'unknown' };
       if (p === '/api/monitoring') return { enabled: !!this.o.monitoring?.enabled, connections: this.o.monitoring?.connections() ?? [] };
       if (p === '/api/cloud') {
         const c = this.o.cloud;
@@ -3616,14 +3776,18 @@ export class ApiServer {
         const cred = url.searchParams.get('credential') ?? '';
         if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(cred)) throw new HttpError(400, 'credential is the name of a gitea-token, github-token or github-app Credential');
         const cs = this.connections();
-        cs.mayChange(who.name, who.roles);
+        cs.mayChange(who.name, who.roles, this.callerKind(who));
         const type = cs.credentialType(cred);
         try { return type === 'github-token' || type === 'github-app' ? await cs.githubAvailable(cred) : { host: 'gitea', ...await cs.giteaAvailable(cred) }; } catch (e) { throw new HttpError(409, (e as Error).message); }
       }
       // what the load migrated in memory (resources merge-gitea.ts): the documents as written are not changed
       if (p === '/api/config/migrations') { const m = this.catalogue.migrations; const ws = this.o.workspace; return { merged: m.merged.filter((x) => x.workspace === ws), skipped: m.skipped.filter((x) => x.workspace === ws) }; }
       if (p === '/api/config/proposals') { const v = this.proposalViewer(who); return this.settings().proposals({ open: v.open, viewer: v }); }
-      if (p === '/api/config/deleted') return this.settings().deleted();
+      if (p === '/api/config/deleted') {
+        // a Service or OrgUnit deleted as an archived knowledge node: its Restore brings its facts back too
+        const arch = (() => { try { return this.o.knowledge ? this.o.knowledge.nodeArchiver().archived() : []; } catch { return []; } })();
+        return this.settings().deleted().map((x) => { const a = !x.workspace || x.workspace === this.o.workspace ? arch.find((y) => y.config && y.config.kind === x.kind && y.config.name === x.name) : undefined; return a ? { ...x, knowledge: { archive: a.archive, node: a.node, facts: a.facts } } : x; });
+      }
       if (p === '/api/config/drift') return { storeMode: this.settings().storeMode, ...this.settings().drift() };
       const hm = /^\/api\/config\/history\/([A-Za-z]+)\/([a-z0-9-]+)$/.exec(p);
       if (hm) return this.settings().history(hm[1]!, hm[2]!, url.searchParams.get('workspace') || undefined);
@@ -3715,10 +3879,17 @@ export class ApiServer {
         for (const e of this.o.store.auditOf(['api.signin'], { sinceMs: 90 * 864e5 })) last.set(e.actor, Math.max(last.get(e.actor) ?? 0, e.at));
         for (const d of sess) last.set(d.name, Math.max(last.get(d.name) ?? 0, d.lastUsed));
         const manage = this.mayManagePeople(who, roles);
-        return { all, me: who.name, signIn: !!this.o.users && !this.o.noAuth, manage: manage === true, ...(manage === true ? {} : { why: manage }),
+        const si = this.o.signins;
+        // dop link (SPEC §9.1.9): per person the line, the count of credentials only (their names: the person's own page)
+        const links = new Map((this.o.links?.list() ?? []).map((l) => [l.person, l]));
+        return { all, me: who.name, signIn: !!this.o.users && !this.o.noAuth, manage: manage === true, ...(manage === true ? {} : { why: manage }), links: !!this.o.links,
+          ...(manage === true ? { requests: this.second.list({ open: true, kind: 'reinvite' }) } : {}),
           roles: this.peopleRoles(), admin: this.adminRoles(),
           people: list.map((u) => ({ name: u.name, roles: u.roles, ...(u.email ? { email: all || u.name === who.name ? u.email : maskEmail(u.email) } : {}), added: u.created,
-            lastSignIn: Math.max(last.get(u.name) ?? 0, u.lastSignIn ?? 0) || null, sessions: sess.filter((d) => d.name === u.name).length, ...(u.invite ? { invite: u.invite } : {}) })) };
+            lastSignIn: Math.max(last.get(u.name) ?? 0, u.lastSignIn ?? 0) || null, sessions: sess.filter((d) => d.name === u.name).length, ...(u.invite ? { invite: u.invite } : {}), ...((u as { rolesUnsealed?: boolean }).rolesUnsealed ? { rolesUnsealed: true } : {}),
+            // their own Jira and Slack sign-ins, by name only (an admin may revoke them)
+            ...(si && (all || u.name === who.name) ? { signins: si.connected(u.name) } : {}),
+            ...(links.get(u.name) ? { link: (({ person: _p, ...l }) => l)(links.get(u.name)!) } : {}) })) };
       }
       if (p === '/api/devices') return this.devicing(() => ({ devices: this.devs().sessions(this.mayEndDevices(who, roles) ? undefined : who.name), all: this.mayEndDevices(who, roles), me: who.name, current: who.device ?? null,
         // browsers this person signed in to with the code: how many, and how long one stays signed in
@@ -3742,7 +3913,7 @@ export class ApiServer {
     if (method !== 'POST') throw new HttpError(405, 'GET or POST');
     const b = await this.body(req);
     if (p === '/api/clusters') {
-      // a code to join a cluster: as with connections (anyone signed in, unless approvers.connections)
+      // a code to join a cluster: as with connections (approvers.connections, else W1)
       this.mayConnect(who, roles);
       const name = typeof b.name === 'string' ? b.name.trim() : '';
       const ns = Array.isArray(b.namespaces) ? b.namespaces.filter((x): x is string => typeof x === 'string') : typeof b.namespaces === 'string' ? b.namespaces.split(',') : [];
@@ -3787,6 +3958,43 @@ export class ApiServer {
       this.o.store.audit({ actor: who.name, kind: 'people.add', data: { name, roles: rs, email: !!email } });
       return { name, roles: rs, link: `${this.publicBase(req)}/#invite/${inv.token}`, expires: inv.expires };
     }
+    // End a person's dop link: an admin (one who manages people), or the person themself; audited (link.ended)
+    const pl = /^\/api\/people\/([A-Za-z0-9._-]{1,63})\/link\/end$/.exec(p);
+    if (pl) {
+      const name = pl[1]!;
+      if (!this.o.links) throw new HttpError(404, 'this dop has no links');
+      if (name !== who.name) this.peopleFor(who, roles);
+      else if (who.via === 'bearer') throw new HttpError(403, 'a person ends their own link signed in, not with a token');
+      const ended = this.o.links.end(name, who.name);
+      if (!ended) throw new HttpError(409, `${name} has no dop link up`);
+      return { name, ended: true };
+    }
+    // a new invite for a person who signs in already waits for a second admin (two-person rule on): approve or reject
+    const rq = /^\/api\/people-requests\/(\d+)\/(approve|reject)$/.exec(p);
+    if (rq) {
+      this.peopleFor(who, roles);
+      const r = this.second.get(Number(rq[1]));
+      if (!r || r.kind !== 'reinvite') throw new HttpError(404, `no invite request #${rq[1]}`);
+      const comment = str('comment')?.slice(0, 500);
+      if (rq[2] === 'reject') return this.secondDo(() => this.second.decide(r.id, who.name, 'rejected', comment ? { comment } : {}));
+      const own = r.by === who.name;
+      let solo: SoloApproval | undefined;
+      try { solo = this.soloOf(who, b); } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(403, (e as Error).message); }
+      if (solo) { try { checkSolo(solo, who.name, own, this.o.workspace); } catch (e) { throw new HttpError(403, (e as Error).message); } }
+      return this.secondDo(() => this.second.decide(r.id, who.name, 'approved', { self: own && !!solo, ...(comment ? { comment } : {}), ...(solo ? { how: 'solo owner' } : {}) }));
+    }
+    // an admin revokes a person's own sign-in (a lost laptop, a person leaving): deleted here and revoked at the provider,
+    // the token used for that call only and never shown
+    const rsi = /^\/api\/people\/([A-Za-z0-9._-]{1,63})\/signins\/(jira|slack)\/revoke$/.exec(p);
+    if (rsi) {
+      this.peopleFor(who, roles);
+      const si = this.o.signins;
+      if (!si) throw new HttpError(404, 'My sign-ins are not set up on this server');
+      const r = await si.remove(rsi[1]!, rsi[2] as SigninService, who.name);
+      if (!r.removed) throw new HttpError(404, `${rsi[1]} has no ${rsi[2] === 'jira' ? 'Jira' : 'Slack'} sign-in here`);
+      this.o.store.audit({ actor: who.name, kind: 'people.signin.revoked', data: { name: rsi[1], service: rsi[2], revoked: r.revoked } });
+      return { name: rsi[1], service: rsi[2], ...r };
+    }
     const pm = /^\/api\/people\/([A-Za-z0-9._-]{1,63})(?:\/(invite|remove))?$/.exec(p);
     if (pm) {
       const people = this.peopleFor(who, roles);
@@ -3797,9 +4005,32 @@ export class ApiServer {
       const isAdmin = (rs: string[]) => rs.some((r) => admins.has(r));
       const othersAdmin = people.list().some((x) => x.name !== name && isAdmin(x.roles));
       if (pm[2] === 'invite') {
+        // a person who signs in already (owner 2026-12-31): a new seed lets whoever opens the link sign in as them, so
+        // with the two-person rule on a second admin approves first; then every session and device of theirs ends, and
+        // they are told (the audit, a Needs you item at their next sign-in, a mail when this install sends mail)
+        // active: they signed in, or their seed was shown to them (an invite taken, or added on the server)
+        const active = !!u.lastSignIn || u.invite === undefined;
+        if (active && this.twoPerson().on && !this.second.take('reinvite', name, who.name, {})) {
+          const { request } = this.second.ask('reinvite', name, who.name, {});
+          // the solo owner, with the explicit confirmation, approves their own
+          let solo: SoloApproval | undefined;
+          try { solo = this.soloOf(who, b); } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(403, (e as Error).message); }
+          if (solo) { try { checkSolo(solo, who.name, true, this.o.workspace); } catch (e) { throw new HttpError(403, (e as Error).message); } }
+          if (solo) this.secondDo(() => this.second.decide(request.id, who.name, 'approved', { self: true, how: 'solo owner' }));
+          if (!solo || !this.second.take('reinvite', name, who.name, {})) {
+            return { name, waiting: true, request: request.id,
+              note: `${name} signs in here already: a new invite link waits for a second admin (${this.adminRoles().join(', ') || 'W1'}) to approve request #${request.id} in Settings → Access → People` };
+          }
+        }
         const inv = people.invite(name);
-        this.o.store.audit({ actor: who.name, kind: 'people.invite', data: { name } });
-        return { name, link: `${this.publicBase(req)}/#invite/${inv.token}`, expires: inv.expires };
+        let ended = 0;
+        if (active) {
+          try { if (this.o.devices && !this.o.noAuth) ended = this.devs().revokeAll(name, who.name, 'a new invite link was made in Settings → Access → People'); } catch { /* no device sign-in here */ }
+          ended += this.sessions.endPerson(this.o.workspace, name);
+          await this.reinviteNotice(name, who.name, u.email);
+        }
+        this.o.store.audit({ actor: who.name, kind: 'people.invite', data: { name, ...(active ? { active: true, sessions: ended } : {}) } });
+        return { name, link: `${this.publicBase(req)}/#invite/${inv.token}`, expires: inv.expires, ...(active ? { sessions: ended } : {}) };
       }
       if (pm[2] === 'remove') {
         if (isAdmin(u.roles) && !othersAdmin) throw new HttpError(409, `${name} is the last admin: give someone else an admin role first`);
@@ -3807,8 +4038,12 @@ export class ApiServer {
         let ended = 0;
         try { if (this.o.devices && !this.o.noAuth) ended = this.devs().revokeAll(name, who.name, 'removed in Settings → Access → People'); } catch { /* no device sign-in here */ }
         this.sessions.endPerson(this.o.workspace, name);
-        this.o.store.audit({ actor: who.name, kind: 'people.remove', data: { name, roles: u.roles, sessions: ended } });
-        return { name, removed: true, sessions: ended };
+        // their own Jira and Slack sign-ins go with them (owner 2026-12-31): deleted, and revoked where the provider can
+        let signins: { service: string; revoked: boolean; note: string }[] = [];
+        try { signins = await this.o.signins?.removeAll(name, who.name) ?? []; } catch (e) { this.o.log?.(`people: the sign-ins of ${name}: ${(e as Error).message}`); }
+        this.o.links?.end(name, who.name);
+        this.o.store.audit({ actor: who.name, kind: 'people.remove', data: { name, roles: u.roles, sessions: ended, ...(signins.length ? { signins: signins.map((x) => ({ service: x.service, revoked: x.revoked })) } : {}) } });
+        return { name, removed: true, sessions: ended, ...(signins.length ? { signins } : {}) };
       }
       const out: Record<string, unknown> = { name };
       if (b.roles !== undefined) {
@@ -3982,7 +4217,11 @@ export class ApiServer {
     if (sshCard) {
       const solo = sshCard[1] === 'approve' ? this.soloOf(who, b) : undefined;
       res.statusCode = 202;
-      return this.chatting((c) => c.decideCard(str('chat') ?? '', str('id') ?? '', who.name, roles, sshCard[1] === 'approve' ? 'approved' : 'rejected', str('comment'), solo, this.anyoneOf(who), { twoPerson: this.twoPerson().on, ...(str('confirm') ? { confirm: str('confirm')! } : {}), ...(b.click === true && this.clicks(who) ? { click: true } : {}) }));
+      return this.chatting((c) => c.decideCard(str('chat') ?? '', str('id') ?? '', who.name, roles, sshCard[1] === 'approve' ? 'approved' : 'rejected', str('comment'), solo, this.anyoneOf(who), { twoPerson: this.twoPerson().on, ...(str('confirm') ? { confirm: str('confirm')! } : {}), ...(b.click === true && this.clicks(who) ? { click: true } : {}), ...(sshCard[1] === 'approve' && b.allowance === true ? { allowance: true } : {}) }));
+    }
+    // End on a task allowance (task-allowance.ts): ends it at once; ending is always safe, so anyone signed in may
+    if (p === '/api/chat/allowance/end') {
+      try { return { ended: allowanceView(endAllowance(this.o.store, this.o.workspace, str('id') ?? '', who.name)) }; } catch (e) { throw e instanceof AllowanceError ? new HttpError(e.status, e.message) : e; }
     }
     // the chat creates when you ask (chat-direct.ts): your own switch, Undo of a direct create, Create on its card
     if (p === '/api/chat/direct/setting') {
@@ -4037,6 +4276,9 @@ export class ApiServer {
       const solo = issueCard[1] === 'approve' ? this.soloOf(who, b) : undefined;
       return this.issuing((x) => x.decide(str('chat') ?? '', str('id') ?? '', who.name, roles, issueCard[1] === 'approve' ? 'approved' : 'rejected', str('comment'), solo, this.anyoneOf(who)));
     }
+    // Archive / Unarchive a conversation (SPEC §5.10.8): the person's own, signed in with a code; a token, MCP or an agent gets 403
+    const chArch = /^\/api\/chat\/([0-9a-f-]{36})\/(archive|unarchive)$/.exec(p);
+    if (chArch) { this.directOnly(who); return this.chatting((c) => (chArch[2] === 'archive' ? c.archive(chArch[1]!, who.name) : c.unarchive(chArch[1]!, who.name))); }
     // a person's own topic tags of a conversation: { chat, add } / { chat, remove } / { chat, tags: [...] }; also /api/chat/<id>/tags
     const ct = /^\/api\/chat(?:\/([0-9a-f-]{36}))?\/tags$/.exec(p);
     if (ct) return this.chatting((c) => c.setTags(ct[1] ?? str('chat') ?? '', who.name, { ...(b.add !== undefined ? { add: b.add as string } : {}), ...(b.remove !== undefined ? { remove: b.remove as string } : {}), ...(b.tags !== undefined ? { tags: b.tags as string[] } : {}) }));
@@ -4400,9 +4642,9 @@ export class ApiServer {
       try {
         if (p === '/api/ssh/keygen') {
           const from = str('from') ?? this.o.sshEgress;
-          return { ...c.sshKeygen(str('name') ?? '', who.name, who.roles, from || undefined), egress: this.o.sshEgress ?? null };
+          return { ...c.sshKeygen(str('name') ?? '', who.name, who.roles, from || undefined, this.callerKind(who)), egress: this.o.sshEgress ?? null };
         }
-        c.mayChange(who.name, who.roles);
+        c.mayChange(who.name, who.roles, this.callerKind(who));
         const address = str('address') ?? '';
         const port = b.port === undefined || b.port === '' ? 22 : Number(b.port);
         if (!/^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^\[?[0-9A-Fa-f:.]{2,45}\]?$/.test(address)) throw new HttpError(400, 'the address is a host name or an IP address');
@@ -4454,10 +4696,10 @@ export class ApiServer {
       try {
         if (cn[1] === 'save') {
           if (!str('provider') || !b.fields || typeof b.fields !== 'object' || Array.isArray(b.fields)) throw new HttpError(400, 'provider and fields');
-          return c.save({ name, provider: str('provider')!, fields: b.fields as Record<string, unknown> }, who.name, who.roles);
+          return c.save({ name, provider: str('provider')!, fields: b.fields as Record<string, unknown> }, who.name, who.roles, this.callerKind(who));
         }
-        if (cn[1] === 'test') return await c.test(name, who.name, who.roles);
-        c.remove(name, who.name, who.roles);
+        if (cn[1] === 'test') return await c.test(name, who.name, who.roles, this.callerKind(who));
+        c.remove(name, who.name, who.roles, this.callerKind(who));
         return { name, deleted: true };
       } catch (e) {
         if (e instanceof HttpError) throw e;
@@ -4501,9 +4743,8 @@ export class ApiServer {
     }
     const stk = /^\/api\/settings\/source-tokens\/([a-z0-9-]+)$/.exec(p);
     if (stk) {
-      // as with connections: anyone signed in, unless the Policy lists approvers.connections
-      const allowed = (this.policySpec()?.approvers as { connections?: string[] } | undefined)?.connections ?? [];
-      if (allowed.length && ![who.name, ...roles].some((r) => allowed.includes(r))) throw new HttpError(403, `${who.name} may not change source tokens (${allowed.join(', ')} may)`);
+      // as with connections: approvers.connections, else W1; a token needs the role itself
+      this.mayConnect(who, roles, 'change source tokens');
       if (!this.o.sourceTokens) throw new HttpError(409, 'source tokens are not available on this server');
       const name = stk[1]!;
       const action = str('action');
@@ -4725,6 +4966,23 @@ export class ApiServer {
         return so.gone(who.name, src[1], b);
       } catch (e) { if (e instanceof SourceError || e instanceof KnowledgeError) throw new HttpError(e.status, e.message); throw e; }
     }
+    // archive, reject, edit or restore a fact, and archive or restore a node: a person of the profile only, as the review
+    // questions are answered; an API token, an MCP token, a seat or an agent gets 403 (dop's own parts change facts in
+    // process, never through this route)
+    const fm = /^\/api\/knowledge\/facts\/\d+$/.test(p) && ['retire', 'reject', 'edit', 'restore'].includes(String(b.action));
+    if (fm || p === '/api/knowledge/nodes/archive' || p === '/api/knowledge/nodes/restore') {
+      const what = fm ? `${b.action === 'retire' ? 'archive' : String(b.action)} facts` : 'archive or restore nodes of the knowledge tree';
+      if (isSeat(who.name) || who.roles.some(isSeat)) throw new HttpError(403, `${who.name} may not ${what}: a person of the profile does, never an MCP token, an agent or the Hyperhands service`);
+      if (!this.o.noAuth && !this.viewer(who).dashboard) throw new HttpError(403, `${who.name} may not ${what}: a person signed in to the dashboard does, not an API token`);
+    }
+    if (p === '/api/knowledge/nodes/archive' || p === '/api/knowledge/nodes/restore') {
+      const na = this.kv().nodeArchiver(this.o.settings ? () => this.settings() : undefined);
+      try {
+        if (p.endsWith('/restore')) { if (!Number.isInteger(b.archive)) throw new HttpError(400, 'archive: the number of the archive'); return na.restore(who.name, b.archive as number); }
+        if (!str('node')) throw new HttpError(400, 'node: the id of the node (service:billing, org:platform)');
+        return na.archive(who.name, str('node')!, str('why'));
+      } catch (e) { if (e instanceof KnowledgeError) throw new HttpError(e.status, e.message); if (e instanceof HttpError) throw e; throw new HttpError(422, (e as Error).message); }
+    }
     // Confirm all on a node and its Undo (SPEC §5.6.16): a person in the dashboard only, as Accept all
     const brc = /^\/api\/knowledge\/branch\/(confirm|undo)$/.exec(p);
     if (brc) {
@@ -4811,6 +5069,43 @@ export class ApiServer {
     if (revoked) store.audit({ actor: by, kind: 'kill.revoked', data: { workspace: this.o.workspace, leases: revoked } });
   }
 
+  private linkMover?: LinkMove;
+  private linkMove(): LinkMove {
+    return this.linkMover ??= new LinkMove({ store: this.o.store, workspace: this.o.workspace, settings: () => this.settings(), ...(this.o.connections ? { connections: this.o.connections } : {}), links: this.o.links! });
+  }
+
+  /**
+   * My sign-ins → My laptop (dop link, SPEC §9.1.9), the person's own and signed in (never a token, MCP or agent):
+   * POST /api/me/link/move {credential, confirm} moves a personal stored sign-in to their link; POST
+   * /api/me/link/delegations {credential, to, hours, why?} lets colleagues' tasks use one for a while (policy on);
+   * POST /api/me/link/delegations/<id>/revoke ends one (its owner, or an admin who manages people).
+   */
+  private async linkMine(req: http.IncomingMessage, method: string, p: string, who: Who, roles: string[]): Promise<unknown> {
+    if (!this.o.links) throw new HttpError(404, 'this dop has no links');
+    if (method !== 'POST') throw new HttpError(405, 'POST', { Allow: 'POST' });
+    if (!this.personSession(who)) throw new HttpError(403, `${who.name} may not change dop link settings: only the person, signed in`);
+    const b = await this.body(req);
+    const wrap = <T>(f: () => T): T => {
+      try { return f(); } catch (e) { if (e instanceof LinkError || e instanceof LinkMoveError) throw new HttpError(e.status, e.message); throw e; }
+    };
+    if (p === '/api/me/link/move') {
+      return wrap(() => this.linkMove().move(who.name, typeof b.credential === 'string' ? b.credential : '', typeof b.confirm === 'string' ? b.confirm : ''));
+    }
+    if (p === '/api/me/link/delegations') {
+      const dir = this.o.users as Partial<Pick<People, 'get'>> | undefined;
+      const known = typeof dir?.get === 'function' ? (n: string) => !!dir.get!(n) : undefined;
+      return wrap(() => this.o.links!.delegate(who.name, { credential: typeof b.credential === 'string' ? b.credential : '', to: Array.isArray(b.to) ? b.to.map(String) : typeof b.to === 'string' ? b.to.split(',') : [], hours: Number(b.hours), ...(typeof b.why === 'string' ? { why: b.why } : {}) }, known));
+    }
+    const rv = /^\/api\/me\/link\/delegations\/(ld_[A-Za-z0-9_-]{1,40})\/revoke$/.exec(p);
+    if (rv) {
+      const admin = this.mayManagePeople(who, roles) === true;
+      const done = wrap(() => this.o.links!.revoke(rv[1]!, who.name, admin));
+      if (!done) throw new HttpError(409, 'no open delegation with that id');
+      return { id: rv[1], revoked: true };
+    }
+    throw new HttpError(404, 'no such call');
+  }
+
   /** A person's own session (the dashboard, or a terminal they signed in): never an API token, MCP, a seat or an agent. */
   private personSession(who: Who): boolean {
     if (isSeat(who.name) || who.roles.some(isSeat) || who.via === 'oauth' || who.via === 'bearer') return false;
@@ -4827,7 +5122,7 @@ export class ApiServer {
     if (!si) throw new HttpError(404, 'My sign-ins are not on in this server');
     const base = this.oauthIssuer(req);
     let canSetUp = false;
-    try { this.o.connections?.mayChange(who.name, roles); canSetUp = !!this.o.connections; } catch { canSetUp = false; }
+    try { this.o.connections?.mayChange(who.name, who.roles, this.callerKind(who)); canSetUp = !!this.o.connections; } catch { canSetUp = false; }
     if (p === '/api/me/signins') {
       if (method !== 'GET') throw new HttpError(405, 'GET', { Allow: 'GET' });
       return { signins: si.list(who.name), callbacks: { jira: `${base}${callbackPath('jira')}`, slack: `${base}${callbackPath('slack')}` }, apps: { jira: { provider: APP_PROVIDERS.jira, title: APP_TITLES.jira }, slack: { provider: APP_PROVIDERS.slack, title: APP_TITLES.slack } }, canSetUp };
@@ -5051,6 +5346,35 @@ export class ApiServer {
     try { return await hub.poll(c, ac.signal); } catch (e) { throw e instanceof ClusterError ? new HttpError(e.status, e.message) : e; } finally { req.off('close', stop); this.closing.signal.removeEventListener('abort', stop); }
   }
 
+  // ---------------------------------------------------------------- dop link (link-hub.ts, SPEC §9.1.9)
+  private async linkApi(req: http.IncomingMessage, res: http.ServerResponse, method: string, call: 'hello' | 'poll' | 'report' | 'bye', who: Who): Promise<unknown> {
+    const hub = this.o.links;
+    if (!hub) throw new HttpError(404, 'dop link is not on in this dop');
+    if (method !== 'POST') throw new HttpError(405, 'POST', { Allow: 'POST' });
+    // a person's own terminal (dop login): never an API token, an MCP token, a seat or the dashboard
+    if (who.via !== 'device' || !who.device) throw new HttpError(403, 'dop link runs in a terminal signed in as you (dop login): not with an API or MCP token, not from the dashboard');
+    if (isSeat(who.name) || who.roles.some(isSeat)) throw new HttpError(403, `${who.name} is a seat: a link belongs to a person`);
+    const raw = await this.raw(req, call === 'report' ? 1024 * 1024 : 256 * 1024);
+    const b = raw.length ? this.json(raw) : {};
+    const me = { person: who.name, session: who.device };
+    const wrap = <T>(f: () => T): T => { try { return f(); } catch (e) { if (e instanceof LinkError) throw new HttpError(e.status, e.message, {}, { code: e.code }); throw e; } };
+    if (call === 'hello') {
+      const device = this.o.devices?.sessions(who.name).find((x) => x.id === who.device)?.device ?? 'terminal';
+      return wrap(() => hub.hello({ ...me, device }, b));
+    }
+    const l = wrap(() => hub.verify(call, me, req.headers, raw));
+    if (call === 'report') return wrap(() => hub.report(l, b));
+    if (call === 'bye') return wrap(() => hub.bye(l, b));
+    // the long poll: a connection that closes before the answer is the laptop gone (Ctrl+C, the terminal closed)
+    const ac = new AbortController();
+    const gone = () => { if (!res.writableFinished) ac.abort(); };
+    res.on('close', gone);
+    // dop stops: not the laptop gone; the registry stays as it was, so the next dop shows the link reconnecting
+    const stop = () => hub.close();
+    this.closing.signal.addEventListener('abort', stop);
+    try { return await hub.poll(l, ac.signal); } finally { res.off('close', gone); this.closing.signal.removeEventListener('abort', stop); }
+  }
+
   // ---------------------------------------------------------------- discover (docs/discover.md)
   private async discoverApi(req: http.IncomingMessage, method: string, p: string, who: Who, roles: string[]): Promise<unknown> {
     const d = this.o.discover;
@@ -5191,6 +5515,15 @@ export class ApiServer {
   private mayPrefs(who: Who): boolean { try { this.person(who, 'keep preferences'); return true; } catch { return false; } }
 
   /** A person of this profile: signed in to the dashboard (with a code, or without sign-in on localhost) or a terminal; never a token or a seat. */
+  /**
+   * An API token, or a dashboard session opened with one: changing connections needs one of the approver roles on the
+   * token itself (connection-service.ts). A person signed in with a code, or their terminal, is not a token.
+   */
+  private callerKind(who: Who): { token?: boolean } {
+    if (this.o.noAuth) return {};
+    return who.via === 'bearer' || who.via === 'oauth' || (who.via === 'cookie' && !who.code) ? { token: true } : {};
+  }
+
   private person(who: Who, what: string): void {
     if (isSeat(who.name) || who.roles.some(isSeat)) throw new HttpError(403, `${who.name} may not ${what}: only the profile's own people`);
     if (who.via === 'bearer') throw new HttpError(403, `an API token may not ${what}: a person signed in to the dashboard or with dop login does`);
@@ -5221,15 +5554,28 @@ export class ApiServer {
   private async knowledgeTransferApi(req: http.IncomingMessage, method: string, p: string, who: Who): Promise<unknown> {
     const kt = this.kv().transfer();
     const tr = async <T>(f: () => T | Promise<T>): Promise<T> => {
-      try { return await f(); } catch (e) { throw e instanceof KnowledgeTransferError || e instanceof KnowledgeError ? new HttpError(e.status as 400, e.message) : e; }
+      try { return await f(); } catch (e) {
+        if (e instanceof KnowledgeTransferError || e instanceof KnowledgeError) throw new HttpError(e.status as 400, e.message);
+        // the document import's own refusals (the model cannot read now, a map to no node) carry their status
+        const st = (e as { status?: unknown }).status;
+        if (!(e instanceof ClaudeNotConnectedError) && e instanceof Error && (st === 400 || st === 409)) throw new HttpError(st, e.message);
+        throw e;
+      }
     };
     if (method === 'GET') {
       if (p !== '/api/knowledge/imports') throw new HttpError(404, 'not found');
       this.person(who, 'see knowledge imports');
-      return { imports: kt.list() };
+      // maxBytes: the largest file an import takes, said on the page before the upload
+      return { imports: kt.list(), maxBytes: IMPORT_FILE_BYTES };
     }
     if (method !== 'POST') throw new HttpError(405, 'GET or POST');
-    const b = await this.body(req, 12 * 1024 * 1024);
+    // an import carries the file (base64): up to IMPORT_FILE_BYTES, read as it comes and cut off past the limit
+    const importing = p === '/api/knowledge/import/plan' || p === '/api/knowledge/import';
+    let b: Record<string, unknown>;
+    try { b = await this.body(req, importing ? IMPORT_BODY_BYTES : 12 * 1024 * 1024); } catch (e) {
+      if (e instanceof HttpError && e.status === 413 && importing) throw new HttpError(413, `the upload is larger than an import takes: files up to ${IMPORT_FILE_BYTES / 1024 / 1024} MB`, undefined, { maxBytes: IMPORT_FILE_BYTES });
+      throw e;
+    }
     const str = (k: string) => (typeof b[k] === 'string' && (b[k] as string).trim() ? (b[k] as string).trim() : undefined);
     if (p === '/api/knowledge/export') {
       this.person(who, 'export knowledge');
@@ -5255,7 +5601,13 @@ export class ApiServer {
       const read = await tr(() => kt.readAny(b));
       if (read.kind === 'documents') {
         // a person's own Markdown or text (knowledge-doc-import.ts): folders as nodes or one node, read by the model on asking
-        const d = { layout: b.layout === 'one' ? 'one' as const : 'folders' as const, ...(str('root') ? { root: str('root')! } : {}), ...(map ? { map } : {}), ...(include ? { include } : {}), extract: b.extract === true };
+        const parts = b.parts && typeof b.parts === 'object' && !Array.isArray(b.parts) ? Object.fromEntries(Object.entries(b.parts as Record<string, unknown>).slice(0, 500).filter(([, v]) => v && typeof v === 'object').map(([k, v]) => {
+          const e = v as Record<string, unknown>;
+          return [k.slice(0, 200), { ...(typeof e.title === 'string' ? { title: e.title.slice(0, 200) } : {}), ...(typeof e.kind === 'string' && PART_KINDS.includes(e.kind as PartKind) ? { kind: e.kind as PartKind } : {}),
+            ...(typeof e.parent === 'string' && e.parent ? { parent: e.parent } : {}), ...(typeof e.to === 'string' && e.to ? { to: e.to } : {}), ...(e.skip === true ? { skip: true } : {}) }];
+        })) : undefined;
+        const d = { layout: b.layout === 'one' ? 'one' as const : 'folders' as const, ...(str('root') ? { root: str('root')! } : {}), ...(map ? { map } : {}), ...(include ? { include } : {}), extract: b.extract === true,
+          find: b.find !== false, ...(parts ? { parts } : {}) };
         if (p === '/api/knowledge/import/plan') return tr(() => kt.planDocs(read, d));
         return tr(async () => { const r = await kt.applyDocs(read, who.name, { ...d, mode: b.mode === 'facts' ? 'facts' : 'documents' }); return { batch: r.batch, counts: r.plan.counts, failed: r.failed }; });
       }
@@ -5293,17 +5645,61 @@ export class ApiServer {
         return tr(() => ({ name: this.o.workspace, ...t.exportYaml({ by: who.name, facts: url.searchParams.get('facts') === '1' }) }));
       }
       if (p === '/api/profile/imports') { this.person(who, 'see imports'); return t.requests(); }
+      if (p === '/api/profile/exports') { this.person(who, 'see export requests'); return { requests: this.second.list({ kind: 'export-secrets' }), approvers: this.connectionApprovers() }; }
       throw new HttpError(404, 'not found');
     }
     if (method !== 'POST') throw new HttpError(405, 'GET or POST');
     const b = await this.body(req, 12 * 1024 * 1024);
     if (p === '/api/profile/export/encrypted') {
+      // the file opens every credential of the profile (owner 2026-12-31): the connections approver role, a fresh code
+      // even from the dashboard, and a second person's approval of the request; every export raises a Needs you item
       this.person(who, 'export the profile with its secrets');
-      // a fresh code even from the dashboard: the file opens every credential of the profile
+      this.mayExportSecrets(who, roles);
+      const target = { ...(typeof b.passphrase === 'string' ? { passphrase: b.passphrase } : {}), ...(typeof b.recipient === 'string' ? { recipient: b.recipient.trim() } : {}) };
+      tr(() => t.checkTarget(target));
       this.freshCode(who, b.totp, 'an export with secrets');
-      const r = await tra(() => t.exportEncrypted({ by: who.name, facts: b.facts === true, via: who.via === 'device' ? `device ${who.device}` : 'dashboard',
-        ...(typeof b.passphrase === 'string' ? { passphrase: b.passphrase } : {}), ...(typeof b.recipient === 'string' ? { recipient: b.recipient } : {}) }));
-      return { name: this.o.workspace, file: r.file.toString('base64'), bytes: r.file.length, sha256: r.sha256 };
+      // what the second person approves: where the file is encrypted to (an age key by its public part), and the facts
+      const detail = { to: target.recipient ? 'age' : 'passphrase', ...(target.recipient ? { recipient: target.recipient } : {}), facts: b.facts === true };
+      const ws = this.o.workspace;
+      let ok = this.second.take('export-secrets', ws, who.name, detail);
+      if (!ok) {
+        const { request } = this.second.ask('export-secrets', ws, who.name, detail);
+        let solo: SoloApproval | undefined;
+        try { solo = this.soloOf(who, b); } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(403, (e as Error).message); }
+        if (solo) { try { checkSolo(solo, who.name, true, ws); } catch (e) { throw new HttpError(403, (e as Error).message); } }
+        // the solo owner (with the explicit confirmation) and, with the two-person rule off, the person themselves
+        if (solo || this.anyoneOf(who)) {
+          this.secondDo(() => this.second.decide(request.id, who.name, 'approved', { self: true, how: solo ? 'solo owner' : 'two-person rule off' }));
+          ok = this.second.take('export-secrets', ws, who.name, detail);
+        }
+        if (!ok) {
+          const ap = this.connectionApprovers();
+          return { name: ws, waiting: true, request: request.id, approvers: ap,
+            note: `export request #${request.id} waits for a second person${ap.length ? ` (${ap.join(', ')})` : ''}: they approve it in Settings → Profiles; then export again within an hour, to the same target` };
+        }
+      }
+      const used = ok;
+      const r = await tra(() => t.exportEncrypted({ by: who.name, facts: detail.facts, via: who.via === 'device' ? `device ${who.device}` : 'dashboard', ...target, request: used.id, ...(used.decidedBy ? { approvedBy: used.decidedBy } : {}) }));
+      this.exportAlert(who.name, used, r.connections, r.sha256);
+      return { name: ws, file: r.file.toString('base64'), bytes: r.file.length, sha256: r.sha256, request: used.id };
+    }
+    const er = /^\/api\/profile\/exports\/(\d+)\/(approve|reject)$/.exec(p);
+    if (er) {
+      this.person(who, 'decide an export with secrets');
+      const r = this.second.get(Number(er[1]));
+      if (!r || r.kind !== 'export-secrets') throw new HttpError(404, `no export request #${er[1]}`);
+      const comment = typeof b.comment === 'string' && b.comment.trim() ? b.comment.trim().slice(0, 500) : undefined;
+      if (er[2] === 'reject') {
+        // the asker withdraws their own; anyone else who may approve it rejects it
+        if (r.by !== who.name) this.mayExportSecrets(who, roles, 'reject an export with secrets');
+        return this.secondDo(() => this.second.decide(r.id, who.name, 'rejected', comment ? { comment } : {}));
+      }
+      this.mayExportSecrets(who, roles, 'approve an export with secrets');
+      const own = r.by === who.name;
+      let solo: SoloApproval | undefined;
+      try { solo = this.soloOf(who, b); } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(403, (e as Error).message); }
+      if (solo) { try { checkSolo(solo, who.name, own, this.o.workspace); } catch (e) { throw new HttpError(403, (e as Error).message); } }
+      return this.secondDo(() => this.second.decide(r.id, who.name, 'approved', { self: own && (!!solo || this.anyoneOf(who)), ...(comment ? { comment } : {}), ...(solo ? { how: 'solo owner' } : own && this.anyoneOf(who) ? { how: 'two-person rule off' } : {}) }));
     }
     if (p === '/api/profile/import/plan' || p === '/api/profile/import') {
       this.person(who, 'import into the profile');
@@ -5344,6 +5740,62 @@ export class ApiServer {
   /** Only a person in the dashboard, signed in with their code, confirms a terminal: never a token or another terminal. */
   private deviceConfirmer(who: Who): void {
     if (who.via !== 'cookie' || !who.code) throw new HttpError(403, 'only a person signed in to the dashboard with a one-time code confirms a device (not a token, not another terminal)');
+  }
+
+  /**
+   * Who may change connections and export them with their secrets: the Policy's `approvers.connections`, else its W1
+   * approvers (owner 2026-12-31); empty when the Policy names neither (then any person of the profile).
+   */
+  private connectionApprovers(): string[] {
+    const ap = this.policySpec()?.approvers as { connections?: string[]; W1?: string[] } | undefined;
+    return ap?.connections ?? ap?.W1 ?? [];
+  }
+
+  /** Throws unless this person holds the connections approver role (connectionApprovers). */
+  private mayExportSecrets(who: Who, roles: string[], what = 'export the profile with its secrets'): void {
+    const ap = this.connectionApprovers();
+    if (ap.length && !roles.some((r) => ap.includes(r))) throw new HttpError(403, `${who.name} may not ${what}: only ${ap.join(' or ')} (the connections approvers) may`);
+  }
+
+  private secondDo<T>(f: () => T): T {
+    try { return f(); } catch (e) { throw e instanceof SecondError ? new HttpError(e.status, e.message) : e; }
+  }
+
+  /**
+   * Every export with secrets raises a Needs you item for the profile's connections approvers (owner 2026-12-31): who,
+   * when, who approved it, which connections; one click says it was expected, the other starts the review.
+   */
+  private exportAlert(by: string, r: SecondRequest, connections: string[], sha256: string): void {
+    const ap = this.connectionApprovers();
+    try {
+      this.decisions.ask('core', {
+        key: `export-secrets-${r.id}`, title: `${by} exported the profile ${this.o.workspace} WITH its secrets`, urgency: 'high', tags: ['security'],
+        question: `An encrypted export with every secret of this profile was made by ${by}${r.decidedBy && r.decidedBy !== by ? `, approved by ${r.decidedBy}` : r.self ? ' (approved by themselves)' : ''}. Was it expected?`,
+        context: [`- Request #${r.id}, encrypted for ${r.detail.to === 'age' ? `the age key ${String(r.detail.recipient ?? '')}` : 'a passphrase'}`,
+          `- Connections in the file: ${connections.length ? connections.join(', ') : 'none'}`, `- sha256 of the file: ${sha256}`,
+          '- If not expected: rotate those credentials at their services and look at the audit (profile.exported).'].join('\n'),
+        options: [{ label: 'Expected', description: 'I know about this export', recommended: true }, { label: 'Not expected', description: 'Treat it as an incident: rotate the credentials in the file' }],
+        ...(ap.length ? { answerers: ap } : {}),
+      });
+    } catch (e) { this.o.log?.(`export alert: ${(e as Error).message}`); }
+  }
+
+  /**
+   * A person who signs in already was given a new invite link: they hear of it (owner 2026-12-31) through a Needs you
+   * item at their next sign-in and a mail when this install sends mail; the audit row is the caller's.
+   */
+  private async reinviteNotice(name: string, by: string, email?: string): Promise<void> {
+    const when = new Date(this.now()).toISOString().replace('T', ' ').slice(0, 16);
+    try {
+      this.decisions.ask('core', {
+        key: `reinvite-${name}-${this.now()}`, title: `A new invite link was made for you by ${by}`, urgency: 'high', tags: ['security'], answerers: [name],
+        question: `${by} made a new invite link for your account ${name} (${when} UTC). Your sessions and signed-in terminals were ended, and your old authenticator entry no longer works. Did you ask for it?`,
+        options: [{ label: 'I asked for it', recommended: true }, { label: 'I did not ask for it', description: 'Tell another admin at once: someone may have signed in as you' }],
+      });
+    } catch (e) { this.o.log?.(`people: the notice to ${name}: ${(e as Error).message}`); }
+    if (email && this.o.page?.channels().email) {
+      try { await this.o.page.send('email', email, `[dop] A new invite link was made for your account ${name} in ${this.o.workspace} by ${by} (${when} UTC). Your sessions were ended. If you did not ask for it, tell another admin now.`); } catch (e) { this.o.log?.(`people: the mail to ${name}: ${(e as Error).message}`); }
+    }
   }
 
   /** W1 approvers end anybody's device (a lost laptop); everybody else their own. */
@@ -6251,9 +6703,20 @@ export class ApiServer {
   }
 
   /** Who may make MCP tokens and link the Hyperhands service: as with connections (anyone signed in, unless approvers.connections). */
-  private mayConnect(who: Who, roles: string[]): void {
-    const allowed = (this.policySpec()?.approvers as { connections?: string[] } | undefined)?.connections ?? [];
-    if (allowed.length && ![who.name, ...roles].some((r) => allowed.includes(r))) throw new HttpError(403, `${who.name} may not change connections (${allowed.join(', ')} may)`);
+  /**
+   * Who may join clusters, link the team service, make MCP and source tokens, disconnect someone's Claude connector
+   * (owner 2026-12-31, as connections since #580): the Policy's approvers.connections, else its W1 approvers; anyone
+   * only when it names neither. A token (or a dashboard session opened with one, or an OAuth client) needs the role on
+   * itself: its name never counts, and with nobody named only people may.
+   */
+  private mayConnect(who: Who, roles: string[], what = 'change connections'): void {
+    if (this.o.noAuth) return;
+    const allowed = connectionChangers(this.catalogue, this.o.workspace);
+    if (this.callerKind(who).token) {
+      if (!allowed.length || !who.roles.some((r) => allowed.includes(r))) throw new HttpError(403, `the API token ${who.name} may not ${what}: ${allowed.length ? `it needs the role ${allowed.join(' or ')}` : 'the Policy names no connections or W1 approvers, so only people may'}`);
+      return;
+    }
+    if (allowed.length && ![who.name, ...roles].some((r) => allowed.includes(r))) throw new HttpError(403, `${who.name} may not ${what} (${allowed.join(', ')} may)`);
   }
 
   private mcpTokenList() {
@@ -7060,11 +7523,13 @@ export class ApiServer {
       res.writeHead(res.statusCode && res.statusCode !== 200 ? res.statusCode : 200, { 'Content-Type': 'application/json' });
       res.end(body);
     }, (e: unknown) => {
-      const status = e instanceof HttpError ? e.status : e instanceof SeatError ? 403 : 500;
+      // Claude without a sign-in in this profile is never an "internal error": the answer says so, with where to connect it
+      const claude = e instanceof ClaudeNotConnectedError ? e : undefined;
+      const status = e instanceof HttpError ? e.status : e instanceof SeatError ? 403 : claude ? 409 : 500;
       if (status === 500) this.o.log?.(`api ${req.method} ${url.pathname}: ${(e as Error).message}`);
       if (res.headersSent) { res.end(); return; }
       res.writeHead(status, { 'Content-Type': 'application/json', ...(e instanceof HttpError ? e.headers : {}) });
-      res.end(JSON.stringify({ ...(e instanceof HttpError ? e.body : {}), error: status === 500 ? 'internal error' : (e as Error).message }));
+      res.end(JSON.stringify({ ...(e instanceof HttpError ? e.body : {}), ...(claude ? { code: claude.code, reason: claude.reason, link: claude.link } : {}), error: status === 500 ? 'internal error' : (e as Error).message }));
     });
   }
 

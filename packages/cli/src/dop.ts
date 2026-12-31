@@ -14,6 +14,7 @@
  *   dop local up [--discover] · down · admin … · run … · update  dop itself on this machine, from the released images
  *   dop update [--check]                                         this binary to the newest release
  *   dop watch claude|file|run|token|install                      your own coding agents, live in dop (docs/watch.md)
+ *   dop link [<context|address>] [--offer <id,…>] [--list]        your credentials stay on your laptop (docs/link.md)
  *   dop version
  *
  * --context <name> (or DOP_CONTEXT) picks a context for one command. This is the client build: the full `dop` (npm
@@ -34,6 +35,7 @@ import { clientDiscover } from './discover-print.js';
 import { clientScan, clientScanJson, local } from './local-kit.js';
 import { sendScan } from './discover-send.js';
 import { watch } from './watch.js';
+import { linkCommand } from './link.js';
 import { selfUpdate } from './update.js';
 import { FULL_INSTALL_CMD } from './full-install.js';
 
@@ -89,6 +91,11 @@ ${CLUSTER_HELP}
   dop watch claude|file|run|token|install
         your own coding agents, live in a work item's Terminal in dop: what they run and say,
         as metadata, redacted; never output, file contents or the environment (docs/watch.md)
+  dop link [<context|address>] [--offer <tool>:<name>,…] [--laptop <name>] · dop link --list
+        your credentials stay on this laptop: pick what dop may use (names only: kube contexts,
+        AWS profiles, gcloud configurations, gh/glab hosts, ssh Hosts); while the link runs, your
+        tasks' commands with them run here and only the result goes to dop. Ctrl+C ends it
+        (docs/link.md)
   dop version
 
 Server, admin and resource commands run in a core container: dop local admin|run <command>.
@@ -160,6 +167,7 @@ export async function dop(argv: string[], io: DopIo): Promise<number> {
     case 'local': return local(rest, { io });
     case 'update': return selfUpdate(rest, { io });
     case 'watch': return watch(rest, io);
+    case 'link': return linkCommand(rest, io);
     case undefined: return tui([], io);
     case 'version': case '--version': case '-v': io.out(`dop ${VERSION} (${process.platform}-${process.arch})`); return 0;
     case 'help': case '--help': case '-h': io.out(DOP_HELP); return 0;

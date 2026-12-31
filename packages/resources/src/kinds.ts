@@ -247,6 +247,10 @@ export const WorkspaceSchema = kind(
         { keepDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650, description: 'how many days the screens of finished worker sessions are kept; default 30' })) },
         { ...closed, description: 'worker sessions: the screen of each task\'s worker in the dashboard (SPEC §5.13)' },
       )),
+      chat: Type.Optional(Type.Object(
+        { keepDoneDays: Type.Optional(Type.Integer({ minimum: 0, maximum: 3650, description: 'how many days a conversation about a finished task (Done, Failed or stopped, or gone) stays in the Inbox list after its last activity, once it has nothing unread, waiting or running; 0: it leaves at once. Default 3. It is only out of the list: Show older and the search find it' })) },
+        { ...closed, description: 'the chat\'s list of conversations in the Inbox (SPEC §5.10.8)' },
+      )),
     },
     closed,
   ),
@@ -419,7 +423,7 @@ export const CredentialTypes = [
   'host-config', 'datadog-auth',
 ] as const;
 /** The CLIs whose own sign-in a host-config Credential uses (docs/discover.md). */
-export const HOST_CONFIG_TOOLS = ['aws', 'gcloud', 'gh', 'kubectl', 'file'] as const;
+export const HOST_CONFIG_TOOLS = ['aws', 'gcloud', 'gh', 'kubectl', 'file', 'glab', 'ssh'] as const;
 /**
  * host-config: a reference to a sign-in the person already has on their own machine (docs/discover.md). dop keeps no
  * value: at use time the host helper runs the CLI's own helper (aws configure export-credentials, gcloud auth
@@ -428,11 +432,11 @@ export const HOST_CONFIG_TOOLS = ['aws', 'gcloud', 'gh', 'kubectl', 'file'] as c
  */
 export const HostConfigRefSchema = Type.Object(
   {
-    tool: Type.Union(HOST_CONFIG_TOOLS.map((t) => Type.Literal(t)), { description: 'aws, gcloud, gh, kubectl, or file (one key of a config file, e.g. an env value in ~/.claude.json)' }),
+    tool: Type.Union(HOST_CONFIG_TOOLS.map((t) => Type.Literal(t)), { description: 'aws, gcloud, gh, kubectl, or file (one key of a config file, e.g. an env value in ~/.claude.json); glab and ssh only with heldBy link (a Host of ~/.ssh/config)' }),
     profile: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_.@+=,-]{1,128}$', description: 'aws: the profile of ~/.aws/config' })),
     account: Type.Optional(Type.String({ pattern: '^[^\\s]{1,254}$', description: 'gcloud: the account (default: the active one); gh: the user' })),
     configuration: Type.Optional(Type.String({ pattern: '^[a-z0-9][a-z0-9_-]{0,62}$', description: 'gcloud: the named configuration' })),
-    host: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$', description: 'gh: the host, default github.com' })),
+    host: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$', description: 'gh: the host, default github.com; glab: default gitlab.com; ssh: the Host of ~/.ssh/config' })),
     context: Type.Optional(Type.String({ minLength: 1, maxLength: 253, description: 'kubectl: the context of ~/.kube/config' })),
     file: Type.Optional(Type.String({ pattern: '^(~/|/)[^\\0]{1,500}$', description: 'file: the file, ~/ for the home folder' })),
     values: Type.Optional(Type.Record(Type.String({ pattern: '^[A-Z_][A-Z0-9_]{0,127}$' }), Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 12 }), { description: 'file: env name -> the JSON path of its value in the file, e.g. {JIRA_API_TOKEN: [mcpServers, jira, env, JIRA_API_TOKEN]}' })),
@@ -449,7 +453,8 @@ export const CredentialSchema = kind(
       source: Type.Optional(SecretRef),
       ttl: Type.Optional(Duration),
       mintTier: Type.Optional(TierSchema),
-      heldBy: Type.Optional(Type.Union([Type.Literal('core'), Type.Literal('worker')])),
+      heldBy: Type.Optional(Type.Union([Type.Literal('core'), Type.Literal('worker'), Type.Literal('link')], { description: 'link (host-config only): the credential stays on the laptop of the task\'s person; its commands run there through their dop link (docs/link.md), refused while it is offline' })),
+      linkCopy: Type.Optional(Type.Union([Type.Boolean(), Type.Object({ serviceAccount: Type.Optional(Type.String({ pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$', description: 'kubectl, a context whose user is no exec plugin: a TokenRequest of 15 minutes for this <namespace>/<name>' })) }, { additionalProperties: false })], { description: 'heldBy link, tool aws, kubectl or ssh: instead of running each command on the laptop, the laptop mints a short-lived copy (AWS STS 15 min, a kube exec-plugin token, an SSH certificate of the person\'s CA) for ONE step of a worker; never kept, never a long-lived secret (docs/link.md)' })),
       roleArn: Type.Optional(Type.String({ pattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+' })),
       region: Type.Optional(Type.String()),
       serviceAccount: Type.Optional(Type.String({ pattern: '^[^@]+@[^@]+\\.iam\\.gserviceaccount\\.com$' })),
@@ -804,9 +809,13 @@ export const PolicySchema = kind(
       ),
       environments: Type.Record(Type.String(), EnvRule),
       approvers: Type.Optional(Type.Object({ W0: Type.Optional(Strings), W1: Type.Optional(Strings), connections: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'who may add, change or delete connections, SSH keys, host keys and source tokens (names or roles); unset or empty: anyone signed in' })) }, closed)),
+      links: Type.Optional(Type.Object({
+        delegation: Type.Optional(Type.Boolean({ description: 'dop link: a person may let named colleagues\' tasks use one of their link credentials for up to 24 h, each use approved in their terminal; default off' })),
+      }, { additionalProperties: false, description: 'dop link (SPEC §9.1.9)' })),
       approvals: Type.Optional(Type.Object({
         twoPerson: Type.Optional(Type.Boolean({ description: 'true (the default): a W1 change waits for a second person who may approve W1, never its author. false: any person signed in to the dashboard approves any change, their own too (agents, MCP, Hyperhands and API tokens never). Turning it off is W1; on again takes effect at once (SPEC §5.17)' })),
         toolGrants: Type.Optional(Type.Union([Type.Literal('direct'), Type.Literal('propose')], { description: "an agent's tool switch (Off / Read / Read + write) that gives more: direct (the default while the two-person rule is off) applies it at once when the person clicking may approve it themselves; propose keeps it a proposal for the Inbox. With the two-person rule on it is always a proposal" })),
+        taskGrantHours: Type.Optional(Type.Number({ minimum: 0.25, maximum: 24, description: '"Allow all for this task" on a command card (SPEC §5.10.17, Allow all for this task): how many hours the task allowance holds at most (it also ends with the task). Default 4, at most 24' })),
       }, { ...closed, description: 'the two-person rule (SPEC §5.17); unset: DOP_TWO_PERSON of serve, else on' })),
       wholeHome: Type.Optional(Type.Object({
         confirm: Type.Optional(Type.Boolean({ description: 'true: with dop local up --native --whole-home, sandbox agents wait until a person signed in with a one-time code types the user name to confirm what agents get from that home, again after each change. false (the default): nothing waits; the Inbox and Health show the list as information (docs/laptop.md)' })),

@@ -29,13 +29,20 @@ async function world() {
 }
 
 /** GET /api/store/metrics of a core in the record mode on three replicas; `backupMin`: minutes since the last good backup. */
-function metrics(backupMin: number) {
+function metrics(backupMin: number, range = '24h') {
   const now = Date.now();
+  // the history: a day's rhythm, one gap (core off for two hours), one hour with a conflict
+  const n = range === '7d' ? 168 : 24, last = now - (now % 3_600_000);
+  const at = Array.from({ length: n }, (_, i) => last - (n - 1 - i) * 3_600_000);
+  const col = (f: (i: number) => number) => at.map((_, i) => (i === n - 9 || i === n - 8 ? null : f(i)));
+  const wave = (i: number) => 1 + Math.sin(((i % 24) / 24) * 2 * Math.PI - 1.5);
+  const series = { range, step: 'hour', at, since: at[0], ops: col((i) => Math.round(40 + 160 * wave(i))), txns: col((i) => Math.round(20 + 80 * wave(i))), avgMs: col((i) => 6 + 3 * wave(i + 5)), maxMs: col((i) => 20 + (i % 7) * 9),
+    problems: col((i) => (i === n - 4 ? 1 : 0)), searches: col((i) => Math.round(12 * wave(i))), searchMs: col(() => 1.8), records: col((i) => 10_000 + i * 26) };
   // the daily backup's gate (backupGate): fresh up to 26 h, late up to 50 h, then bad
   const ok = backupMin <= 50 * 60, stale = ok && backupMin > 26 * 60, fresh = ok && !stale, H = 3_600_000;
   const why = `the last successful backup of the store cluster is ${Math.round(backupMin / 60)} h old (a daily backup is expected; ${stale ? 'a warning after 26 h' : 'bad after 50 h'})`;
-  const rep = (id: number) => ({ addr: `kurwa-${id}.kurwa-peers:7700`, ok: true, at: now - 2000, id, state: id === 1 ? 'Leader' : 'Follower', applied: 9000 - id, snapshot: 8000, leaderContactMs: id === 1 ? null : 30, lag: id === 2 ? 3 : 0 });
-  const cluster = { addrs: 3, reachable: 3, leader: 1, voters: [0, 1, 2], at: now - 2000, replicas: [rep(0), rep(1), rep(2)].map(({ addr, id, ok: o, lag }) => ({ addr, id, ok: o, lag })), placement: { pods: 3, ready: 3, nodes: 1 }, client: { tls: true, token: true } };
+  // the cluster as a profile's answer has it: its health only (RecordCluster), never the whole view or the engine's totals
+  const cluster = { addrs: 3, reachable: 3, leader: 1, voters: [0, 1, 2], at: now - 2000, replicas: [0, 1, 2].map((id) => ({ addr: `kurwa-${id}.kurwa-peers:7700`, id, ok: true, lag: id === 2 ? 3 : 0 })), placement: { pods: 3, ready: 3, nodes: 1 }, client: { tls: true, token: true } };
   return {
     build: { version: 'test' }, workspace: 'acme',
     store: {
@@ -44,11 +51,8 @@ function metrics(backupMin: number) {
       opened: { at: now - 30 * 60_000, ms: 2741, rows: 10629, fresh: false },
       txns: { count: 1303, ops: 2493, avgMs: 7.95, conflicts: 0, readBacks: 0, failures: 0 },
       tables: [{ name: 'audit', part: 'rows', rows: null, mode: 'index' }, { name: 'findings', part: 'rows', rows: 53, mode: 'cache' }, { name: 'versions', part: 'config', rows: 118, mode: 'cache' }],
-      roundTrips: 9081, cluster,
+      roundTrips: 9081, cluster, series, records: { audit: 8200, findings: 53, versions: 118 },
       status: fresh ? 'healthy' : 'degraded', why: fresh ? 'every part of the state is kept in the store' : why,
-      view: { addrs: 3, namespace: 'acme', at: now - 2000, reachable: 3, leader: 1, term: 7, voters: [0, 1, 2], learners: [], clusterId: 'c-1', replicas: [rep(0), rep(1), rep(2)],
-        lastSnapshotIndex: 8000, lastBackup: { name: 'kurwa-cluster/20261227T120701Z', at: now - backupMin * 60_000 }, lease: { held: true, fence: 12 }, client: { tls: true, token: true, features: ['tls', 'token'], checkpointKeyId: 'k1' },
-        placement: { pods: 3, ready: 3, nodes: 1 } },
     },
   };
 }
@@ -82,8 +86,12 @@ describe.runIf(!!PW)('the store card and page, the pollers line, Help', () => {
     try {
       const page = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.route('**/api/store/metrics*', (r) => r.fulfill({ json: metrics(backupMin) }));
+      await page.route('**/api/store/metrics*', (r) => r.fulfill({ json: metrics(backupMin, new URL(r.request().url()).searchParams.get('range') ?? '24h') }));
       await page.route((u) => u.pathname === '/api/pollers', (r) => r.fulfill({ json: pollers() }));
+      // the person is signed in to a second profile too: the switcher may list it, the store's page never does
+      const other: string[] = [];
+      await page.route((u) => u.pathname.startsWith('/w/lab/'), (r) => { other.push(new URL(r.request().url()).pathname); return r.fulfill({ status: 500, json: { error: 'not to be asked' } }); });
+      await page.route((u) => u.pathname === '/api/profiles', async (r) => { const res = await r.fetch(); const own = await res.json() as { name: string }[]; return r.fulfill({ json: [...own, { ...own[0], name: 'lab', title: 'Lab' }] }); });
       await page.goto(`${w.url}/`);
       await page.fill('input[aria-label="API token"]', w.anna);
       await page.click('button:has-text("Sign in")');
@@ -108,8 +116,13 @@ describe.runIf(!!PW)('the store card and page, the pollers line, Help', () => {
       expect(await page.textContent('[data-kw-backend]')).toContain('store cluster of 3 replicas: the data of dop core');
       expect(await page.getAttribute('[data-kw-status]', 'data-status')).toBe('healthy');
       expect(await page.textContent('[data-kw-status]')).toBe('Healthy');
-      expect(await page.textContent('[data-kw-card=cluster] .od-sub')).toContain('The data of this profile is in the store cluster');
-      expect(await page.textContent('[data-kw-leader]')).toContain('replica 1 · term 7');
+      expect(await page.textContent('[data-kw-card=cluster] .od-sub')).toContain('The data of this profile is in the store cluster, in a namespace of its own');
+      expect(await page.textContent('[data-kw-leader]')).toBe('Leaderreplica 1');
+      expect(await page.$$eval('[data-kw-replica]', (xs) => xs.map((x) => x.textContent))).toEqual(['kurwa-0.kurwa-peers:77000in step', 'kurwa-1.kurwa-peers:77001in step', 'kurwa-2.kurwa-peers:77002catching up']);
+      // profiles are isolated: no picker of other profiles, no count of the whole cluster, nothing asked of another profile
+      expect(await page.locator('[data-op-dash=kurwadb] [aria-label=Profile], [data-kw-profile]').count()).toBe(0);
+      expect(await page.textContent('[data-op-dash=kurwadb]')).not.toMatch(/\bLab\b|every profile|term \d|log index|Applied|Snapshot/);
+      expect(await page.locator('[data-kw-card=engine]').count()).toBe(0);
       expect(await page.textContent('[data-kw-placement]')).toContain('3 of 3 replicas ready, on 1 node');
       expect(await page.getAttribute('[data-kw-rec-lease]', 'data-kw-rec-lease')).toBe('held');
       expect(await page.getAttribute('[data-kw-rec-backup]', 'data-kw-rec-backup')).toBe('ok');
@@ -119,6 +132,33 @@ describe.runIf(!!PW)('the store card and page, the pollers line, Help', () => {
       const tiles = await page.$$eval('[data-op-dash=kurwadb] [data-tile]', (xs) => xs.map((x) => x.getAttribute('data-tile')));
       expect(tiles).toEqual(['Replicas', 'Last backup', 'Writes', 'Conflicts / failed', 'Tables']);
       expect(await page.textContent('[data-op-dash=kurwadb]')).not.toMatch(/SQLite/);
+      // the charts: four measures, the gap is no bar, exact numbers under the arrow keys; the largest table first
+      expect(await page.$$eval('[data-kw-chart]', (xs) => xs.map((x) => `${x.getAttribute('data-kw-chart')} ${x.getAttribute('data-points')}`))).toEqual(['writes 22', 'time 22', 'searches 22', 'records 22']);
+      expect(await page.locator('[data-kw-chart=writes] rect.b').count()).toBe(22);
+      expect(await page.locator('[data-kw-chart=time] path.ln').count()).toBe(2);
+      expect(await page.textContent('[data-kw-chart=writes] .kw-big')).toContain('1 conflict or failure');
+      await page.focus('[data-kw-chart=writes] svg');
+      expect(await page.textContent('[data-kw-tip=writes]')).toMatch(/^\d\d:\d\d \d+ changes in \d+ transactions$/);
+      for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowLeft');
+      expect(await page.textContent('[data-kw-tip=writes]')).toContain('not counted');
+      expect(await page.getAttribute('[data-kw-table]', 'data-kw-table')).toBe('audit');
+      expect(await page.textContent('[data-kw-table=audit]')).toContain('8,200');
+      await page.click('[data-kw-range="7d"]');
+      await page.waitForSelector('[data-kw-card=activity][data-range="7d"]');
+      expect(page.url()).toContain('#op/kurwadb/acme?range=7d');
+      expect(await page.getAttribute('[data-kw-chart=writes]', 'data-points')).toBe('166');
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-page-7d.png'), fullPage: true });
+      // another profile's page typed in the address opens this profile's, and asks nothing of the other
+      await page.goto(`${w.url}/#op/kurwadb/lab?range=7d`);
+      await page.waitForFunction(() => location.hash === '#op/kurwadb/acme?range=7d');
+      await page.waitForSelector('[data-op-dash=kurwadb][data-source=acme] [data-kw-card=activity][data-range="7d"]');
+      expect(other).toEqual([]);
+      await page.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
+      await page.click('[data-kw-range="24h"]');
+      await page.reload();
+      await page.waitForSelector('[data-kw-card=activity][data-range="24h"]');
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-page-dark.png'), fullPage: true });
+      await page.evaluate(() => localStorage.setItem('dop-theme', 'light'));
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-page.png'), fullPage: true });
 
       // one daily backup missed (30 h): late, degraded, amber; the reason on the page and on the card
@@ -190,6 +230,10 @@ describe.runIf(!!PW)('the store card and page, the pollers line, Help', () => {
         expect(await page.getAttribute('[data-kw-backend]', 'data-kw-backend')).toBe('embedded');
         expect(await page.locator('[data-kw-table]').count()).toBeGreaterThan(20);
         expect(await page.locator('[data-kw-card=cluster]').count()).toBe(0);
+        // the test core's own history: real numbers of its first minutes
+        expect(await page.locator('[data-kw-chart]').count()).toBe(4);
+        expect(Number(await page.getAttribute('[data-kw-chart=writes]', 'data-points'))).toBeGreaterThan(0);
+        expect(await page.getAttribute('[data-kw-card=engine]', 'data-scope')).toBe('profile');
         await page.setViewportSize({ width: 390, height: 844 });
         expect(await page.evaluate(() => document.documentElement.scrollWidth), `${theme} 390 px`).toBeLessThanOrEqual(390);
         expect(await page.$$eval('[data-op-dash=kurwadb] [data-kw-card]', (xs) => xs.every((x) => x.getBoundingClientRect().right <= 391))).toBe(true);

@@ -130,58 +130,68 @@ describe.skipIf(!BIN || !ADDON)('an upgrade on the store cluster', () => {
   }, 60_000);
 });
 
-// Schema 29: the clusters of the DOP Cluster Agent (clusters, cluster_pictures), on a record a build of schema 28 left
-const NEW29 = ['clusters', 'cluster_pictures'];
-const v28 = (() => {
+// The tables each schema added, for the records an older build left: 29 the clusters of the DOP Cluster Agent, 30 the step journal
+const ADDED: Record<number, string[]> = { 29: ['clusters', 'cluster_pictures'], 30: ['step_journal'] };
+// …and the columns: 31 a conversation archived by hand, or kept (chat_about.archived_at, kept_at)
+const ADDED_COLS: Record<number, string[]> = { 31: ['chat_about.archived_at', 'chat_about.kept_at'] };
+const newer = (v: number) => Object.entries(ADDED).filter(([k]) => Number(k) > v).flatMap(([, t]) => t);
+const newerCols = (v: number) => Object.entries(ADDED_COLS).filter(([k]) => Number(k) > v).flatMap(([, c]) => c);
+const colGone = (v: number, table: string, col: string) => newerCols(v).includes(`${table}.${col}`);
+/** The schema of a build of version `v`: no tables or columns of later versions. */
+const schemaOf = (v: number) => {
   const s = structuredClone(RECORD_SCHEMA.rows);
-  s.userVersion = 28;
-  s.sig = 'v28';
-  s.tables = s.tables.filter((t) => !NEW29.includes(t.name));
+  s.userVersion = v;
+  s.sig = `v${v}`;
+  s.tables = s.tables.filter((t) => !newer(v).includes(t.name));
+  for (const t of s.tables) t.cols = t.cols.filter((c) => !colGone(v, t.name, c.name));
   return s;
-})();
-/** The record's schema as a build of 28 wrote it: no tables of 29, version 28. */
-function asBuild28(kv: KurwaStore): void {
-  const m = JSON.parse(kv.get('row.m', 1)!.body) as { userVersion: number; tables: { name: string }[] };
-  m.userVersion = 28;
-  m.tables = m.tables.filter((t) => !NEW29.includes(t.name));
+};
+/** The record's schema as a build of `v` wrote it. */
+function asBuild(kv: KurwaStore, v: number): void {
+  const m = JSON.parse(kv.get('row.m', 1)!.body) as { userVersion: number; tables: { name: string; cols: string[] }[] };
+  m.userVersion = v;
+  m.tables = m.tables.filter((t) => !newer(v).includes(t.name));
+  for (const t of m.tables) t.cols = t.cols.filter((c) => !colGone(v, t.name, c));
   expect(kv.txn!([{ put: 'row.m', record: { id: 1, body: JSON.stringify(m) } }]).ok).toBe(true);
 }
-/** 28 → 29 on one store: added, the rows from before kept, the new tables written; a build of 28 refuses the record then. */
-function upgrade29(kv: KurwaStore): void {
-  asBuild28(kv);
-  // the build of 28 reads its record as it was
-  new RecordDb(kv, 'rows', { schema: v28 }).open();
+/** `v` → this build on one store: added, the rows from before kept, the new tables written; a build of `v` refuses the record then. */
+function upgradeFrom(kv: KurwaStore, v: number, write: (db: RecordDb) => void, check: (db: RecordDb) => void): void {
+  asBuild(kv, v);
+  // the build of v reads its record as it was
+  new RecordDb(kv, 'rows', { schema: schemaOf(v) }).open();
   const log: string[] = [];
   const db = new RecordDb(kv, 'rows', { log: (x) => log.push(x) });
   db.open();
-  expect(log.join('\n')).toContain('upgraded from schema 28 to 29 (new: table cluster_pictures, table clusters)');
+  expect(log.join('\n')).toContain(`upgraded from schema ${v} to ${STATE_SCHEMA} (new: ${[...newer(v).sort().map((t) => `table ${t}`), ...newerCols(v).map((c) => `column ${c}`)].join(', ')})`);
   expect(db.t('tasks').get('OPS-1')).toMatchObject({ title: 'kept' });
-  expect(db.t('clusters').all()).toEqual([]);
-  db.tx((w) => { w.insert(db.t('clusters'), { workspace: 'acme', id: 'c_1', name: 'prod', created: 1, record: '{}', updated: 1 }); });
+  for (const t of newer(v)) expect(db.t(t).all()).toEqual([]);
+  write(db);
   // run twice (a start stopped after the step): nothing more to do
   const again = new RecordDb(kv, 'rows', { log: (x) => log.push(x) });
   again.open();
   expect(log).toHaveLength(1);
-  expect(again.t('clusters').get('acme', 'c_1')).toMatchObject({ name: 'prod' });
+  check(again);
   // an older image refuses the newer schema cleanly: nothing read, nothing written
-  expect(() => new RecordDb(kv, 'rows', { schema: v28 }).open()).toThrow(/written by a newer dop \(schema 29, this build knows 28\)/);
-  expect(JSON.parse(kv.get('row.m', 1)!.body)).toMatchObject({ userVersion: 29 });
+  expect(() => new RecordDb(kv, 'rows', { schema: schemaOf(v) }).open()).toThrow(new RegExp(`written by a newer dop \\(schema ${STATE_SCHEMA}, this build knows ${v}\\)`));
+  expect(JSON.parse(kv.get('row.m', 1)!.body)).toMatchObject({ userVersion: STATE_SCHEMA });
 }
+const had = (v: number) => ({ userVersion: v, tables: schemaOf(v).tables.map((t) => ({ name: t.name, cols: t.cols.map((c) => c.name), pk: t.pk, id: t.id })) });
+
+const cluster = (db: RecordDb) => { db.tx((w) => { w.insert(db.t('clusters'), { workspace: 'acme', id: 'c_1', name: 'prod', created: 1, record: '{}', updated: 1 }); }); };
+const clusterKept = (db: RecordDb) => { expect(db.t('clusters').get('acme', 'c_1')).toMatchObject({ name: 'prod' }); };
 
 describe('schema 29: the clusters of the DOP Cluster Agent', () => {
-  it('is this build\'s schema, with its step (additions only)', () => {
-    expect(STATE_SCHEMA).toBe(29);
+  it('has its step (additions only)', () => {
     expect(RECORD_STEPS.rows.find((s) => s.to === 29)).toMatchObject({ why: expect.stringContaining('clusters') });
     expect(RECORD_STEPS.rows.find((s) => s.to === 29)!.run).toBeUndefined();
-    const had = { userVersion: 28, tables: v28.tables.map((t) => ({ name: t.name, cols: t.cols.map((c) => c.name), pk: t.pk, id: t.id })) };
-    expect(planUpgrade('rows', had, RECORD_SCHEMA.rows)).toMatchObject({ from: 28, to: 29, tables: ['cluster_pictures', 'clusters'], columns: [] });
+    expect(planUpgrade('rows', had(28), RECORD_SCHEMA.rows)).toMatchObject({ from: 28, to: STATE_SCHEMA, tables: expect.arrayContaining(['cluster_pictures', 'clusters']), columns: newerCols(28) });
   });
 
   it.skipIf(!ADDON)('a profile of 28 in the embedded store (as memState makes it) is upgraded at its start; the store then keeps clusters', () => {
     const d = tmp();
     const s = openProfileState(d, 'acme', { env: embedded(), ...quiet }) as RecordStateStore;
     s.upsertTask({ key: 'OPS-1', workspace: 'acme', title: 'kept', state: 'New' });
-    upgrade29(RecordProfile.openAt(join(d, 'acme'))!.kv);
+    upgradeFrom(RecordProfile.openAt(join(d, 'acme'))!.kv, 28, cluster, clusterKept);
     s.close();
     const t = openProfileState(d, 'acme', { env: embedded(), ...quiet }) as RecordStateStore;
     t.putCluster('acme', { id: 'c_2', name: 'stage', created: 2, record: '{"name":"stage"}' }, { actor: 'anna', kind: 'cluster.code', data: { cluster: 'stage' } });
@@ -196,8 +206,81 @@ describe('schema 29: the clusters of the DOP Cluster Agent', () => {
       const d = tmp();
       const s = openProfileState(d, 'acme', { env: { DOP_STORE: 'kurwa', DOP_STORE_CLUSTER: cl.addrs.join(','), DOP_KURWA_ADDON: ADDON!, DOP_STORE_RECORD_NO_BACKUP: 'accept' }, ...quiet }) as RecordStateStore;
       s.upsertTask({ key: 'OPS-1', workspace: 'acme', title: 'kept', state: 'New' });
-      upgrade29(RecordProfile.openAt(join(d, 'acme'))!.kv);
+      upgradeFrom(RecordProfile.openAt(join(d, 'acme'))!.kv, 28, cluster, clusterKept);
       s.close();
     } finally { await cl.stop(); }
   }, 60_000);
+});
+
+// Schema 30: the step journal (SPEC §5.7.5), on a record a build of schema 29 (the live one) left
+const journalRow = { task: 'OPS-1', plan_version: 1, step: 'change', n: 1, attempt: 0, session: 's1', tool: 'run', target: 'kube', tier: 'W0', args_hash: 'h', args: '{}', state: 'intent', intent_at: 1, fence: 1, expires: 9 };
+const journal = (db: RecordDb) => { db.tx((w) => { w.insert(db.t('step_journal'), journalRow); }); };
+const journalKept = (db: RecordDb) => { expect(db.t('step_journal').get('OPS-1', 1, 'change', 1)).toMatchObject({ tool: 'run', state: 'intent' }); };
+
+describe('schema 30: the step journal', () => {
+  it('has its step (additions only: no row of before is touched)', () => {
+    expect(RECORD_STEPS.rows.find((s) => s.to === 30)).toMatchObject({ why: expect.stringContaining('step_journal') });
+    expect(RECORD_STEPS.rows.find((s) => s.to === 30)!.run).toBeUndefined();
+    expect(RECORD_STEPS.rows.find((s) => s.to === 30)!.handles).toBeUndefined();
+    expect(planUpgrade('rows', had(29), RECORD_SCHEMA.rows)).toEqual({ from: 29, to: STATE_SCHEMA, tables: ['step_journal'], columns: newerCols(29), steps: RECORD_STEPS.rows.filter((s) => s.to > 29) });
+  });
+
+  it.skipIf(!ADDON)('a profile of 29 in the embedded store is upgraded at its start, its rows kept; the store then journals', () => {
+    const d = tmp();
+    const s = openProfileState(d, 'acme', { env: embedded(), ...quiet }) as RecordStateStore;
+    s.upsertTask({ key: 'OPS-1', workspace: 'acme', title: 'kept', state: 'New' });
+    s.putCluster('acme', { id: 'c_1', name: 'prod', created: 1, record: '{}' });
+    s.audit({ task: 'OPS-1', actor: 'anna', kind: 'note', data: { x: 1 } });
+    upgradeFrom(RecordProfile.openAt(join(d, 'acme'))!.kv, 29, journal, journalKept);
+    s.close();
+    const t = openProfileState(d, 'acme', { env: embedded(), ...quiet }) as RecordStateStore;
+    expect(t.listClusters('acme').map((c) => c.name)).toEqual(['prod']);
+    expect(t.verifyAudit()).toMatchObject({ ok: true });
+    const c = t.claimStep('OPS-1#1#change', 'core-1', 60_000);
+    expect(t.journalIntent({ key: 'OPS-1#1#change', owner: 'core-1', fence: c.fence, task: 'OPS-1', planVersion: 1, step: 'change' }, { attempt: 0, session: 's2', tool: 'run', tier: 'W0', argsHash: 'h2', args: '{}' })).toBe(2);
+    t.close();
+  });
+
+  it.skipIf(!BIN || !ADDON)('on the store cluster', async () => {
+    const cl = await threeReplicas(BIN!);
+    try {
+      const d = tmp();
+      const s = openProfileState(d, 'acme', { env: { DOP_STORE: 'kurwa', DOP_STORE_CLUSTER: cl.addrs.join(','), DOP_KURWA_ADDON: ADDON!, DOP_STORE_RECORD_NO_BACKUP: 'accept' }, ...quiet }) as RecordStateStore;
+      s.upsertTask({ key: 'OPS-1', workspace: 'acme', title: 'kept', state: 'New' });
+      upgradeFrom(RecordProfile.openAt(join(d, 'acme'))!.kv, 29, journal, journalKept);
+      s.close();
+    } finally { await cl.stop(); }
+  }, 60_000);
+});
+
+// Schema 31: a conversation archived by hand or kept (chat_about.archived_at, kept_at), on a record a build of 30 left
+const talk = (db: RecordDb) => {
+  // the row from before reads as not archived
+  expect(db.t('chat_about').get('acme', 'c1')).toMatchObject({ archived_at: null, kept_at: null });
+  db.tx((w) => { w.update(db.t('chat_about'), db.t('chat_about').get('acme', 'c1')!, { archived_at: 5 }); });
+};
+const talkKept = (db: RecordDb) => { expect(db.t('chat_about').get('acme', 'c1')).toMatchObject({ context: 'task:OPS-1', archived_at: 5, kept_at: null }); };
+
+describe('schema 31: a conversation archived by hand', () => {
+  it('is this build\'s schema, with its step (additions only)', () => {
+    expect(STATE_SCHEMA).toBe(31);
+    expect(RECORD_STEPS.rows.find((s) => s.to === 31)).toMatchObject({ why: expect.stringContaining('archived_at') });
+    expect(RECORD_STEPS.rows.find((s) => s.to === 31)!.run).toBeUndefined();
+    expect(planUpgrade('rows', had(30), RECORD_SCHEMA.rows)).toEqual({ from: 30, to: 31, tables: [], columns: ['chat_about.archived_at', 'chat_about.kept_at'], steps: [RECORD_STEPS.rows.find((s) => s.to === 31)] });
+  });
+
+  it.skipIf(!ADDON)('a profile of 30 in the embedded store is upgraded at its start; its conversations stay, not archived, and can be archived', () => {
+    const d = tmp();
+    const s = openProfileState(d, 'acme', { env: embedded(), ...quiet }) as RecordStateStore;
+    s.upsertTask({ key: 'OPS-1', workspace: 'acme', title: 'kept', state: 'New' });
+    s.addChatMessage({ workspace: 'acme', chat: 'c1', by: 'anna', role: 'person', text: 'why?' });
+    s.setChatContext('acme', 'c1', 'anna', 'task:OPS-1');
+    upgradeFrom(RecordProfile.openAt(join(d, 'acme'))!.kv, 30, talk, talkKept);
+    s.close();
+    const t = openProfileState(d, 'acme', { env: embedded(), ...quiet }) as RecordStateStore;
+    expect(t.listChats('acme', 'anna')).toMatchObject([{ id: 'c1', context: 'task:OPS-1', archivedAt: 5 }]);
+    t.setChatArchived('acme', 'c1', 'anna', null);
+    expect(t.chatArchive('acme', 'c1')).toMatchObject({ keptAt: expect.any(Number) });
+    t.close();
+  });
 });

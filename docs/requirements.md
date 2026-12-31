@@ -14,7 +14,7 @@ CPU: amd64. The images are built for one architecture; arm64 is built on request
 
 | | Requests | Limits |
 |---|---|---|
-| core | 0.1 CPU, 128 MiB | 1 CPU, 768 MiB |
+| core | 0.1 CPU, 512 MiB | 1 CPU, 2 GiB (core about 300-450 MiB, plus 150-250 MiB for each model call running: at most `DOP_MODEL_PROCESSES`, default 4) |
 | each worker pod or container (one per running ticket step) | 0.1 CPU, 128 MiB | from the worker pool; the workers' namespace has a quota of 10 pods, 2 CPU / 4 GiB requested, 10 CPU / 12 GiB limits |
 | data volume | 5 GiB | a real filesystem (not NFS), one writer |
 

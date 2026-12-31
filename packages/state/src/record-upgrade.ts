@@ -37,6 +37,10 @@ export const RECORD_STEPS: Record<'rows' | 'config', RecordStep[]> = {
     // the clusters of the DOP Cluster Agent come from the files beside the profile, taken in once by core at its
     // start under the writer lease (core cluster-hub.ts), not by this step: it has no rows to change
     { to: 29, why: 'two new tables, clusters and cluster_pictures: additions only, empty until core takes in clusters.json' },
+    // the step journal starts empty: the calls of steps that ran before it were never journaled, and nothing is made up
+    { to: 30, why: 'a new table, step_journal: an addition only, empty until an agent step makes a changing call' },
+    // a conversation archived by hand: a column that may be empty, every row from before reads as not archived
+    { to: 31, why: 'new columns chat_about.archived_at and kept_at: additions only, empty (not archived) on every row from before' },
   ],
   config: [],
 };

@@ -78,10 +78,15 @@ export function trackCalls(tools: AgentTool[], calls: StepCall[]): AgentTool[] {
         calls.push({ tool: t.name, ok: false, ...(i.command ? { command: i.command } : {}), urls: [], error: (e as Error).message.slice(0, 300) });
         throw e;
       }
-      calls.push({ tool: t.name, ok: !r.isError, ...(i.command ? { command: i.command } : {}), urls: (r.text.match(URL) ?? []).slice(0, 20), ...(r.isError ? { error: r.text.slice(0, 300) } : {}) });
+      recordCall(calls, t.name, i, r);
       return r;
     },
   }));
+}
+
+/** One call and its answer in `calls` (also a call the step journal answered from its record, which runs nothing). */
+export function recordCall(calls: StepCall[], tool: string, i: Record<string, string>, r: { text: string; isError?: boolean }): void {
+  calls.push({ tool, ok: !r.isError, ...(i.command ? { command: i.command } : {}), urls: (r.text.match(URL) ?? []).slice(0, 20), ...(r.isError ? { error: r.text.slice(0, 300) } : {}) });
 }
 
 /** What the step's required output needs to be there, or undefined when it is. */

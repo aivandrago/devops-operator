@@ -133,7 +133,8 @@ documents**: one `.md`, `.markdown` or `.txt` file, or a zip (or folder, in the 
 - **The files.** Each with its title (its first heading), sections (cut by headings), size and, when it was not UTF-8,
   what it was read as (UTF-16, Windows-1251 or -1252; Windows line ends are fine). System files (`__MACOSX`, dot files)
   are ignored; other kinds, empty files and files over 2 MB are listed under **Not taken**. At most 2000 files and
-  8 MB of text in one import (the dashboard takes files up to 8 MB).
+  8 MB of text in one import. One uploaded file (a zip, an export, a Markdown or text file) is at most 25 MB; the
+  page says so beside the picker and refuses a larger one itself.
 - **The knowledge model.** What reading them would cost, before anything is read: the parts (about 20 000 characters
   each), the most one part may cost (the learn step's `usdPerItem`), and the cap of **one import: at most 25 parts and
   $0.50**, never more than the learning budget left today. **Extract facts** reads them with the learn step's model
@@ -141,17 +142,34 @@ documents**: one `.md`, `.markdown` or `.txt` file, or a zip (or folder, in the 
   on; code drops a fact whose quote is not in the file, that looks like a log, or that the quote does not say. The
   preview lists each fact as *new*, *the same* or a *duplicate* of a fact on its node (as in an export's plan, with
   **bring it in anyway**), with the file and heading it came from. Shown again, the plan does not read the file again.
+- **Find services and teams in the text** (on by default). The same read also says which part of your systems each
+  fact is about: a service, a team, a department, a host or a cluster. The model is given the nodes of the tree (their
+  kinds, names, titles and a service's aliases; at most 60 of them and 2 400 characters, the ones the part names
+  first), so it reuses their names; it is still one call per part, and the estimate does not change. A fact goes on the
+  node it names (its name, title or an alias; case, spaces, punctuation and accents aside; a team and a department
+  match each other, a service only a service), else on a **new part**, else on its file's node as before. **Facts on
+  nodes here** says "+N facts" per node. **New parts found (N)** lists each new part with its number of facts, two of
+  them and the `file#heading` they come from; before you import you can rename it, change its kind or where it hangs
+  (a team goes under the department the text names, else the company; a service under the team it names, else the
+  company), merge it into a node here, or leave it out (its facts stay on their file's node). A name that looks like a
+  secret is never a part. Turned off, the import is as it was: every fact on its file's node (a read made with it on
+  serves that too; turned on after a read without it, the files are read again).
 
 Then **Import N facts and M documents** or **Store as documents only**, one batch either way:
 
 - every file is kept as a **document** on its node (cut by its headings): searchable, and a task on that node is given
   the parts that fit its ticket; the node's **Docs** tab lists it as "(import I3)";
 - the facts come in as **proposed** (Knowledge → To review), with the source `file#heading` and the quote;
-- the folders' new nodes are made.
+- the folders' new nodes are made;
+- the new parts are made as **learned nodes to review** (never accepted by an import), with the evidence `file#heading`:
+  they wait in **Review learned knowledge** and are on the tree once accepted. Their facts stay proposed; renamed, the
+  node keeps them, and merged into another node, they move with it (Undo of the merge moves them back). A second import
+  that names a part still in review puts its facts on that part.
 
 Without a model, with learning off or today's learning budget spent, the plan says why and offers **Store as
 documents only**: an import never silently does nothing. Secrets are masked everywhere (the text sent to the model,
-the facts, the documents). **Undo** retires the facts, removes the documents and rejects the new nodes.
+the facts, the documents). **Undo** retires the facts, removes the documents and rejects the new nodes and parts; a
+node that has facts of its own since (not of this import) stays, and is listed as left.
 
 A file that yields nothing says why: an empty file, a binary file ("not a text file"), a zip with no Markdown or text in
 it; a dop export with nothing new says "Nothing new in this file" (or "No dop facts or nodes in this file") and Import
@@ -175,11 +193,19 @@ All under the profile's base (`/` or `/w/<profile>`), for a person:
 | | |
 |---|---|
 | `POST /api/knowledge/export` | `{ node?, format?: json\|md, history?, passphrase? \| recipient?, layout?: files }` → `{ filename, file (base64), bytes, sha256, counts, masked, files? }` |
-| `POST /api/knowledge/import/plan` | `{ text \| file (base64) \| files: [{ path, text }], name?, passphrase? \| identity?, keepStatus?, map?, include? }` → the plan; your own documents: `{ …, name, layout?: folders\|one, root?, extract? }` → `{ kind: documents, files, nodes, skipped, ai, facts, counts, empty? }` |
+| `POST /api/knowledge/import/plan` | `{ text \| file (base64) \| files: [{ path, text }], name?, passphrase? \| identity?, keepStatus?, map?, include? }` → the plan; your own documents: `{ …, name, layout?: folders\|one, root?, extract?, find? (default true), parts?: { "<kind>:<name>": { title?, kind?, parent?, to?, skip? } } }` → `{ kind: documents, files, nodes, skipped, ai, facts, find, parts, onNodes, counts, empty? }` |
 | `POST /api/knowledge/import` | the same body → `{ batch, counts, failed }`; your own documents: `mode: documents\|facts` |
-| `GET /api/knowledge/imports` | `{ imports }`, newest first |
+| `GET /api/knowledge/imports` | `{ imports, maxBytes }`, newest first; `maxBytes`: the largest file an import takes (25 MB) |
 | `POST /api/knowledge/imports/<id>/undo` | the batch, with `undone` |
 
 `map` is `{ "<node id in the file>": "create" \| "skip" \| "<node id here>" }`; `include` lists the refs (`F12`,
 `new-3`) of duplicates and conflicts to bring in anyway. For your own documents `map` is keyed by folder (or file)
 path, `include` by the preview's refs (`D3`); `name` is the file name (it tells a `.md` or `.txt` from JSON).
+
+**Upload size.** The file travels in base64 inside the JSON body, so core reads an import body of up to about 34.4 MB
+(25 MB × 4/3, plus 1 MB for the rest), as it comes, and stops reading past that. A file over 25 MB is answered `413`
+with `maxBytes`. A reverse proxy in front of dop that limits body sizes needs room on these two paths. For nginx,
+`client_max_body_size 35m;` in a `location ~ ^(/w/[a-z0-9-]+)?/api/knowledge/import(/plan)?$` (with the same
+`proxy_pass` as the rest). The profile import (`/api/profile/import`, files up to 8 MB) needs `12m`, and a knowledge
+source upload (`/api/knowledge/sources`, 256 KB of text) `1m`. When the proxy refuses first, the page says that the
+server in front of dop refused it, not dop.

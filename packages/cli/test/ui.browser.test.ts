@@ -3398,7 +3398,7 @@ spec:
       agentCalls: { chat: [run(['systemctl', 'status', 'nginx', '--no-pager'], 'is nginx running'), run(['systemctl', 'restart', 'nginx'], 'nginx failed after the config reload; a restart brings it back')], chatAfter: [run(['systemctl', 'is-active', 'nginx'], 'did the restart work')] },
       agentText: 'nginx on web-1 is **failed** since 09:12. I propose a restart; approve it below.', agentTextAfter: 'nginx is **active** again; the site answers.' }));
     const common = ['--agents', agents, '--data', join(dir, 'data'), '--ws', 'acme', '--model', `scripted:${script}`];
-    const token = (await cli('api', 'token', 'add', 'platform-lead', ...common)).out.split('\n')[0]!;
+    const token = (await cli('api', 'token', 'add', 'platform-lead', '--roles', 'platform-lead', ...common)).out.split('\n')[0]!;
     // a fake OpenSSH: no network; it answers by argv and only with the key dop stored and the pinned host key
     const runs: string[] = [];
     const sshRunner: SshRunner = {

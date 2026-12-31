@@ -5,14 +5,16 @@ export { ConnectionStore, ConnectionError, type Connection, type OpenedConnectio
 export { renameInRecord, type RenameCounts, type ConfigRenameOptions } from './record-rename.js';
 export { KnowledgeStore, KnowledgeError, factOf, learnedOf, ftsQuery, searchWords, factHash, tokensOf, NODE as KNOWLEDGE_NODE, type Fact, type FactStatus, type FactSource, type FactScore, type ScoreGround, type FactTopic, FACT_TOPICS, type FactHistory, type DocChunk, type DocLink, INTERNAL_KEY, isInternalKey, type RepoSync, type KnowledgeHit, type KnowledgeIndex, type KnowledgeQuery, type LearnedItem, type LearnedInput, type LearnedOrigin, type LearnedStatus, type LearnedType, type LearnedHistory, type ItemSnap, type Combine } from './knowledge.js';
 export { loadKurwa, DRAFT_TTL, type KurwaStore, type KurwaModule, type KurwaBackup, type KurwaChainRow } from './kurwa.js';
-export { ClusterKv, ClusterError, CLUSTER_FEATURES, clusterConfig, clusterClientPath, isUnavailable, storeAway, CLUSTER_TIMEOUT_MS, namespaceOf, type ClusterConfig, type ClusterView, type ReplicaView } from './kurwa-cluster.js';
+export { ClusterKv, ClusterError, CLUSTER_FEATURES, clusterConfig, clusterClientPath, isUnavailable, storeAway, CLUSTER_TIMEOUT_MS, namespaceOf, namespaceName, namespaceClash, NAMESPACE_MAX, type ClusterConfig, type ClusterView, type ReplicaView } from './kurwa-cluster.js';
 export { claimOf, settle, trueOn, aboutClaim, groundText, readClaim, dayOf, dayStart, isDay, squeeze, quoteLongEnough, MAX_BASIS, QUOTE_MAX, type Claim, type Ground } from './claim.js';
 export { PeopleStore, PeopleError, type Person } from './people.js';
-export { RecordConfigStore, RecordPeopleStore, RecordConnectionStore, openProfileConfig, profileDataExists, peopleStoreFor, connectionStoreFor } from './record-config.js';
+export { RecordConfigStore, RecordPeopleStore, RecordConnectionStore, openProfileConfig, profileDataExists, peopleStoreFor, connectionStoreFor, rolesMacKey, rolesSealedKey } from './record-config.js';
+export { moveProfileKey, finishProfileFiles, profileMaster, previousMaster, profileKeyState, profileIdOf, effectiveOf, PROFILE_ID_META, PROFILE_KEY_META, PROFILE_KEY_PREV_META, PROFILE_KEY_STATE_META, type ProfileKeyMove, type ProfileKeyState } from './profile-key.js';
 export { RecordKnowledgeStore } from './record-knowledge.js';
 export { ROW_PREFIX, ROWS_FORMAT, hashId, dirKey, type RowPart, type RowTable, type RowSchema } from './store-rows.js';
 export { openProfileState, scratchProfile, type ProfileState, type StateOptions } from './profile-state.js';
 export { RecordProfile, recordMode, backupGate, backupThresholds, backupAge, liveBackup, embeddedBackup, backupDir, readBackupStatus, holdsStore, BACKUP_STATUS, type BackupStatus, recordCluster, recordStatus, ROW_USES, type RecordMode, type RecordHealth, type RecordBackup, type RecordCluster, type RecordMetrics } from './record-profile.js';
+export { StoreHistory, HISTORY_FILE, HISTORY_HOURS, HISTORY_SAVE_MS, type StoreSeries, type StoreEngine, type HistoryCounts } from './record-history.js';
 export { RecordStateStore, registerRecordKnowledge } from './record-state.js';
 export { RECORD_STEPS, RECORD_FROM, planUpgrade, columnDefault, type RecordStep, type RecordUpgrade } from './record-upgrade.js';
 export { RecordDb, RecTable, Tx, affinity, cmp, type Row as RecordRow, type TableUse } from './record-db.js';

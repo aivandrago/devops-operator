@@ -534,8 +534,9 @@ export class AutoFixer {
   /** Start a run and wait a moment for its first checks (a refusal comes back as an error). */
   private async start(key: string, p: Promise<unknown>): Promise<void> {
     p.catch((e: Error) => this.o.log?.(`autofix ${key}: ${e.message}`));
-    await Promise.race([p, new Promise((r) => setTimeout(r, 50))]);
+    // tracked at once: the loop's next pass must see the run before it looks at the task (it moved to Triaged already)
     this.o.track?.(key, p);
+    await Promise.race([p, new Promise((r) => setTimeout(r, 50))]);
   }
 
   /** Apply a safe fix now: retry the step, or plan again. Throws what the operator refused. */

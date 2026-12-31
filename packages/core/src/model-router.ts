@@ -17,7 +17,7 @@
 import type { Catalogue, ModelConfig, ModelProvider, Policy, Workspace } from '@devops-operator/resources';
 import type { StateStore } from '@devops-operator/state';
 import { ModelUnavailableError, OwnModel, ownModelSpec, type OwnFetch, type OwnModelSpec } from './own-model.js';
-import { QuotaError, type AgentRequest, type AgentResult, type ModelPort, type StructuredRequest, type StructuredResult, type Usage } from './model.js';
+import { ClaudeNotConnectedError, QuotaError, type AgentRequest, type AgentResult, type ModelPort, type StructuredRequest, type StructuredResult, type Usage } from './model.js';
 
 export interface ModelsInForce {
   localOnly: boolean;
@@ -160,7 +160,7 @@ export class RoutedModel implements ModelPort {
         const r = await this.model(c).agent(c.claude ? (c.ref === (req.model ?? '') ? req : { ...req, model: c.ref }) : { ...rest, model: c.ref });
         return { ...r, usage: this.tag(r.usage, c, fell) };
       } catch (e) {
-        const again = e instanceof ModelUnavailableError || e instanceof QuotaError;
+        const again = e instanceof ModelUnavailableError || e instanceof QuotaError || e instanceof ClaudeNotConnectedError;
         if (!again || i === p.try.length - 1) throw e;
         fell.push({ model: c.ref, why: (e as Error).message.slice(0, 200) });
         this.o.log?.(`model ${c.ref} did not answer (${(e as Error).message.slice(0, 120)}): trying ${p.try[i + 1]!.ref}`);

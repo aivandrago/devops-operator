@@ -66,6 +66,12 @@ for (const side of ADDON ? [record] : []) {
       const other = k.addFact({ node: 'service:shop', text: 'Billing database restarts need the payments team on call', status: 'confirmed', source: person });
       const p = k.addFact({ node: 'service:billing', text: 'Billing database restarts take 4 minutes', status: 'proposed', source: agent, replaces: a.id });
       expect(k.similar('service:billing', p.text).map((x) => x.fact.id)).toEqual([a.id]);
+      // the closest by words: confirmed ones on the nodes asked, never a proposal, the same words in full
+      expect(k.closeFacts(['service:billing'], 'Restarts of the billing database need the payments team').map((x) => x.fact.id)).toEqual([a.id]);
+      expect(k.closeFacts(['service:billing', 'service:shop'], a.text).map((x) => [x.fact.id, x.score])).toEqual([[a.id, 1], [other.id, 1]]);
+      expect(k.closeFacts(['service:other'], a.text)).toEqual([]);
+      expect(k.closeFacts(['service:billing'], 'Invoices are sent on Mondays')).toEqual([]);
+      expect(k.closeFacts([], a.text)).toEqual([]);
       expect(k.search({ text: 'restarts minutes', nodes: ['service:billing'], limit: 5 }).map((h) => h.id)).toEqual([a.id]);
       k.decideFact(p.id, 'confirmed', 'ben');
       expect(k.getFact(a.id)!.status).toBe('retired');

@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { TEMPLATES_DIR, TO_FILL, expandItems, fillValues, knowledgeItems, loadCatalogue, loadTemplates, packItems, renderTemplate, templateSummary, type Expanded } from '../src/index.js';
+import { TEMPLATES_DIR, TO_FILL, expandItems, fillValues, knowledgeItems, loadCatalogue, loadTemplates, packItems, renderTemplate, templateSummary, type Expanded, type KnowledgeTemplate } from '../src/index.js';
 
 const tc = loadTemplates();
 
@@ -147,13 +147,54 @@ describe('profile and knowledge templates', () => {
     expect(auto('rules-read-only').autonomy).toBe('dry-run');
   });
 
-  it('every knowledge template renders with its defaults, makes only OrgUnits and Services that load, and its facts are placeholders on its nodes', () => {
+  // every part filled in from its example, the starter facts on
+  const full = (k: KnowledgeTemplate) => ({ ...Object.fromEntries(k.inputs.filter((i) => i.example).map((i) => [i.name, i.example])), facts: true, ...(k.scope === 'team' ? { team: 'platform' } : {}) });
+
+  it('only the top node is asked for: each knowledge template with its defaults asks for one name and makes nothing else (owner 2026-12-31)', () => {
+    for (const k of tc.knowledge) {
+      // above the fold: the top node's name (a company's short name is made from it); the rest is folded and optional
+      expect(k.inputs.filter((i) => !i.section).map((i) => i.name), k.id).toEqual(k.scope === 'team' ? ['team', 'name'] : ['companyTitle']);
+      expect(k.inputs.filter((i) => i.section && !i.optional).map((i) => [i.name, i.from]), k.id).toEqual(k.scope === 'team' ? [] : [['company', 'companyTitle']]);
+      const name = k.scope === 'team' ? { team: 'platform', name: 'mailer' } : { companyTitle: 'Initech' };
+      const r = knowledgeItems(k, { ...name, facts: false });
+      expect(r.problems, k.id).toEqual({});
+      expect(r.items.map((i) => [i.template, i.inputs.name]), k.id).toEqual([[k.scope === 'team' ? 'org-service' : 'org-company', k.scope === 'team' ? 'mailer' : 'initech']]);
+      expect(r.facts, k.id).toEqual([]);
+    }
+  });
+
+  it('a catalogue whose knowledge template asks for more than its top node says so', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dop-tpl-req-'));
+    writeFileSync(join(dir, 'c.yaml'), readFileSync(join(TEMPLATES_DIR, 'org/company.yaml')));
+    writeFileSync(join(dir, 't.yaml'), readFileSync(join(TEMPLATES_DIR, 'org/team.yaml')));
+    writeFileSync(join(dir, 'index.yaml'), [
+      'templates:',
+      '  - { id: org-company, kind: OrgUnit, file: c.yaml, title: C, inputs: [{ name: name, label: N, type: name }, { name: title, label: T }] }',
+      '  - { id: org-team, kind: OrgUnit, file: t.yaml, title: T, inputs: [{ name: name, label: N, type: name }, { name: title, label: T }, { name: parent, label: P, type: ref }] }',
+      'knowledge:',
+      '  - id: k',
+      '    scope: company',
+      '    title: K',
+      '    inputs: [{ name: company, label: C, type: name }, { name: team, label: T, type: name }, { name: x, label: X, optional: true, from: nope, section: S }, { name: y, label: Y, section: S }]',
+      '    items:',
+      '      - { template: org-company, inputs: { name: "${{ company }}", title: "${{ company }}" } }',
+      '      - { template: org-team, inputs: { name: "${{ team }}", title: "${{ team }}", parent: "${{ company }}" } }',
+    ].join('\n'));
+    const bad = loadTemplates(dir);
+    expect(bad.errors).toEqual(expect.arrayContaining([
+      'knowledge[0] (k): team is not needed for the top node, so it is optional',
+      'knowledge[0] (k): x names nope, which is not one of its inputs',
+      'knowledge[0] (k): y is under "S" (folded), so it is optional or made from another input',
+    ]));
+  });
+
+  it('every knowledge template with every part filled in makes only OrgUnits and Services that load, and its facts are placeholders on its nodes', () => {
     expect(tc.knowledge.map((k) => [k.id, k.scope])).toEqual([
       ['knowledge-small-company', 'company'], ['knowledge-product-company', 'company'], ['knowledge-agency', 'company'],
       ['knowledge-service-web', 'team'], ['knowledge-service-worker', 'team'],
     ]);
     for (const k of tc.knowledge) {
-      const { items, problems, facts } = knowledgeItems(k);
+      const { items, problems, facts } = knowledgeItems(k, full(k));
       expect(problems, k.id).toEqual({});
       // a team template is used on a team that exists: here the org starter makes one
       const pre = k.scope === 'team' ? packItems(tc.packs.find((p) => p.id === 'pack-org-starter')!).items : [];
@@ -173,20 +214,22 @@ describe('profile and knowledge templates', () => {
   });
 
   it('the small company: repositories go to match.repos; the product company has three teams and five services; the agency a third client only when named', () => {
-    const small = knowledgeItems(tc.knowledge.find((k) => k.id === 'knowledge-small-company')!, { company: 'globex', repo1: 'globex/pay', repo2: '' });
+    const small = knowledgeItems(tc.knowledge.find((k) => k.id === 'knowledge-small-company')!, { company: 'globex', teamTitle: 'Platform team', team: 'platform', service1: 'billing', repo1: 'globex/pay', service2: 'shop', repo2: '', facts: true });
     const sx = expandItems(tc, small.items, () => false);
     const svc = (x: Expanded, n: string) => x.items.find((r) => r.kind === 'Service' && r.name === n)!.doc as { spec: { team: string; match?: { repos?: string[] }; dependsOn?: string[] } };
     expect(svc(sx, 'billing').spec.match!.repos).toEqual(['globex/pay']);
     expect(svc(sx, 'shop').spec.match?.repos).toBeUndefined();
     expect(svc(sx, 'shop').spec.dependsOn).toEqual(['billing']);
     expect(small.facts.filter((f) => f.always).map((f) => f.node)).toEqual(['org:globex', 'org:globex']);
-    const product = expandItems(tc, knowledgeItems(tc.knowledge.find((k) => k.id === 'knowledge-product-company')!).items, () => false);
-    expect(product.items.filter((r) => r.kind === 'OrgUnit').map((r) => r.name)).toEqual(['acme', 'platform', 'payments', 'storefront']);
+    const productT = tc.knowledge.find((k) => k.id === 'knowledge-product-company')!;
+    const product = expandItems(tc, knowledgeItems(productT, { companyTitle: 'ACME', platform: 'platform', team1: 'payments', team2: 'storefront', service1: 'gateway', service2: 'billing', service3: 'invoices', service4: 'shop', service5: 'search' }).items, () => false);
+    expect(product.items.filter((r) => r.kind === 'OrgUnit').map((r) => [r.name, (r.doc as { spec: { title: string } }).spec.title])).toEqual([['acme', 'ACME'], ['platform', 'platform'], ['payments', 'payments'], ['storefront', 'storefront']]);
     expect(product.items.filter((r) => r.kind === 'Service').map((r) => [r.name, (r.doc as { spec: { team: string } }).spec.team])).toEqual([['gateway', 'platform'], ['billing', 'payments'], ['invoices', 'payments'], ['shop', 'storefront'], ['search', 'storefront']]);
     const agency = tc.knowledge.find((k) => k.id === 'knowledge-agency')!;
-    expect(knowledgeItems(agency).items).toHaveLength(5);
-    expect(knowledgeItems(agency).facts.map((f) => f.node)).not.toContain('org:');
-    const three = knowledgeItems(agency, { client3: 'client-c', client3Title: 'Client C', client3Service: 'client-c-app', client3Repo: 'client-c/app' });
+    const two = { companyTitle: 'Studio', client1Title: 'Client A', client1Service: 'client-a-site', client2Title: 'Client B', client2Service: 'client-b-shop', facts: true };
+    expect(knowledgeItems(agency, two).items).toHaveLength(5);
+    expect(knowledgeItems(agency, two).facts.map((f) => f.node)).not.toContain('org:');
+    const three = knowledgeItems(agency, { ...two, client3: 'client-c', client3Title: 'Client C', client3Service: 'client-c-app', client3Repo: 'client-c/app' });
     expect(three.problems).toEqual({});
     expect(three.items).toHaveLength(7);
     expect(three.facts.map((f) => f.node)).toContain('org:client-c');

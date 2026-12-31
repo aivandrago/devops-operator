@@ -264,7 +264,7 @@ describe('DOP Cluster Agent: the API', () => {
       operator: { resumeSource: (n, by) => op!.resumeSource(n, by), waitingOnSources: () => op!.waitingOnSources() } });
     op = new Operator({ store, catalogue: settings.catalogue, model: new ScriptedModel(script), workspace: 'acme', owner: 'test' });
     const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
-    const token = tokens.add('anna', []);
+    const token = tokens.add('anna', ['platform-lead']);
     const clusters = new ClusterHub({ store, path: join(dir, 'clusters.json'), workspace: 'acme', audit: (actor, kind, data) => store.audit({ actor, kind, data }) });
     api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, clusters, pollMs: 20 });
     const { port } = await api.listen(0);

@@ -33,7 +33,7 @@ async function world(o: { docs?: string[]; noAuth?: boolean } = {}) {
   let catalogue = ok(cat(...(o.docs ?? [PUSHED, source('{ type: alertmanager, alertmanager: { receive: true } }', 'other-alerts')])));
   const op = new Operator({ store, catalogue, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: '' }), costUsd: 0 }), workspace: 'acme', runner: async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 }), owner: 't' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
-  const person = tokens.add('platform-lead');
+  const person = tokens.add('platform-lead', ['platform-lead']);
   const anna = tokens.add('anna');
   const sourceTokens = new ApiTokens(join(dir, 'source-tokens.json'));
   const token = sourceTokens.add('infra-alerts', ['source:infra-alerts'], 'dopam_');

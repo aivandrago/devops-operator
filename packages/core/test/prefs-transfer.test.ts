@@ -118,7 +118,7 @@ const script = { structured: {}, agent: () => ({ calls: [], text: 'ok' }) };
 let api: ApiServer | undefined;
 afterEach(async () => { await api?.close(); api = undefined; });
 
-async function served(o: { people?: string[]; owner?: string; twoPersonOff?: boolean; dir?: string; seed?: boolean } = {}) {
+async function served(o: { people?: string[]; roles?: Record<string, string[]>; owner?: string; twoPersonOff?: boolean; dir?: string; seed?: boolean } = {}) {
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), 'dop-xfer-'));
   if (!o.dir) cpSync(EXAMPLES, dir, { recursive: true });
   const store = memState();
@@ -132,7 +132,7 @@ async function served(o: { people?: string[]; owner?: string; twoPersonOff?: boo
   const tokens = new ApiTokens(join(dir, `api-tokens-${randomBytes(3).toString('hex')}.json`));
   let clock = Date.now();
   const users = new ApiUsers(join(dir, `api-users-${randomBytes(3).toString('hex')}.json`), () => clock);
-  const seeds = new Map((o.people ?? ['anna', 'boris']).map((n) => [n, users.add(n, ['platform-lead']).secret]));
+  const seeds = new Map((o.people ?? ['anna', 'boris']).map((n) => [n, users.add(n, o.roles?.[n] ?? ['platform-lead']).secret]));
   const devices = new DeviceLogins(join(dir, `dev-${randomBytes(3).toString('hex')}.json`), { audit: (actor, kind, data) => store.audit({ actor, kind, data }) });
   const prefs = new UiPrefs();
   const transfer = new ProfileTransfer({ workspace: 'acme', store, settings: () => settings, connections, know, requestsPath: join(dir, `imports-${randomBytes(3).toString('hex')}.json`) });
@@ -164,7 +164,17 @@ async function served(o: { people?: string[]; owner?: string; twoPersonOff?: boo
     connections.save({ name: 'linear', provider: 'linear', fields: { token: 'lin_api_TOPSECRETVALUE123' } }, 'anna', ['platform-lead']);
     know.addFact({ node: 'org:acme', text: 'Deploys freeze on Fridays after 15:00.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
   }
-  return { dir, store, settings, config, connections, know, prefs, call, signIn, device, code, service, base };
+  /** An export with secrets the long way: asked (it waits), approved by `approver`, then made with a new code. */
+  const exportSecrets = async (name: string, x: { cookie?: string; token?: string }, body: Record<string, unknown>, approver = 'boris') => {
+    const asked = await call('POST', '/api/profile/export/encrypted', { ...x, body: { ...body, totp: code(name) } });
+    expect(asked.json).toMatchObject({ waiting: true });
+    const ok = await call('POST', `/api/profile/exports/${asked.json.request}/approve`, { cookie: await signIn(approver), body: {} });
+    expect(ok.json).toMatchObject({ status: 'approved', decidedBy: approver });
+    const r = await call('POST', '/api/profile/export/encrypted', { ...x, body: { ...body, totp: code(name) } });
+    expect(r.status).toBe(200);
+    return r;
+  };
+  return { dir, store, settings, config, connections, know, prefs, call, signIn, device, code, service, base, exportSecrets, api: api! };
 }
 
 describe('preferences over the API', () => {
@@ -207,37 +217,86 @@ describe('profile export and import', () => {
     expect(JSON.stringify(w.store.auditRows(1, 1000))).not.toContain('TOPSECRETVALUE');
   }, 90_000);
 
-  it('encrypted export needs a fresh code; the file opens with the passphrase only; nothing secret in the audit', async () => {
+  it('encrypted export needs a fresh code and a second person; the file opens with the passphrase only; nothing secret in the audit', async () => {
     const w = await served();
     const c = await w.signIn('anna');
     expect((await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here' } })).status).toBe(403);
     expect((await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here', totp: '000000' } })).status).toBe(403);
     expect((await w.call('POST', '/api/profile/export/encrypted', { token: w.service, body: { passphrase: 'a long pass phrase here', totp: w.code('anna') } })).status).toBe(403);
     expect((await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'short', totp: w.code('anna') } })).status).toBe(400);
-    const r = await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here', facts: true, totp: w.code('anna') } });
-    expect(r.status).toBe(200);
+    // a valid ask: no file, a request that waits for a second person
+    const asked = await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here', facts: true, totp: w.code('anna') } });
+    expect(asked.json).toMatchObject({ waiting: true, request: 1, approvers: ['platform-lead'] });
+    expect(asked.json.file).toBeUndefined();
+    expect((await w.call('GET', '/api/inbox', { cookie: c })).json.profiles).toBe(1);
+    // asking again gives the same request; its author does not approve it, nor does a token
+    expect((await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here', facts: true, totp: w.code('anna') } })).json.request).toBe(1);
+    expect((await w.call('POST', '/api/profile/exports/1/approve', { cookie: c, body: {} })).status).toBe(403);
+    expect((await w.call('POST', '/api/profile/exports/1/approve', { token: w.service, body: {} })).status).toBe(403);
+    const b = await w.signIn('boris');
+    expect((await w.call('GET', '/api/profile/exports', { cookie: b })).json.requests).toEqual([expect.objectContaining({ id: 1, by: 'anna', status: 'waiting', detail: { to: 'passphrase', facts: true } })]);
+    expect((await w.call('POST', '/api/profile/exports/1/approve', { cookie: b, body: {} })).json).toMatchObject({ status: 'approved', decidedBy: 'boris' });
+    // the approval is for that target only: an age key instead is a new request
+    const id = ageIdentity();
+    expect((await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { recipient: id.recipient, totp: w.code('anna') } })).json).toMatchObject({ waiting: true, request: 2 });
+    expect((await w.call('POST', '/api/profile/exports/2/reject', { cookie: c, body: {} })).json.status).toBe('rejected');
+    // request 1 was replaced by 2: ask once more, boris approves, then the file
+    const r = await w.exportSecrets('anna', { cookie: c }, { passphrase: 'a long pass phrase here', facts: true });
     const file = Buffer.from(r.json.file, 'base64');
     expect(isAge(file)).toBe(true);
     expect(file.toString('latin1')).not.toContain('TOPSECRETVALUE');
     const text = ageDecrypt(file, { passphrase: 'a long pass phrase here' }).toString();
     expect(text).toContain('lin_api_TOPSECRETVALUE123');
     expect(text).toContain('WITH SECRETS');
+    // used once: the next export asks again
+    expect((await w.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here', facts: true, totp: w.code('anna') } })).json.waiting).toBe(true);
     // a terminal: the fresh code too
     const t = await w.device('anna');
-    const id = ageIdentity();
     expect((await w.call('POST', '/api/profile/export/encrypted', { token: t, body: { recipient: id.recipient } })).status).toBe(403);
-    const r2 = await w.call('POST', '/api/profile/export/encrypted', { token: t, body: { recipient: id.recipient, totp: w.code('anna') } });
+    const r2 = await w.exportSecrets('anna', { token: t }, { recipient: id.recipient });
     expect(ageDecrypt(Buffer.from(r2.json.file, 'base64'), { identities: id.identity }).toString()).toContain('TOPSECRETVALUE');
     const audit = JSON.stringify(w.store.auditRows(1, 1000));
     expect(audit).not.toContain('TOPSECRETVALUE');
     expect(audit).not.toContain('a long pass phrase here');
-    expect(w.store.auditOf(['profile.exported']).map((x) => x.data.secrets)).toEqual([true, true]);
+    expect(w.store.auditOf(['profile.exported']).map((x) => [x.data.secrets, x.data.approvedBy])).toEqual([[true, 'boris'], [true, 'boris']]);
+    // each export: a Needs you item for the connections approvers
+    const alerts = w.api.decisions.list({ status: 'open' }).filter((d) => d.tags.includes('security'));
+    expect(alerts).toHaveLength(2);
+    expect(alerts[0]).toMatchObject({ title: 'anna exported the profile acme WITH its secrets', urgency: 'high', answerers: ['platform-lead'] });
+    expect(alerts[0]!.context).toContain('linear');
+  }, 90_000);
+
+  it('export with secrets: only the connections approvers (else W1); the solo owner approves their own; the two-person rule off', async () => {
+    const w = await served({ people: ['anna', 'boris', 'carl'], roles: { carl: ['dev'] } });
+    const carl = await w.signIn('carl');
+    const no = await w.call('POST', '/api/profile/export/encrypted', { cookie: carl, body: { passphrase: 'a long pass phrase here', totp: w.code('carl') } });
+    expect(no.status).toBe(403);
+    expect(no.json.error).toContain('connections approvers');
+    const asked = (await w.call('POST', '/api/profile/export/encrypted', { cookie: await w.signIn('anna'), body: { passphrase: 'a long pass phrase here', totp: w.code('anna') } })).json;
+    expect((await w.call('POST', `/api/profile/exports/${asked.request}/approve`, { cookie: carl, body: {} })).status).toBe(403);
+    await api!.close(); api = undefined;
+    // the solo owner: one explicit confirmation, recorded as their own approval
+    const s = await served({ people: ['anna'], owner: 'anna' });
+    const a = await s.signIn('anna');
+    expect((await s.call('POST', '/api/profile/export/encrypted', { cookie: a, body: { passphrase: 'a long pass phrase here', totp: s.code('anna') } })).json.waiting).toBe(true);
+    const solo = await s.call('POST', '/api/profile/export/encrypted', { cookie: a, body: { passphrase: 'a long pass phrase here', solo: true, totp: s.code('anna') } });
+    expect(solo.status).toBe(200);
+    expect(solo.json.file).toBeTruthy();
+    expect(s.store.auditOf(['second.approved'])[0]!.data).toMatchObject({ self: true, how: 'solo owner' });
+    expect(s.api.decisions.list({ status: 'open' })).toHaveLength(1);
+    await api!.close(); api = undefined;
+    // the two-person rule off: the person's own export goes at once, still with the role, the code and the alert
+    const o = await served({ twoPersonOff: true });
+    const r = await o.call('POST', '/api/profile/export/encrypted', { cookie: await o.signIn('anna'), body: { passphrase: 'a long pass phrase here', totp: o.code('anna') } });
+    expect(r.json.file).toBeTruthy();
+    expect(o.store.auditOf(['second.approved'])[0]!.data).toMatchObject({ self: true, how: 'two-person rule off' });
+    expect(o.api.decisions.list({ status: 'open' })).toHaveLength(1);
   }, 90_000);
 
   it('import: a plan with diffs first, then proposals only; secrets wait in a W1 request a second person approves', async () => {
     const src = await served();
     const c = await src.signIn('anna');
-    const r = await src.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here', facts: true, totp: src.code('anna') } });
+    const r = await src.exportSecrets('anna', { cookie: c }, { passphrase: 'a long pass phrase here', facts: true });
     const file = r.json.file as string;
     const plain = (await src.call('GET', '/api/profile/export', { cookie: c })).json.yaml as string;
     await api!.close(); api = undefined;
@@ -288,7 +347,7 @@ describe('profile export and import', () => {
   it('reject drops the staged secrets; the solo owner approves their own by typing the profile name', async () => {
     const src = await served();
     const c = await src.signIn('anna');
-    const file = (await src.call('POST', '/api/profile/export/encrypted', { cookie: c, body: { passphrase: 'a long pass phrase here', totp: src.code('anna') } })).json.file as string;
+    const file = (await src.exportSecrets('anna', { cookie: c }, { passphrase: 'a long pass phrase here' })).json.file as string;
     await api!.close(); api = undefined;
     const w = await served({ seed: false, people: ['anna'], owner: 'anna' });
     const a = await w.signIn('anna');

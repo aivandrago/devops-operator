@@ -136,6 +136,36 @@ export function sshReadOnly(spec: SshSpec | undefined, argv: string[]): { readOn
   return test && test(argv.slice(1)) ? { readOnly: true, why: `${bin(argv[0])} only shows something` } : { readOnly: false, why: `dop does not know ${bin(argv[0])} ${firstWord(argv.slice(1)) ?? ''} as read-only`.trim() };
 }
 
+/**
+ * Commands a task allowance never covers (core task-allowance.ts): each one asks a person, whatever was allowed in the
+ * task. They remove or stop something, or read what may be a secret (a secret path, Kubernetes secrets, a file as root).
+ */
+export const SSH_ALWAYS_ASK: readonly string[] = [
+  'rm ...', 'truncate ...', 'shred ...', 'kill ...', 'pkill ...', 'killall ...', 'docker (rm|kill|rmi) ...', 'docker (system|image|container|volume|network|builder) prune ...',
+  'docker (volume|network) rm ...', 'docker compose down ...', 'docker compose rm ...', 'apt-get (remove|purge|autoremove|dist-upgrade) ...', 'apt (remove|purge|autoremove) ...',
+  'systemctl (stop|disable|mask|kill|isolate) ...', 'find ... -delete ...', 'find ... -exec* ...', 'find ... -ok* ...', 'find ... -fprint* ...', 'find ... -fls ...',
+  'journalctl ... --vacuum-* ...', 'journalctl ... --rotate ...', 'journalctl ... --setup-keys ...', 'ss ... -*K* ...', 'ss ... --kill ...',
+  'ip ... (add|del|delete|change|replace|set|flush) ...', 'kubectl (delete|drain|cordon|taint|replace|patch|scale|apply|edit) ...',
+  'kubectl get ... (secret|Secret|SECRET|secrets|Secrets)* ...', 'kubectl describe ... (secret|Secret|SECRET|secrets|Secrets)* ...',
+  'crontab ...', 'iptables ...', 'ip6tables ...', 'nft ...', 'ufw ...', 'mv ...', 'cp ...', 'tee ...', 'dd ...', 'chmod ...', 'chown ...',
+];
+
+/** Why a task allowance does not cover this command (it always asks), or undefined when it may. */
+export function sshAlwaysAsk(spec: SshSpec | undefined, argvIn: string[]): string | undefined {
+  let argv = argvIn;
+  let sudo = false;
+  if (bin(argv[0]) === 'sudo') { argv = argv.slice(1); while (argv[0] === '-n') argv = argv.slice(1); sudo = true; }
+  if (!argv.length) return 'no command';
+  const secret = secretArgument(argv);
+  if (secret) return `${secret} may hold a secret`;
+  if (sudo && /^(cat|head|tail|grep|less|more|strings|od|xxd)$/.test(bin(argv[0]))) return 'it reads a file as root';
+  const paths = sshRules(spec).paths;
+  const p = SSH_ALWAYS_ASK.find((x) => sshMatch(x, argv, { paths }));
+  if (p) return `it matches "${p}": it removes, stops or changes access, or reads secrets`;
+  if ((spec?.lift ?? []).includes('power') && /^(shutdown|reboot|poweroff|halt)$/.test(bin(argv[0]))) return 'it reboots or stops the machine';
+  return undefined;
+}
+
 export interface PermissionHit {
   rule: PermissionRule;
   /** What the rule does for this command. `once`: ask once per task; a write under `run: auto` without `writes` is `once`. */

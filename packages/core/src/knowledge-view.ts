@@ -4,7 +4,7 @@
  * facts here (confirmed at once); agents only propose. Everything is of this profile only.
  */
 import { TO_FILL, type Agent, type Catalogue, type Intake, type Playbook, type Policy, type Workspace } from '@devops-operator/resources';
-import { FACT_TOPICS, KnowledgeError, isDay, tokensOf, type Fact, type FactTopic, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
+import { FACT_TOPICS, KnowledgeError, isDay, tokensOf, type Fact, type FactTopic, type ItemSnap, type KnowledgeStore, type LearnedOrigin, type StateStore } from '@devops-operator/state';
 import { KnowledgeTree, assembleKnowledge, defaultNode, knowledgeBudget, knownNode, narrowAgent, recordTaskService, scopesOf, serviceNamedIn, serviceOf, serviceNode, signalsOf, suggestService, taskNode, taskService, taskText, type ServiceVia } from './knowledge.js';
 import { answerClaim, claimNote, newClaim } from './knowledge-claim.js';
 import { agentReadsInternal } from './knowledge-repos.js';
@@ -14,7 +14,9 @@ import { makeRedactor } from './redact.js';
 import type { StepContext } from './operator.js';
 import { nodeView, type NodeQuery } from './knowledge-node.js';
 import { KnowledgeTransfer } from './knowledge-transfer.js';
+import { NodeArchiver, type ConfigPort } from './knowledge-node-archive.js';
 import type { ModelPort } from './model.js';
+import type { DocsDeps } from './knowledge-doc-import.js';
 
 /** Every `[to fill: …]` part of a starter fact, in order. */
 const BLANKS = new RegExp(TO_FILL.source, 'gi');
@@ -37,15 +39,19 @@ export class KnowledgeView {
   private readonly redact = makeRedactor();
   constructor(private readonly o: { store: StateStore; know: KnowledgeStore; catalogue: () => Catalogue; workspace: string; docs?: DocsSync; now?: () => number;
     /** A person's own documents are read with the learn step's model, inside its budget (knowledge-doc-import.ts). */
-    model?: ModelPort; learn?: () => { blocked(): string | undefined; settings(): { model: string; usdPerItem: number; usdPerDay: number }; spentToday?(): number } | undefined }) {}
+    model?: ModelPort; learn?: () => { blocked(): string | undefined; settings(): { model: string; usdPerItem: number; usdPerDay: number }; spentToday?(): number } | undefined;
+    /** Whether Claude can sign in in this profile: the document import says so before it offers to read. */
+    claude?: DocsDeps['claude'] }) {}
 
   tree(): KnowledgeTree { return new KnowledgeTree(this.o.catalogue(), this.o.workspace, this.o.know); }
   /** The docs import's record of each repository (Connections → Repositories: last read). */
   repoStates(): ReturnType<KnowledgeStore['repos']> { return this.o.know.repos(); }
   private xfer?: KnowledgeTransfer;
   /** Knowledge export and import of this profile (knowledge-transfer.ts). */
-  transfer(): KnowledgeTransfer { return this.xfer ??= new KnowledgeTransfer({ store: this.o.store, know: this.o.know, workspace: this.o.workspace, tree: () => this.tree(), ...(this.o.now ? { now: this.o.now } : {}), ...(this.o.model ? { model: this.o.model } : {}), ...(this.o.learn ? { learn: this.o.learn } : {}) }); }
+  transfer(): KnowledgeTransfer { return this.xfer ??= new KnowledgeTransfer({ store: this.o.store, know: this.o.know, workspace: this.o.workspace, tree: () => this.tree(), ...(this.o.now ? { now: this.o.now } : {}), ...(this.o.model ? { model: this.o.model } : {}), ...(this.o.learn ? { learn: this.o.learn } : {}), ...(this.o.claude ? { claude: this.o.claude } : {}) }); }
   private get now(): number { return (this.o.now ?? Date.now)(); }
+  /** Archive and restore of a node of the tree (knowledge-node-archive.ts); `config`: Settings, for the config Delete. */
+  nodeArchiver(config?: () => ConfigPort): NodeArchiver { return new NodeArchiver({ store: this.o.store, know: this.o.know, tree: () => this.tree(), catalogue: this.o.catalogue, workspace: this.o.workspace, ...(config ? { config } : {}) }); }
 
   private factView(f: Fact, tree: KnowledgeTree) {
     return { ...f, where: tree.labelOf(f.node), ...(this.now > (f.expires ?? Infinity) ? { expired: true } : {}) };
@@ -374,6 +380,48 @@ export class KnowledgeView {
     return `Remembered as F${f.id} on ${this.tree().labelOf(f.node)}. It is confirmed: the next steps there get it.`;
   }
 
+  /**
+   * Archive a fact (retire a confirmed one, reject a proposed one): its state before and after is kept in the audit row
+   * (`knowledge.retire` / `knowledge.reject`), so Undo and a restore later put it back as it was. The row's seq is the
+   * archive's id.
+   */
+  archiveFact(by: string, id: number, action: 'retire' | 'reject' = 'retire'): { fact: Fact; archive: number } {
+    const before = this.o.know.snapshots([`F${id}`]);
+    const fact = this.o.know.decideFact(id, 'retired', by);
+    const after = this.o.know.snapshots([`F${id}`]);
+    const row = this.o.store.audit({ actor: by, kind: `knowledge.${action}`, data: { workspace: this.o.workspace, id, node: fact.node, before, after } });
+    return { fact, archive: row.seq };
+  }
+
+  /**
+   * Undo of an archive, or a restore later from the fact's history: the fact goes back to the status it had (with its
+   * text and node), unless it was changed since. `archive`: the archive's id (the audit seq); else its latest archive.
+   * An archive from before snapshots were kept goes back to the status its history had before. Audited as
+   * `knowledge.fact.restored`, linked to the archive row.
+   */
+  restoreFact(by: string, id: number, archive?: number): { fact: Fact; archive: number | null; status: string } {
+    const cur = this.o.know.getFact(id);
+    if (!cur) throw new KnowledgeError(404, `no fact F${id}`);
+    if (cur.status !== 'retired') throw new KnowledgeError(409, `F${id} is ${cur.status}: only an archived fact is restored`);
+    const rows = this.o.store.auditOf(['knowledge.retire', 'knowledge.reject']).filter((r) => { const d = r.data as { workspace?: string; id?: number }; return d.id === id && d.workspace === this.o.workspace; });
+    const row = archive !== undefined ? rows.find((r) => r.seq === archive) : rows[rows.length - 1];
+    if (archive !== undefined && !row) throw new KnowledgeError(404, `no archive ${archive} of F${id}`);
+    if (row && this.o.store.auditOf(['knowledge.fact.restored']).some((r) => (r.data as { archive?: number }).archive === row.seq)) throw new KnowledgeError(409, `F${id} was restored from this archive already`);
+    const d = row?.data as { before?: ItemSnap[]; after?: ItemSnap[] } | undefined;
+    if (d?.before?.length && d.after?.length) this.o.know.restore(d.before, d.after, by, 'restored');
+    else {
+      // an older archive: the status before the last retire in the fact's history
+      const hist = this.o.know.history(id);
+      const at = hist.map((x) => x.status).lastIndexOf('retired');
+      const prev = at > 0 ? hist[at - 1]!.status : 'confirmed';
+      const now = this.o.know.snapshots([`F${id}`]);
+      this.o.know.restore(now.map((x) => ({ ...x, status: prev === 'retired' ? 'confirmed' : prev })), now, by, 'restored');
+    }
+    const fact = this.o.know.getFact(id)!;
+    this.o.store.audit({ actor: by, kind: 'knowledge.fact.restored', data: { workspace: this.o.workspace, id, node: fact.node, archive: row?.seq ?? null, status: fact.status } });
+    return { fact, archive: row?.seq ?? null, status: fact.status };
+  }
+
   /** Edit, confirm, reject or retire a fact. */
   act(by: string, id: number, b: { action?: string; text?: string; node?: string; always?: boolean; expires?: number | null; service?: string; task?: string; day?: string }): Fact {
     const tree = this.tree();
@@ -383,7 +431,7 @@ export class KnowledgeView {
       if (cur && TO_FILL.test(cur.text)) throw new KnowledgeError(409, `F${id} still has a [to fill: …] part: edit it with the real answer first`);
       f = this.o.know.decideFact(id, 'confirmed', by);
     }
-    else if (b.action === 'reject' || b.action === 'retire') f = this.o.know.decideFact(id, 'retired', by);
+    else if (b.action === 'reject' || b.action === 'retire') return this.archiveFact(by, id, b.action).fact;
     else if (b.action === 'still' || b.action === 'ended' || b.action === 'never') f = answerClaim(this.o.know, by, id, b.action, b.day, this.now);
     else if (b.action === 'edit') {
       if (b.node && !knownNode(tree, b.node)) throw new KnowledgeError(400, `${b.node} is not a node of this profile's knowledge tree`);

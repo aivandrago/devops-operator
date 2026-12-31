@@ -17,6 +17,11 @@
  *   and fine (N)" marks them seen (Undo per item). An item a person has not seen is "not yet seen".
  * - **Scores.** Each fact carries the knowledge worker's score and its grounds when it has one (SPEC §5.22.8), and the
  *   permission class read by code (`permissionRule`): such an item always waits for a person.
+ * - **By import** (owner 2026-12-31): the facts one knowledge import proposed are one group per import (`import:I3`), with
+ *   its file, date and count, so a person confirms all of them at once (`confirmAll`): one request, the existing
+ *   batches of Accept all (500 a batch) with their Undo for 7 days. What looks like a secret (a value the import masked)
+ *   or conflicts (a contradiction, a possible replacement, its chain superseded it) is held: listed, never confirmed in
+ *   bulk. What the clean-up groups as a duplicate or conflict waits there, counted on its import's group.
  * - **The week.** `stats`: per day, what dop decided by itself, what a person decided and what still waits, from the
  *   audit; and how many would come to a person a week at each auto-accept threshold (`estimate`).
  */
@@ -27,6 +32,8 @@ import type { Learner } from './knowledge-learn.js';
 import type { QuickAnswer, QuickQuestion, QuickReview } from './knowledge-quick.js';
 import { sameWorkspace } from './profile-rename.js';
 import { liveScore, permissionRule } from './knowledge-score.js';
+import { BATCH_MAX } from './knowledge-accept.js';
+import { makeRedactor } from './redact.js';
 
 const DAY = 86_400_000;
 /** dop is unsure between these: a confidence here (and nothing else to go on) leaves the answer to the person. */
@@ -39,10 +46,10 @@ export const DESK_TASK_ROWS = 4;
 const VIEW_CACHE_MS = 2_000;
 const SEEN_KEY = 'W:auto-ok';
 
-export type DeskGroupKind = 'task' | 'learn' | 'proposed' | 'cleanup' | 'vacuum' | 'second';
-export const DESK_GROUP_ORDER: DeskGroupKind[] = ['task', 'learn', 'proposed', 'cleanup', 'vacuum', 'second'];
+export type DeskGroupKind = 'task' | 'learn' | 'import' | 'proposed' | 'cleanup' | 'vacuum' | 'second';
+export const DESK_GROUP_ORDER: DeskGroupKind[] = ['task', 'learn', 'import', 'proposed', 'cleanup', 'vacuum', 'second'];
 export const DESK_GROUP_TITLE: Record<Exclude<DeskGroupKind, 'task'>, string> = {
-  learn: 'Learn step', proposed: 'Proposed facts', cleanup: 'Clean-up · possible duplicates', vacuum: 'Vacuum · archive suggestions', second: 'Second opinion',
+  learn: 'Learn step', import: 'Import', proposed: 'Proposed facts', cleanup: 'Clean-up · possible duplicates', vacuum: 'Vacuum · archive suggestions', second: 'Second opinion',
 };
 
 export interface DeskAnswer { id: string; label: string; action: string }
@@ -73,8 +80,16 @@ export interface DeskItem {
   score: import('@devops-operator/state').FactScore | null;
   /** A permission or pre-approval kind (code): a person decides it, always. */
   permission: string | null;
+  /** The knowledge import that proposed it (I3), when one did. */
+  batch: string | null;
+  /** Kept out of every bulk confirm (it stays listed): it looks like a secret, or it conflicts with another fact. */
+  hold: { kind: 'secret' | 'conflict'; why: string } | null;
+  /** Worth a look before a bulk confirm (counted in its dialog, not held): a permission kind (not a node's reach alone) or a score below the line. */
+  risky: string | null;
 }
-export interface DeskGroup { key: string; kind: DeskGroupKind; title: string; ref: string | null; state: string | null; n: number; rec: number; at: number }
+/** An import's group: its file, when, and what of it waits elsewhere (the clean-up's duplicates and conflicts). */
+export interface DeskImport { batch: string; file: string; at: number; by: string; facts: number; held: number; risky: number; cleanup: number }
+export interface DeskGroup { key: string; kind: DeskGroupKind; title: string; ref: string | null; state: string | null; n: number; rec: number; at: number; import?: DeskImport }
 export interface DeskAccepted {
   ref: string; text: string; where: string; at: number; by: 'learn' | 'auto'; origin: { kind: string; ref: string; title: string } | null; confidence: number | null; undo: { ref?: string; decision?: string };
   /** Who added it: the AI (the learn step at once) or the policy (a person's standing decision: auto mode, scored). */
@@ -85,6 +100,26 @@ export interface DeskAccepted {
   seen: { at: number; by: string } | null;
 }
 
+/** The score grounds that make an item conflicting: never confirmed in bulk. */
+const CONFLICT_GROUNDS = new Set(['contradicted', 'falsified', 'superseded', 'replacement']);
+/** At most this many in one Confirm all (BATCH_MAX each batch). */
+export const CONFIRM_MAX = 5000;
+const IMPORT_DRAFT = 'I:';
+const redactor = makeRedactor();
+/** Why a fact is held out of a bulk confirm, or null. Exported for the tests. */
+export function deskHold(text: string, score: { grounds: { kind: string; ok?: boolean | null; label: string }[]; capped?: string } | null | undefined, kind?: string): DeskItem['hold'] {
+  if (/\[REDACTED/.test(text) || redactor(text) !== text) return { kind: 'secret', why: 'it looks like it held a secret (masked): read it and confirm it by hand' };
+  if (kind === 'conflict') return { kind: 'conflict', why: 'it conflicts with another fact: decide it by hand' };
+  const g = score?.grounds.find((x) => CONFLICT_GROUNDS.has(x.kind) && x.ok !== true);
+  if (g) return { kind: 'conflict', why: `${g.label}: decide it by hand` };
+  return null;
+}
+/** The knowledge import (I3) a fact came from, or null. */
+function importOf(s: { kind?: string; imported?: { batch?: string } | undefined; origin?: { kind: string; ref: string } | undefined } | undefined): string | null {
+  if (!s || s.kind !== 'import') return null;
+  const b = s.imported?.batch ?? (s.origin?.kind === 'import' ? s.origin.ref : undefined);
+  return typeof b === 'string' && /^I\d{1,9}$/.test(b) ? b : null;
+}
 const oneLine = (s: string, n = 240) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const choice = (a: QuickAnswer | undefined) => !!a && a.action !== 'snooze' && a.action !== 'edit' && a.action !== 'split';
 
@@ -141,6 +176,18 @@ export class ReviewDesk {
     const reviewOf = new Map(src.review.items.map((x) => [x.ref, x]));
     const groupOf = new Map(src.review.groups.map((g) => [`G:${g.key}`, g]));
     const tasks = new Map<string, { title: string; state: string } | null>();
+    const line = this.o.auto.policy().scoreMin;
+    const imports = new Map<string, DeskImport>();
+    const importInfo = (batch: string): DeskImport => {
+      let d = imports.get(batch);
+      if (!d) {
+        const rec = this.o.know.getDraft<{ at?: number; by?: string; from?: string; counts?: { facts?: number } }>(`${IMPORT_DRAFT}${batch}`)?.draft;
+        const from = typeof rec?.from === 'string' ? rec.from : '';
+        d = { batch, file: from.startsWith('file ') ? from.slice(5) : from ? `export of ${from}` : 'an import', at: Number(rec?.at) || 0, by: typeof rec?.by === 'string' ? rec.by : '', facts: Number(rec?.counts?.facts) || 0, held: 0, risky: 0, cleanup: 0 };
+        imports.set(batch, d);
+      }
+      return d;
+    };
     const taskOf = (key: string) => { if (!tasks.has(key)) { const t = this.o.store.getTask(key); tasks.set(key, t ? { title: t.title, state: t.state } : null); } return tasks.get(key)!; };
     const add = (q: QuickQuestion) => {
       if (q.kind === 'batch') { for (const p of q.parts ?? []) add(p); return; }
@@ -150,7 +197,7 @@ export class ReviewDesk {
       const x = reviewOf.get(q.id);
       const g = groupOf.get(q.id);
       let origin: DeskItem['origin'] = null, step: string | null = null, text = q.question, where = '', at = this.now, kind: DeskItem['kind'];
-      let score: DeskItem['score'] = null, permission: string | null = null;
+      let score: DeskItem['score'] = null, permission: string | null = null, batch: string | null = null;
       if (x) {
         text = x.text; where = x.where; at = x.at;
         origin = x.origin ? { kind: x.origin.kind, ref: x.origin.ref, title: x.origin.title } : null;
@@ -158,7 +205,7 @@ export class ReviewDesk {
         if (x.kind === 'fact') {
           const f = this.o.know.getFact(Number(x.ref.slice(1)));
           if (f?.source.step) step = f.source.step;
-          if (f) { score = liveScore(f) ?? null; permission = permissionRule(f) ?? score?.person ?? null; }
+          if (f) { score = liveScore(f) ?? null; permission = permissionRule(f) ?? score?.person ?? null; batch = importOf(f.source); }
           // an agent's proposal names its task: it belongs with that task
           if (!origin && f?.source.task) { const t = taskOf(f.source.task); origin = { kind: 'task', ref: f.source.task, title: t?.title ?? f.source.task }; }
         }
@@ -168,10 +215,13 @@ export class ReviewDesk {
       } else kind = q.kind === 'conflict' ? 'conflict' : q.kind === 'duplicate' ? 'duplicate' : 'fact';
       const answers = q.answers.filter(choice).map((a) => ({ id: a.id, label: a.label, action: a.action }));
       const fill = q.answers.some((a) => a.id === 'fill');
-      const group = kind === 'duplicate' || kind === 'conflict' ? 'cleanup' : origin && origin.kind === 'task' ? `task:${origin.ref}` : x && x.learned ? 'learn' : 'proposed';
+      const group = kind === 'duplicate' || kind === 'conflict' ? 'cleanup' : origin && origin.kind === 'task' ? `task:${origin.ref}` : x && x.learned ? 'learn' : batch ? `import:${batch}` : 'proposed';
+      const hold = kind === 'fact' ? deskHold(text, score) : null;
+      // risky: a right, a rule, a correction, always-on (a node's reach alone, R3, is not), or a score below the line
+      const risky = permission && !permission.startsWith('R3') ? `a person decides: ${permission}` : score && (score.value < line || score.capped) ? `score ${Math.round(score.value * 100)}, below the line ${Math.round(line * 100)}` : null;
       items.push({
         id: q.id, stamp: q.stamp, refs: q.refs, kind, line: q.by === 'dop' ? q.question : oneLine(text), question: q.question, text, where,
-        answers, rec: fill ? null : deskPick(q, e), why: q.why, confidence: q.confidence, at, group, origin, step, fill, score, permission,
+        answers, rec: fill ? null : deskPick(q, e), why: q.why, confidence: q.confidence, at, group, origin, step, fill, score, permission, batch, hold, risky,
       });
     };
     src.questions.forEach(add);
@@ -187,7 +237,7 @@ export class ReviewDesk {
         id: e.id, stamp: e.stamp, refs: e.refs, kind: archive ? 'archive' : 'second', line: oneLine(e.question), question: e.question, text: e.question, where: '',
         answers, rec: deskPick(undefined, e) && answers[0]!, why: e.why, confidence: e.confidence, at: this.now, group: archive ? 'vacuum' : 'second', origin: null, step: null, fill: false, score: null,
         // a correction undoes what a person decided: a person accepts it (R1)
-        permission: archive ? null : 'R1 a second opinion\'s correction: it undoes a decision',
+        permission: archive ? null : 'R1 a second opinion\'s correction: it undoes a decision', batch: null, hold: null, risky: null,
       });
     }
     // groups: the tasks (the newest first), then the other kinds in their order
@@ -196,15 +246,25 @@ export class ReviewDesk {
       let g = groups.get(it.group);
       if (!g) {
         const isTask = it.group.startsWith('task:');
-        const ref = isTask ? it.group.slice(5) : null;
-        const t = ref ? taskOf(ref) : null;
-        const kind = (isTask ? 'task' : it.group) as DeskGroupKind;
-        g = { key: it.group, kind, title: isTask ? (t?.title ?? it.origin?.title ?? ref!) : DESK_GROUP_TITLE[kind as Exclude<DeskGroupKind, 'task'>], ref, state: t?.state ?? null, n: 0, rec: 0, at: 0 };
+        const imp = it.group.startsWith('import:') ? importInfo(it.group.slice(7)) : undefined;
+        const ref = isTask ? it.group.slice(5) : imp ? imp.batch : null;
+        const t = isTask ? taskOf(ref!) : null;
+        const kind = (isTask ? 'task' : imp ? 'import' : it.group) as DeskGroupKind;
+        g = { key: it.group, kind, title: isTask ? (t?.title ?? it.origin?.title ?? ref!) : imp ? `${imp.batch} · ${imp.file}` : DESK_GROUP_TITLE[kind as Exclude<DeskGroupKind, 'task'>], ref, state: t?.state ?? null, n: 0, rec: 0, at: 0, ...(imp ? { import: imp } : {}) };
         groups.set(it.group, g);
       }
       g.n++;
       if (it.rec) g.rec++;
+      if (g.import) { if (it.hold) g.import.held++; else if (it.risky) g.import.risky++; }
       g.at = Math.max(g.at, it.at);
+    }
+    // what of an import the clean-up holds (a duplicate or conflict group with one of its facts): counted on its group
+    for (const it of items) {
+      if (it.group !== 'cleanup') continue;
+      for (const b of new Set(it.refs.map((r) => (r.startsWith('F') ? importOf(this.o.know.getFact(Number(r.slice(1)))?.source) : null)).filter((x): x is string => !!x))) {
+        const g = groups.get(`import:${b}`);
+        if (g?.import) g.import.cleanup++;
+      }
     }
     const ordered = [...groups.values()].sort((a, b) => DESK_GROUP_ORDER.indexOf(a.kind) - DESK_GROUP_ORDER.indexOf(b.kind) || b.at - a.at);
     const order = new Map(ordered.map((g, i) => [g.key, i]));
@@ -242,8 +302,52 @@ export class ReviewDesk {
       return { task: g.ref!, title: g.title, state: g.state, n: g.n, rec: g.rec, auto: autoBy.get(g.ref!) ?? 0, items: its.slice(0, DESK_TASK_ROWS), more: Math.max(0, its.length - DESK_TASK_ROWS), recItems: its.filter((x) => x.rec).map((x) => ({ id: x.id, stamp: x.stamp })) };
     });
     const rest = v.items.filter((x) => !x.group.startsWith('task:'));
-    const parts = Object.fromEntries(DESK_GROUP_ORDER.filter((k) => k !== 'task').map((k) => [k, rest.filter((x) => x.group === k).length]).filter(([, n]) => n));
+    const kindOf = (x: DeskItem) => (x.group.startsWith('import:') ? 'import' : x.group);
+    const parts = Object.fromEntries(DESK_GROUP_ORDER.filter((k) => k !== 'task').map((k) => [k, rest.filter((x) => kindOf(x) === k).length]).filter(([, n]) => n));
     return { total: v.total, recommended: v.recommended, tasks, other: { n: rest.length, rec: rest.filter((x) => x.rec).length, parts } };
+  }
+
+  /**
+   * Confirm all (owner 2026-12-31): a person confirms every fact they saw (`items`: id and stamp of each, as the list
+   * showed them; `import`: the import they came from, said in the audit) in one request. Each is the person's Yes, in
+   * the batches of Accept all (BATCH_MAX each; one Undo takes them all back, for 7 days). Held (a secret-like or
+   * conflicting fact) and changed ones are skipped and said; they stay listed. A person only (the API's guard).
+   */
+  confirmAll(by: string, b: { items?: unknown; import?: unknown; what?: unknown }) {
+    if (!Array.isArray(b.items) || !b.items.length) throw new KnowledgeError(400, 'items: the facts you saw ({id, stamp} each)');
+    if (b.items.length > CONFIRM_MAX) throw new KnowledgeError(400, `at most ${CONFIRM_MAX} at once`);
+    const imp = typeof b.import === 'string' && /^I\d{1,9}$/.test(b.import) ? b.import : null;
+    this.drop();
+    const v = this.view();
+    const byId = new Map(v.items.map((x) => [x.id, x]));
+    const picks: { id: string; stamp: string; answer: string }[] = [];
+    const held: { id: string; kind: string; why: string }[] = [];
+    const skipped: { id: string; why: string }[] = [];
+    const want = new Set<string>();
+    for (const x of b.items as { id?: unknown; stamp?: unknown }[]) {
+      if (!x || typeof x.id !== 'string' || typeof x.stamp !== 'string' || want.has(x.id)) continue;
+      want.add(x.id);
+      const it = byId.get(x.id);
+      const yes = it?.answers.find((a) => a.action === 'accept');
+      if (!it) skipped.push({ id: x.id, why: 'it was answered or changed' });
+      else if (it.stamp !== x.stamp) skipped.push({ id: x.id, why: 'it changed since you saw it: look at it again' });
+      else if (imp && it.batch !== imp) skipped.push({ id: x.id, why: `it is not from import ${imp}` });
+      else if (it.hold) held.push({ id: x.id, kind: it.hold.kind, why: it.hold.why });
+      else if (it.kind !== 'fact' || !yes) skipped.push({ id: x.id, why: 'it has no Yes to confirm: answer it on its own' });
+      else picks.push({ id: it.id, stamp: it.stamp, answer: yes.id });
+    }
+    const batches: string[] = [];
+    let confirmed = 0;
+    for (let i = 0; i < picks.length; i += BATCH_MAX) {
+      const out = this.o.auto.acceptAll(by, { items: picks.slice(i, i + BATCH_MAX) });
+      if (out.decisions.length) batches.push(out.id);
+      confirmed += out.decisions.length;
+      skipped.push(...out.skipped);
+    }
+    this.drop();
+    this.o.store.audit({ actor: by, kind: 'knowledge.review.confirm_all', data: { workspace: this.o.workspace, ...(imp ? { import: imp } : {}), what: typeof b.what === 'string' ? b.what.slice(0, 80) : imp ? 'import' : 'page',
+      asked: want.size, confirmed, batches, held: held.length, skipped: skipped.length } });
+    return { confirmed, batches, held, skipped: skipped.slice(0, 200), left: this.view().total };
   }
 
   /** What dop accepted by itself in the last `days`: the learn step at once, and the auto mode's batches (not undone). */

@@ -237,7 +237,12 @@ async function handle(msg) {
   const { id, op, m, a } = msg;
   try {
     let v;
-    if (op === 'call') v = await (await open())[m](...(a || []));
+    if (op === 'call') {
+      const s = await open();
+      // a client older than the question says it as an older replica does
+      if (typeof s[m] !== 'function') { const e = new Error('unknown method "' + m + '" (this cluster client has none)'); e.code = 'KURWA_INVALID'; throw e; }
+      v = await s[m](...(a || []));
+    }
     else if (op === 'write') {
       const s = await open();
       if (cfg.fenced) {
@@ -491,6 +496,13 @@ export class ClusterKv implements KurwaStore {
   search(coll: string, q: Parameters<KurwaStore['search']>[1]): ReturnType<KurwaStore['search']> {
     return this.call('search', this.n(coll), q.vector instanceof Float32Array ? { ...q, vector: Array.from(q.vector) } : q);
   }
+  alike(coll: string, q: Parameters<NonNullable<KurwaStore['alike']>>[1]): { id: number; score: number }[] {
+    try { return this.call('alike', this.n(coll), q); } catch (e) {
+      // a client or replicas older than the question: no answer, as from an older addon
+      if (e instanceof ClusterError && e.code === 'KURWA_INVALID' && /unknown method/.test(e.message)) return [];
+      throw e;
+    }
+  }
   loadEmbedder(dir: string): number {
     if (!this.embedder) {
       const d = mkdtempSync(join(tmpdir(), 'dop-embed-'));
@@ -579,11 +591,43 @@ export class ClusterKv implements KurwaStore {
   }
 }
 
+/** The longest namespace a name keeps as it is (and the length of a longer name's shortened form). */
+export const NAMESPACE_MAX = 40;
+
+/**
+ * The namespace of a profile name (no dot): the name, characters other than letters, digits, _ and - as _, a `p` before
+ * one that does not start with a letter or digit. A name of up to NAMESPACE_MAX characters keeps exactly the form it
+ * always had (a live cluster's names must not change); a longer one is its first 31 characters, a dash and 8 hex of the
+ * SHA-256 of the whole name: 40 characters, and two names that share their first 40 no longer share a namespace.
+ */
+export function namespaceName(name: string): string {
+  const s = name.replace(/[^A-Za-z0-9_-]/g, '_');
+  const n = /^[A-Za-z0-9]/.test(s) ? s : `p${s}`;
+  if (s.length <= NAMESPACE_MAX) return n;
+  return `${n.slice(0, 31)}-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
+}
+
 /** The namespace of a profile: its folder's name (the real one: a renamed profile's link resolves). */
 export function namespaceOf(dir: string, cfg: Pick<ClusterConfig, 'ns'>): string {
   if (cfg.ns === 'none') return '';
   let d = dir;
   try { d = realpathSync(d); } catch { /* not there yet */ }
-  const n = basename(d).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
-  return /^[A-Za-z0-9]/.test(n) ? n : `p${n}`;
+  return namespaceName(basename(d));
+}
+
+/**
+ * Why these profile folders cannot share one cluster, or undefined: two of them in one namespace (they would read and
+ * write each other's state), or DOP_STORE_CLUSTER_NS=none (no prefix at all) with more than one.
+ */
+export function namespaceClash(dirs: string[], cfg: Pick<ClusterConfig, 'ns'>): string | undefined {
+  const names = [...new Set(dirs.map((d) => { try { return realpathSync(d); } catch { return d; } }))];
+  if (cfg.ns === 'none' && names.length > 1) return `DOP_STORE_CLUSTER_NS=none keeps the cluster's names without a profile prefix, so it holds one profile only, and ${names.length} are open here (${names.map((d) => basename(d)).join(', ')}): run one dop per profile, or use DOP_STORE_CLUSTER_NS=profile`;
+  const by = new Map<string, string>();
+  for (const d of names) {
+    const ns = namespaceOf(d, cfg);
+    const other = by.get(ns);
+    if (other !== undefined) return `the profiles ${basename(other)} and ${basename(d)} would share the store cluster's namespace "${ns}" and so each other's state: rename one of them`;
+    by.set(ns, d);
+  }
+  return undefined;
 }

@@ -1,10 +1,10 @@
 {
-  "version": "0.2.0",
-  "url": "https://github.com/aivandrago/kurwadb/releases/download/node-v0.2.0",
+  "version": "0.3.0",
+  "url": "https://github.com/aivandrago/kurwadb/releases/download/node-v0.3.0",
   "sha256": {
-    "linux-x64": "ec61df6aed5a57124e1451b7019a31037490386efe7356b3a6dec166ced0afe3",
-    "linux-arm64": "8b5e084af3eda8e129fb8ec8f5d8add507aaf4ae3057d893378349d27a718267",
-    "darwin-arm64": "57799c39caed566a455e54158d2fbf24903f18793f34665554e059abb63954b0",
-    "darwin-x64": "cb870755d71ad818e060bc198d27fc8e42bc4245b7783dab986c55e000329885"
+    "linux-x64": "4a168e8efc30b0c75682e4780d471b6457c0af2896170b6bf92ee8774745c2aa",
+    "linux-arm64": "5645b75c884b4f66580060a89c8c7d2fae27975fb8d827eab829cef447b9080b",
+    "darwin-arm64": "8d7426fb1065cadd7c35fb2974473ffb13b88fb4ec95e141f4e62514dac57976",
+    "darwin-x64": "545d76cbfc1450df88f59194ec1428d95ae28cb1acbef7cc27a5be7acf99c297"
   }
 }

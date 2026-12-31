@@ -277,6 +277,53 @@ Test connection reaches the stub and not `api.anthropic.com`.
 - In subscription mode the dollar figures are **estimates** from the SDK, not a bill; the UI labels them so and shows the
   remaining usage window instead.
 
+#### 5.2.1 Each profile its own Claude; each person their own (owner decision 2026-12-31)
+
+**No Claude sign-in is shared across dop** (owner 2026-12-31). No login of the deployment is handed to a profile, and no profile's login to another.
+
+**Per profile (built, 2026-12-31).** The Claude connection of a profile (Connections → Add → Claude: an API key or a
+subscription token) is a row of that profile's encrypted connection store. It is never shown back, never given to an
+agent or a tool server (`forAgent` refuses a subscription token; an API key goes to another agent only through a
+Credential the profile names) and never read by another profile. The model of the profile signs in with it. A
+ModelConfig picks it by `credential`, or by the one Claude connection of its route. A profile with no ModelConfig (an
+empty new profile) uses its one Claude connection of either kind. Credentials in core's environment
+(`CLAUDE_CODE_OAUTH_TOKEN`, an API key, Bedrock or Vertex) are for an install of one person (`dop local up`). A team
+install sets none, so a profile without its own connection has no Claude at all.
+
+- **State.** `ConnectionService.claudeStatus()` gives `connected`, `none` or `refused`, and where the sign-in comes from
+  (`connection` or `environment`). A refusal (Claude Code: "Not logged in", an expired or revoked token, a wrong key)
+  holds until the connection changes or a call answers. `GET /api/claude` returns it. Inbox → Needs you shows a "Connect
+  Claude in this profile" row in the Approve group. Knowledge → Import, the Chat and Settings → AI → Models show the
+  same line with the link (`#connections/add/other/claude`).
+- **Errors.** A model call that Claude Code refuses for its sign-in raises `ClaudeNotConnectedError`. The API answers
+  `409 { code: claude-not-connected, reason: missing | refused, link }`, never "internal error". A route with an own
+  model behind Claude falls back to it.
+
+**Per person (designed, not built).** A task runs with the Claude sign-in of the person it works for, and falls back to
+the profile's. How:
+
+1. **Where it lives.** It is a personal sign-in like My sign-ins (§7.2.4, `person-signins.ts`): a row of the profile's
+   encrypted connection store named `me-claude-<hash of the person's immutable id>`, with provider `claude-user`. Like
+   the other personal rows, it is kept out of every list, test, Credential, export and backup restore into another
+   profile. The key is the person's immutable id (security fix pack), never their display name, so a renamed or
+   re-added person never inherits someone's login.
+2. **Who sets it.** Only that person, signed in with their one-time code (Settings → Me → My sign-ins → Claude). No
+   admin, API token, MCP token, seat or agent can set it, read it or use it for anyone else. It is never shown back.
+   Remove deletes it. A subscription token has no revoke call: the page says to revoke it at claude.ai.
+3. **When it is used.** The model call carries the person it is for. That is the task's requester (the person who
+   created it in the dashboard, the chat or by voice, or the intake ticket's reporter mapped to a person of the
+   profile), the person in a chat, or the person who pressed Extract facts. `AgentSdkModel.auth` gets
+   `(person) => env`, the person's own row first, else the profile's. Background jobs (learn, review, recheck,
+   failures) belong to no person and use the profile's. A worker pod gets the token of that one call and no other.
+4. **Removal.** Removing a person from the profile deletes their row and audits it. A task they asked for that is still
+   running falls back to the profile's sign-in at its next call; with none, it parks as "waiting for Claude" rather
+   than using anyone else's.
+5. **Budgets and audit.** Every call records which sign-in it used (`profile` or `person:<id>`), never the token. Usage
+   and the subscription windows are shown per sign-in, and the per-task budget applies as before.
+6. **Size.** A new provider row and page, a person argument on the model port (structured, agent), which every caller
+   threads through, removal hooks, and tests for isolation (another person's token is never used, an API token never
+   reaches a personal row). A separate PR.
+
 ### 5.3 MCP
 
 MCP is used in **both directions**.
@@ -544,7 +591,11 @@ step stays small, and an agent gets only the tools its service needs.
 - **Writing.** People's facts are confirmed at once: the Knowledge page, or `remember: …` / `запомни: …` in any chat
   (§5.6.14: on the node the text names, else the conversation's subject; dop asks where when it cannot tell). Agents only **propose** with `propose_fact`; nobody reads a proposal until a
   person confirms it in the review queue, which shows the possible duplicates side by side (exact hash refused; FTS similarity
-  in the same node shown). A correction names the fact it replaces, which is retired when the correction is confirmed.
+  in the same node shown). Before that, `propose_fact` asks the store for the confirmed facts the agent may read that share
+  the most words with the new one (up to three, from a quarter of the weighted words on): the agent sees them and says the
+  same (nothing is proposed), `replaces`, or `new`. A person's `remember:` is kept at once and shows them on its card. The
+  likeness decides nothing: two facts on one subject are close too. A store cluster older than the question answers none.
+  A correction names the fact it replaces, which is retired when the correction is confirmed.
   The learn step (§5.6.5) is the one exception: a sure, uncontradicted item it finds in finished work goes in at once,
   marked learned with its source.
   Facts that change *policy* only inform agents; the policy itself changes in its resource.
@@ -1483,6 +1534,7 @@ its own text index.
 | `quota` | window name | Claude window, Jira and Slack rate limits (token bucket) | `NORMAL` | window |
 | `task_tags` | `<task>:<tag>` | theme tags for recurring-work analysis (§5.11) | `NORMAL` | kept |
 | `checkpoints` | task key | path + hash of the agent checkpoint file on the volume | `FULL` | until Done + 30 d |
+| `step_journal` | `(task, plan version, step, call n)` | every changing tool call of an agent step: intent before the call, result after it (§5.7.5); fenced by the step's `once_step` claim | `FULL` | 90 d |
 
 - **One writer.** Core is the only process that writes the store. Workers never touch it; they ask core through the broker
   and MCP. Commands beside a running core are done by core itself, over a socket (docs/laptop.md, The store).
@@ -1512,6 +1564,13 @@ else stays in dop's store. It is off by default, and nothing in v0.x depends on 
   wait with a growing pause (1 s to 30 s), requests answer 500, and a failure of the store being away that escapes a
   timer or a promise is logged by the serving process's last guard instead of ending it.
 - **Names.** A profile's names carry its prefix; `DOP_STORE_CLUSTER_NS=none` keeps them as they are (one profile).
+  The prefix is the profile's folder name when it has 40 characters or fewer (unchanged since the cluster mode came);
+  a longer name is its first 31 characters, a dash and 8 hex characters of the SHA-256 of the whole name (40 in all).
+  One namespace per profile: `serve` refuses at the start two profiles in one namespace and, with `NS=none`, more
+  than one profile; a process refuses to open a second profile in a namespace it holds; a new profile whose namespace
+  is an existing profile's (a name, a data folder or an archived profile) is refused when it is proposed and approved.
+  Two installs on one cluster are not told apart by the prefix (no install id: an existing install would lose its
+  names): give each install its own cluster.
 - **One writer per profile.** The writer lease `<profile>.mirror.writer` (30 s, renewed every 10 s in the worker); every
   write is `fenced` by it, so a core that lost the lease (a long pause, a second core) cannot write.
 - **Security.** Mutual TLS from a mounted client Secret (`DOP_STORE_CLUSTER_TLS_DIR`) or three files, read again per
@@ -1522,6 +1581,54 @@ else stays in dop's store. It is off by default, and nothing in v0.x depends on 
 - **Pollers** (`DOP_POLLERS_CLUSTER=on`, Node pollers): a lease per poller, an effect-once mark per period, and a
   fenced mark before every push; any cluster error leaves the decision to core's API (§11.1.1) for 30 s. The Go
   pollers do not use the cluster yet.
+
+#### 5.7.5 The step journal: changing calls inside a step (owner GO 2026-12-31; first slice built)
+
+The `once_step` claim makes a step run in one core at a time and never again once it is done or failed. It does not
+make a step's effects happen once: an agent step is one model session with many tool calls, and a core that stops in
+the middle of it (a deploy, a crash, a store stall) leaves a step that starts again from its prompt, in a new worker.
+The journal closes that gap for the calls that change something. Research and evidence: the durable-execution report
+of 2026-12-31 (23 steps cut off and started again in 14 days of the live audit; no duplicated side effect yet, by luck
+of timing).
+
+- **What is journaled.** In the agent step's tool wrapper, only calls that change something and that the policy lets
+  run now: `run` and `ssh_run` of a tier above R, MCP tools of a write tier, and the Gitea write tools. Reads, refusals
+  and a card for a person are not journaled. Each call gets a row (`step_journal`, schema 30) **before** it runs (the
+  intent: tool, where, tier, the SHA-256 of the tool and its arguments, the arguments redacted and cut to 2 000
+  characters) and its result **after** it (done or error, redacted, cut to 4 000 characters, the end time). The rows are
+  keyed by task, plan version, step and the call's number in the step; each carries the attempt (the audit row of the
+  step's last retry) and the model session that made it.
+- **Fenced.** Every journal write checks, in its transaction, that this core still holds the step's claim (owner and
+  fence) besides the store's writer lease. A core whose claim was taken over writes nothing, and its call does not run.
+  An intent that cannot be written means the call does not run either.
+- **When the step starts again** (the same attempt: no retry by a person since):
+  - *In doubt.* A row with an intent and no result: the call may have run, or half ran. The step blocks for a person,
+    like a step core runs itself (`step.core-run.started`): a `journal.in-doubt` and a `step.blocked` row, the task
+    Blocked with a reason that names the call, its target and when it started, and a Needs-you item with Retry. Nothing
+    runs again by itself; the failure analysis files it under "a person" (`in-doubt`), so autofix never re-runs it.
+    Retry starts a new attempt, whose journal begins empty.
+  - *Recap.* Otherwise the new session's prompt lists the journaled calls of the step with their results ("these
+    already ran; do not repeat what is done"; `journal.recap`). A Claude session resumed after a person's pause keeps
+    its own memory and gets no recap.
+  - *Replay.* A call identical to a journaled one of an earlier session (the same tool and hash; the prose fields why,
+    risk and estimate do not count, nor JSON spacing) gets the recorded result, marked "not run again", and runs
+    nothing (`journal.replayed`). Each recorded call is given back once per session: a call made twice before is given
+    back twice, a third one runs. A failed call is given back failed.
+  - *State in the identity.* A command whose effect depends on the work folder carries that state in its hash, read
+    in the worker just before the call: `git push` the local HEAD and the remote tracking refs, another git write the
+    worker itself, HEAD and `git status`, `kubectl apply|create|replace -f`, `helm install|upgrade -f|--values` and
+    `terraform apply <plan file>` the sha256 of those files. A push after new commits, or an apply of an edited
+    manifest, is another call and runs; on the core host (no workers) the arguments alone are the call.
+  - *Rerun on purpose.* `run`, `ssh_run` and MCP write tools take an optional `rerun` with one sentence why. It is
+    allowed only in a session whose prompt had the recap, is audited as `journal.rerun` (the reason, the call it
+    repeats), is not part of the call's identity, and the call still goes through the tier and approval gate as any
+    other.
+- **Approval.** An approved W1 ssh command is journaled like any other: a re-run of the approved step never sends it a
+  second time, whether core stopped during it (in doubt) or after it (replay).
+- **Kept** 90 days, swept with the claims. The migration (schema 29 → 30) only adds the table; no row of before changes.
+- **Not yet** (later slices): booking a session's cost as it goes (a killed session is still not booked), keeping the
+  output draft, a pull request branch chosen by core, an idempotent rollout restart, backoff on re-kicks of a parked
+  task, and the journal on the task page beside the session screen.
 
 ### 5.8 Laptop footprint (estimate, to be measured in the MVP)
 
@@ -1568,7 +1675,10 @@ Before choosing where the operator keeps its state, we compared ready-made store
   Idle cost matters more, because the operator runs on a laptop all day.
 - **Restate is not a key store.** Each claim is a durable invocation through its log, which is the right tool for *workflow steps* (tens per task) and
   the wrong one for event dedup (thousands a day). Its idle cost (307 MB → 1.6 GB, 3.4 s CPU per minute) rules it out on a laptop.
-  If durable execution is wanted later, DBOS-style steps in SQLite/Postgres are the lighter shape (not measured).
+- **Durable execution, built 2026-12-31** without a workflow engine or a library: the step journal in dop's own store (§5.7.5).
+  dop's steps are model sessions, which no engine can replay; what they need is a write-ahead row per changing call, a
+  block when a call is in doubt, a recap and a replay of an identical call. No new process, dependency or database: the
+  DBOS-style SQLite or Postgres steps once noted here would have been a second store, and SQLite is gone from dop (§5.7).
 - **NATS** is the lightest server (9 MB, 43 MB image) with watch and CAS. But every call costs ~2 ms here, and it is one more process.
 - **SQLite inside core** costs almost nothing (17 MB for the whole Node process with 300k keys, 0 CPU idle) and is the fastest by far. Its `NORMAL` mode can lose
   the last commits on a power cut, but not on a process crash. `FULL` (fsync per commit) is 72/s, so W0/W1 step claims, approvals and audit
@@ -1851,6 +1961,19 @@ Inbox with that conversation in the column.
   *Discuss* on a finding card opens its conversation in the Inbox's column where there is one (Inbox → Findings), else in a drawer over the page.
 - **Unread**: an answer that came while the person was elsewhere marks its conversation in the list and its Inbox item
   ("new answer") until it is opened.
+- **Archived conversations** (owner decision 2026-12-31): the list leaves out, on every read (`GET /api/chat`),
+  (a) a conversation the person archived by hand (**Archive** in its header, with Undo in the toast), until anything new
+  is said in it; (b) a task's conversation whose task is finished (`Done`, `Failed`, which a stopped task is too) or
+  gone, with nothing unread, no command card waiting, no answer running, and no activity (its newest message, the
+  task's last change) for the Workspace's `spec.chat.keepDoneDays` days (default 3; 0: at once). Nothing is deleted:
+  a new message or the task coming back shows it again. **Unarchive** brings one back and keeps it (rule (b) leaves it
+  shown until it is archived again). Under each group, and on the full-width chat's rail, *N older · Show* lists them
+  (`GET /api/chat?archived=1`, each with `archived: hand | done`); `older` gives their number per group, and the group
+  counts are of the rows shown. Search still finds them (it reads the store, not this list). `POST /api/chat/<id>/archive` and
+  `/unarchive` are a person's own (signed in with a code; an API token, MCP or an agent gets 403), audited as
+  `chat.archived` and `chat.unarchived`. Kept on the `chat_about` row (`archived_at`, `kept_at`; state schema 31, an
+  additions-only step; a build before refuses the record, so a rollback restores the backup taken before the upgrade).
+  The conversations a person opened from the chat and then undid stay out of the list and of *Show older* (chat-direct).
 - **The model is told the context**, as data in its system prompt, redacted and cut: for a task its title, state,
   playbook, environment, the plan with each step's state, result and approval, the ticket and its last comments, the
   last 25 events of its audit; for a finding its kind, status, severity, proposal, labels, annotations and data; for a
@@ -2521,6 +2644,30 @@ spec:
 - **API:** `GET /api/permissions[?policy=]` (rules, pending proposal, hosts, starter, suggestions),
   `POST /api/permissions/test | propose | cleanup | from-card` (`policy` in the body picks the Policy).
 
+**Allow all for this task** (owner request). A W1 command card offers "Allow all for this task" next to
+Run: it runs this command and makes a **task allowance**, so the next commands of the same task (or the same
+conversation, when it is about no task) that would need a person run without a card. Safe by default:
+
+- **Tier:** W1 or lower only. Never a command that always asks (`SSH_ALWAYS_ASK`, policy `sshAlwaysAsk`): rm, truncate,
+  kill, prunes, `docker rm`, `compose down`, `systemctl stop|disable|mask`, `find -delete|-exec`, journal vacuum, ip
+  changes, firewall, crontab, mv/cp/tee/dd/chmod/chown, kubectl changes; a secret path, Kubernetes secrets, a file read
+  as root. Never one an "always ask" permission rule names, a Gitea write, or anything that needs a second person.
+- **Targets:** only the ssh server/host pairs approved under it. A command on another host shows its card again; that
+  card offers "Run and add <host> to the allowance". The button names a production host ("Allow all for this task ·
+  db-1 (production)"), which confirms it by name as Run does.
+- **How long:** until the task is Done or Failed, and Policy `approvals.taskGrantHours` at most (default 4, at most 24).
+  **End** on the card or the task header ("Allowance on: W1 on db-1 until 21:00 · End") ends it at once; anyone signed
+  in may end one. A kill switch stops every command anyway.
+- **Who:** only a person signed in with a one-time code makes or extends one (`POST /api/chat/ssh/approve` with
+  `allowance: true`); a token, MCP or an agent gets 403. **Two-person rule on:** the button is not shown, and the API
+  answers 409: a second person approves each command, so one person cannot wave a task through.
+- **Audit:** `approval.task_grant` (made, with its first host), `approval.task_grant_extended` (a host added),
+  `approval.task_grant_ended`, and per command run under it `approval.granted_by_task` with the allowance id (also on
+  `ssh.ran` as `allowance`). The conversation shows "Ran under your task allowance on db-1: <command>".
+- **The card text:** a `run: auto` rule for a write that did not run the command (production, or dry-run) now says so
+  ("allows this write, but never by itself on production (db-1): a person approves it"); before it said "runs it at
+  once" on a card that still asked.
+
 #### 5.10.18 How long a task takes: estimates (owner request 2026-12-22)
 
 **Built.** Every task carries an estimate of how long it takes, made by core from the history of finished tasks: no
@@ -3190,10 +3337,17 @@ row itself still opens the Source's details on Operators. The Operators cards ca
 - **dop's store (owner 2026-12-26).** Settings → Infrastructure → Operators shows its card right after dop core (drum icon,
   its own colour): Healthy, Degraded (the newest backup too old, a replica away, reads only) or Down (cannot be
   written); the replicas and leader, the newest backup, the writes; Dashboard → `#op/kurwadb/<profile>`, the gear →
-  `#settings/infrastructure/health/store` (Health's store block in view). The page (one profile at a time on a chip): the
-  cluster (leader, voters, each replica's lag, placement, connection), the writer lease, the newest backup against its
-  thresholds, writes, conflicts and failures, and the tables. Data: `GET /api/store/metrics` (any signed-in caller, as
-  `/api/health`).
+  `#settings/infrastructure/health/store` (Health's store block in view). The page shows only the profile it is opened
+  in (profiles are isolated from each other's data: no picker of other profiles; another profile's name in the address
+  opens this one's page): the cluster's health only (replicas answering, leader, voters, each replica in step or behind,
+  placement, connection), the writer lease, the newest backup against its thresholds, writes, conflicts and failures,
+  charts per hour (changes written, the time of a write, knowledge searches, records kept; 24 hours or 7 days,
+  `?range=7d`), what an embedded store's engine reports of itself, and the tables with their records. On a store
+  cluster nothing that counts the whole cluster (the engine's totals, log and snapshot indexes, term) is answered: it
+  grows with every profile's writes. Data: `GET /api/store/metrics?range=24h|7d` (any signed-in caller of this profile,
+  as `/api/health`; `series=0` leaves the history out); it takes no profile: the namespace is the request's profile.
+  The history is counts only, kept for 7 days in the profile's store and written every 10 minutes; an hour core was off
+  is a gap, not a zero.
 - **Settings.** `#op/<type>/<source>/settings` (`GET /api/operators/<source>/settings`) shows the objects that
   configure each operator, in a form and as YAML: `TuningPolicy` (mode observe/canary/rollout, approval, the
   parameters SKT may change incl. disk, canary, guard), `AlertScope` (Prometheus, Alertmanager, window, thresholds),
@@ -4223,6 +4377,8 @@ and states the contract every new part follows (§5.22.7), so that new parts are
   Workers shows the pool's cards with a read-only token.
 - **DOP Worker** (a program that joins dop from any machine with an address and a code): a concept only, proposed in
   pull request #446 and not built. When it is built it follows §5.22.7 like every other part.
+- **dop link** (§9.1.9): a person's laptop runs single commands of that person's tasks with credentials that stay on
+  it, through an outbound signed long poll (`/api/link/v1/…`); never a task, a shell or a container.
 - **The DOP Cluster Agent** (§5.10.16) is the same idea for reading: a read-only Go agent in another cluster that
   connects out to dop; it never changes the cluster. It is the one component that does not use `/api/internal/…`: it
   reaches dop's public address from another cluster with signed calls of its own (`/api/cluster-agent/v1/…`, an
@@ -4752,7 +4908,11 @@ and the card says so before Send.
   `jira-oauth-app` (Client ID, Secret) and `slack-oauth-app` (Client ID, Client secret). Their test tries a code that
   does not exist: the provider's answer tells a known app from a wrong secret. No Credential type can read them.
 - **Where the tokens are.** In the profile's encrypted connections store (§9.1.5), one row per person and service
-  (provider `jira-user` / `slack-user`, name `me-<service>-<hash of the person>`): no state schema change. These rows
+  (provider `jira-user` / `slack-user`, name `me-<service>-<hash of the person>`): no state schema change. Each row
+  carries the person's immutable id (`public.personId`, from the name and the time the person was added) and counts
+  only for that person: a new person with the same name inherits nothing (owner 2026-12-31). Removing a person deletes
+  their rows and revokes them at Slack; an admin may revoke one (`POST /api/people/<name>/signins/<service>/revoke`)
+  without the token being shown. `secret()` refuses these kinds by name, so no Credential reaches them. These rows
   are out of every connections list, test, delete and Credential, so no agent, MCP client, API token or automation can
   reach them. `/api/me/signins` (GET, `/<service>/start`, `/<service>/remove`) answers a person signed in to the
   dashboard (or a terminal they signed in) only; anything else gets 403.
@@ -5266,9 +5426,35 @@ Connections → Every sign-in, or `dop connection`. A connection belongs to one 
 - **The master key** is a file (`DOP_STORE_KEY_FILE`, mode 600) that may not be inside the data folder. In compose it has its
   own volume. Keep it out of the backup that holds the data; without it the credentials must be entered again.
   - This protects a copy or a backup of the data. It does not protect from someone who is root on the server.
+- **A key of its own for each profile** (owner 2026-12-31). Each profile has a random 32-byte profile key and a random,
+  immutable id (a rename keeps both), kept in the profile's own config meta (`profile.key`, `profile.id`), the key
+  wrapped with AES-256-GCM under a key derived from the master key, the id as its authenticated data. Everything the
+  profile keeps secret or sealed derives from it (HKDF, info `devops-operator/profile/v1/<id>`) where it derived from
+  the master key before: the connections (the person's own sign-ins too), the people's seeds and the seal of their
+  roles, the seals of every token file and of `api-users.json`. So the master key and one profile's store do not open
+  another profile, and a row or an entry copied from one profile to another, even of the same name in another store,
+  does not decrypt or verify there.
+  - **The first start** of this version with the master key gives each profile its key: one write of the profile's
+    config record re-encrypts every connection and seed and re-seals the roles whose seal held, and stores the wrapped
+    key with the state `files`; the token files and `api-users.json` are then sealed again entry by entry (an entry
+    whose seal did not hold stays as it is), and the state becomes `ready`. A stop before the first write changes
+    nothing (the old form is read as before); a stop after it is finished at the next start. A row that does not
+    decrypt with the old key stops the move, changing nothing, and the profile keeps the master key (logged).
+  - `dop admin api key status|rotate|to-master --ws <profile>`: `rotate` gives that profile a new key and seals only it
+    again; `to-master` puts it back under the master key, for a rollback to a build before this one without restoring
+    the store (the next start of this build gives it a key again).
+  - A new profile made from another takes its sign-ins only where their seal holds, without the seal, and seals them
+    under its own new key at its first start. An import with secrets goes through the target's store, so it is
+    encrypted under the target's key.
+  - **Later (spec only):** a profile key held outside dop, e.g. a KMS key or a Sealed Secret per profile, so a profile
+    opens only where its key is given; the wrapped key in the meta would then be wrapped by that key instead.
 - **Values go in and never come out**: not in the API, the CLI, the audit, or a service's error text.
-- **Who.** Anyone signed in saves, replaces, tests and deletes; each is in the audit. A `Policy` may limit it with
-  `approvers.connections` (names or roles). Using a connection still goes through Credentials, which anyone signed in also adds or changes; granting one to an `Agent` stays W1.
+- **Who.** The Policy's `approvers.connections` (names or roles) save, replace and delete; without that list its W1
+  approvers do (owner 2026-12-31), and anyone signed in only when the Policy names neither. Any person of the profile
+  runs a connection's read-only test. An API token (or a dashboard session opened with one) needs one of those roles on
+  the token itself, never by its name, and is refused when the Policy names nobody. Each step is in the audit. A
+  person's own sign-in (`jira-user`, `slack-user`) is never handed to a Credential: `secret()` refuses those kinds by
+  name (`connection.refused`). Using a connection still goes through Credentials, which anyone signed in also adds or changes; granting one to an `Agent` stays W1.
 - **Use is explicit for agents.** Only a `Credential` with `source: { store: <name> }` gives a connection to the agents that
   name it. A connection that a Credential names cannot be deleted.
 - **Jira tokens go only to the site they were entered for.** With two connections that fit, the `Intake` must name one.
@@ -5353,11 +5539,166 @@ other way.
 #### 9.1.8 Profile export and import (owner decision 2026-12-20)
 
 A profile as one file and back: YAML without secrets (placeholders to fill), or an age-encrypted file with them
-(passphrase with scrypt, or an age public key). An encrypted export needs a person who types a fresh one-time code
-for it; tokens, MCP and seats never export or import. An import shows the plan and diff first and is never in force
+(passphrase with scrypt, or an age public key). An encrypted export needs a person who holds the connections
+approver role (`approvers.connections`, else W1), types a fresh one-time code for it, and whose export request a
+second person approved (once, within an hour, for the target named; the solo owner and the two-person rule off as
+for other W1 changes); every export raises a Needs you decision for the approvers (owner 2026-12-31). Tokens, MCP
+and seats never export or import. An import shows the plan and diff first and is never in force
 by itself: changed resources become config proposals, facts proposed facts, and connections with secrets one W1
 import request whose secrets wait encrypted under the install's key. Details and the threat model:
 [profile-export.md](profile-export.md).
+
+#### 9.1.9 dop link: personal credentials stay on the laptop (owner decision 2026-12-31)
+
+**Status:** slices 1, 2 and 3 built (this section); the tray app (9 below) is specified, not built. No OIDC: the
+owner does not want it now.
+
+**The problem.** A team of four keeps each engineer's own sign-ins (kube contexts, AWS profiles, gcloud, gh, ssh keys)
+in dop's shared store, or as references a host helper resolves on one machine (§9.1.5, docs/cli-credentials.md). The
+store is encrypted, but whoever controls dop's process, its key or its backups can use every person's access, long
+after that person stopped working on the task. A person's access should be usable only while that person is there,
+and only for their own work.
+
+**Threat model.** In scope: a compromised or misused dop core (it can ask for commands, but only through the rules
+below); a dop administrator reading the store, the audit or backups (there is nothing to read); a stolen backup (no
+value in it); one engineer's task trying to use another engineer's access (refused); an agent trying to reach the
+laptop beyond the selected credentials (no shell, no other program, no laptop files). Out of scope: a laptop that is
+already compromised (it holds the credentials anyway), and a command that is allowed and harmful for the cluster or
+account it reaches (that is the policy's job, §9, the same tiers and approvals as every command).
+
+**The flow.**
+1. The engineer runs `dop link` in a terminal. It signs in with the device code flow of §11.3 (`dop login`), so the
+   link is the person's, never an API or MCP token, never a seat.
+2. It reads the config files of the common CLIs and lists **names and kinds only**: kube contexts (`$KUBECONFIG` or
+   `~/.kube/config`), AWS profiles (`~/.aws/config`, `~/.aws/credentials`), gcloud configurations, gh and glab hosts,
+   the Hosts of `~/.ssh/config`; ssh key files and Docker registries are listed, not offered. No CLI runs for the scan
+   and no value is read into it. The engineer selects what to offer, by number in the terminal or with
+   `--offer kubectl:prod,aws:dev`; nothing is offered without a selection (the last one is offered again with Enter).
+3. The laptop holds **one outbound connection** to dop: no port opens on it. It is the Cluster Agent's pattern
+   (§5.10.16): `POST /api/link/v1/hello` with the device session's bearer token registers the link and a fresh Ed25519
+   session key that the process keeps in memory only; `poll` (a 25 s long poll), `report` and `bye` are also signed with
+   it (`dl1\nPOST\n<call>\n<time>\n<nonce>\nsha256(body)`, time ± 5 min, a nonce once). The bearer alone is not enough:
+   another process of the same person cannot take over the link.
+4. While the link is up, a command of that person's task whose ToolServer uses a credential with `heldBy: link` runs
+   **on the laptop** ("run here"): core sends `{credential, argv, stdin?, timeout, task, step, tier}`; the laptop
+   checks it again, runs the CLI with the selection pinned by itself (kubectl `--context`, helm `--kube-context`, aws
+   and terraform `AWS_PROFILE`, gcloud `CLOUDSDK_ACTIVE_CONFIG_NAME`, gh `GH_HOST`, glab `GITLAB_HOST`, ssh
+   `ssh -o BatchMode=yes … <Host> -- <command>`), in an empty scratch folder, with only the person's config variables
+   (PATH, HOME, KUBECONFIG, AWS_CONFIG_FILE…; tokens set in the shell stay out), and sends back the exit code, stdout
+   (64 KiB) and stderr (16 KiB), redacted. Core redacts again.
+   **ssh_run** of an ssh ToolServer whose credential is `heldBy: link, fromHostConfig: { tool: ssh }` (no host) goes
+   the same way: each host of the server is the laptop's `ssh:<host name>`. Core sends the command words and the host as
+   the ToolServer has it (name, address, port, pinned host keys, and its jump host). The laptop asks `ssh -G <Host>` of
+   the person's own config where that Host points and which key, certificate or agent it uses; it refuses when that is
+   not the ToolServer's address and port (the key goes only where the person's config says). It then runs `ssh -F` with
+   a config of its own in the scratch folder: the person's account and key, only the pinned host keys
+   (`StrictHostKeyChecking yes`, no other known_hosts), no forwarding, no local command, `BatchMode`; the person's
+   ~/.ssh/config is not read by that ssh. A jump host must be offered too. A changed host key stops the host as for core's
+   own ssh_run (§5.10.12).
+   **Aliases:** `dop link --alias kubectl:my-prod=prod` offers the laptop's context `my-prod` to dop as `kubectl:prod`,
+   dop's name of it (the same for a profile, configuration, host or ssh Host). dop sees only its own name and a note of
+   the local one; the laptop pins its own name.
+5. **What is never stored:** a credential value, a token, a key. The registry of the links is the profile's
+   `links.json` in its store: who, the laptop's name, the offered credential names, the device session, online or
+   offline and why, since and last seen; never the session key. The audit has `link.online` (person, laptop, the offered names), `link.run` (person,
+   credential name, task, step, tier, the command redacted, exit code, result size, time), `link.refused` (the same with
+   why), `link.approved` (who said yes in the terminal), `link.ended` (who ended it in dop) and `link.offline` (why).
+   The task's `run` row says `link: <credential>` and has no output. The step's output
+   goes where every command's output goes (the agent, the worker session screen), redacted; it is a result, not a
+   credential.
+6. **Offline.** Ctrl+C, SIGTERM or closing the terminal sends `bye` and the link is offline at once; a poll whose
+   connection drops takes it offline at once too; a laptop that sleeps or is killed is offline 40 s after its last call;
+   ending the terminal's device session (Settings → Devices) ends its link. Offline, every command for those credentials
+   is refused before anything is sent, and the ones waiting fail with the reason. The agent is told to ask the person
+   to run `dop link`, not to look for a way around it. **A restart of core:** a link that was online shows
+   "reconnecting" for 90 s; its laptop's next call is told to say hello again, and it does by itself (the same
+   selection, a new session key); a task's command waits for that instead of failing at once. One that does not come
+   back in 90 s is offline. Stopping core is not the laptop gone: the registry keeps the link as it was.
+   **End link:** an admin (one who manages people) or the person ends a link in Settings → People; it is offline at
+   once, and the laptop stops instead of linking again (audited as `link.ended`; removing a person ends their link
+   too). **On-call fallback:** a night job cannot depend on someone's laptop. Credentials an on-call task needs
+   stay team credentials of the usual kinds (minted, short-lived, §9.1.2); `heldBy: link` is for a person's own access.
+   A task that needs a person's link while it is offline blocks with that reason, like any missing access.
+7. **Approval.** The policy decides before core asks the laptop: the same gate, tiers, approvals, four eyes and kill
+   switch as every command. The terminal shows each command with its task, step and tier as it runs. **A command of
+   tier W1 or higher (or with no tier) also waits for the person's yes in the terminal:** `y` runs it; anything else,
+   Ctrl+C or no answer in 120 s refuses it, and a link without a terminal refuses such commands. This is an extra check
+   by the person whose access it is, never instead of the policy's approvers (core waits that long more for the
+   result). Audited as `link.approved` or `link.refused` with the answer.
+8. **Isolation.** A link belongs to one person in one profile; a second `dop link` of the same person replaces the
+   first. Only that person's tasks (the task's requester) use it; another person's task gets "<them> has no dop link".
+   Delegation is the one exception (10 below). Only the listed CLIs run, only with the selected credential; a command that names
+   another context, profile, account or host (`--context`, `--profile`, `--kubeconfig`, `--as`, `--hostname` …), a
+   file of the laptop (`/…`, `~/…`, `../`, `file://`, `@file`), or a subcommand that changes the CLI's own sign-in or
+   runs another program (`kubectl config|exec|port-forward|plugin`, `aws configure|sts get-session-token`,
+   `gcloud auth|compute ssh`, `gh auth|extension` …) is refused on both sides. Content goes on stdin (`-f -`).
+
+9. **Chat through the link.** A person's chat whose agent is granted a cli or ssh ToolServer with a `heldBy: link`
+   credential runs that person's commands on **their** laptop: `run` (a cli server; offered to the chat only for such
+   servers) and `ssh_run`. The chat's own rules stay: a read runs at once, a change is an approval card in the
+   conversation, and the approved card runs on the laptop of the person whose conversation it is (the approver's yes in
+   dop, then for W1+ the owner's yes in the terminal). The answer says "ran on your laptop <laptop>"; offline, the chat
+   says "start `dop link` on your laptop and offer <credential>" and does not look for another way. Audited
+   `chat.link.ran` / `chat.link.refused` plus `link.run` with `chat`.
+10. **Per-step short-lived copy.** A Credential with `linkCopy: true` (tool aws, kubectl or ssh; only for a cli server)
+   is not run command by command: when the step's worker needs its grant, core asks the person's link for a copy
+   (`LinkJob.copy`, no argv). The terminal always asks first. The laptop mints: AWS: static keys →
+   `aws sts get-session-token --duration-seconds 900`, a session (SSO, role) only when it ends within 15 minutes;
+   kubectl: the context's exec-plugin `ExecCredential` (expiry required, at most 1 h) or `kubectl create token` (a
+   TokenRequest of 15 minutes) for `linkCopy: { serviceAccount: <ns>/<name> }`; a static token or client certificate
+   is refused; ssh: a fresh ed25519 key and a 15-minute certificate of the person's own CA (`dop link --ssh-ca`),
+   principal the user of their Host, no forwarding. Never a long-lived secret. Core accepts a copy only of that shape
+   and life (≤ 1 h), merges it into the step's grant (env, files under the worker's credentials folder, every value
+   redacted), keeps it in memory only, and drops it when the step ends (grant forgotten, files removed). Audited as
+   `link.copied` (kind, expiry, the names of variables and files) and `link.dropped`.
+11. **Moving stored personal sign-ins into links.** My sign-ins → My laptop lists the person's own stored sign-ins a link
+   can hold: Credentials whose first version is theirs (connected from their CLIs) and that are a reference
+   (`host-config` of kubectl/aws/gcloud, `source: { cli: gh|glab }`) or a stored copy of a gh/glab sign-in. **Move to
+   my laptop** needs the link to offer the same name now and the credential's name typed again; the Credential becomes
+   `host-config, heldBy: link` under the same name (what uses it keeps working), and a stored copy's connection is
+   deleted once that version is in force (a proposal keeps it until approved; Move again deletes it). Shared
+   credentials are never offered. Audited `link.moved`.
+12. **Delegation** (Policy `links.delegation: true`; off by default). A person lets named colleagues' tasks use one of
+   their link credentials for a window of at most 24 h (My sign-ins → My laptop → Delegation; API
+   `POST /api/me/link/delegations {credential, to, hours, why?}`). A colleague's use goes to the owner's laptop only
+   when the colleague's own link does not offer it; it always waits for the owner's yes in the terminal, whatever the
+   tier, and the prompt names the colleague. Revocable by the owner or an admin who manages people
+   (`…/delegations/<id>/revoke`), ends by itself, kept in `links.json` (names only). Audited `link.delegated`,
+   `link.revoked`, and `link.run` / `link.copied` / `link.refused` with `owner` and `delegation`.
+13. **Tray app (spec only, not built).** A small desktop app instead of the terminal, the same protocol and rules:
+   - a status icon: grey not linked, green online, amber reconnecting, red offline with the reason; its menu lists
+     the profile, the offered credentials, the last commands (task, step, command, exit), Start link / End link, and
+     Open My sign-ins;
+   - approve and deny popups for every question the terminal asks today (W1+ commands, copies, delegated uses):
+     the task, step, tier, the person for a delegated use, the exact command or "a short-lived copy for one step";
+     Approve / Deny, no answer in 120 s = deny; no keyboard shortcut approves; a locked screen denies;
+   - start at login (opt in), signed in once with the device code flow, the selection kept as today;
+   - the session key in memory only, no value on disk; the CA path for ssh copies set in its settings;
+   - built on the same `dop link` core (one binary, a `--tray` mode), macOS and Windows first, Linux with a
+     StatusNotifier; signed and notarized builds.
+
+**How dop is told.** A Credential `type: host-config, heldBy: link, fromHostConfig: { tool: kubectl, context: prod }`
+(tool aws + profile, gcloud + configuration, gh/glab + host, ssh + host) names the person's sign-in; a cli ToolServer
+uses it as its `credential`. An ssh ToolServer uses one of tool ssh without a host. The broker never mints it (refused: "kept on the laptop of the task's person"), and it is
+left out of the worker's grant. `ssh` and `glab` are host-config tools only with `heldBy: link`.
+
+**Relation to the DOP Worker (§5.10.25, pull request #446) and the Cluster Agent (§5.10.16).** The Cluster Agent is
+read-only and lives in a cluster; dop link is the same outbound, signed long poll, run as a person on a laptop, and it
+runs allow-listed CLIs with that person's sign-ins. The DOP Worker concept runs whole tasks on a joined machine; a
+link runs single commands and never a task, a shell or a container. If the DOP Worker is built, its join and stream can
+carry links too; the rules here (names only, person-bound, pinned selection, no values stored) stay.
+
+**Stages.**
+- **Slice 1 (built):** `dop link` (sign-in, scan, selection, outbound session, run here for kubectl, helm, aws,
+  terraform, gcloud, gh, glab, ssh), the link registry per person and profile in core, routing of a task's `run` for
+  `heldBy: link` credentials, refusal when offline, the audit, the line in Connections → My sign-ins, tests.
+- **Slice 2 (built):** `ssh_run` of ssh ToolServers with pinned host keys through a link (a task's steps and its
+  verifier), approvals in the terminal for W1+ commands, the registry in the profile's store across restarts of core
+  (reconnecting, tasks wait), aliases of credential names, and Settings → People: each person's link as "linked:
+  <laptop>, N credentials, online/offline/reconnecting, last seen" (the count only; the names on the person's own My
+  sign-ins) with End link for admins and the person.
+- **Slice 3 (built):** chat tools through the link (9), the per-step short-lived copy (10), moving stored personal
+  sign-ins into links (11), delegation by policy (12); the tray app specified (13), not built.
 
 #### 9.1.4 Kubernetes mode
 
@@ -5382,6 +5723,20 @@ dashboard is served from the same port.
 - **Who.** Personal API tokens: `dop admin api token add <name> [--roles …]`. A token is shown once and stored
   hashed in `data/<ws>/api-tokens.json` (mode 600).
   - The token's name is who acts. Approvals check it, and the roles, against the Policy approvers.
+  - Roles are sealed (owner 2026-12-31): each token's name, hash, roles and time, and each person's roles, carry an
+    HMAC under a key derived from the store key (the people's in the config meta, the tokens' in the file, with the
+    mark that the file is sealed in the config meta). A role written into the store by hand fails closed: the token is
+    refused, the person has no roles until an admin sets them again. The first start with the key seals what is there.
+    Since the second pack (2026-12-31) every kind of token is sealed the same way (API, MCP, poller, machine and source
+    tokens, each file with its own mark `tokens.sealed/<file>`), and so is the older people file `api-users.json`
+    (mark `users.sealed/api-users.json`): once serve has sealed it, even before the file exists, an entry whose seal
+    does not hold is never taken in (`people.legacy.refused`), so a seed and roles written into the store make nobody.
+    Only serve seals a file and marks it; a command (`dop admin api user|token|machine add`, `dop source token`) adds an
+    entry as it is before that, and after it needs the store key (`--store-key` or `DOP_STORE_KEY_FILE`).
+  - A token's name is not its role where a connections approver is asked for (connections, cluster join codes, the
+    team service link, MCP and source tokens, someone else's Claude connector): the Policy's `approvers.connections`,
+    else its W1 approvers, and a token needs the role on itself. API tokens made before with no roles get their name
+    as an explicit, sealed role once at the first start (`tokens.named-roles/api-tokens.json`), so they keep working.
   - People sign in to the dashboard with a one-time code: `dop admin api user add <name> [--roles …]` prints
     an `otpauth://` link once for an authenticator app (TOTP, RFC 6238: SHA-1, 30 s, 6 digits).
     - The seed is kept only in `data/<ws>/api-users.json` (mode 600) on the core host. It is not in the keychain,
@@ -5930,6 +6285,11 @@ poller's last look, next look and today's errors, with Turn off / Turn on.
     written in the same transaction as `poller_day`, so a restart loses nothing.
 - **Counters** are kept per component and UTC day in the store (`poller_day`, kept 90 days), so a
   restart keeps today's numbers.
+- **An intake's tickets** (owner 2026-12-31): its `read` adds up every open ticket of every look (two open tickets
+  looked at once a minute are ~2,000 a day), so an intake's row also carries `tickets: { open, newToday }`: the open
+  tickets of its last good look (null before one) and the tickets seen for the first time today (its `byModel` of the
+  day: the intake's dedup hands a key on only once). Every page that shows an intake's day (the reader rows of
+  Connections, the TUI, a poller's row and page) says "2 open · 0 new today"; the Pollers page keeps its read sums.
 - **A new component** (an Alertmanager source, say) calls `register` once (name, service, type, interval, link to its
   settings, estimate keys, a state function) and `report` after every run (`ok`, `error`, `read`, `byCode`,
   `byModel`); the API and the page list it by themselves.

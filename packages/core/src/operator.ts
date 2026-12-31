@@ -11,9 +11,9 @@ import { assembleSkills, skillBudget } from './team-repos.js';
 import type { Agent, Catalogue, ModelConfig, Playbook, Policy, ToolServer, Workspace } from '@devops-operator/resources';
 import { Estimates, playbookEstimate } from './estimates.js';
 import { builtinX, decide, decideTier, splitCommand, type Call, type Decision } from '@devops-operator/policy';
-import type { AuditRow, ClusterChange, KnowledgeStore, Plan, PlanStep, StateStore, StepCheckout, StepOutput, StepRun, Task, Tier } from '@devops-operator/state';
+import type { AuditRow, ClusterChange, JournalClaim, JournalRow, KnowledgeStore, Plan, PlanStep, StateStore, StepCheckout, StepOutput, StepRun, Task, Tier } from '@devops-operator/state';
 import { auditKinds } from './audit-scan.js';
-import { tokensOf } from '@devops-operator/state';
+import { TTL, canonicalJson, tokensOf } from '@devops-operator/state';
 import { agentGitSignIn, globMatch, gitScopeRefused, isBuiltinPlaybook, type Credential, type GitHost, type GitSignIn } from '@devops-operator/resources';
 import { createHash, randomUUID } from 'node:crypto';
 import { changeServer, makeChange, planChange, type ChangeInput, type ChangeRun } from './cluster-changes.js';
@@ -22,11 +22,12 @@ import { NEEDS_PERSON, diagnose, tail, type Diagnosis, type Failure } from './di
 import { checkSolo, type SoloApproval } from './solo.js';
 import { openAudit, twoPersonRule } from './two-person.js';
 import { grantScope, permissionGranted } from './permissions.js';
+import { activeAllowance, allowanceCovers } from './task-allowance.js';
 import { move } from './lifecycle.js';
 import { A2aClient, type A2aFetch } from './a2a.js';
 import { readTools, type ReadDeps } from './read-tools.js';
 import { mcpTools, type McpToolSet } from './mcp-tools.js';
-import { sshTools, type SshRunner } from './ssh-tools.js';
+import { linkWhere, sshTools, type SshRunner, type SshServerDeps } from './ssh-tools.js';
 import type { McpFetch } from './mcp-client.js';
 import { taskBudgetExtra, taskBudgetOf } from './task-budget.js';
 import { recordUsage } from './usage.js';
@@ -34,6 +35,8 @@ import { QuotaError, type AgentEvent, type AgentTool, type Gate, type ModelPort,
 import { makeRedactor, newPlaceholders, newSecrets, REDACTED_MARK, secretRefusal, type Redactor } from './redact.js';
 import { SessionLog } from './sessions.js';
 import { runArgv, type RunResult } from './run.js';
+import { LinkError, type LinkRunner, type LinkRunResult } from './link-hub.js';
+import { linkIdOfRef, type LinkCopy } from './link-kit.js';
 import type { Watcher } from './watches.js';
 import type { Broker } from './broker.js';
 import { mergeGrant } from './minters.js';
@@ -49,7 +52,8 @@ import { asksSame, dedupeQuestions } from './question-dedupe.js';
 import { intakeOfSource, offerFor, offerText, OPS_PLAYBOOK_HINT, OPS_SOURCE } from './fit.js';
 import { fallbacksOf, NEEDS_PLAYBOOK_ACTIONS, pickFallback } from './fallback.js';
 import { QuestionReminders } from './question-reminders.js';
-import { STEP_RESULT_NOTE, judgeStep, stepResultTool, trackCalls } from './step-result.js';
+import { STEP_RESULT_NOTE, judgeStep, recordCall, stepResultTool, trackCalls, type StepCall } from './step-result.js';
+import { JOURNAL_ARGS_MAX, JOURNAL_RESULT_MAX, RERUN_DESCRIPTION, RERUN_FIELD, attemptRows, callState, plainPath, callLine, cut, inDoubtReason, journalArgs, journalEntry, journalHash, journalRecap, replayOf, replayText } from './step-journal.js';
 import { taskReadTools } from './task-read.js';
 import { KnowledgeTree, assembleKnowledge, knowledgeBudget, knowledgeTools, narrowAgent, resolveTaskService, scopesOf, taskService, type Assembled } from './knowledge.js';
 import { knowledgeBoost, recordKnowledgeUsed } from './knowledge-used.js';
@@ -89,6 +93,8 @@ export interface OperatorOptions {
   ssh?: { runner: SshRunner; key: (credential: string, usedFor: string) => string | Promise<string> };
   coordinator?: string;
   leaseMs?: number;
+  /** How long a task's driver lease (one run of a task at a time, across cores) lives unless renewed (default 60 s). */
+  driveLeaseMs?: number;
   /** Gives task agents `wait_for`; without it they cannot wait (SPEC §5.12). */
   watcher?: Watcher;
   /** Revokes the task's credentials when it ends or blocks (SPEC §9.1.2). */
@@ -120,6 +126,11 @@ export interface OperatorOptions {
   knowledge?: KnowledgeStore;
   /** How fetch_doc reads a page (tests); the real one pins the checked address. */
   docGet?: DocGet;
+  /**
+   * dop link (link-hub.ts, SPEC §9.1.9): a command of a cli ToolServer whose credential is `heldBy: link` runs on the
+   * laptop of the task's person, through their link. Without it such commands are refused.
+   */
+  links?: LinkRunner;
 }
 
 /** What one model call of a step was given, in tokens (about 4 characters a token). */
@@ -146,6 +157,8 @@ interface StepGuard {
   credentials?: string[];
   tools?: string[];
   grant?: Promise<Grant>;
+  /** Short-lived copies a laptop minted for this step (dop link, linkCopy): dropped when the step ends. */
+  copies?: { credential: string; person: string; kind: string; files: string[]; expiresAt: number }[];
 }
 
 export interface TaskErrors {
@@ -242,6 +255,12 @@ export function noChangeOf(steps: { step: string; state: string; result?: unknow
  */
 export const writesSomething = (s: PlanStep): boolean => s.output?.kind !== 'comment' && s.expects !== 'comment' && !!(s.output || s.change || s.run || s.expects === 'pull-request' || s.tier !== 'R');
 
+/**
+ * The journal of one agent session of a step (step-journal.ts): the claim its writes are fenced by, the attempt (the
+ * last retry), this session's id, the rows of the attempt from earlier sessions, and which of them were given back.
+ */
+interface StepJournal { claim: JournalClaim; attempt: number; session: string; prior: JournalRow[]; given: Set<number>; calls: StepCall[]; /** The step's prompt had the journal recap: `rerun` is allowed. */ recapShown: boolean }
+
 /** keepEdits: at most this many changed files and bytes kept a folder when a task's worker goes. */
 const KEEP_FILES = 200;
 const KEEP_BYTES = 2 * 1024 * 1024;
@@ -288,8 +307,12 @@ export class Operator {
     };
   }
 
-  /** The agent's tools, each call and its answer on the session screen. */
-  private screened(key: string, step: string, tools: AgentTool[]): AgentTool[] {
+  /**
+   * The agent's tools, each call and its answer on the session screen. With `journal` (an agent step): a call that
+   * changes something is journaled, its intent before and its result after, or given its recorded result when the
+   * same call already ran in an earlier session of the step (step-journal.ts).
+   */
+  private screened(key: string, step: string, tools: AgentTool[], journal?: StepJournal): AgentTool[] {
     return tools.map((t) => ({
       ...t,
       run: async (i, signal) => {
@@ -301,8 +324,9 @@ export class Operator {
         }
         const t0 = this.now();
         const ref = this.sessions.toolCall(key, step, t.name, i);
+        const w = journal ? t.journal?.(i) : undefined;
         try {
-          const r = await t.run(i, signal);
+          const r = w && journal ? await this.journaled(journal, t, i, w, signal) : await t.run(i, signal);
           this.sessions.toolResult(key, step, t.name, { text: r.text, ...(r.isError ? { isError: true } : {}), ms: this.now() - t0 }, ref);
           return r;
         } catch (e) {
@@ -311,6 +335,72 @@ export class Operator {
         }
       },
     }));
+  }
+
+  /** The work folder's state a command depends on (step-journal.ts callState), as one string; undefined: none. */
+  private async workState(task: string, argv: string[], dir?: string): Promise<string | undefined> {
+    const w = this.o.workers!;
+    const cs = callState(argv);
+    if (!cs.git && !cs.files.length) return undefined;
+    const join = (p: string) => (dir ? `${dir.replace(/\/+$/, '')}/${p}` : p);
+    const out: Record<string, unknown> = {};
+    if (cs.git) {
+      const g = await w.gitState(task, cs.git.dir ? join(cs.git.dir) : dir ?? '.');
+      // a push is what is on the remote side: HEAD and the remote refs; a local write is this worker's own state
+      out.git = cs.git.kind === 'push' ? { head: g.head, remotes: g.remotes } : { worker: g.worker, head: g.head, status: g.status };
+    }
+    if (cs.files.length) {
+      const files: Record<string, string> = {};
+      for (const f of cs.files) {
+        if (!plainPath(f)) { files[f] = 'not hashed'; continue; }
+        try { files[f] = (await w.hashFile(task, join(f))) ?? 'no file'; } catch { files[f] = 'not readable'; }
+      }
+      out.files = files;
+    }
+    return canonicalJson(out);
+  }
+
+  /**
+   * One changing call of an agent step through its journal: an identical call that ran in an earlier session of this
+   * attempt gets its recorded result (journal.replayed); any other runs only after its intent is written, fenced by the
+   * step's claim, and its result is written after it. No intent, no call: a journal that cannot be written stops it.
+   */
+  private async journaled(j: StepJournal, t: AgentTool, i: Record<string, string>, w: { tier: string; target?: string }, signal: AbortSignal): Promise<{ text: string; isError?: boolean }> {
+    // the state it depends on is part of the call; a state that cannot be read counts as unknown (the same each time)
+    let state: string | undefined;
+    if (t.journalState) { try { state = await t.journalState(i, signal); } catch { state = 'unknown'; } }
+    const argsHash = journalHash(t.name, i, state);
+    const rerun = String(i[RERUN_FIELD] ?? '').trim();
+    if (rerun) {
+      // only for a call the recap of this session listed: the agent was told what ran, and says why it must run again
+      if (!j.recapShown) return { text: `refused: "${RERUN_FIELD}" is only for a call that the journal recap of this step lists as already run, and this session got no recap; make the call without "${RERUN_FIELD}"`, isError: true };
+      const was = replayOf(j.prior, t.name, argsHash, j.session, j.given);
+      if (was) j.given.add(was.n);
+      this.o.store.audit({ task: j.claim.task, actor: 'task-agent', kind: 'journal.rerun', data: { step: j.claim.step, planVersion: j.claim.planVersion, n: was?.n ?? null, tool: t.name, ...(w.target ? { target: w.target } : {}), tier: w.tier, argsHash, reason: this.redact(rerun).slice(0, 500) } });
+    }
+    const again = rerun ? undefined : replayOf(j.prior, t.name, argsHash, j.session, j.given);
+    if (again) {
+      j.given.add(again.n);
+      const text = replayText(again);
+      recordCall(j.calls, t.name, i, { text, ...(again.state === 'error' ? { isError: true } : {}) });
+      this.o.store.audit({ task: j.claim.task, actor: 'core', kind: 'journal.replayed', data: { step: j.claim.step, planVersion: j.claim.planVersion, n: again.n, tool: t.name, ...(w.target ? { target: w.target } : {}), tier: w.tier, argsHash, state: again.state } });
+      return { text, ...(again.state === 'error' ? { isError: true } : {}) };
+    }
+    let n: number | undefined;
+    try {
+      n = this.o.store.journalIntent(j.claim, { attempt: j.attempt, session: j.session, tool: t.name, ...(w.target ? { target: w.target } : {}), tier: w.tier, argsHash, args: cut(this.redact(canonicalJson(journalArgs(i))), JOURNAL_ARGS_MAX) });
+    } catch (e) {
+      return { text: `refused: core could not journal this call before running it, so it did not run: ${this.redact((e as Error).message).slice(0, 300)}`, isError: true };
+    }
+    if (n === undefined) return { text: 'refused: this core no longer holds the step (another core took it over); the call did not run', isError: true };
+    const settle = (ok: boolean, text: string) => {
+      // a result that cannot be written leaves the intent: the next start of the step blocks for a person (never a re-run)
+      try { this.o.store.journalResult(j.claim, n!, { ok, result: cut(this.redact(text), JOURNAL_RESULT_MAX) }); } catch { /* in doubt is the safe side */ }
+    };
+    let r: { text: string; isError?: boolean };
+    try { r = await t.run(i, signal); } catch (e) { settle(false, (e as Error).message); throw e; }
+    settle(!r.isError, r.text);
+    return r;
   }
 
   /**
@@ -347,6 +437,34 @@ export class Operator {
   private modelOf(agent: Agent['spec']): string { return this.spec<ModelConfig['spec']>('ModelConfig', agent.model).model; }
   private playbooks(): string[] {
     return this.o.catalogue.ofKind('Playbook').filter((e) => e.resource && (!e.workspace || e.workspace === this.o.workspace)).map((e) => e.name);
+  }
+  /** The link credential (`<tool>:<name>`) a Credential of this profile names when it is `heldBy: link`, else none. */
+  linkedCredential(name: string | undefined): string | undefined {
+    if (!name) return undefined;
+    const e = this.o.catalogue.find('Credential', name, this.o.workspace);
+    const c = (e?.resource as Credential | undefined)?.spec;
+    return c?.heldBy === 'link' && c.type === 'host-config' ? linkIdOfRef(c.fromHostConfig) : undefined;
+  }
+  /** A link credential whose step gets a short-lived copy from the laptop instead (linkCopy): its options. */
+  private linkCopyOf(name: string | undefined): { serviceAccount?: string } | undefined {
+    if (!name || !this.linkedCredential(name)) return undefined;
+    const c = (this.o.catalogue.find('Credential', name, this.o.workspace)?.resource as Credential | undefined)?.spec;
+    const lc = c?.linkCopy;
+    return lc ? (typeof lc === 'object' ? { ...(lc.serviceAccount ? { serviceAccount: lc.serviceAccount } : {}) } : {}) : undefined;
+  }
+  /** An ssh server's credential kept on the laptops (heldBy link, tool ssh): its hosts are the laptop's ssh:<host name>. */
+  private sshLinked(name: string | undefined): boolean {
+    if (!name) return false;
+    const c = (this.o.catalogue.find('Credential', name, this.o.workspace)?.resource as Credential | undefined)?.spec;
+    return c?.heldBy === 'link' && c.type === 'host-config' && c.fromHostConfig?.tool === 'ssh';
+  }
+  /** ssh_run's way to the laptop of the task's person (a step, or the verifier). */
+  private sshLink(task: Task, step: string): NonNullable<SshServerDeps['link']> {
+    return { ...(this.o.links ? { runner: this.o.links } : {}), person: task.requester ?? '', step, held: (c) => this.sshLinked(c) };
+  }
+  /** The ssh runner and key reader; without OpenSSH here only servers through dop link run (their key stays on the laptop). */
+  private sshCore(): { runner: SshRunner; key: (c: string, u: string) => string | Promise<string> } {
+    return this.o.ssh ?? { runner: { run: async () => { throw new Error('this dop runs no SSH itself'); }, keyscan: async () => { throw new Error('this dop runs no SSH itself'); } }, key: () => { throw new Error('this dop reads no SSH keys'); } };
   }
   servers(): Record<string, ToolServer['spec']> {
     const out: Record<string, ToolServer['spec']> = {};
@@ -791,6 +909,10 @@ export class Operator {
       if (s.expects) step.expects = s.expects;
       steps.push(step);
     }
+    // the plan is written only while the task still waits for one: a task that moved on meanwhile (a person stopped it,
+    // or another run planned it) keeps its state and its plan
+    const now = this.task(key).state;
+    if (now !== 'Triaged') throw new Error(`${key} is ${now} now: the plan written for it is not kept`);
     const plan = this.o.store.addPlan(key, steps);
     for (const s of steps) this.setStep({ task: key, step: s.id, planVersion: plan.version, tier: s.tier, state: 'pending' });
     const top = steps.reduce<Tier>((m, s) => (TIER_ORDER.indexOf(s.tier) > TIER_ORDER.indexOf(m) ? s.tier : m), 'R');
@@ -1626,10 +1748,36 @@ export class Operator {
 
   // ---------------------------------------------------------------- credentials for the worker
   /** Mint the agent's credentials for this step through the broker and merge them into one grant (SPEC §9.1.2). */
-  private async mintGrant(task: string, step: string, names: string[], tools: string[]): Promise<Grant> {
+  private async mintGrant(task: string, step: string, names: string[], tools: string[], guard?: StepGuard): Promise<Grant> {
     const g: Grant & { env: Record<string, string>; files: Record<string, string>; secrets: string[] } = { env: {}, files: {}, secrets: [], egress: taskEgress(this.o.catalogue, this.o.workspace, tools).allow };
-    if (!this.o.broker) return g;
-    for (const name of names) {
+    // a granted cli server whose credential is copied from a laptop for the step (linkCopy): that copy too
+    const srv = this.servers();
+    const copied = tools.map((t) => srv[t]?.credential).filter((c): c is string => !!c && !!this.linkCopyOf(c) && !names.includes(c));
+    for (const name of [...names, ...new Set(copied)]) {
+      // a credential kept on a person's laptop with linkCopy: the laptop mints a short-lived copy for this step only
+      const copy = this.linkCopyOf(name);
+      if (copy) {
+        const credential = this.linkedCredential(name)!;
+        if (!this.o.links?.copy) throw new Error(`${name} is kept on a person's laptop (dop link), and this dop has no links`);
+        const person = this.task(task).requester ?? '';
+        let c: LinkCopy;
+        try {
+          c = await this.o.links.copy(person, credential, { task, step, redact: this.redact, ...(copy.serviceAccount ? { serviceAccount: copy.serviceAccount } : {}) });
+        } catch (e) {
+          const why = e instanceof LinkError && e.code === 'offline' ? `${this.redact(e.message)}. Ask ${person || 'the requester'} to start dop link on their laptop and offer ${credential}` : this.redact((e as Error).message);
+          // the task's errors list it with the other credentials that could not be prepared
+          this.o.store.audit({ task, actor: 'core', kind: 'cred.failed', data: { credential: name, type: 'host-config', step, link: credential, error: why } });
+          throw new Error(why);
+        }
+        mergeGrant(g, c.env, c.files);
+        g.secrets.push(...c.secrets);
+        for (const v of c.secrets) this.redact.add(v);
+        if (guard) (guard.copies ??= []).push({ credential, person, kind: c.kind, files: Object.keys(c.files), expiresAt: c.expiresAt });
+        continue;
+      }
+      // a credential kept on a person's laptop is never minted: its commands go through the link (runTool)
+      if (this.linkedCredential(name) || this.sshLinked(name)) continue;
+      if (!this.o.broker) continue;
       const m = await this.o.broker.mint(task, name, step);
       const { SSH_AUTH_SOCK: agent, ...env } = m.env ?? {};
       if (agent) {
@@ -1643,6 +1791,23 @@ export class Operator {
       if (m.egress?.length) g.egress = [...new Set([...(g.egress ?? []), ...m.egress.map((h) => h.toLowerCase())])];
     }
     return g;
+  }
+
+  /**
+   * The step ended: its short-lived copies from a laptop are dropped (the grant is forgotten, the files removed from
+   * the worker), audited as link.dropped. A copy is never kept past its step.
+   */
+  private async dropCopies(task: string, step: string, guard: StepGuard): Promise<void> {
+    const copies = guard.copies ?? [];
+    if (!copies.length) return;
+    guard.grant = undefined;
+    guard.copies = [];
+    const files = [...new Set(copies.flatMap((c) => c.files))];
+    let removed = true;
+    if (files.length && this.o.workers) {
+      try { await this.o.workers.removeFiles(task, files); } catch { removed = false; }
+    }
+    for (const c of copies) this.o.store.audit({ task, actor: 'core', kind: 'link.dropped', data: { step, person: c.person, credential: c.credential, kind: c.kind, expiresAt: c.expiresAt, ...(removed ? {} : { files: 'not removed: the worker ends with the task' }) } });
   }
 
   /** Credentials the broker could not mint for this step so far (`cred.failed`). */
@@ -1775,6 +1940,22 @@ export class Operator {
     this.o.store.audit({ task: key, actor: by, kind: 'task.rerun', data: { as: next, why: o.why } });
     if (o.note) this.o.store.audit({ task: next, actor: by, kind: 'autofix.note', data: { id: `autofix-${Date.now()}`, author: by, text: this.redact(`${o.note} (from ${key})`).slice(0, 1000) } });
     return task;
+  }
+
+  /**
+   * A step started again whose journal has a changing call with no result (core stopped during it): blocked for a
+   * person, as a step core runs itself (`step.core-run.started`). The Needs-you item names the call; Retry starts a new
+   * attempt, whose journal begins empty.
+   */
+  private blockInDoubt(key: string, step: PlanStep, planVersion: number, c: JournalClaim, row: JournalRow): Outcome {
+    const reason = inDoubtReason(row);
+    this.o.store.audit({ task: key, actor: 'core', kind: 'journal.in-doubt', data: { step: step.id, planVersion, n: row.n, tool: row.tool, ...(row.target ? { target: row.target } : {}), tier: row.tier, call: callLine(row), at: row.intentAt } });
+    this.o.store.completeStep(c.key, c.owner, c.fence, false, { outcome: 'blocked', reason, journal: row.n });
+    this.setStep({ task: key, step: step.id, planVersion, tier: step.tier, state: 'failed', result: { outcome: 'blocked', reason, by: 'core', inDoubt: { n: row.n, tool: row.tool, ...(row.target ? { target: row.target } : {}), call: callLine(row) } } });
+    this.o.store.audit({ task: key, actor: 'core', kind: 'step.blocked', data: { step: step.id, outcome: 'blocked', reason, by: 'core' } });
+    const why = `step ${step.id} blocked: ${reason}`;
+    move(this.o.store, key, 'Blocked', 'core', why.slice(0, 1000));
+    return { state: 'Blocked', reason: why };
   }
 
   /** The audit seq of the last retry or "plan again" that let this step run again (0: never). */
@@ -2069,7 +2250,7 @@ export class Operator {
    * a production host's four eyes: not approved by the requester.
    */
   private sshStepTools(task: Task, agent: Agent['spec'], step: PlanStep, planVersion: number, gate: Gate): AgentTool[] {
-    if (!this.o.ssh) return [];
+    if (!this.o.ssh && !this.o.links) return [];
     const rank: Record<string, number> = { R: 0, W0: 1, W1: 2, X: 3 };
     const stepGate: Gate = (call) => {
       const d = gate(call);
@@ -2077,7 +2258,13 @@ export class Operator {
       const a = this.o.store.getApproval(task.key, step.id, planVersion);
       const line = (d.argv[0] === 'sudo' ? d.argv.slice(2) : d.argv).join(' ');
       const named = step.do.includes(line) && step.do.split(/[^\w.-]+/).includes(call.host); // host names are lower case, digits and dashes
-      if (a?.decision !== 'approved' || rank[step.tier]! < rank[d.tier ?? 'X']! || !named) return { ...d, reason: `${d.reason}. It runs only in an approved ${d.tier} step whose text names ${call.host} and exactly: ${line}` };
+      if (a?.decision !== 'approved' || rank[step.tier]! < rank[d.tier ?? 'X']! || !named) {
+        // a person's allowance for this task (task-allowance.ts): a W1 command on a host it covers runs without a card
+        const al = activeAllowance(this.o.store, task.workspace, grantScope(task.key, undefined));
+        const twoPerson = twoPersonRule(this.policy.approvals?.twoPerson, this.o.twoPerson).on;
+        if (al && allowanceCovers(al, { call, decision: d, spec: this.servers()[call.server]?.ssh, twoPerson }).ok) return { ...d, verdict: 'allow', reason: `${d.reason}; runs under the task allowance ${al.id} of ${al.by}`, allowance: al.id };
+        return { ...d, reason: `${d.reason}. It runs only in an approved ${d.tier} step whose text names ${call.host} and exactly: ${line}` };
+      }
       if (d.fourEyes && a.by === task.requester) return { ...d, reason: `${d.reason}. ${call.host} is production: the step must be approved by someone else than ${a.by}` };
       return { ...d, verdict: 'allow', reason: `${d.reason}; approved in step ${step.id} by ${a.by}` };
     };
@@ -2085,10 +2272,11 @@ export class Operator {
     const person = this.o.store.getApproval(task.key, step.id, planVersion)?.by ?? task.requester;
     const ask = this.sshAsk && person ? (server: string, d: Decision, why: string) => this.sshAsk!(task.key, person, server, d, why) : undefined;
     return sshTools({
-      agent, servers: this.servers(), gate: stepGate, runner: this.o.ssh.runner, key: this.o.ssh.key, redact: this.redact, store: this.o.store, workspace: this.o.workspace,
-      actor: 'task-agent', usedFor: task.key, task: task.key,
+      agent, servers: this.servers(), gate: stepGate, ...this.sshCore(), redact: this.redact, store: this.o.store, workspace: this.o.workspace,
+      actor: 'task-agent', usedFor: task.key, task: task.key, link: this.sshLink(task, step.id),
       screen: (argv) => this.sessions.command(task.key, step.id, { argv, by: 'agent' }),
       ...(ask ? { ask } : {}),
+      allowed: (d) => { if (person) this.sshAllowed?.(task.key, person, d); },
     });
   }
 
@@ -2097,21 +2285,22 @@ export class Operator {
    * ("measure again with df -h") can never pass, as the steps' own ssh_run is gone by then.
    */
   private sshReadTools(task: Task, agent: Agent['spec'], gate: Gate): AgentTool[] {
-    if (!this.o.ssh) return [];
+    if (!this.o.ssh && !this.o.links) return [];
     const readOnly: Gate = (call) => {
       const d = gate(call);
       return call.kind !== 'ssh' || (d.verdict === 'allow' && d.tier === 'R') ? d : { ...d, verdict: 'deny', reason: `the check only reads: ${d.reason}` };
     };
     return sshTools({
-      agent, servers: this.servers(), gate: readOnly, runner: this.o.ssh.runner, key: this.o.ssh.key, redact: this.redact, store: this.o.store, workspace: this.o.workspace,
-      actor: 'task-agent', usedFor: task.key, task: task.key,
+      agent, servers: this.servers(), gate: readOnly, ...this.sshCore(), redact: this.redact, store: this.o.store, workspace: this.o.workspace,
+      actor: 'task-agent', usedFor: task.key, task: task.key, link: this.sshLink(task, 'verify'),
       screen: (argv) => this.sessions.command(task.key, 'verify', { argv, by: 'agent' }),
     });
   }
 
   private sshAsk: ((task: string, person: string, server: string, d: Decision, why: string, agent?: string) => string) | undefined;
   /** Where a task agent's SSH command that needs a person goes: a card in that person's task chat (serve wires the chat). */
-  sshCardsVia(f: (task: string, person: string, server: string, d: Decision, why: string, agent?: string) => string): void { this.sshAsk = f; }
+  sshCardsVia(f: (task: string, person: string, server: string, d: Decision, why: string, agent?: string) => string, allowed?: (task: string, person: string, d: Decision) => void): void { this.sshAsk = f; this.sshAllowed = allowed; }
+  private sshAllowed: ((task: string, person: string, d: Decision) => void) | undefined;
 
   /** One tool per external agent (ToolServer of type a2a) that this agent may ask. */
   private askTools(task: Task, agent: Agent['spec'], step: string): AgentTool[] {
@@ -2157,7 +2346,7 @@ export class Operator {
       ...(broker ? { authorization: (server: string, credential: string) => broker.authorization(task.key, credential, step, server) } : {}),
       ...(w ? {
         spawn: async (_server: string, argv: string[]) => {
-          const grant = await (guard.grant ??= this.mintGrant(task.key, guard.step ?? step, guard.credentials ?? [], guard.tools ?? []).catch((e) => { guard.grant = undefined; throw e; }));
+          const grant = await (guard.grant ??= this.mintGrant(task.key, guard.step ?? step, guard.credentials ?? [], guard.tools ?? [], guard).catch((e) => { guard.grant = undefined; throw e; }));
           return w.attach(task.key, argv, { redact: this.redact, grant });
         },
       } : {}),
@@ -2272,6 +2461,46 @@ export class Operator {
     ];
   }
 
+  /**
+   * A command of a task through the dop link of its person (SPEC §9.1.9): only that person's link, only while it is
+   * online and offers the credential; the policy decided before (the same gate as every command). The result comes
+   * back capped and redacted; the audit has no value and no output.
+   */
+  private async linkRun(task: Task, guard: StepGuard | undefined, server: string, credential: string, argv: string[], tier: string | undefined, dir: string | undefined, signal?: AbortSignal): Promise<{ text: string; isError?: boolean }> {
+    const step = guard?.step ?? 'verify';
+    const refuse = (why: string) => {
+      this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'run', data: { argv, tier, code: null, link: credential, server, refused: why } });
+      return { text: `refused: ${why}`, isError: true };
+    };
+    if (dir) return refuse('a command through a dop link runs in an empty folder on the laptop: no dir');
+    if (!this.o.links) return refuse(`${credential} is kept on a person's laptop (dop link), and this dop has no links`);
+    const person = task.requester ?? '';
+    const screen = this.sessions.command(task.key, step, { argv, by: 'agent' });
+    let res: LinkRunResult;
+    try {
+      res = await this.o.links.run(person, credential, argv, { task: task.key, step, ...(tier ? { tier } : {}), redact: this.redact, ...(signal ? { signal } : {}) });
+    } catch (e) {
+      const why = this.redact((e as Error).message);
+      screen.end({ code: null, error: why });
+      if (e instanceof LinkError) {
+        this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'run', data: { argv, tier, code: null, link: credential, server, refused: why } });
+        return { text: `refused: ${why}${e.code === 'offline' ? `. Ask ${person || 'the requester'} to run dop link and offer ${credential}, or wait for them; do not try another way around it.` : ''}`, isError: true };
+      }
+      throw e;
+    }
+    screen.out('stdout', res.stdout);
+    screen.out('stderr', res.stderr);
+    screen.end({ code: res.code, timedOut: res.timedOut, ms: res.ms, truncated: res.truncated });
+    // the 'run' row of every command, with where it ran; no output in it (link.run has the size)
+    this.o.store.audit({ task: task.key, actor: 'task-agent', kind: 'run', data: { argv, tier, code: res.code, ms: res.ms, truncated: res.truncated, link: credential, server } });
+    if (guard && res.code !== 0) {
+      const excerpt = tail(this.redact(`${res.stderr}\n${res.stdout}`.trim()), 2000);
+      guard.failures.push({ argv, code: res.code ?? -1, excerpt, at: this.now() });
+      if (guard.failures.length > 20) guard.failures.shift();
+    }
+    return { text: `exit ${res.code} (${linkWhere(person, res, false)} with ${credential})\n${res.stdout}${res.stderr ? `\n[stderr]\n${res.stderr}` : ''}`, isError: res.code !== 0 };
+  }
+
   private runTool(task: Task, gate: Gate, guard?: StepGuard): AgentTool {
     return {
       name: 'run',
@@ -2282,14 +2511,29 @@ export class Operator {
           server: { type: 'string', description: 'tool server name' },
           command: { type: 'string', description: 'the full command' },
           dir: { type: 'string', description: 'optional: the folder to run in, relative to your work folder (e.g. the repository you cloned)' },
+          [RERUN_FIELD]: { type: 'string', description: `optional, ${RERUN_DESCRIPTION}` },
         },
         required: ['server', 'command'],
         additionalProperties: false,
       },
       toCall: (i) => ({ server: i.server!, kind: 'cli', command: i.command! }),
+      journal: (i) => {
+        const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
+        return d.verdict === 'allow' && d.argv && d.tier !== 'R' ? { tier: d.tier ?? 'W0', target: i.server! } : undefined;
+      },
+      // what the command's effect depends on in the worker: a push after new commits, a manifest edited since, is another call
+      journalState: async (i) => {
+        const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
+        if (!d.argv || !this.o.workers) return undefined;
+        return this.workState(task.key, d.argv, i.dir || this.servers()[i.server!]?.workdir);
+      },
       run: async (i, signal) => {
         const d = gate({ server: i.server!, kind: 'cli', command: i.command! });
         if (d.verdict !== 'allow' || !d.argv) return { text: `refused: ${d.reason}`, isError: true };
+        // dop link: the server's credential stays on the laptop of the task's person; the command runs there
+        const cred = this.servers()[i.server!]?.credential;
+        const linked = this.linkCopyOf(cred) ? undefined : this.linkedCredential(cred);
+        if (linked) return this.linkRun(task, guard, i.server!, linked, d.argv, d.tier, i.dir, signal);
         // the agent's folder, or the server's own (a terraform server runs in the checkout)
         const dir = i.dir || this.servers()[i.server!]?.workdir;
         if (dir) {
@@ -2299,7 +2543,7 @@ export class Operator {
         let grant: Grant | undefined;
         if (this.o.workers && guard) {
           try {
-            grant = await (guard.grant ??= this.mintGrant(task.key, guard.step ?? 'step', guard.credentials ?? [], guard.tools ?? []));
+            grant = await (guard.grant ??= this.mintGrant(task.key, guard.step ?? 'step', guard.credentials ?? [], guard.tools ?? [], guard));
           } catch (e) {
             guard.grant = undefined; // the next command tries again
             return { text: `refused: the task's credentials could not be prepared: ${this.redact((e as Error).message)}`, isError: true };
@@ -2507,7 +2751,11 @@ export class Operator {
           const reason = step.change?.ask && d.verdict !== 'ask' && d.wouldBe !== 'ask' ? 'a change proposed in the chat always waits for a person' : d.reason;
           // asked once per step and plan version: a later pass over a waiting task does not ask again
           const saved = step.run?.plan ? this.savedPlan(key, step.run.plan, plan.version) : undefined;
-          if (rec?.state !== 'awaiting-approval') this.o.store.audit({ task: key, actor: 'core', kind: 'approval.requested', data: { step: step.id, tier: step.tier, approvers, fourEyes, ...(step.change ? { diff: step.change.diff } : {}), ...(step.run ? { commands: step.run.commands } : {}), ...(saved ? { plan: saved } : {}) } });
+          // and once in the store too: a second pass that read the step before the first one marked it (another run of the
+          // task, another core) does not ask twice. A withdrawn approval (plan again) reopens the step's claim with a new
+          // fence, so that one asks anew
+          const round = this.o.store.getClaim(`${key}#${plan.version}#${step.id}`)?.fence ?? 0;
+          if (rec?.state !== 'awaiting-approval' && this.o.store.markPosted(`approval:${key}#${plan.version}#${step.id}#${round}`, TTL.onceStep)) this.o.store.audit({ task: key, actor: 'core', kind: 'approval.requested', data: { step: step.id, tier: step.tier, approvers, fourEyes, ...(step.change ? { diff: step.change.diff } : {}), ...(step.run ? { commands: step.run.commands } : {}), ...(saved ? { plan: saved } : {}) } });
           return { state: 'AwaitingApproval', step: step.id, approvers, fourEyes, reason };
         }
         if (a.decision === 'rejected') {
@@ -2578,6 +2826,18 @@ export class Operator {
         if (out) return out;
         continue;
       }
+      // the step journal (SPEC §5.7.5): a step started again after core stopped. A changing call with no result may
+      // have run, or half run: a person looks first. Otherwise the new session is told what already ran.
+      const attempt = this.lastRetry(key, step.id);
+      const jClaim: JournalClaim = { key: claimKey, owner: this.owner, fence: claim.fence, task: key, planVersion: plan.version, step: step.id };
+      const entry = journalEntry(this.o.store.journalOf(key, plan.version, step.id), attempt);
+      if (entry.kind === 'in-doubt') {
+        // the step runs in this process right now (a second driver of the task): it is not cut off, leave it
+        if (this.running.has(key)) return { state: 'Parked', reason: `step ${step.id} runs in this process` };
+        return this.blockInDoubt(key, step, plan.version, jClaim, entry.row);
+      }
+      const journalNote = entry.kind === 'recap' && !resumeSession ? journalRecap(entry.rows, !!woken) : '';
+      if (journalNote) this.o.store.audit({ task: key, actor: 'core', kind: 'journal.recap', data: { step: step.id, planVersion: plan.version, calls: entry.kind === 'recap' ? entry.rows.length : 0 } });
       // the step's tools: the agent's allow list ∩ the tool servers of the task's service (SPEC §5.6.2); never wider
       const ticketNow = this.ticketText(key);
       const sk = this.knowledgeFor(key, `${ticketNow.title}\n${ticketNow.body ?? ''}\n${step.do}`, this.agent(pb!.agent), pb!.agent);
@@ -2662,7 +2922,7 @@ export class Operator {
         const stepLine = `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}`;
         const ticketNote = this.ticketNote(key);
         const msgNote = this.takeMessages(key, step.id, 'prompt') ?? '';
-        const sPrompt = [`${stepLine}${woken}`, ticketNote, checkedNote || this.checkoutsNote(key), step.output ? this.outputNote(step.output, dryRun) : dryRun ? 'This is a dry run: steps that write were not carried out; read only.' : '', this.earlier(key, plan, step.id), this.said(key), answersNote(this.o.store, key), msgNote, STEP_RESULT_NOTE].filter(Boolean).join('\n\n');
+        const sPrompt = [`${stepLine}${woken}`, ticketNote, checkedNote || this.checkoutsNote(key), step.output ? this.outputNote(step.output, dryRun) : dryRun ? 'This is a dry run: steps that write were not carried out; read only.' : '', this.earlier(key, plan, step.id), journalNote, this.said(key), answersNote(this.o.store, key), msgNote, STEP_RESULT_NOTE].filter(Boolean).join('\n\n');
         // a Claude session paused by a person goes on where it stopped (resume); another model reads sPrompt again
         const resumePrompt = resumeSession ? [woken.trim(), msgNote, STEP_RESULT_NOTE].filter(Boolean).join('\n\n') : undefined;
         this.recordContext(key, { step: step.id, role: 'execute', system: sSystem, ticket: `${stepLine}\n\n${ticketNote}`, prompt: sPrompt, tools: [...tools, sr.tool], ...(sk.a ? { a: sk.a } : {}), ...(sk.service ? { service: sk.service } : {}), narrowed: narrow.dropped });
@@ -2678,7 +2938,8 @@ export class Operator {
           system: sSystem,
           prompt: sPrompt,
           ...(again && resumePrompt ? { resume: again, resumePrompt } : {}),
-          tools: this.screened(key, step.id, [...tools, sr.tool]),
+          // one journal session per model session: the rows of the attempt so far are what earlier sessions made
+          tools: this.screened(key, step.id, [...tools, sr.tool], { claim: jClaim, attempt, session: randomUUID(), prior: attemptRows(this.o.store.journalOf(key, plan.version, step.id), attempt), given: new Set(), calls: sr.calls, recapShown: !!journalNote }),
           gate: stepModelGate(gate),
           ...(agentSpec.limits?.maxTurns ? { maxTurns: agentSpec.limits.maxTurns } : {}),
           ...(agentSpec.limits?.budgetUsd !== undefined ? { maxBudgetUsd: agentSpec.limits.budgetUsd } : {}),
@@ -2772,6 +3033,7 @@ export class Operator {
       } finally {
         if (this.running.get(key) === ac) this.running.delete(key);
         await mcp?.close();
+        await this.dropCopies(key, step.id, guard);
       }
     }
 
@@ -2880,8 +3142,43 @@ export class Operator {
     return out;
   }
 
-  /** Drive a task as far as it goes from where it is; a task that ended or blocked loses its credentials. */
+  /**
+   * Drive a task as far as it goes from where it is; a task that ended or blocked loses its credentials.
+   *
+   * One driver per task at a time. In this core, a second run of the same task (the loop, an approval, a retry or an
+   * autofix replan that calls in directly) waits for the first one and then goes on from where it left the task. Across
+   * cores, the driver lease in the store (`drive:<task>`, its own owner per run) decides: a task another core drives is
+   * Parked here, and the loop comes back to it. Without this, two runs planned the same task twice and both ran the
+   * steps of their own plan version, each asking for the same approval.
+   */
   async run(key: string): Promise<Outcome> {
+    const prev = this.driving.get(key);
+    const mine = (prev ? prev.then(() => undefined, () => undefined) : Promise.resolve()).then(() => this.runLeased(key));
+    this.driving.set(key, mine);
+    try { return await mine; } finally { if (this.driving.get(key) === mine) this.driving.delete(key); }
+  }
+
+  /** The runs of each task going on in this core (run). */
+  private readonly driving = new Map<string, Promise<Outcome>>();
+
+  private async runLeased(key: string): Promise<Outcome> {
+    const lk = `drive:${key}`;
+    const me = `${this.owner}/${randomUUID()}`;
+    const leaseMs = this.o.driveLeaseMs ?? 60_000;
+    const claim = this.o.store.claimStep(lk, me, leaseMs);
+    if (!claim.won) return { state: 'Parked', reason: `${key} is driven by ${claim.owner.replace(/\/[^/]*$/, '')} now` };
+    // renewed while the run goes; a core that died gives it up when the lease runs out
+    const renew = setInterval(() => { try { this.o.store.renewStep(lk, me, claim.fence, leaseMs); } catch { /* the next renew tries again */ } }, Math.max(1000, Math.floor(leaseMs / 3)));
+    renew.unref?.();
+    try {
+      return await this.runOnce(key);
+    } finally {
+      clearInterval(renew);
+      try { this.o.store.releaseStep(lk, me, claim.fence); } catch { /* it runs out by itself */ }
+    }
+  }
+
+  private async runOnce(key: string): Promise<Outcome> {
     const out = await this.drive(key);
     const s = this.task(key).state;
     if (s === 'Done' || s === 'Failed' || s === 'Blocked' || s === 'NeedsPlaybook') {

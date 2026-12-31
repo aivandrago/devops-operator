@@ -6,6 +6,7 @@
  * - A code is accepted for the current step and one step either side (clock drift), and each step only once.
  * - Five wrong codes in ten minutes lock the name for ten minutes.
  */
+import { sealKey, sealMac, type FileSeal } from './file-seal.js';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { profileFile } from '@devops-operator/state';
 
@@ -51,13 +52,20 @@ export function totp(secret: string, step: number): string {
 
 export const stepAt = (ms: number) => Math.floor(ms / 30_000);
 
-interface UserEntry { name: string; secret: string; roles?: string[]; created: number; lastStep?: number; fails?: number[] }
+interface UserEntry { name: string; secret: string; roles?: string[]; created: number; lastStep?: number; fails?: number[]; mac?: string }
+
+/** What an entry of api-users.json is sealed over (file-seal.ts): who, their seed, their roles, when. */
+export const userSealFields = (e: { name: string; secret: string; roles?: string[]; created: number }) => ({ name: e.name, secret: e.secret, roles: e.roles ?? [], created: e.created });
 
 export type SignIn = { ok: true; name: string; roles: string[] } | { ok: false; why: 'unknown' | 'wrong' | 'reused' | 'locked' };
 
 /** People who sign in to the dashboard with a code; stored with their seed in a 600 file. */
 export class ApiUsers {
-  constructor(private readonly path: string, private readonly now: () => number = Date.now) {}
+  /**
+   * `seal` (owner 2026-12-31): once serve has marked the file sealed, an entry added here carries its seal, which needs
+   * the store key (--store-key or DOP_STORE_KEY_FILE); before that it is added as it is and serve seals it at its start.
+   */
+  constructor(private readonly path: string, private readonly now: () => number = Date.now, private readonly seal?: FileSeal) {}
 
   // on disk, or in the profile's record in the record mode (profile-files.ts)
   private read(): UserEntry[] {
@@ -74,7 +82,11 @@ export class ApiUsers {
     if (!/^[a-z0-9][a-z0-9._-]{0,62}$/i.test(name)) throw new Error('a user name: letters, digits, . _ -');
     const secret = base32(randomBytes(20));
     const list = this.read().filter((e) => e.name !== name);
-    list.push({ name, secret, ...(roles.length ? { roles } : {}), created: this.now() });
+    const e: UserEntry = { name, secret, ...(roles.length ? { roles } : {}), created: this.now() };
+    const sealed = !!this.seal?.sealed();
+    const key = sealed ? sealKey(this.seal, 'api-users', this.path) : undefined;
+    if (sealed && !key) throw new Error('the people file of this profile is sealed and the key of the credential store is missing: give --store-key or DOP_STORE_KEY_FILE');
+    list.push(key ? { ...e, mac: sealMac(key, userSealFields(e)) } : e);
     this.write(list);
     const account = encodeURIComponent(`${label}:${name}`);
     return { secret, uri: `otpauth://totp/${account}?secret=${secret}&issuer=${encodeURIComponent(label)}&algorithm=SHA1&digits=6&period=30` };

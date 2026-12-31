@@ -61,8 +61,8 @@ function world(o: Parameters<typeof providers>[0] & { now?: () => number } = {})
   const cat = loadCatalogue(EXAMPLES);
   const svc = new ConnectionService({ connections, store, workspace: 'acme', catalogue: () => cat });
   // the workspace admin stored the two OAuth apps
-  svc.save({ name: 'jira-app', provider: 'jira-oauth-app', fields: { clientId: 'atl-client-1', clientSecret: 'atl-secret' } }, 'admin');
-  svc.save({ name: 'slack-app', provider: 'slack-oauth-app', fields: { clientId: '123.456', clientSecret: 'slack-secret' } }, 'admin');
+  svc.save({ name: 'jira-app', provider: 'jira-oauth-app', fields: { clientId: 'atl-client-1', clientSecret: 'atl-secret' } }, 'admin', ['platform-lead']);
+  svc.save({ name: 'slack-app', provider: 'slack-oauth-app', fields: { clientId: '123.456', clientSecret: 'slack-secret' } }, 'admin', ['platform-lead']);
   const p = providers(o);
   const si = new PersonSignins({ connections, store, workspace: 'acme', fetch: p.fetch, ...(o.now ? { now: o.now } : {}) });
   return { store, connections, svc, si, ...p };
@@ -97,9 +97,9 @@ describe('My sign-ins: connect, keep, remove', () => {
     const name = signinName('jira', 'ann');
     expect(connections.get(name)?.secretFields.sort()).toEqual(['accessToken', 'refreshToken']);
     expect(svc.list().map((c) => c.name)).toEqual(['jira-app', 'slack-app']);
-    expect(() => svc.remove(name, 'admin')).toThrow(/no connection/);
+    expect(() => svc.remove(name, 'admin', ['platform-lead'])).toThrow(/no connection/);
     await expect(svc.check(name, 'admin')).rejects.toThrow(/no connection/);
-    expect(() => svc.secret(name, 'atlassian-token', 'PLAT-1')).toThrow(/cannot use it/);
+    expect(() => svc.secret(name, 'atlassian-token', 'PLAT-1')).toThrow(/is not a shared connection/);
     expect(() => svc.secret('jira-app', 'atlassian-token', 'PLAT-1')).toThrow(/cannot use it/);
     expect(store.auditOf(['signin.connected'])).toMatchObject([{ actor: 'ann', data: { service: 'jira', account: 'Ann Smith', sites: [SITE] } }]);
   });

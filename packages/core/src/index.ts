@@ -2,20 +2,21 @@ export { TRANSITIONS, TERMINAL, TransitionError, canMove, move } from './lifecyc
 export { makeRedactor, newPlaceholders, newSecrets, REDACTED_MARK, secretKinds, secretRefusal, type NewSecrets, type Redactor } from './redact.js';
 export { accessCard, parseAccess, isAccessAsk, checkRequest, requestOfCredential, secretsIn, AccessError, type AccessCard, type AccessRequest } from './access.js';
 export { SessionLog, plainText, type SessionLogOptions, type CommandSink, type CommandLog } from './sessions.js';
+export { journalEntry, journalHash, journalArgs, journalRecap, replayOf, replayText, inDoubtReason, callLine, attemptRows, callState, plainPath, JOURNAL_ARGS_MAX, JOURNAL_RESULT_MAX, RERUN_FIELD, type JournalEntry, type CallState } from './step-journal.js';
 export { runArgv, BASE_ENV, type RunOptions, type RunResult } from './run.js';
 export {
-  QuotaError, checkToolInput,
+  QuotaError, checkToolInput, ClaudeNotConnectedError, claudeLoginError, CLAUDE_CONNECT_LINK,
   type ModelPort, type Role, type Usage, type StructuredRequest, type StructuredResult,
   type AgentTool, type AgentEvent, type Gate, type AgentRequest, type AgentResult, type Routing,
 } from './model.js';
-export { AgentSdkModel, UnderBookedLog, baseModelId, bookedCost, estimateCostUsd, gateToolCall, sdkEnv, routesInEnv, routeWarning, type AgentSdkOptions, type ClaudeRoute, type UnderBooked } from './agent-sdk.js';
+export { AgentSdkModel, ProcessSlots, modelProcessesFromEnv, UnderBookedLog, baseModelId, bookedCost, estimateCostUsd, gateToolCall, sdkEnv, routesInEnv, routeWarning, type AgentSdkOptions, type ClaudeRoute, type UnderBooked } from './agent-sdk.js';
 export { ScriptedModel, autoOutbox, type Script, type ScriptedCall } from './testing.js';
 export { triageSchema, planSchema, reportSchema, type TriageAnswer, type PlanAnswer, type ReportAnswer } from './schemas.js';
 export { Operator, PauseError, PAUSE_REFUSAL, stepModelGate, type OperatorOptions, type Ticket, type Outcome, type Runner, type TaskErrors } from './operator.js';
 export { Watcher, PROBES, BACKOFF_MS, untilTime, githubChecks, jiraStatus, httpStatus, dnsRecord, backoff, parseDuration, type Probe, type ProbeDeps, type ProbeResult, type WatchEvent, type WatcherOptions, PROBE_SERVICE, LOCAL_PROBES, signedDeps, type WatchService, type WatchSignIn, type RemoteCheck, type CheckOutcome, type CheckPlacement } from './watches.js';
 export { credentialHealth, credentialHistory, type CredentialProbe, Broker, BrokerError, HEADER_TYPES, headerOf, secretParts, KeyringError, SocketKeyring, keychainValue, type BrokerOptions, type ConnectionSecrets, type KeyringPort, type MintContext, type Minted, type Minter } from './broker.js';
 export { PROVIDERS, provider, splitFields, setMonitoringHttp, stsRequest, claudeRoute, type Provider, type ConnectionField, type ConnFetch, type CredentialType } from './connections.js';
-export { ConnectionService, intakeTracker, type ConnectionServiceOptions, type ConnectionView } from './connection-service.js';
+export { ConnectionService, intakeTracker, type ConnectionServiceOptions, type ConnectionView, type ClaudeStatus } from './connection-service.js';
 export { LinearClient, LinearError, linearFilter, linearTracker, commentId, type LinearOptions, type LinearSelect } from './linear.js';
 export { jiraTracker, pollTracker, takeTickets, ticketTracker, jqlProject, type RemoteIntake, type TicketComment, type Tracker, type PolledTicket, type TicketDraft, type FiledTicket, type Filer, type FileOptions } from './tracker.js';
 export { chatLink, dashboardUrl, findingLink, taskLink, withLink } from './links.js';
@@ -46,8 +47,9 @@ export { MonitoringService, MonError, RateLimit, MONITORING_PROVIDERS, MONITORIN
 export { DbRunner, runnerInput, egressPolicy, DB_RUN_LABEL, DB_RUNNER_USER, DB_RUN_DIR, DB_RUNNER_ENTRY, type DbRunnerOptions, type DbDest, type PolicyPort } from './db-runner.js';
 export { DbService, DbError, type DbChange, type DbChangeState, type DbContext, type DbServiceOptions } from './db-service.js';
 export { parseCsv, parseBatch, readTables, maskTable, sensitiveColumn, tableText, readCommand, writeCommand, explainCommand, targetOf, rowsOf, planRows, MASK, type ClientRun, type ClientResult, type DbExec, type DbLogin, type DbTarget, type Table } from './db.js';
-export { ChatService, ChatError, isDutyAsk, parseChatContext, isTaskKey, SSH_CARD_TTL_MS, type ChatContext, type ChatGroup, type ChatAbout, type ChatTagEdit, type SshCard, type SshCardState, type ChatIssueLink, cardApproval, isApprovalWords, type CardViewer, type CardApproval } from './chat.js';
+export { ChatService, ChatError, isDutyAsk, parseChatContext, isTaskKey, SSH_CARD_TTL_MS, type ChatContext, type ChatGroup, type ChatAbout, type ChatTagEdit, type ChatArchived, KEEP_DONE_DAYS, type SshCard, type SshCardState, type ChatIssueLink, cardApproval, isApprovalWords, type CardViewer, type CardApproval } from './chat.js';
 export { allowOptions, checkRules, cleanupChange, cleanupSuggestions, expiryFrom, ruleKind, ruleScope, grantScope, permissionGranted, permissionHits, PermissionError, prefixOf, ruleFromCard, ruleId, ruleView, testCommand, withRules, GRANT_MS, type AllowChoice, type AllowOptions, type CleanupSuggestion, type RuleKind } from './permissions.js';
+export { activeAllowance, activeAllowances, allowanceCovers, allowanceHours, allowanceLabel, allowanceOver, allowances, allowanceUsed, allowanceView, AllowanceError, endAllowance, grantAllowance, ALLOWANCE_DEFAULT_HOURS, ALLOWANCE_ENDED, ALLOWANCE_EXTENDED, ALLOWANCE_MADE, ALLOWANCE_MAX_HOURS, ALLOWANCE_USED, type AllowanceTarget, type TaskAllowance } from './task-allowance.js';
 export { ChatIssues, ChatIssueError, unreadReason, type IssueTarget, type IssueCard, type ChatIssueInput, type IssueProvider } from './chat-issue.js';
 export { ChatDirect, ChatDirectError, createIntent, ownWords, DIRECT_LIMIT, DIRECT_PER_MESSAGE, type DirectKind, type DirectAsker, type DirectState, type ChatDirectOptions } from './chat-direct.js';
 export { ChatAnswers, ChatAnswersError, ANSWER_CARD_TTL_MS, type AnswerCard as ChatAnswerCard, type AnswerCardState as ChatAnswerCardState, type ChatAnswersOptions } from './chat-answers.js';
@@ -79,11 +81,13 @@ export { EgressProxy, alwaysBlocked, hostAllowed, hostMatches, modelApiHost, pat
 export type { EgressPort } from './worker.js';
 export { SlackReplier, type HandleResult, type ReplyMode, type SlackReplierOptions } from './slack-reply.js';
 export { AgentRelay, RELAY_PL, RELAY_SOCK } from './ssh-relay.js';
-export { ApiServer, Sessions, ApiTokens, localHost, type ApiOptions } from './api.js';
+export { ApiServer, Sessions, ApiTokens, localHost, type ApiOptions, type TokenSeal } from './api.js';
 export { codeSessionDays, CODE_SESSION_DAYS, CODE_SESSION_CAP_DAYS, TOKEN_SESSION_MS, type Grant as BrowserGrant, type BrowserSession } from './browser-sessions.js';
 export { TaskRuns } from './runs.js';
 export { ApiUsers, totp, stepAt, base32, unbase32, type SignIn } from './totp.js';
-export { People, INVITE_TTL, PERSON_NAME, otpauthUri, validEmail, type UserDirectory } from './people.js';
+export { sealKey, sealMac, sealHolds, type FileSeal } from './file-seal.js';
+export { resealProfileFiles, signinsForCopy, entrySealHolds, TOKEN_FILES, SEALED_FILES } from './profile-key-files.js';
+export { People, INVITE_TTL, PERSON_NAME, otpauthUri, personIdOf, validEmail, type UserDirectory } from './people.js';
 export { Estimates, estimate, playbookEstimate, durText, etaText, etaView, accuracy as estimateAccuracy, remainingOf, quantile, withoutOutliers, biasOf, confidenceOf, sampleOf, stageTimes, ETA_STAGES, ETA_LAST, MACHINE_STAGES, PEOPLE_STAGES, STATE_STAGE, type Estimate, type EtaView, type EtaStage, type AccuracyRow, type Basis } from './estimates.js';
 export { flowScan, findingTicketDraft, playbookMinutes, FLOW_THRESHOLDS, TICKET_KEY, type FlowScanResult, type FlowThresholds } from './flowscan.js';
 export { DEFAULT_THEMES, themesOf, sortTags } from './themes.js';
@@ -121,8 +125,8 @@ export { AfterTask, AFTER_DEFAULTS, AFTER_MAX_FACTS, AFTER_MAX_CHANGES, AFTER_MA
 export { Claims, answerClaim, claimNote, docGround, newClaim, readBasis, type ClaimAnswer } from './knowledge-claim.js';
 export { Recheck, docsReader, sourcesReader, clusterReader, RECHECK_SCHEMA, RECHECK_SYSTEM, RECHECK_PER_DAY, RECHECK_PER_CALL, RECHECK_RUN_USD, RECHECK_STALE_MS, RECHECK_AGAIN_MS, type RecheckReader, type RecheckEvidence, type CheckStamp, type CheckVerdict } from './knowledge-recheck.js';
 export { KnowledgeSources, SourceError, SOURCE_FACTS_MAX, SOURCE_FACTS_SCHEMA, SOURCE_FACTS_SYSTEM, SOURCE_EVERY_MS, type KnowledgeSource, type SourceKind } from './knowledge-sources.js';
-export { DOCS_SERVICE, DOC_EXT, DOC_CALLS_MAX, DOC_USD_MAX, decodeText, docFiles, docSections, docParts, type DocsPlan, type DocPlanFact, type DocPlanFile, type DocsAi } from './knowledge-doc-import.js';
-export { isDopMarkdown, type DocsRead, type ExportRead, KnowledgeTransfer, KnowledgeTransferError, KNOWLEDGE_SCHEMA, MAX_EXPORT_FACTS, DUPLICATE_SCORE, alike, pathOf, findNode, toMarkdown, fromMarkdown, type KnowledgeBundle, type KnowledgePlan, type ImportBatch, type XFact, type XLearned, type XNode, type PlanFact, type PlanNode, type Masked } from './knowledge-transfer.js';
+export { DOCS_SERVICE, DOC_EXT, DOC_CALLS_MAX, DOC_USD_MAX, PART_KINDS, PARTS_LIST_MAX, PARTS_LIST_CHARS, decodeText, docFiles, docSections, docParts, knownParts, matchPart, partKey, partsList, type DocsPlan, type DocPlanFact, type DocPlanFile, type DocPlanPart, type DocsAi, type PartEdit, type PartKind } from './knowledge-doc-import.js';
+export { isDopMarkdown, type DocsRead, type ExportRead, KnowledgeTransfer, KnowledgeTransferError, KNOWLEDGE_SCHEMA, MAX_EXPORT_FACTS, IMPORT_FILE_BYTES, IMPORT_BODY_BYTES, DUPLICATE_SCORE, alike, pathOf, findNode, toMarkdown, fromMarkdown, type KnowledgeBundle, type KnowledgePlan, type ImportBatch, type XFact, type XLearned, type XNode, type PlanFact, type PlanNode, type Masked } from './knowledge-transfer.js';
 export { zip, unzip, isZip, crc32, ZipError, type ZipFile } from './zip.js';
 export { BranchConfirm, BranchError, BRANCH_MAX, BRANCH_UNDO_MS, factStamp, type BranchItem, type BranchPreview, type BranchBatch } from './knowledge-branch.js';
 export { AnswerKnowledge, AnswerKnowledgeError, ANSWER_FACTS_SCHEMA, ANSWER_FACTS_SYSTEM, ANSWER_FACTS_MAX, type AnswerFacts } from './knowledge-answers.js';
@@ -149,7 +153,7 @@ export { renameProfileData, renamePending, setWorkspaceAliases, workspaceAliases
 export { Reviewer, FILL_RUN_USD, DEDUPE_SYSTEM, DRAFT_SYSTEM, parseDraft, parseGroups, wordDiff, words as reviewWords, normal as reviewNormal, nodeName as reviewNodeName, type ReviewDraft, type DraftField, type DupGroup, type DupMember, type ReviewOptions } from './knowledge-review.js';
 export { QuickReview, QUICK_RUN_USD, QUICK_SYSTEM, SNOOZE_MS, BATCH_MIN, BATCH_CONFIDENCE, itemQuestion, groupQuestion, batches as quickBatches, parseQuick, stampOf, type QuickQuestion, type QuickAnswer, type QuickAction, type QuickOptions } from './knowledge-quick.js';
 export { AutoApply, AUTO_DEFAULTS, UNDO_MS as AUTO_UNDO_MS, REC_GROUPS, REC_SCOPES, entryOf, planOf, eligible, parsePolicy, recommendedWhy, RECOMMENDED_MIN, RECOMMENDED_PER_DAY, NEEDS_ROWS, type AutoPolicy, type RecEntry, type RecGroup, type RecScope, type Batch as AutoBatch, type Decision as AutoDecision, type Opinion, type AutoApplyOptions } from './knowledge-accept.js';
-export { ReviewDesk, deskPick, DESK_THRESHOLDS, DESK_TASK_ROWS, DESK_GROUP_ORDER, DESK_GROUP_TITLE, UNSURE_LOW, UNSURE_HIGH, type DeskItem, type DeskGroup, type DeskAnswer, type DeskAccepted, type DeskGroupKind, type DeskOptions } from './knowledge-desk.js';
+export { ReviewDesk, deskPick, deskHold, CONFIRM_MAX, DESK_THRESHOLDS, DESK_TASK_ROWS, DESK_GROUP_ORDER, DESK_GROUP_TITLE, UNSURE_LOW, UNSURE_HIGH, type DeskItem, type DeskGroup, type DeskAnswer, type DeskAccepted, type DeskImport, type DeskGroupKind, type DeskOptions } from './knowledge-desk.js';
 export { KnowledgeWorker, WorkerError, WORKER_MODES, PER_RUN as WORKER_PER_RUN, PER_DAY as WORKER_PER_DAY, CHECK_ALL_MAX, type WorkerMode, type WorkerAssignment, type WorkItem, type KnowledgeWorkerOptions, type Resolved as AutoResolved, DUP_MIN } from './knowledge-worker.js';
 export { discardReason, oneOffByRule, OneOffModel, DISCARD_BELOW, ONE_OFF_USD_DAY, type DiscardReason, type DiscardRule, type DiscardInput } from './knowledge-discard.js';
 export { KnowledgeRunner, RunnerRefused, type KnowledgeRunnerOptions } from './knowledge-worker-runner.js';
@@ -161,6 +165,7 @@ export { Vacuum, VACUUM_DEFAULTS, vacuumSettings, type VacuumSettings, type Vacu
 export { UiPrefs, PrefError, PREF_KEYS, type PrefView, type PrefValue, type PrefScope } from './prefs.js';
 export { encrypt as ageEncrypt, decrypt as ageDecrypt, encryptAsync as ageEncryptAsync, decryptAsync as ageDecryptAsync, generateIdentity as ageIdentity, recipientOf as ageRecipientOf, isAge, AgeError, DEFAULT_LOG_N as AGE_DEFAULT_LOG_N, MAX_LOG_N as AGE_MAX_LOG_N } from './age.js';
 export { ProfileTransfer, TransferError, PLACEHOLDER, EXPORT_API, STAGED_PROVIDER, type ProfileBundle, type ImportPlan, type ImportRequest } from './profile-transfer.js';
+export { SecondApprovals, SecondError, SECOND_TTL, SECOND_WAIT, SECOND_KINDS, type SecondKind, type SecondRequest } from './second-approval.js';
 export { OwnModel, ModelUnavailableError, ownModelSpec, extractJson, schemaProblems, fitText, type OwnModelSpec, type OwnFetch } from './own-model.js';
 export { RoutedModel, LocalOnlyError, modelsInForce, routeKeys, type ModelsInForce, type ModelsView, type RouterOptions, type Plan as ModelPlan } from './model-router.js';
 export { FindingMutes, MUTE_FOR, MUTE_TEXT, isMuteFor, findingFingerprint, findingService, repoOptions, findingTicket, wardIgnoreTask, fixTask, opsTask, fixKindOf, findingPlace, type FixKind, linkView, refreshTicketState, prOf, type MuteFor, type RepoOption, type LinkView as FindingLinkView } from './finding-actions.js';
@@ -179,6 +184,9 @@ export { parseMcpList, runMcpList, McpListCache, claudePath, type McpListEntry, 
 export { dopCounterpart, type ScanOptions as DiscoverScanOptions } from './discover.js';
 export { scanHost, mountPlan, claudeMemory, claudeMemoryFiles, claudeProjects, permissionRules, memorySecretWhy, secretValue, secretKey, adminLooking, parseIni, slug as discoverSlug, KNOWN_PATHS, GROUP_TITLES, CONTAINER_ROOT, type HostLayout, type Discovery, type Finding, type Draft as DiscoverDraft, type DiscoverWarning, type Mount, type MemoryCandidate, type KnownPath } from './discover.js';
 export { LocalHostHelper, SocketHostHelper, HostHelperError, hostHelperServer, hostConfigMinter, hostHeader, helperExec, hostHelperFromEnv, personHelperClient, personHelperFromEnv, type HostHelper, type HelperHello, type Resolved as HostResolved } from './host-helper.js';
+export { LinkHub, LinkError as LaptopLinkError, LINK_DELEGATION_MAX_H, type LinkHubOptions, type LinkView as LaptopLinkView, type LinkAsk, type LinkRunner, type LinkRunResult, type LinkDelegation } from './link-hub.js';
+export { LinkMove, LinkMoveError, type LinkMovable } from './link-move.js';
+export { checkLinkArgv, pinned as linkPinned, linkIdOfRef, parseLinkId, linkId, linkCanonical, capText as linkCapText, LINK_TOOLS, LINK_CLIS, LINK_ENV_KEEP, LINK_OFFLINE_MS, LINK_POLL_MS, type LinkCredential, type LinkJob, type LinkResult, type LinkTool } from './link-kit.js';
 export { PersonHelper, readHelperConfig, writeShared, helperConfigPath, helperAuditPath, type Shared, type HelperConfig } from './person-helper.js';
 export { DiscoverService, DiscoverError, type DiscoverServiceOptions } from './discover-service.js';
 export { CliCredsService, CliCredsError, type CliCredsOptions } from './cli-creds-service.js';

@@ -275,6 +275,20 @@ export class WorkerPool {
   }
 
   /**
+   * The git state of a folder of the work folder, for the step journal (step-journal.ts): this worker (a new worker
+   * after a restart has none of the old one's local commits), HEAD, a hash of `git status` and one of the remote
+   * tracking refs. A folder that is no repository gives "no-head" and empty hashes; nothing is changed.
+   */
+  async gitState(task: string, rel: string): Promise<{ worker: string; head: string; status: string; remotes: string }> {
+    const id = await this.ensure(task);
+    const script = `${INSIDE}; cd "$p" || exit 3; git rev-parse HEAD 2>/dev/null || echo no-head; git status --porcelain=v1 2>/dev/null | sha256sum; git for-each-ref --format='%(refname) %(objectname)' refs/remotes 2>/dev/null | sha256sum`;
+    const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', script, 'git-state', workPath(rel)], user: this.o.user ?? '10001:10001' });
+    if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot read the git state of ${rel}`);
+    const [head = '', status = '', remotes = ''] = r.stdout.toString('utf8').split('\n').map((x) => x.trim().split(/\s+/)[0] ?? '');
+    return { worker: id, head, status, remotes };
+  }
+
+  /**
    * The sha256 of every file under a folder of the work folder, by its path in that folder (not .git, node_modules):
    * what core compares with the checkout it made, to keep the agent's edits when the worker goes (#365 follow-up).
    */

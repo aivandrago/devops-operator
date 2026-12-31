@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { memState } from '../../state/test/stores.js';
-import { AutoApply, DESK_THRESHOLDS, Learner, QUICK_SYSTEM, QuickReview, ReviewDesk, Reviewer, ScriptedModel, deskPick, type RecEntry } from '../src/index.js';
+import { AutoApply, DESK_THRESHOLDS, Learner, QUICK_SYSTEM, QuickReview, ReviewDesk, Reviewer, ScriptedModel, deskHold, deskPick, type RecEntry } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const H = (kind: string, name: string, ws = 'acme') => `apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: ${kind}\nmetadata: { name: ${name}, workspace: ${ws} }\n`;
@@ -236,5 +236,85 @@ describe('the week', () => {
     w.clock.t = Date.UTC(2026, 11, 29, 12);
     expect(w.desk.stats({ days: 2, tzOffset: -60 }).days.map((x) => [x.day, x.waiting])).toEqual([['2026-12-28', 0], ['2026-12-29', 1]]);
     expect(w.desk.stats({ days: 2, tzOffset: 0 }).days.map((x) => [x.day, x.waiting])).toEqual([['2026-12-28', 1], ['2026-12-29', 0]]);
+  });
+});
+
+describe('confirm all from an import (owner 2026-12-31)', () => {
+  const imported = (w: ReturnType<typeof world>, batch: string, text: string, extra: Record<string, unknown> = {}) => w.know.addFact({ node: 'service:billing', text, status: 'proposed', ...extra,
+    source: { kind: 'import', by: 'anna', note: `knowledge import ${batch} from file kb.zip`, origin: { kind: 'import', ref: batch, title: 'knowledge import of kb.zip', at: w.clock.t }, imported: { batch, from: 'file kb.zip', ref: 'D1', kind: 'import', by: 'anna', status: 'proposed' } } } as never);
+  const batchDraft = (w: ReturnType<typeof world>, batch: string, facts: number) => w.know.setDraft(`I:${batch}`, { id: batch, at: w.clock.t - HOUR, by: 'anna', from: 'file kb.zip', counts: { facts } });
+
+  it('groups an import with its file, date and count; holds the secret-like and conflicting; confirms the rest in one call; Undo restores them', () => {
+    const w = world();
+    const ok = ['Billing deploys go through Argo CD.', 'Deploy windows are Tuesdays and Thursdays.', 'The billing database is Postgres 16.'].map((t) => imported(w, 'I1', t));
+    const secret = imported(w, 'I1', 'The old bastion token was [REDACTED:github-token]; it is revoked.');
+    const old = imported(w, 'I1', 'Billing runs 3 replicas.');
+    // another proposal says it replaces one of the import's facts: a conflict, in Clean-up
+    w.know.addFact({ node: 'service:billing', text: 'Billing runs 5 replicas.', status: 'proposed', replaces: old.id, source: { kind: 'agent', by: 'core' } } as never);
+    w.fact('Incidents are announced in #ops.');
+    batchDraft(w, 'I1', 5);
+    const v = w.desk.view();
+    const g = v.groups.find((x) => x.key === 'import:I1')!;
+    expect(g.kind).toBe('import');
+    expect(g.import).toMatchObject({ batch: 'I1', file: 'kb.zip', by: 'anna', at: w.clock.t - HOUR, held: 1, cleanup: 1 });
+    const items = v.items.filter((x) => x.group === 'import:I1');
+    expect(items.map((x) => x.id).sort()).toEqual([...ok, secret].map((f) => `F${f.id}`).sort());
+    expect(items.find((x) => x.id === `F${secret.id}`)!.hold!.kind).toBe('secret');
+    expect(v.items.find((x) => x.text === 'Incidents are announced in #ops.')!.group).toBe('proposed');
+    expect(w.desk.inbox().other.parts).toMatchObject({ import: 4 });
+    // a stale stamp is skipped, not confirmed; the secret-like one is held and stays listed
+    const sent = items.map((x) => ({ id: x.id, stamp: x.id === `F${ok[2]!.id}` ? 'old' : x.stamp }));
+    const r = w.desk.confirmAll('anna', { items: sent, import: 'I1' });
+    expect(r.confirmed).toBe(2);
+    expect(r.held).toEqual([expect.objectContaining({ id: `F${secret.id}`, kind: 'secret' })]);
+    expect(r.skipped).toEqual([expect.objectContaining({ id: `F${ok[2]!.id}` })]);
+    expect(r.batches).toHaveLength(1);
+    expect(w.know.getFact(ok[0]!.id)!.status).toBe('confirmed');
+    expect(w.know.getFact(secret.id)!.status).toBe('proposed');
+    expect(w.know.getFact(old.id)!.status).toBe('proposed');
+    expect(w.desk.view().items.some((x) => x.id === `F${secret.id}`)).toBe(true);
+    expect(w.store.auditOf(['knowledge.review.confirm_all']).at(-1)!.data).toMatchObject({ import: 'I1', confirmed: 2, held: 1, skipped: 1 });
+    // the existing batch Undo takes them back
+    const u = w.auto.undo('anna', { batches: r.batches });
+    expect(u.done).toHaveLength(2);
+    w.desk.drop();
+    expect(w.know.getFact(ok[0]!.id)!.status).toBe('proposed');
+    expect(w.desk.view().groups.find((x) => x.key === 'import:I1')!.n).toBe(4);
+    // nothing of another import, and nothing sent: refused or skipped
+    expect(() => w.desk.confirmAll('anna', { items: [] })).toThrow(/items/);
+    expect(w.desk.confirmAll('anna', { items: [{ id: `F${ok[0]!.id}`, stamp: items[0]!.stamp }], import: 'I9' }).confirmed).toBe(0);
+  });
+
+  it('counts a right or a rule as risky (still confirmed), a node\'s reach alone not; a contradiction is held', () => {
+    const w = world();
+    const grant = imported(w, 'I3', 'The agent may restart billing without asking.');
+    const plain = imported(w, 'I3', 'Billing logs go to Loki.');
+    batchDraft(w, 'I3', 2);
+    const v = w.desk.view();
+    expect(v.items.find((x) => x.id === `F${grant.id}`)!.risky).toMatch(/^a person decides: R4/);
+    expect(v.items.find((x) => x.id === `F${plain.id}`)!.risky).toBeNull();
+    expect(v.groups.find((x) => x.key === 'import:I3')!.import).toMatchObject({ risky: 1, held: 0 });
+    expect(deskHold('Billing runs 3 replicas.', { grounds: [{ kind: 'contradicted', ok: false, label: 'contradicts F2: 5 replicas' }] })).toEqual({ kind: 'conflict', why: 'contradicts F2: 5 replicas: decide it by hand' });
+    expect(deskHold('Billing runs 3 replicas.', { grounds: [{ kind: 'corroborated', ok: true, label: 'x' }] })).toBeNull();
+    expect(deskHold(`The token is ghp_${'A1b2C3d4'.repeat(5)}.`, null)!.kind).toBe('secret');
+    const r = w.desk.confirmAll('anna', { items: v.items.filter((x) => x.group === 'import:I3').map((x) => ({ id: x.id, stamp: x.stamp })), import: 'I3' });
+    expect(r.confirmed).toBe(2);
+  });
+
+  it('hundreds in one call: the batches of 500, one Undo for all', () => {
+    const w = world();
+    const n = 620;
+    for (let i = 0; i < n; i++) imported(w, 'I2', `Service number ${i} listens on port ${10_000 + i}.`);
+    batchDraft(w, 'I2', n);
+    const v = w.desk.view();
+    const items = v.items.filter((x) => x.group === 'import:I2');
+    expect(items).toHaveLength(n);
+    const r = w.desk.confirmAll('anna', { items: items.map((x) => ({ id: x.id, stamp: x.stamp })), import: 'I2' });
+    expect(r.confirmed).toBe(n);
+    expect(r.batches).toHaveLength(2);
+    expect(w.desk.view().items.filter((x) => x.group === 'import:I2')).toHaveLength(0);
+    expect(w.auto.undo('anna', { batches: r.batches }).done).toHaveLength(n);
+    w.desk.drop();
+    expect(w.desk.view().items.filter((x) => x.group === 'import:I2')).toHaveLength(n);
   });
 });

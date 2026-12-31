@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { peopleStoreFor, profileFile, type ConfigStoreApi } from '@devops-operator/state';
-import { memConfig, memPeople, memState, rowsOf } from '../../state/test/stores.js';
-import { ApiServer, ApiTokens, INVITE_TTL, Operator, People, ScriptedModel, Settings, stepAt, totp, unbase32, type Runner } from '../src/index.js';
+import { memConfig, memConnections, memPeople, memState, rowsOf } from '../../state/test/stores.js';
+import { ApiServer, ApiTokens, INVITE_TTL, Operator, People, PersonSignins, ScriptedModel, Settings, personIdOf, signinName, stepAt, totp, unbase32, type Runner } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const KEY = randomBytes(32);
@@ -91,7 +91,7 @@ describe('People: the store', () => {
 let api: ApiServer | undefined;
 afterEach(async () => { await api?.close(); api = undefined; });
 
-async function served() {
+async function served(o: { gleb?: boolean; twoPersonOff?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-people-api-'));
   cpSync(EXAMPLES, dir, { recursive: true });
   const store = memState();
@@ -104,10 +104,19 @@ async function served() {
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
   const users = new People({ store: memPeople('acme', () => KEY) });
   const seeds = new Map<string, string>([['anna', users.add('anna', ['platform-lead']).secret], ['vera', users.add('vera', ['developer']).secret]]);
+  if (o.gleb) seeds.set('gleb', users.add('gleb', ['platform-lead']).secret);
+  // My sign-ins, bound to the person's id; Slack's revoke call answered here
+  const conns = memConnections('acme', () => KEY);
+  const revoked: string[] = [];
+  const signins = new PersonSignins({ connections: conns, store, workspace: 'acme', personId: (n) => { const p = users.get(n); return p ? personIdOf('acme', p) : undefined; },
+    fetch: async (url, init) => { if (String(url).endsWith('/api/auth.revoke')) { revoked.push(String((init?.headers as Record<string, string>).Authorization)); return Response.json({ ok: true }); } return Response.json({ ok: false, error: 'no' }); } });
+  /** A person's own sign-in as the callback stores it (no OAuth round trip in these tests). */
+  const connect = (name: string, service: 'jira' | 'slack', token: string, at?: { personId?: string }) => conns.put({ name: signinName(service, name), provider: service === 'jira' ? 'jira-user' : 'slack-user',
+    public: { person: name, ...(at ? (at.personId ? { personId: at.personId } : {}) : { personId: personIdOf('acme', users.get(name)!) }), account: name }, secret: { accessToken: token }, by: name });
   const lead = tokens.add('lead-token', ['platform-lead']);
   const mcpTokens = new ApiTokens(join(dir, 'mcp-tokens.json'));
   const mcp = mcpTokens.add('claude', ['platform-lead', 'scope:read']);
-  api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, mcpTokens, users, pollMs: 20 });
+  api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, mcpTokens, users, signins, pollMs: 20, ...(o.twoPersonOff ? { twoPerson: false } : {}) });
   const { port } = await api.listen(0);
   const call = async (method: string, path: string, x: { token?: string; cookie?: string; body?: unknown } = {}) => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -127,7 +136,7 @@ async function served() {
     const r = await fetch(`http://127.0.0.1:${port}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
     return r.headers.get('set-cookie')!.split(';')[0]!;
   };
-  return { store, users, call, signIn, tokenCookie, lead, mcp, seeds };
+  return { store, users, call, signIn, tokenCookie, lead, mcp, seeds, signins, conns, connect, revoked, api: api! };
 }
 
 describe('People: the API', () => {
@@ -178,7 +187,7 @@ describe('People: the API', () => {
   });
 
   it('an invite opens once without sign-in and shows the seed only then; no seed in answers, logs or audit', async () => {
-    const w = await served();
+    const w = await served({ twoPersonOff: true });
     const anna = await w.signIn('anna');
     const made = await w.call('POST', '/api/people', { cookie: anna, body: { name: 'boris', roles: ['developer'] } });
     const token = String(made.json!.link).split('#invite/')[1]!;
@@ -190,7 +199,7 @@ describe('People: the API', () => {
     expect((await w.call('POST', '/api/invite', { body: { token } })).status).toBe(404);
     // the seed signs boris in
     expect((await w.signIn('boris', secret)).length).toBeGreaterThan(0);
-    // a new link: the old seed and link stop working
+    // a new link: the old seed and link stop working (two-person rule off here: boris signs in already)
     const again = await w.call('POST', '/api/people/boris/invite', { cookie: anna, body: {} });
     expect(again.status).toBe(200);
     expect(w.users.verify('boris', totp(secret, stepAt(Date.now()) + 1)).ok).toBe(false);
@@ -200,5 +209,77 @@ describe('People: the API', () => {
       expect(listed).not.toContain(s);
     }
     expect(made.text).not.toContain(secret);
+  });
+
+  it('a new invite for a person who signs in already: a second admin first, then their sessions end and they are told', async () => {
+    const w = await served({ gleb: true });
+    const vera = await w.signIn('vera');
+    const anna = await w.signIn('anna');
+    // vera signs in here: a new link for her waits for a second admin
+    const asked = await w.call('POST', '/api/people/vera/invite', { cookie: anna, body: {} });
+    expect(asked.json).toMatchObject({ waiting: true, request: 1 });
+    expect(asked.json!.link).toBeUndefined();
+    expect((await w.call('GET', '/api/me', { cookie: vera })).status).toBe(200);
+    expect((await w.call('GET', '/api/people', { cookie: anna })).json!.requests).toEqual([expect.objectContaining({ id: 1, kind: 'reinvite', subject: 'vera', by: 'anna' })]);
+    // not its author, not someone who does not manage people
+    expect((await w.call('POST', '/api/people-requests/1/approve', { cookie: anna, body: {} })).status).toBe(403);
+    expect((await w.call('POST', '/api/people-requests/1/approve', { cookie: vera, body: {} })).status).toBe(403);
+    const gleb = await w.signIn('gleb');
+    expect((await w.call('POST', '/api/people-requests/1/approve', { cookie: gleb, body: {} })).json).toMatchObject({ status: 'approved', decidedBy: 'gleb' });
+    // only anna, who asked, uses it, once
+    expect((await w.call('POST', '/api/people/vera/invite', { cookie: gleb, body: {} })).json).toMatchObject({ waiting: true });
+    const made = await w.call('POST', '/api/people/vera/invite', { cookie: anna, body: {} });
+    expect(made.json).toMatchObject({ name: 'vera', link: expect.stringContaining('#invite/'), sessions: 1 });
+    expect((await w.call('GET', '/api/me', { cookie: vera })).status).toBe(401);
+    expect(w.store.auditOf(['people.invite']).at(-1)!.data).toMatchObject({ name: 'vera', active: true, sessions: 1 });
+    // vera is told at her next sign-in: a Needs you item that only she answers
+    const note = w.api.decisions.list({ status: 'open' }).find((d) => d.answerers.includes('vera'));
+    expect(note).toMatchObject({ title: 'A new invite link was made for you by anna', urgency: 'high', answerers: ['vera'] });
+    // the link shows the seed once
+    const token = String(made.json!.link).split('#invite/')[1]!;
+    expect((await w.call('POST', '/api/invite', { body: { token } })).status).toBe(200);
+    expect((await w.call('POST', '/api/invite', { body: { token } })).status).toBe(404);
+    // a person who never signed in gets a new link at once
+    await w.call('POST', '/api/people', { cookie: anna, body: { name: 'boris', roles: ['developer'] } });
+    expect((await w.call('POST', '/api/people/boris/invite', { cookie: anna, body: {} })).json!.link).toBeTruthy();
+  });
+
+  it('removing a person removes and revokes their own sign-ins; a new person of the same name inherits nothing; an admin revokes one', async () => {
+    const w = await served();
+    const anna = await w.signIn('anna');
+    await w.call('POST', '/api/people', { cookie: anna, body: { name: 'boris', roles: ['developer'] } });
+    w.connect('boris', 'slack', 'xoxp-boris-old');
+    w.connect('boris', 'jira', 'atl-boris-old');
+    expect(w.signins.connected('boris')).toEqual(['jira', 'slack']);
+    expect((await w.call('GET', '/api/people', { cookie: anna })).json!.people).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'boris', signins: ['jira', 'slack'] })]));
+    const gone = await w.call('POST', '/api/people/boris/remove', { cookie: anna, body: {} });
+    expect(gone.json).toMatchObject({ removed: true, signins: [{ service: 'jira', revoked: false }, { service: 'slack', revoked: true }] });
+    expect(w.revoked).toEqual(['Bearer xoxp-boris-old']);
+    expect(w.conns.list().filter((c) => c.provider.endsWith('-user'))).toEqual([]);
+    expect(w.store.auditOf(['signin.removed']).map((r) => [r.actor, r.data.person, r.data.service])).toEqual([['anna', 'boris', 'jira'], ['anna', 'boris', 'slack']]);
+    // a row left from before (a person of that name removed earlier, or a row without the id): a new boris gets nothing
+    w.connect('boris', 'slack', 'xoxp-left-over', { personId: 'f'.repeat(24) });
+    await w.call('POST', '/api/people', { cookie: anna, body: { name: 'boris', roles: ['developer'] } });
+    expect(w.signins.has('boris', 'slack')).toBe(false);
+    expect(w.signins.credential('boris', 'slack')).toBeUndefined();
+    expect(w.signins.list('boris').find((x) => x.service === 'slack')!.connected).toBe(false);
+    // rows of before without an id: adopted only when younger than their person
+    w.connect('vera', 'slack', 'xoxp-vera', {});
+    w.connect('carl', 'jira', 'atl-carl-left', {});
+    await new Promise((r) => setTimeout(r, 5));
+    await w.call('POST', '/api/people', { cookie: anna, body: { name: 'carl', roles: ['developer'] } });
+    expect(w.signins.has('vera', 'slack')).toBe(false);
+    expect(w.signins.adopt(w.users.list())).toEqual({ adopted: [signinName('slack', 'vera')], left: [signinName('jira', 'carl')] });
+    expect(w.signins.has('carl', 'jira')).toBe(false);
+    expect(w.signins.has('vera', 'slack')).toBe(true);
+    // an admin revokes vera's: deleted and revoked at Slack, the token in no answer
+    expect((await w.call('POST', '/api/people/vera/signins/slack/revoke', { cookie: await w.signIn('vera'), body: {} })).status).toBe(403);
+    const r = await w.call('POST', '/api/people/vera/signins/slack/revoke', { cookie: anna, body: {} });
+    expect(r.json).toMatchObject({ name: 'vera', service: 'slack', removed: true, revoked: true });
+    expect(r.text).not.toContain('xoxp-vera');
+    expect(w.signins.has('vera', 'slack')).toBe(false);
+    expect((await w.call('POST', '/api/people/vera/signins/slack/revoke', { cookie: anna, body: {} })).status).toBe(404);
+    expect(w.store.auditOf(['people.signin.revoked']).map((x) => [x.actor, x.data.name])).toEqual([['anna', 'vera']]);
+    expect(JSON.stringify(w.store.auditTail(500))).not.toContain('xoxp-');
   });
 });

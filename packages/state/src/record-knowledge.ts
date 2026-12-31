@@ -11,7 +11,7 @@
  * - Records written without terms get them at the first open of a writer (`layout`).
  */
 import { sha256 } from './hash.js';
-import { KnowledgeError, KnowledgeStore, NODE, isInternalKey, type DocLink, factHash, factOf, ftsQuery, learnedOf, tokensOf, type Combine, type DocChunk, type Fact, type FactHistory, type FactScore, type FactSource, type FactStatus, type ItemSnap, type KnowledgeHit, type KnowledgeQuery, type LearnedHistory, type LearnedInput, type LearnedItem, type LearnedStatus, type RepoSync } from './knowledge.js';
+import { CLOSE_WORDS, KnowledgeError, KnowledgeStore, NODE, isInternalKey, type DocLink, factHash, factOf, ftsQuery, learnedOf, tokensOf, type Combine, type DocChunk, type Fact, type FactHistory, type FactScore, type FactSource, type FactStatus, type ItemSnap, type KnowledgeHit, type KnowledgeQuery, type LearnedHistory, type LearnedInput, type LearnedItem, type LearnedStatus, type RepoSync } from './knowledge.js';
 import { endedBy, trueOn, type Claim } from './claim.js';
 import { ftsQueryTerms, ftsTerms } from './fts-terms.js';
 import { cmp, type RecExtra, type RecTable, type RecordDb, type Row, type Tx } from './record-db.js';
@@ -330,6 +330,20 @@ export class RecordKnowledgeStore extends KnowledgeStore {
       if (fact) out.push({ fact, score: this.vectors ? h.cos ?? h.bm25 ?? h.score : h.bm25 ?? h.score });
     }
     return out;
+  }
+
+  override closeFacts(nodes: string[], text: string, limit = 3): { fact: Fact; score: number }[] {
+    // every word, as the index has them: a search leaves the common ones out, and the same text would not score 1
+    const terms = ftsTerms(text);
+    if (!terms.length || !nodes.length) return [];
+    const now = this.clock();
+    const out: { fact: Fact; score: number }[] = [];
+    // some more than asked: an expired one is no answer
+    for (const h of this.profile.kv.alike?.(this.facts.coll, { terms, k: limit + 10, min: CLOSE_WORDS, filters: { workspace: this.workspace, node: nodes, status: 'confirmed' } }) ?? []) {
+      const fact = this.getFact(h.id);
+      if (fact && (!fact.expires || fact.expires > now)) out.push({ fact, score: h.score });
+    }
+    return out.slice(0, limit);
   }
 
   override markRead(kind: 'fact' | 'chunk', ids: number[]): void {
@@ -653,7 +667,10 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     if (keepNode) for (const r of items) if (r.startsWith('L')) { const l = this.getLearned(Number(r.slice(1))); if (l?.kind === 'node' && l.node !== keepNode) goneNodes.set(l.node, keepNode); }
     const moved = goneNodes.size ? this.listLearned({ kind: 'edge', status: ['accepted', 'review'], limit: 5000 })
       .filter((e) => !refs.includes(`L${e.id}`) && (goneNodes.has(e.node) || (!!e.target && goneNodes.has(e.target)))).map((e) => `L${e.id}`) : [];
+    // the facts on a node that goes move with it (a proposed one stays proposed)
+    const carried = goneNodes.size ? this.listFacts({ nodes: [...goneNodes.keys()], status: ['proposed', 'confirmed'], limit: 5000 }).map((f) => `F${f.id}`).filter((r) => !refs.includes(r)) : [];
     const before = [...refs, ...moved].map((r) => this.rSnap(r));
+    const carriedBefore = carried.map((r) => this.rSnap(r));
     for (const b of before.slice(keepIsItem ? 1 : 0)) if (b.status === 'retired' || b.status === 'rejected') throw new KnowledgeError(409, `${b.ref} is ${b.status} already`);
     const text = o.text?.trim();
     if (text !== undefined && (!text || text.length > 2000)) throw new KnowledgeError(400, 'a fact has 1 to 2000 characters');
@@ -710,9 +727,21 @@ export class RecordKnowledgeStore extends KnowledgeStore {
         this.rSetLearned(w, e.id, { node, target: target ?? null, key, version: e.version + 1, updated: now });
         this.rLhist(w, e.id, o.by, `moved with ${o.keep}: ${e.node} → ${node}${target !== e.target ? `, ${e.target} → ${target}` : ''}`, e.version + 1, { node, target });
       }
-      const after = [...refs, ...moved].map((r) => this.rSnap(r));
+      for (const r of carried) {
+        const f = this.getFact(Number(r.slice(1)))!;
+        const node = goneNodes.get(f.node)!;
+        const dup = this.duplicateOf(node, f.text);
+        if (dup && dup.id !== f.id) {
+          this.rSetFact(w, f.id, { status: 'retired', updated: now });
+          this.rHist(w, f.id, o.by, `${why}: F${dup.id} is the same there`, { ...f, status: 'retired' });
+          continue;
+        }
+        this.rSetFact(w, f.id, { node, updated: now });
+        this.rHist(w, f.id, o.by, `moved with ${o.keep}: ${f.node} → ${node}`, { text: f.text, node, status: f.status });
+      }
+      const after = [...refs, ...moved, ...carried].map((r) => this.rSnap(r));
       const res = w.insert(this.combinesT, { workspace: this.workspace, run: o.run ?? null, action: o.action, keep: o.keep ?? null, items: JSON.stringify(items), note: note ?? null,
-        before: JSON.stringify(before), after: JSON.stringify(after), at: now, by: o.by });
+        before: JSON.stringify([...before, ...carriedBefore]), after: JSON.stringify(after), at: now, by: o.by });
       return this.getCombine(Number(res.id))!;
     });
   }
@@ -836,6 +865,12 @@ export class RecordKnowledgeStore extends KnowledgeStore {
 
   override search(q: KnowledgeQuery): KnowledgeHit[] {
     if (!ftsQuery(q.text) || !q.nodes.length || q.limit <= 0) return [];
+    const t0 = process.hrtime.bigint();
+    const hits = this.find(q);
+    this.profile.searched(Number(process.hrtime.bigint() - t0) / 1000);
+    return hits;
+  }
+  private find(q: KnowledgeQuery): KnowledgeHit[] {
     const kinds = q.kinds ?? ['fact', 'chunk'];
     const kv = this.profile.kv;
     const terms = ftsQueryTerms(q.text);

@@ -5,9 +5,9 @@ import { CONFIG_SCHEMA, RECORD_SCHEMA, STATE_SCHEMA, columnDefault } from '../sr
 // wrote through planUpgrade: raise userVersion, add the step (record-upgrade.ts) and only then change the digest here.
 describe('the record schema', () => {
   it('changes only with its version', () => {
-    expect([RECORD_SCHEMA.rows.userVersion, RECORD_SCHEMA.rows.sig]).toEqual([29, '3723b652f7d3e2a7']);
+    expect([RECORD_SCHEMA.rows.userVersion, RECORD_SCHEMA.rows.sig]).toEqual([31, '8edd5050904f268a']);
     expect([RECORD_SCHEMA.config.userVersion, RECORD_SCHEMA.config.sig]).toEqual([0, '105ba0c0e027e912']);
-    expect([STATE_SCHEMA, CONFIG_SCHEMA]).toEqual([29, 1]);
+    expect([STATE_SCHEMA, CONFIG_SCHEMA]).toEqual([31, 1]);
   });
 
   it('every table has its key among its columns, and defaults that can be read', () => {

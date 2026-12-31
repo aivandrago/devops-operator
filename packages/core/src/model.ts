@@ -59,6 +59,13 @@ export interface AgentTool {
   schema: { type: 'object'; properties: Record<string, { type: 'string'; description?: string }>; required: string[]; additionalProperties: false };
   /** Map a call to a policy check. Returning undefined means the call needs no policy (pure in-process tools). */
   toCall?: (input: Record<string, string>) => Parameters<Gate>[0] | undefined;
+  /**
+   * The step journal (step-journal.ts): for a call that changes something and that the policy lets run now, its tier
+   * and where it goes; undefined for a read, a refusal or a card for a person. Only such calls are journaled.
+   */
+  journal?: (input: Record<string, string>) => { tier: string; target?: string } | undefined;
+  /** The state of the work folder a journaled call's effect depends on (step-journal.ts callState), part of its identity. */
+  journalState?: (input: Record<string, string>, signal: AbortSignal) => Promise<string | undefined>;
   run: (input: Record<string, string>, signal: AbortSignal) => Promise<{ text: string; isError?: boolean }>;
 }
 
@@ -112,6 +119,37 @@ export class QuotaError extends Error {
     super(message);
     this.name = 'QuotaError';
   }
+}
+
+/** Where a person connects Claude for the profile they are in (Connections → Add → Claude). */
+export const CLAUDE_CONNECT_LINK = '#connections/add/other/claude';
+
+/**
+ * Raised when Claude Code has no sign-in it may use in this profile ("Not logged in"), or the one it has was refused
+ * (an expired or revoked token, a wrong key). Every profile connects its own Claude (owner 2026-12-31): there is no
+ * sign-in shared across profiles, so the answer is always "connect Claude here", with the link to do it.
+ */
+export class ClaudeNotConnectedError extends Error {
+  readonly code = 'claude-not-connected';
+  readonly link = CLAUDE_CONNECT_LINK;
+  constructor(readonly reason: 'missing' | 'refused', readonly detail?: string) {
+    super(reason === 'missing'
+      ? 'Claude is not connected in this profile: connect it in Connections → Add → Claude'
+      : `Claude refused the sign-in of this profile${detail ? ` (${detail})` : ''}: connect Claude again in Connections → Add → Claude`);
+    this.name = 'ClaudeNotConnectedError';
+  }
+}
+
+/** Claude Code's own words for "no sign-in" and "the sign-in was refused", in an error or a result text. */
+const NOT_LOGGED_IN = /\bnot logged in\b|please run \/login/i;
+const REFUSED = /invalid api key|oauth token (has expired|has been revoked|is invalid)|authentication_error|invalid (x-api-key|bearer token)|\b401\b.*(unauthori[sz]ed|authentication)/i;
+
+/** The ClaudeNotConnectedError a text of Claude Code means, if it is about its sign-in. */
+export function claudeLoginError(text: string | undefined): ClaudeNotConnectedError | undefined {
+  if (!text) return undefined;
+  if (NOT_LOGGED_IN.test(text)) return new ClaudeNotConnectedError('missing');
+  const m = REFUSED.exec(text);
+  return m ? new ClaudeNotConnectedError('refused', m[0].slice(0, 80)) : undefined;
 }
 
 /** Validate a tool input against the closed string-only schema of AgentTool. */

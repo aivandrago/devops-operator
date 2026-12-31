@@ -18,6 +18,8 @@ export interface KurwaStore {
   ids(coll: string): number[];
   list(coll: string, q: { field: string; eq?: string | number; gte?: string | number; lte?: string | number; limit?: number; desc?: boolean }): number[];
   search(coll: string, q: { text?: string; terms?: string[]; vector?: Float32Array | number[]; embed?: boolean; filters?: Record<string, string | number | (string | number)[] | { gte?: number; lt?: number }>; k: number }): { id: number; score: number; bm25?: number; cos?: number }[];
+  /** The records whose words are closest to a new text, 0 to 1 (an older addon has none). */
+  alike?(coll: string, q: { terms: string[]; filters?: Record<string, string | number | (string | number)[]>; k?: number; min?: number }): { id: number; score: number }[];
   loadEmbedder(dir: string): number;
   embed(text: string): Float32Array;
   /** Give memory back after a bulk load (an older addon has none). */

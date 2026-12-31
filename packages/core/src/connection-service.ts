@@ -2,7 +2,11 @@
  * Connections → All sign-ins (SPEC §9.1.5): the credentials of this work profile, as core uses them and the dashboard
  * shows them. A value goes in and is never shown again; what comes out of here is names, public fields and test results.
  *
- * - Only someone who may approve W1 changes stores, replaces, tests or deletes a connection; each is audited by name.
+ * - Who stores, replaces or deletes a connection: the Policy's `approvers.connections`, else its W1 approvers (owner
+ *   2026-12-31); only when the Policy names neither, any person signed in. An API token needs one of those roles
+ *   itself (its name is not enough), and never acts when the Policy names nobody. Test is a read-only call: any person
+ *   of the profile runs it; a token only with the role. Each is audited by name.
+ * - A person's own sign-ins (My sign-ins, person-signins.ts) are never listed, tested, deleted or handed out from here.
  * - Core-held connections (Jira, Linear, Gitea, Claude) find their use by themselves when there is exactly one match.
  * - Agents never get one by being connected: that takes a `Credential` (W1) that names it and an Agent that is granted it.
  */
@@ -16,6 +20,7 @@ import { GiteaIssues, giteaTracker, type GiteaHttp } from './gitea-intake.js';
 import type { SlackLogin } from './slack-service.js';
 import { makeRedactor, type Redactor } from './redact.js';
 import { isPersonProvider } from './person-signins.js';
+import { CLAUDE_CONNECT_LINK } from './model.js';
 import { jiraTracker, type Tracker } from './tracker.js';
 import { parseDuration } from './watches.js';
 import type { DbLogin } from './db.js';
@@ -35,6 +40,20 @@ export interface ConnectionServiceOptions {
   fetch?: ConnFetch;
   redact?: Redactor;
   now?: () => number;
+}
+
+/** Whether this profile's model can sign in to Claude (Inbox → Needs you, the banners, Settings → AI → Models). */
+export interface ClaudeStatus {
+  /** connected: a sign-in is there (not yet refused); none: nothing to sign in with; refused: Claude Code refused it. */
+  state: 'connected' | 'none' | 'refused';
+  /** Where the sign-in comes from: the profile's own stored connection, or core's environment (an install of one person). */
+  via: 'connection' | 'environment' | 'none';
+  route: string;
+  connection?: string;
+  why?: string;
+  at?: number;
+  /** Where a person connects Claude for this profile. */
+  link: string;
 }
 
 export interface ConnectionView extends Connection {
@@ -68,18 +87,25 @@ export class ConnectionService implements ConnectionSecrets {
   }
 
   /**
-   * The people who may change connections: anyone signed in, unless the workspace's Policy lists `approvers.connections`
-   * (names or roles); then only those.
+   * The people who may change connections (connectionChangers): the Policy's `approvers.connections`, else its W1
+   * approvers (names or roles); anyone signed in only when it names neither. `token`: the caller is an API token (or a
+   * session opened with one): it needs one of the roles itself, and nothing is open to it.
    */
-  private allow(by: string, roles: string[]): void {
+  private allow(by: string, roles: string[], o: CallerKind = {}): void {
     const allowed = connectionChangers(this.o.catalogue(), this.o.workspace);
+    if (o.token) {
+      if (!allowed.length || !roles.some((r) => allowed.includes(r))) {
+        throw Object.assign(new Error(`the API token ${by} may not change connections: ${allowed.length ? `it needs the role ${allowed.join(' or ')}` : 'the Policy names no connections or W1 approvers, so only people may'}`), { code: 'forbidden' });
+      }
+      return;
+    }
     if (allowed.length && ![by, ...roles].some((r) => allowed.includes(r))) {
       throw Object.assign(new Error(`${by} may not change connections (${allowed.join(', ')} may)`), { code: 'forbidden' });
     }
   }
 
-  save(i: { name: string; provider: string; fields: Record<string, unknown> }, by: string, roles: string[] = []): ConnectionView {
-    this.allow(by, roles);
+  save(i: { name: string; provider: string; fields: Record<string, unknown> }, by: string, roles: string[] = [], o: CallerKind = {}): ConnectionView {
+    this.allow(by, roles, o);
     const p = provider(i.provider);
     if (!p) throw new Error(`unknown provider "${i.provider}" (one of ${PROVIDERS.map((x) => x.id).join(', ')})`);
     const old = this.o.connections.get(i.name);
@@ -90,20 +116,20 @@ export class ConnectionService implements ConnectionSecrets {
     return this.view(c);
   }
 
-  /** Throws unless this person may change connections (anyone signed in, unless the Policy lists approvers.connections). */
-  mayChange(by: string, roles: string[] = []): void { this.allow(by, roles); }
+  /** Throws unless this caller may change connections (approvers.connections, else W1; see allow). */
+  mayChange(by: string, roles: string[] = [], o: CallerKind = {}): void { this.allow(by, roles, o); }
 
   /**
    * A new ed25519 key pair made in dop for an ssh connection: the private key goes into the encrypted store at once and
    * is never shown; what comes back is public (the key line, its fingerprint, the authorized_keys line).
    */
-  sshKeygen(name: string, by: string, roles: string[] = [], egress?: string): { name: string; connection: ConnectionView; publicKey: string; fingerprint: string; authorizedKeys: string; trustedCa: string } {
-    this.allow(by, roles);
+  sshKeygen(name: string, by: string, roles: string[] = [], egress?: string, o: CallerKind = {}): { name: string; connection: ConnectionView; publicKey: string; fingerprint: string; authorizedKeys: string; trustedCa: string } {
+    this.allow(by, roles, o);
     if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) throw new Error('the name is lower case letters, digits and dashes');
     const old = this.o.connections.get(name);
     if (old) throw new Error(`there is a connection ${name} already: choose another name, or delete it first`);
     const k = generateSshKey(`devops-operator-${this.o.workspace}-${name}`);
-    const c = this.save({ name, provider: 'ssh', fields: { privateKey: k.privateKey } }, by, roles);
+    const c = this.save({ name, provider: 'ssh', fields: { privateKey: k.privateKey } }, by, roles, o);
     this.o.store.audit({ actor: by, kind: 'connection.ssh-keygen', data: { workspace: this.o.workspace, name, fingerprint: k.fingerprint } });
     return { name, connection: c, publicKey: k.publicKey, fingerprint: k.fingerprint, authorizedKeys: authorizedKeysLine(k.publicKey, egress), trustedCa: k.publicKey };
   }
@@ -117,8 +143,8 @@ export class ConnectionService implements ConnectionSecrets {
     return { name, publicKey: pub, fingerprint: c.public.fingerprint ?? '', authorizedKeys: authorizedKeysLine(pub, egress), trustedCa: pub };
   }
 
-  remove(name: string, by: string, roles: string[] = []): void {
-    this.allow(by, roles);
+  remove(name: string, by: string, roles: string[] = [], o: CallerKind = {}): void {
+    this.allow(by, roles, o);
     const c = this.o.connections.get(name);
     if (!c) throw new Error(`no connection "${name}"`);
     if (c.provider === 'hyperhands') throw new Error('the Hyperhands service is disconnected on its own page (Connections → All sign-ins → Hyperhands service)');
@@ -129,9 +155,9 @@ export class ConnectionService implements ConnectionSecrets {
     this.o.store.audit({ actor: by, kind: 'connection.deleted', data: { workspace: this.o.workspace, name, provider: c.provider } });
   }
 
-  /** One read-only call to the service with the stored credential. */
-  async test(name: string, by: string, roles: string[] = []): Promise<{ ok: boolean; note: string }> {
-    this.allow(by, roles);
+  /** One read-only call to the service with the stored credential: any person of the profile; an API token with the role. */
+  async test(name: string, by: string, roles: string[] = [], o: CallerKind = {}): Promise<{ ok: boolean; note: string }> {
+    if (o.token) this.allow(by, roles, o);
     return this.check(name, by);
   }
 
@@ -195,6 +221,13 @@ export class ConnectionService implements ConnectionSecrets {
   // ---------------------------------------------------------------- for core
   /** The root secret of a connection for a credential of this type. */
   secret(name: string, type: CredentialType, usedFor: string): string {
+    // a person's own sign-in (jira-user, slack-user, any later person kind) never becomes a Credential: refused by name,
+    // before anything is decrypted, not by the accident that the provider table gives those kinds no credential type
+    const row = this.o.connections.get(name);
+    if (row && (isPersonProvider(row.provider) || row.provider === 'import-staged')) {
+      this.o.store.audit({ actor: 'core', kind: 'connection.refused', data: { workspace: this.o.workspace, name, provider: row.provider, for: usedFor, why: 'not a shared connection' } });
+      throw Object.assign(new Error(`connection ${name} is not a shared connection: a person's own sign-in or a row dop keeps for itself never becomes a Credential`), { code: 'forbidden' });
+    }
     const c = this.o.connections.open(name);
     const p = provider(c.provider);
     if (!p?.types.includes(type)) throw new Error(`connection ${name} is ${p?.title ?? c.provider}: a ${type} credential cannot use it`);
@@ -301,12 +334,58 @@ export class ConnectionService implements ConnectionSecrets {
     return (cat.find('ModelConfig', ws?.spec.model ?? '', this.o.workspace)?.resource as ModelConfig | undefined)?.spec;
   }
 
+  /**
+   * The stored Claude connection the model of this profile signs in with. A profile without a ModelConfig (an empty new
+   * profile) uses its one Claude connection, of either route: connecting Claude is all such a profile needs.
+   */
   private claudeConnection(): string | undefined {
     const m = this.model();
-    if (!m || (m.route !== 'api' && m.route !== 'subscription')) return undefined;
+    const claude = this.o.connections.list().filter((c) => c.provider === 'claude');
+    if (!m) return claude.length === 1 ? claude[0]!.name : undefined;
+    if (m.route !== 'api' && m.route !== 'subscription') return undefined;
     if (m.credential) return (this.o.catalogue().find('Credential', m.credential, this.o.workspace)?.resource as Credential | undefined)?.spec.source?.store;
-    const hits = this.o.connections.list().filter((c) => c.provider === 'claude' && c.public.route === m.route);
+    const hits = claude.filter((c) => c.public.route === m.route);
     return hits.length === 1 ? hits[0]!.name : undefined;
+  }
+
+  /** The last sign-in problem Claude Code reported in this profile, until a call answers or the connection changes. */
+  private claudeRefused?: { at: number; reason: 'missing' | 'refused'; why: string; connection?: string; version?: number };
+
+  /** When a Claude call of this profile last answered without its own connection (a sign-in core cannot see works). */
+  private claudeOkAt?: number;
+
+  /** Claude Code said it has no sign-in or refused this profile's (undefined: a call answered). For claudeStatus. */
+  noteClaudeSignIn(e: { reason: 'missing' | 'refused'; message: string } | undefined): void {
+    // an answer without a connection of this profile: a sign-in core cannot see works (a local Claude Code login)
+    if (!e) { this.claudeRefused = undefined; this.claudeOkAt = this.claudeConnection() ? undefined : this.now(); return; }
+    const name = this.claudeConnection();
+    const c = name ? this.o.connections.get(name) : undefined;
+    this.claudeRefused = { at: this.now(), reason: e.reason, why: e.message, ...(c ? { connection: c.name, version: c.version } : {}) };
+  }
+
+  /**
+   * Whether the model of this profile can sign in to Claude, without a call: its own stored connection, credentials in
+   * core's environment (an install of one person: dop local up), or neither. A sign-in Claude Code refused since the
+   * connection last changed is `refused`. Every profile connects its own Claude: one profile's connection is never
+   * another's (owner 2026-12-31).
+   */
+  claudeStatus(env: NodeJS.ProcessEnv = process.env): ClaudeStatus {
+    let name: string | undefined;
+    let problem: string | undefined;
+    try { name = this.claudeConnection(); if (name && this.has(name)) this.claudeEnv(); } catch (e) { problem = (e as Error).message; }
+    const c = name && this.has(name) ? this.o.connections.get(name) : undefined;
+    const m = this.model();
+    const route = m?.route ?? (c ? (c.public.route as 'subscription' | 'api' | undefined) : undefined) ?? 'subscription';
+    const envRoute = route === 'api' ? !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) : route === 'subscription' ? !!env.CLAUDE_CODE_OAUTH_TOKEN : route === 'bedrock' ? !!env.CLAUDE_CODE_USE_BEDROCK : !!env.CLAUDE_CODE_USE_VERTEX;
+    const via: ClaudeStatus['via'] = c ? 'connection' : envRoute || route === 'bedrock' || route === 'vertex' || this.claudeOkAt ? 'environment' : 'none';
+    const r = this.claudeRefused;
+    // a refusal counts until the connection it was about changes (a new token is a new version)
+    const stillRefused = r && (!c || (r.connection === c.name && r.version === c.version));
+    const link = CLAUDE_CONNECT_LINK;
+    if (problem) return { state: 'refused', via, route, ...(c ? { connection: c.name } : {}), why: problem, link };
+    if (stillRefused) return { state: r.reason === 'missing' && via === 'none' ? 'none' : 'refused', via, route, ...(c ? { connection: c.name } : {}), why: r.why, at: r.at, link };
+    if (via === 'none') return { state: 'none', via, route, why: 'Claude is not connected in this profile', link };
+    return { state: 'connected', via, route, ...(c ? { connection: c.name } : {}), link };
   }
 
   /** A static credential of this workspace for another agent (ToolServer `credential` and `deliver`), with its version. */
@@ -541,7 +620,8 @@ export class ConnectionService implements ConnectionSecrets {
     const name = this.claudeConnection();
     if (!name || !this.has(name)) return {};
     const key = this.secret(name, 'anthropic-api', 'the model');
-    const route = this.model()!.route;
+    // no ModelConfig: the connection's own kind of key decides
+    const route = this.model()?.route ?? claudeRoute(key);
     if (claudeRoute(key) !== route) throw new Error(`connection ${name} is ${claudeRoute(key) === 'api' ? 'an API key (billed per token)' : 'a subscription token'}, but the ModelConfig route is ${route}`);
     return route === 'api' ? { ANTHROPIC_API_KEY: key } : { CLAUDE_CODE_OAUTH_TOKEN: key };
   }
@@ -567,8 +647,12 @@ function intakeTrackerOf(s: Intake['spec'], auth: () => Promise<string>, common:
 }
 
 /** Names or roles that may change connections in a workspace (Policy `approvers.connections`); empty means anyone signed in. */
+/** Who may change connections: the Policy's `approvers.connections`, else its W1 approvers; empty when it names neither. */
 export function connectionChangers(cat: Catalogue, workspace: string): string[] {
   const ws = cat.find('Workspace', workspace)?.resource as Workspace | undefined;
-  const pol = cat.find('Policy', ws?.spec.policy ?? 'default', workspace)?.resource as { spec: { approvers?: { connections?: string[] } } } | undefined;
-  return pol?.spec.approvers?.connections ?? [];
+  const pol = cat.find('Policy', ws?.spec.policy ?? 'default', workspace)?.resource as { spec: { approvers?: { connections?: string[]; W1?: string[] } } } | undefined;
+  return pol?.spec.approvers?.connections ?? pol?.spec.approvers?.W1 ?? [];
 }
+
+/** Who calls: `token` for an API token or a dashboard session opened with one (not a person who typed a code). */
+export interface CallerKind { token?: boolean }

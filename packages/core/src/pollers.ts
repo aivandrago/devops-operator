@@ -147,6 +147,13 @@ export interface PollerRow {
   link: { href: string; label: string } | null;
   last: { at: number; ok: boolean; read: number; error: string | null } | null;
   today: { runs: number; errors: number; read: number; byCode: number; byModel: number; tokens: number; saved: number };
+  /**
+   * Intakes only: what a person means by "tickets". `today.read` adds up every open ticket of every look (two open
+   * tickets looked at once a minute make thousands a day), so the pages show these instead: `open` the tickets its last
+   * good look found (null before one), `newToday` the tickets seen for the first time today (each one is taken once:
+   * the dedup of the intake hands a key on only the first time, so the day's handed-on count is a count of distinct keys).
+   */
+  tickets?: { open: number | null; newToday: number };
   estimate: { perRun: number; perItem: number };
   /** From the ring of its last runs (at most 50): the median time of a run (null when no run was timed) and when one last failed. */
   recent: { medianMs: number | null; timed: number; lastErrorAt: number | null };
@@ -381,13 +388,16 @@ export class Pollers {
         const share = handed ? t.byModel / handed : 1 / peers.length;
         tokens = Math.round(usage.get(d.usage)! * share);
       }
+      const ring = this.o.store.pollerRuns(d.id);
+      const good = d.kind === 'intake' ? ring.find((r) => r.ok && r.run !== false) : undefined;
       return {
         id: d.id, name: d.name, service: d.service, kind: d.kind, unit: d.unit,
         on: st.on, why: st.why ?? null, warn: st.warn === true, everyMs: d.everyMs ?? null, every: d.every ?? null, link: d.link ?? null,
         last: s ? { at: s.last.at, ok: s.last.ok, read: s.last.read, error: s.last.error ?? null } : null,
         today: { ...t, tokens, saved: savedTokens(d, t) },
+        ...(d.kind === 'intake' ? { tickets: { open: good ? good.read : s && s.last.ok ? s.last.read : null, newToday: t.byModel } } : {}),
         estimate: { perRun, perItem },
-        recent: recentOf(this.o.store.pollerRuns(d.id)),
+        recent: recentOf(ring),
         where: this.where?.of(d) ?? { at: 'inline' },
         next: s && d.everyMs ? s.last.at + d.everyMs : null,
         run: (() => { const no = this.cannot(d); return { can: !no, why: no ?? null, asked: this.asked.get(d.id) ?? null }; })(),

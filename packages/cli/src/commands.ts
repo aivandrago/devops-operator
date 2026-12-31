@@ -150,6 +150,9 @@ the terminal client of a remote dop (also in the small dop binary, docs/tui.md):
                                            user may use; answers only for what you shared, each request audited)
   dop watch claude|file|run|token|install  your own coding agents, live in a work item's Terminal (metadata only,
                                            redacted; docs/watch.md)
+  dop link [<context>] [--offer <id,…>]    your credentials stay on your laptop: offer kube contexts, AWS profiles,
+                                           gcloud, gh/glab, ssh Hosts by name; your tasks' commands with them run
+                                           there, only the result goes to dop; Ctrl+C ends it (docs/link.md)
   dop version [--json]                     version, commit and build date
   dop update [--check] [--yes] [--version <x.y.z>] [--channel stable|edge]   the single binary to the newest release
                                            (checked as install.sh does); the npm package and the image say how instead

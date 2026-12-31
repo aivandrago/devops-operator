@@ -145,12 +145,18 @@ describe.runIf(!!PW)('templates in the browser', () => {
       expect(await page.locator('[data-tree-empty] [data-knowledge-template]').count()).toBe(3);
       await shot(page, 'knowledge-empty-templates');
       await page.click('[data-knowledge-template=knowledge-small-company]');
-      await page.waitForSelector('[data-summary] [data-plan-item="Service/shop"]');
-      await page.fill('#ktplform [data-input=company]', 'globex');
+      await page.waitForSelector('#ktplform [data-input=companyTitle]');
       await page.fill('#ktplform [data-input=companyTitle]', 'Globex');
-      await page.fill('#ktplform [data-input=repo1]', 'globex/billing');
       await page.waitForSelector('[data-summary] [data-plan-item="OrgUnit/globex"]');
-      expect(await page.locator('[data-summary] [data-starter-fact]').count()).toBe(6);
+      // the rest is folded and optional: a team, two services, the starter facts
+      await page.click('[data-ktpl-more] > summary');
+      await page.fill('#ktplform [data-input=teamTitle]', 'Platform team');
+      await page.fill('#ktplform [data-input=service1]', 'billing');
+      await page.fill('#ktplform [data-input=repo1]', 'globex/billing');
+      await page.fill('#ktplform [data-input=service2]', 'shop');
+      await page.check('#ktplform [data-input=facts]');
+      await page.waitForSelector('[data-summary] [data-plan-item="Service/shop"]');
+      await page.waitForFunction(() => document.querySelectorAll('[data-summary] [data-starter-fact]').length === 6);
       expect(await page.textContent('[data-summary] [data-starter-facts]')).toContain('[to fill:');
       // a wrong name is marked, then fixed
       await page.fill('#ktplform [data-input=team]', 'Platform Team');
@@ -183,6 +189,7 @@ describe.runIf(!!PW)('templates in the browser', () => {
       await page.waitForSelector('#ktplform [data-input=team]');
       expect(await page.inputValue('#ktplform [data-input=team]')).toBe('platform');
       await page.fill('#ktplform [data-input=name]', 'mailer');
+      await page.click('[data-ktpl-more] > summary');
       await page.fill('#ktplform [data-input=title]', 'Mailer');
       await page.waitForSelector('[data-summary] [data-plan-item="Service/mailer"][data-action=create]');
       await page.click('[data-knowledge-make]');

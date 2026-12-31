@@ -32,6 +32,7 @@ import { connect, helper } from './connect-cmd.js';
 import { local, localUp } from './local-kit.js';
 import { selfUpdate } from './update.js';
 import { watch } from './watch.js';
+import { linkCommand } from './link.js';
 
 async function version(rest: string[], io: Io): Promise<number> {
   const { buildInfo, buildLine } = await import('@devops-operator/core');
@@ -72,7 +73,7 @@ export const LOCAL: Record<string, Cmd> = {
 const NO_FLAT = new Set(['down', 'status', 'ps', 'logs', 'admin', 'run', 'compose', 'dir', 'update']);
 export const TOP: Record<string, Cmd> = {
   // the terminal client of a remote dop (docs/tui.md); the same commands as the small `dop` binary
-  login, logout, whoami, tui, contexts, use, profile, knowledge, cluster, clusters: cluster, version, discover, watch, connect, helper,
+  login, logout, whoami, tui, contexts, use, profile, knowledge, cluster, clusters: cluster, version, discover, watch, link: linkCommand, connect, helper,
   // the single binary replaces itself; the npm package and the image say how they are updated (docs/upgrade.md)
   update: (rest, io) => selfUpdate(rest, { io }),
   // resources and work of a dop

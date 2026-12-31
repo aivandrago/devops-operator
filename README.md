@@ -61,6 +61,7 @@ More diagrams (a ticket's life, trust boundaries, laptop and Kubernetes): [docs/
 - [Settings](docs/settings.md): connections, what is read, resources, from dry-run to assisted.
 - [Sign-in](docs/sign-in.md): people with a code, tokens, `DOP_TOKEN`, no sign-in.
 - [In a terminal](docs/tui.md): `dop login` and `dop tui`, the terminal app of a remote dop.
+- [dop link](docs/link.md): your own kube contexts, AWS profiles, gh and ssh Hosts stay on your laptop; your tasks' commands with them run there.
 - [Tasks from Gitea](docs/gitea-tasks.md): label an issue `dop`; dop plans, works in a sandbox and opens a pull request.
 - [MCP server](docs/mcp.md): dop as an MCP server, so Claude Code or any MCP client can read a profile's work and add to its intake.
 - [Releases and signatures](docs/release.md), [upgrades](docs/upgrade.md), [backups](docs/backup.md), [licence](docs/licence.md), [changelog](CHANGELOG.md).

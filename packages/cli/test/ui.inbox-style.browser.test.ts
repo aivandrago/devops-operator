@@ -711,7 +711,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await sample(page, 12);
     // a small knowledge tree for the Knowledge preview
     await fetch(`${w.url}/api/templates/knowledge/apply`, { method: 'POST', headers: { Authorization: `Bearer ${w.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: 'knowledge-small-company', inputs: { company: 'acme', companyTitle: 'ACME', repo1: 'acme/billing' } }) }).catch(() => null);
+      body: JSON.stringify({ id: 'knowledge-small-company', inputs: { company: 'acme', companyTitle: 'ACME', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'acme/billing', service2: 'shop', repo2: 'acme/shop', facts: true } }) }).catch(() => null);
     await signIn(page, w.url, w.token);
     await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
     const look = (theme: string) => (theme === 'dark' ? 'dusk' : theme === 'haze' ? 'haze' : 'light');

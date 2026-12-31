@@ -18,6 +18,7 @@ import { RecordKnowledgeStore } from './record-knowledge.js';
 import { RecordProfile } from './record-profile.js';
 import { RecordStateStore } from './record-state.js';
 import { hashId } from './store-rows.js';
+import { profileMaster } from './profile-key.js';
 
 const NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const LINKS = 'row.x.knowledge_kb_links';
@@ -64,7 +65,9 @@ export function renameInRecord(dir: string, from: string, to: string, o: ConfigR
     const master = lazy(() => {
       const m = o.masterKey?.();
       if (!m || m.length !== 32) throw new Error('the profile has stored connections or people who sign in with a code: the key of the credential store is needed to rename it');
-      return m;
+      // a profile with a key of its own (profile-key.ts): its secrets derive from that key, which a rename keeps
+      const meta = p.config.t('meta');
+      return profileMaster({ meta: (k) => { const r = meta.get(k); return r ? String(r.value) : undefined; } }, () => m)(false)!;
     });
     moveTables(p.config, config, (t, r) => configRow(t.name, r, from, to, master), from, to);
     if (o.workspaceDoc) layWorkspace(p.config, config, from, to, o);

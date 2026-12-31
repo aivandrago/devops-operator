@@ -91,7 +91,7 @@ export const COMPONENTS: ComponentContract[] = [
       writes: { status: 'meets', how: 'The only writer of a profile\'s state: the writer lease, every write fenced by it; a second core opens read only.', where: ['docs/SPEC.md: This is the **writer role**'] },
       failSafe: { status: 'meets', how: 'The store away: writes fail closed (503), reads go on from the caches; a lost lease stops writing at once.', where: ['docs/SPEC.md: **Fail closed.** The store away'] },
       scaling: { status: 'meets', how: 'One replica, strategy Recreate: never two writers.', where: ['kubernetes/base/core.yaml: strategy: { type: Recreate }'] },
-      limits: { status: 'meets', how: 'Requests and limits in its manifest; every model call within Spend (usdPerDay, the profile budget) and the kill switch.', where: ['kubernetes/base/core.yaml: limits: { cpu: "1", memory: 768Mi }'] },
+      limits: { status: 'meets', how: 'Requests and limits in its manifest; every model call within Spend (usdPerDay, the profile budget) and the kill switch.', where: ['kubernetes/base/core.yaml: limits: { cpu: "1", memory: 2Gi }'] },
       health: { status: 'meets', how: 'GET /api/session for the probes; GET /api/health for the parts (components: pollers, receivers, workers, remote pool, cluster agents, store; the kill switch); dop doctor for the install.', where: ['kubernetes/base/core.yaml: readinessProbe: { httpGet: { path: /api/session', 'packages/core/src/components.ts: export function componentsHealth'] },
       stop: { status: 'meets', how: 'The kill switch stops every running step and starts nothing new; scaled to 0 nothing runs (the components wait or end).', where: ['packages/core/src/api.ts: The kill switch on'] },
     },

@@ -63,7 +63,7 @@ export async function pollerCluster(io: Io, ws: string | undefined, env: NodeJS.
     const mod = createRequire(import.meta.url)(st.clusterClientPath(env)) as { open(o: Record<string, unknown>): Promise<import('@devops-operator/core').PollerCluster>; clusterFeatures?: string[] };
     if ((cfg.tls && !(mod.clusterFeatures ?? []).includes('tls')) || (cfg.token && !(mod.clusterFeatures ?? []).includes('token'))) throw new Error('this store module\'s cluster client has no TLS or token: TLS or a token was asked for');
     const client = await mod.open({ cluster: cfg.addrs, timeoutMs: Math.min(cfg.timeoutMs, 2000), retryMs: cfg.timeoutMs, ...(cfg.tls ? { tls: cfg.tls } : {}), ...(cfg.token ? { token: cfg.token } : {}) });
-    const ns = cfg.ns === 'none' || !ws ? '' : `${ws.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40)}.`;
+    const ns = cfg.ns === 'none' || !ws ? '' : `${st.namespaceName(ws)}.`;
     return { client, ns };
   } catch (e) {
     io.err(`DOP_POLLERS_CLUSTER=on: the store cluster cannot be opened (${String((e as Error).message).split('\n')[0]}); core decides alone`);

@@ -366,8 +366,8 @@ export class RecordDb {
   private unsure?: Tx;
   private lastSettled = false;
   readonly meta: string;
-  /** How many transactions were committed, and the time they took (µs), for Health. */
-  readonly stats = { txns: 0, ops: 0, us: 0, conflicts: 0, readBacks: 0, failures: 0 };
+  /** How many transactions were committed, and the time they took (µs), for Health; `maxUs`: the slowest since the history last looked. */
+  readonly stats = { txns: 0, ops: 0, us: 0, maxUs: 0, conflicts: 0, readBacks: 0, failures: 0 };
   readonly defs: RecordPart & { tables: RecordTableDef[] };
   constructor(readonly kv: KurwaStore, readonly part: 'rows' | 'config', private readonly o: RecordDbOptions = {}) {
     if (typeof kv.txn !== 'function' || typeof kv.listIndex !== 'function') throw new StateError('the store module has no transactions or ordered indexes: use a newer one', 'invalid');
@@ -587,7 +587,9 @@ export class RecordDb {
       if (r.ok) {
         this.stats.txns++;
         this.stats.ops += w.ops.length;
-        this.stats.us += Number(process.hrtime.bigint() - t0) / 1000;
+        const us = Number(process.hrtime.bigint() - t0) / 1000;
+        this.stats.us += us;
+        this.stats.maxUs = Math.max(this.stats.maxUs, us);
         this.apply(w);
         return out;
       }

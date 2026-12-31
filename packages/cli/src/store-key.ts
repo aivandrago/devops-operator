@@ -41,3 +41,17 @@ export function storeKey(path: string | undefined, dataDir: string, env: NodeJS.
     return key;
   };
 }
+
+/**
+ * The seal of one profile file of sign-ins (core FileSeal, owner 2026-12-31): the store key, and the mark that it was
+ * sealed in the profile's config meta (`mark`, outside the file it guards). `writer`: serve only; a command never
+ * marks a file sealed (it may run with another key, or none).
+ */
+export function fileSeal(key: (create: boolean) => Buffer | undefined, config: { meta(k: string): string | undefined; setMeta(k: string, v: string): void }, mark: string, writer = true) {
+  // `key`: the profile's own (state profileMaster over the store key, issue 574), so a seal holds in this profile only
+  return { key: () => key(false), sealed: () => config.meta(mark) === '1', markSealed: () => config.setMeta(mark, '1'), writer };
+}
+
+/** The marks of the sealed files: the tokens' (api-tokens.json kept its mark of #581), and the people file's. */
+export const tokensSealMark = (file: string) => `tokens.sealed/${file}`;
+export const USERS_SEAL_MARK = 'users.sealed/api-users.json';

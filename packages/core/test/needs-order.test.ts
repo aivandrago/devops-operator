@@ -8,7 +8,7 @@ import { NEED_GROUPS, compareNeeds, isProdEnv, needGroup, needOrderView, needSor
 describe('the order of Needs you', () => {
   it('groups: approve, answer, other, knowledge', () => {
     expect(NEED_GROUPS).toEqual(['approve', 'answer', 'other', 'knowledge']);
-    for (const s of ['approvals', 'config', 'ssh', 'sql', 'issues', 'profiles', 'clicreds']) expect(needGroup(s), s).toBe('approve');
+    for (const s of ['approvals', 'config', 'ssh', 'sql', 'issues', 'profiles', 'clicreds', 'claude']) expect(needGroup(s), s).toBe('approve');
     for (const s of ['decisions', 'questions', 'clarify', 'playbook']) expect(needGroup(s), s).toBe('answer');
     for (const s of ['blocked', 'outbox', 'security', 'credsfile', 'workyou', 'something-new']) expect(needGroup(s), s).toBe('other');
     expect(needGroup('knowledge')).toBe('knowledge');

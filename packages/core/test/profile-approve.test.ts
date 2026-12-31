@@ -51,10 +51,10 @@ describe('profile proposals: the tier', () => {
 describe('profile proposals: who approves', () => {
   it('a new empty profile: its author approves it, and so does anyone signed in, also without the W1 role', async () => {
     const { m, store, started } = world();
-    const p = m.propose('create', { name: 'awds', title: 'A' }, anna, yes);
+    const p = m.propose('create', { name: 'cloud', title: 'A' }, anna, yes);
     expect(p).toMatchObject({ status: 'proposed', tier: 'now', approvers: [] });
-    expect(await m.approve(p.id, anna)).toMatchObject({ status: 'approved', op: 'create', name: 'awds' });
-    expect(started).toEqual(['awds']);
+    expect(await m.approve(p.id, anna)).toMatchObject({ status: 'approved', op: 'create', name: 'cloud' });
+    expect(started).toEqual(['cloud']);
     expect(store.auditOf(['profile.approved']).at(-1)).toMatchObject({ actor: 'anna', data: { id: p.id, proposedBy: 'anna', self: true, tier: 'now' } });
     const q = m.propose('create', { name: 'other', title: 'O' }, anna, yes);
     expect(await m.approve(q.id, carl)).toMatchObject({ status: 'approved' });
@@ -84,7 +84,7 @@ describe('profile proposals: who approves', () => {
 
   it('an MCP token or a Hyperhands seat never approves, not even an empty profile', async () => {
     const { m } = world();
-    const p = m.propose('create', { name: 'awds', title: 'A' }, anna, yes);
+    const p = m.propose('create', { name: 'cloud', title: 'A' }, anna, yes);
     await expect(m.approve(p.id, { name: 'mcp:bot', roles: [], profile: 'acme' })).rejects.toThrow('never by an MCP token');
     await expect(m.approve(p.id, { name: 'hyperhands:s1', roles: ['platform-lead'], profile: 'acme' })).rejects.toThrow('never by an MCP token');
     await expect(m.approve(p.id, { name: 'x', roles: ['mcp:any'], profile: 'acme' })).rejects.toThrow('never by an MCP token');

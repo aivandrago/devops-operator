@@ -35,6 +35,14 @@ export interface TemplateInput {
   /** A regular expression the value matches in full, and what to say when it does not. */
   pattern?: string;
   patternHint?: string;
+  /** Left empty, it is made from this other input: a short name of it (a `name` input), or the same text. */
+  from?: string;
+  /** Filled in, it needs this other input too (a service needs its team). */
+  requires?: string;
+  /** A knowledge template's optional part: the form folds it under "Add more now (optional)", under this heading. */
+  section?: string;
+  /** Shown in the empty field as "e.g. …". */
+  example?: string;
 }
 
 /** Another resource a template uses: made from `template` when the workspace has none of that name. */
@@ -64,6 +72,11 @@ export interface Template {
 
 /** A condition on an input: it has this value (`is`), or it is filled in at all (`set: true`) or left empty (`set: false`). */
 export interface When { input: string; is?: string; set?: boolean }
+
+/** A short name from a title: lower case letters, digits and dashes ("ACME Corp." → acme-corp); empty when nothing is left. */
+export function shortName(s: string): string {
+  return s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 63).replace(/-+$/, '');
+}
 
 export interface PackItem { template: string; inputs?: Record<string, InputValue>; when?: When }
 
@@ -104,6 +117,8 @@ export interface KnowledgeFact { node: string; text: string; always?: boolean; w
 /**
  * A knowledge template (the Knowledge page): OrgUnits and Services made from org templates, and starter facts that are
  * placeholders, never invented facts. `company` is offered while the tree is empty, `team` on a team ("Add a service").
+ * Only what the top node needs is asked for; every other part is optional, and a part left empty makes nothing: an item
+ * whose name is left empty is not made, nor a fact on its node. A bool input named `facts` turns the starter facts on.
  */
 export interface KnowledgeTemplate {
   id: string;
@@ -222,7 +237,16 @@ export function loadTemplates(dir: string = TEMPLATES_DIR): TemplateCatalogue {
       if (!TO_FILL.test(f.text)) errors.push(`${at}.facts[${j}]: a starter fact has a [to fill: …] part (it is a placeholder, not a fact)`);
     }
     if (knowledge.some((o) => o.id === k.id)) errors.push(`${at}: id ${k.id} twice`);
-    knowledge.push({ id: k.id, scope: k.scope, title: k.title, description: k.description ?? '', tags: k.tags ?? [], inputs: asInputs(k.inputs, at, errors), items: k.items, facts });
+    const inputs = asInputs(k.inputs, at, errors);
+    // only the top node is asked for: an input the first item does not use is optional (owner 2026-12-31)
+    const top = JSON.stringify(k.items[0]?.inputs ?? {});
+    for (const i of inputs) {
+      const used = new RegExp(`\\$\\{\\{\\s*${i.name}\\s*\\}\\}`).test(top);
+      if (!i.optional && !used) errors.push(`${at}: ${i.name} is not needed for the top node, so it is optional`);
+      if (i.section && !i.optional && !i.from) errors.push(`${at}: ${i.name} is under "${i.section}" (folded), so it is optional or made from another input`);
+      for (const ref of [i.from, i.requires]) if (ref && !inputs.some((o) => o.name === ref)) errors.push(`${at}: ${i.name} names ${ref}, which is not one of its inputs`);
+    }
+    knowledge.push({ id: k.id, scope: k.scope, title: k.title, description: k.description ?? '', tags: k.tags ?? [], inputs, items: k.items, facts });
   }
   return { templates, packs, profiles, profileChoices, knowledge, errors };
 }
@@ -241,6 +265,16 @@ export function withDefaults(inputs: TemplateInput[], given: Record<string, unkn
     if (typeof v === 'string' && i.type !== 'text') v = v.trim();
     out[i.name] = v as InputValue | undefined;
   }
+  // an input left empty is made from the one it comes from (twice: a title from a name made from a title)
+  for (let n = 0; n < 2; n++) {
+    for (const i of inputs) {
+      if (!i.from || !empty(out[i.name])) continue;
+      const src = out[i.from];
+      if (typeof src !== 'string' || !src.trim()) continue;
+      const v = i.type === 'name' || i.type === 'ref' ? shortName(src) : src.trim();
+      if (v) out[i.name] = v;
+    }
+  }
   return out;
 }
 
@@ -251,7 +285,16 @@ export function inputProblems(inputs: TemplateInput[], values: Record<string, In
   const out: Record<string, string> = {};
   for (const i of inputs) {
     const v = values[i.name];
-    if (empty(v)) { if (!i.optional) out[i.name] = 'Fill this in.'; continue; }
+    if (empty(v)) {
+      const src = i.from ? values[i.from] : undefined;
+      if (!i.optional) out[i.name] = i.from && typeof src === 'string' && src.trim() ? 'Give it a short name: lower case letters, digits and dashes.' : 'Fill this in.';
+      continue;
+    }
+    if (i.requires && empty(values[i.requires])) {
+      const r = inputs.find((x) => x.name === i.requires);
+      out[i.name] = `Fill in "${r ? r.label : i.requires}" too: this belongs to it.`;
+      continue;
+    }
     const t = i.type ?? 'text';
     if ((t === 'name' || t === 'ref') && (typeof v !== 'string' || !NAME.test(v))) out[i.name] = 'Lower case letters, digits and dashes, e.g. platform-tools.';
     else if (t === 'number' && (typeof v !== 'number' || Number.isNaN(v))) out[i.name] = 'A number.';
@@ -363,11 +406,16 @@ export function packItems(p: Pick<Pack, 'inputs' | 'items'>, given: Record<strin
 /** A knowledge template with these inputs: its items (as a pack's) and its starter facts with the inputs put in. */
 export function knowledgeItems(k: KnowledgeTemplate, given: Record<string, unknown> = {}) {
   const r = packItems(k, given);
+  // a part left empty makes nothing: an item without its name is not made (the org template's default is never used)
+  const kept = k.items.filter((x) => holds(x.when, r.values));
+  r.items = r.items.filter((it, i) => !(kept[i]?.inputs && 'name' in kept[i]!.inputs!) || !empty(it.inputs.name));
   const facts: { node: string; text: string; always: boolean }[] = [];
-  for (const f of k.facts) {
+  const factsOn = !k.inputs.some((i) => i.name === 'facts') || r.values.facts === true;
+  for (const f of factsOn ? k.facts : []) {
     if (!holds(f.when, r.values)) continue;
     const { value } = fillValues({ node: f.node, text: f.text }, r.values);
     if (!value || typeof value.node !== 'string' || typeof value.text !== 'string') continue;
+    if (/^(org|service):$/.test(value.node)) continue;   // on a part left empty
     if (!FACT_NODE.test(value.node)) { r.problems[`_fact ${value.node}`] = `a starter fact goes on org:<name> or service:<name>, not ${value.node}`; continue; }
     facts.push({ node: value.node, text: value.text.trim(), always: f.always === true });
   }

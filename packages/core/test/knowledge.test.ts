@@ -188,6 +188,21 @@ describe('tools per step and the knowledge tools', () => {
     const id = Number(/F(\d+)/.exec(p.text)![1]);
     expect(k.getFact(id)).toMatchObject({ status: 'proposed', node: 'service:billing', source: { kind: 'agent', task: 'PAY-12' } });
     expect(audit).toEqual(['knowledge.search', 'knowledge.read', 'knowledge.proposed']);
+    // known already in other words: the agent sees the close facts it may read, and says which it is
+    const known = k.addFact({ node: 'org:payments', text: 'Invoices are exported to the ledger every night at 02:00.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
+    k.addFact({ node: 'service:shop', text: 'Invoices are exported to the ledger every night at 04:00.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
+    const before = k.listFacts().length;
+    const again = await run('propose_fact', { text: 'Every night at 03:00 invoices are exported to the ledger.' });
+    expect(again.text).toContain(`[F${known.id}]`);
+    expect(again.text).toMatch(/Not proposed yet[\s\S]*replaces[\s\S]*new "true"/);
+    expect(again.text).not.toContain('04:00');   // another service's fact is not shown
+    expect(k.listFacts().length).toBe(before);
+    expect(audit.at(-1)).toBe('knowledge.close');
+    const other = Number(/F(\d+)/.exec((await run('propose_fact', { text: 'Every night at 03:00 invoices are exported to the ledger.', new: 'true' })).text)![1]);
+    expect(k.getFact(other)).toMatchObject({ status: 'proposed' });
+    const fix = await run('propose_fact', { text: 'Invoices are exported to the ledger every night at 05:00.', replaces: `F${known.id}` });
+    expect(k.getFact(Number(/F(\d+)/.exec(fix.text)![1]))).toMatchObject({ status: 'proposed', replaces: known.id });
+    for (const x of [other, Number(/F(\d+)/.exec(fix.text)![1])]) k.decideFact(x, 'retired', 'anna');
     // the review queue shows it with a possible duplicate side by side, a person confirms
     const view = new KnowledgeView({ store, know: k, catalogue: () => cat, workspace: 'acme' });
     view.add('anna', { node: 'service:billing', text: 'Billing restarts: the api first, then the workers.' });

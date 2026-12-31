@@ -4,6 +4,8 @@
  *
  * - The TOTP seed is encrypted with AES-256-GCM under a key derived for this workspace from the install's master key
  *   (the key of the credential store). The name is authenticated with it: a seed moved to another person does not open.
+ * - The roles are sealed with an HMAC under a key derived from the same master key: roles changed in the store, not
+ *   through dop, count as none (fails closed).
  * - Nothing here returns a seed except `secret`, which only the sign-in check and a one-time invite call.
  * - An invite is kept as the SHA-256 of its token, with its expiry; taking it burns it.
  */
@@ -18,6 +20,11 @@ export interface Person {
   invite?: number;
   /** When the seed was made: a newer one in the older file replaces it. */
   seeded: number;
+  /**
+   * The roles in the store do not match their seal (record-config.ts): changed outside dop, or by an older dop after
+   * the seal began. The person then has no roles until an admin sets them again.
+   */
+  rolesUnsealed?: boolean;
 }
 
 

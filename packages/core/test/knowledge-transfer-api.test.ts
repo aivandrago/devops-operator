@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
 import { memState } from '../../state/test/stores.js';
-import { ApiServer, ApiTokens, ApiUsers, DeviceLogins, KnowledgeView, Operator, ScriptedModel, ageDecrypt, isAge, stepAt, totp, unzip, zip } from '../src/index.js';
+import { ApiServer, ApiTokens, ApiUsers, ClaudeNotConnectedError, DeviceLogins, IMPORT_BODY_BYTES, IMPORT_FILE_BYTES, KnowledgeView, LEARN_DEFAULTS, Operator, ScriptedModel, ageDecrypt, isAge, stepAt, totp, unzip, zip } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const H = (kind: string, name: string) => `apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: ${kind}\nmetadata: { name: ${name}, workspace: acme }\n`;
@@ -18,7 +18,7 @@ const TREE = [`${H('OrgUnit', 'acme-co')}spec: { level: company, title: Acme }`,
 let api: ApiServer | undefined;
 afterEach(async () => { await api?.close(); api = undefined; });
 
-async function served() {
+async function served(o: { knowledge?: Partial<ConstructorParameters<typeof KnowledgeView>[0]>; api?: Record<string, unknown> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-kxapi-'));
   cpSync(EXAMPLES, dir, { recursive: true });
   writeFileSync(join(dir, 'knowledge.yaml'), TREE);
@@ -26,14 +26,14 @@ async function served() {
   const store = memState();
   const know = store.knowledge('acme');
   const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }) } as never), workspace: 'acme', owner: 'test' });
-  const knowledge = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme' });
+  const knowledge = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme', ...o.knowledge });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
   let clock = Date.now();
   const users = new ApiUsers(join(dir, 'api-users.json'), () => clock);
   const seeds = new Map(['anna', 'boris'].map((n) => [n, users.add(n, ['platform-lead']).secret]));
   const devices = new DeviceLogins(join(dir, 'devices.json'), { audit: (actor, kind, data) => store.audit({ actor, kind, data }) });
   const service = tokens.add('anna', ['platform-lead']);
-  api = new ApiServer({ store, operator: op, catalogue: cat, workspace: 'acme', tokens, users, devices, knowledge, pollMs: 20 } as ConstructorParameters<typeof ApiServer>[0]);
+  api = new ApiServer({ store, operator: op, catalogue: cat, workspace: 'acme', tokens, users, devices, knowledge, pollMs: 20, ...o.api } as ConstructorParameters<typeof ApiServer>[0]);
   const { port } = await api.listen(0);
   const base = `http://127.0.0.1:${port}`;
   const call = async (method: string, path: string, x: { token?: string; cookie?: string; body?: unknown } = {}) => {
@@ -145,5 +145,58 @@ describe('knowledge export and import over the API', () => {
     expect(w.know.chunks({ service: '.dop:import' })).toEqual([]);
     const bad = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file: Buffer.from([0x89, 0x50, 0, 1]).toString('base64'), name: 'x.png' } });
     expect(bad).toMatchObject({ status: 400, json: { error: expect.stringContaining('not a text file') } });
+  }, 60_000);
+});
+
+describe('the size of an import upload (owner 2026-12-31: a zip under 1 MB got 413)', () => {
+  it('a 1 MB zip plans; up to 25 MB is read; a larger file or body is 413 with the limit; the list says maxBytes', async () => {
+    const w = await served();
+    const c = await w.signIn('anna');
+    expect(IMPORT_FILE_BYTES).toBe(25 * 1024 * 1024);
+    expect((await w.call('GET', '/api/knowledge/imports', { cookie: c })).json.maxBytes).toBe(IMPORT_FILE_BYTES);
+    // a zip of about 1 MB of notes (the reported case): over the old 128k of a proxy, well under the limit
+    const notes = Array.from({ length: 80 }, (_, i) => ({ path: `kb/Payments/note-${i}.md`, text: `# Note ${i}\n\n${randomBytes(12000).toString('base64')}\n` }));
+    const z = zip(notes);
+    expect(z.length).toBeGreaterThan(800 * 1024);
+    expect(z.length).toBeLessThan(1024 * 1024);
+    const ok = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file: z.toString('base64'), name: 'kb.zip' } });
+    expect(ok.status, ok.json?.error).toBe(200);
+    expect(ok.json.counts.files).toBe(80);
+    // a file just over the limit: read whole (the body fits), refused by its size, with the limit in the words
+    const big = Buffer.alloc(IMPORT_FILE_BYTES + 1, 0x61);
+    const r = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file: big.toString('base64'), name: 'big.md' } });
+    expect(r.status).toBe(413);
+    expect(r.json.error).toMatch(/big\.md is 25 MB: an import takes files up to 25 MB/);
+    // a body past what an import takes: cut off as it comes, 413 with maxBytes
+    const huge = 'a'.repeat(IMPORT_BODY_BYTES + 10);
+    const h = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file: huge, name: 'huge.md' } });
+    expect(h.status).toBe(413);
+    expect(h.json).toMatchObject({ maxBytes: IMPORT_FILE_BYTES, error: expect.stringMatching(/files up to 25 MB/) });
+    // the export keeps its own small body
+    expect((await w.call('POST', '/api/knowledge/export', { cookie: c, body: { note: 'x'.repeat(13 * 1024 * 1024) } })).status).toBe(413);
+  }, 120_000);
+});
+
+describe('a profile without its own Claude over the API (owner 2026-12-31: never "internal error")', () => {
+  it('Extract facts answers 409 claude-not-connected with the link; /api/claude and Needs you say so', async () => {
+    let state: 'none' | 'connected' = 'none';
+    const status = () => ({ state, via: state === 'none' ? 'none' as const : 'connection' as const, route: 'subscription', link: '#connections/add/other/claude' });
+    // Claude Code said "Not logged in" although the state looked fine (a token that stopped working)
+    const model = new ScriptedModel({ structured: { report: () => { throw new ClaudeNotConnectedError('missing'); } } } as never);
+    const learn = () => ({ blocked: () => undefined, settings: () => LEARN_DEFAULTS, spentToday: () => 0 });
+    const w = await served({ knowledge: { model, learn, claude: () => status() }, api: { claudeStatus: status } });
+    const c = await w.signIn('anna');
+    const file = Buffer.from('# DevOps KB & handoff\n\n## Deploys\n\nBilling deploys through Argo CD.\n').toString('base64');
+    const x = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file, name: 'DevOps KB & handoff.md', extract: true } });
+    expect(x.status).toBe(409);
+    expect(x.json).toMatchObject({ code: 'claude-not-connected', link: '#connections/add/other/claude', error: expect.stringMatching(/^Claude is not connected in this profile/) });
+    expect((await w.call('GET', '/api/claude', { cookie: c })).json).toMatchObject({ state: 'none', link: '#connections/add/other/claude' });
+    expect((await w.call('GET', '/api/inbox', { cookie: c })).json.claude).toMatchObject({ state: 'none' });
+    expect((await w.call('GET', '/api/inbox', { cookie: c })).json.needOrder.of.claude).toBe('approve');
+    state = 'connected';
+    expect((await w.call('GET', '/api/inbox', { cookie: c })).json.claude).toBeUndefined();
+    const y = await w.call('POST', '/api/knowledge/import/plan', { cookie: c, body: { file, name: 'DevOps KB & handoff.md', extract: true } });
+    expect(y.status).toBe(409);
+    expect(y.json.code).toBe('claude-not-connected');
   }, 60_000);
 });

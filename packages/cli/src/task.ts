@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Io } from './commands.js';
 import { askCore, type InCore } from './core-door.js';
 import { secretIsSet } from './secret.js';
-import { storeKey, storeKeyPath } from './store-key.js';
+import { USERS_SEAL_MARK, fileSeal, storeKey, storeKeyPath } from './store-key.js';
 
 interface Flags { pos: string[]; f: Record<string, string> }
 
@@ -168,16 +168,34 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
   const known = (await import('@devops-operator/state')).profileDataExists(`${flags.f.data ?? 'data'}/${ws}`);
   if (!cat.ok && !known) { io.err(`the resources in ${agents} have errors; run: dop admin validate ${agents}`); return undefined; }
   const core = await import('@devops-operator/core');
-  const { openProfileState, openProfileConfig, connectionStoreFor, peopleStoreFor } = await import('@devops-operator/state');
+  const { openProfileState, openProfileConfig, connectionStoreFor, peopleStoreFor, moveProfileKey, profileMaster } = await import('@devops-operator/state');
   const store = openProfileState(flags.f.data ?? 'data', ws, opts.serve ? {} : { waitLeaseMs: 0 });
   for (const r of renamed) store.audit({ actor: 'core', kind: 'profile.renamed', data: { workspace: ws, from: r.from, to: r.to, state: r.state, config: r.config, backups: r.backups.map((b) => b.split('/').pop()) } });
   // the catalogue in force: the folder with the store's versions over it (Settings → Operators, SPEC §5.10.6)
   const config = openProfileConfig(flags.f.data ?? 'data', ws);
   let op: import('@devops-operator/core').Operator | undefined;
-  const masterKey = storeKey(storeKeyPath(flags.f['store-key']), flags.f.data ?? 'data');
+  const installKey = storeKey(storeKeyPath(flags.f['store-key']), flags.f.data ?? 'data');
+  // a key of its own for each profile (issue 574): serve gives it one at its first start with the store key (or ends a
+  // move a stop left half done); every secret and seal of the profile derives from it from then on
+  if (opts.serve) {
+    try {
+      const m = installKey(false);
+      if (m) {
+        const mv = moveProfileKey(config, ws, () => m);
+        if (mv.moved) io.err(`profile ${ws}: a key of its own (${mv.connections} connections, ${mv.people} people, ${mv.roles} roles sealed again)`);
+        const files = core.resealProfileFiles(join(flags.f.data ?? 'data', ws), config, m);
+        if (files && Object.values(files).some(Boolean)) io.err(`profile ${ws}: sign-in files sealed under its key (${Object.entries(files).filter(([, n]) => n).map(([f, n]) => `${f} ${n}`).join(', ')})`);
+      }
+    } catch (e) { io.err(`profile ${ws}: no key of its own yet, it keeps the store key: ${(e as Error).message}`); }
+  }
+  const masterKey = profileMaster(config, installKey);
   const stored = connectionStoreFor(config, ws, masterKey);
   // the people who sign in with a code: in the store, their seeds under the same key (the older api-users.json read in once)
-  const people = new core.People({ store: peopleStoreFor(config, ws, masterKey), legacyPath: join(flags.f.data ?? 'data', ws, 'api-users.json'), label: `devops-operator ${ws}` });
+  // the older file is sealed by serve at its first start with the key (issue 578): then an entry without its seal is
+  // never taken in, so a seed and roles written into the store by hand make nobody
+  const people = new core.People({ store: peopleStoreFor(config, ws, masterKey), legacyPath: join(flags.f.data ?? 'data', ws, 'api-users.json'), label: `devops-operator ${ws}`,
+    legacySeal: fileSeal(masterKey, config, USERS_SEAL_MARK, !!opts.serve),
+    refused: (names) => store.audit({ actor: 'core', kind: 'people.legacy.refused', data: { workspace: ws, names, why: 'no seal that holds: written without the store key' } }) });
   const settings = new core.Settings({
     config, store, workspace: ws,
     load: (overrides, o) => loadCatalogue(agents, { overrides, ...(o?.folder === false ? { folder: false } : {}) }),
@@ -205,7 +223,8 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
     const route = (modelRoute(settings.catalogue, ws) ?? 'subscription') as import('@devops-operator/core').ClaudeRoute;
     const warn = core.routeWarning(route);
     if (warn) io.err(`warning: ${warn}`);
-    model = new core.AgentSdkModel({ route, auth: () => connections.claudeEnv() });
+    // the profile's own Claude sign-in (never another profile's); what Claude Code says of it is the profile's Claude state
+    model = new core.AgentSdkModel({ route, auth: () => connections.claudeEnv(), onSignIn: (e) => connections.noteClaudeSignIn(e) });
   }
   else if (m === 'none') model = new core.ScriptedModel({ structured: {}, agent: () => { throw new Error('this command runs no model'); } } as never); // settings only
   else if (m.startsWith('scripted:')) model = new core.ScriptedModel(scriptFrom(m.slice(9)) as never);
@@ -264,19 +283,29 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
     audit: (actor, kind, data) => store.audit({ actor, kind, data }), ...(process.env.DOP_CLUSTER_AGENT_IMAGE ? { image: process.env.DOP_CLUSTER_AGENT_IMAGE } : {}),
     log: (s) => io.err(`${ws}: ${s}`),
   });
+  // dop link (SPEC §9.1.9): people's laptops run their tasks' commands with credentials that stay there; the registry
+  // (names only, no key) in the profile's links.json, so a restarted core shows the links reconnecting
+  // delegation of link credentials to colleagues: off unless the profile's Policy turns links.delegation on
+  const delegation = () => {
+    const cat = settings.catalogue;
+    const w = cat.find('Workspace', ws)?.resource as import('@devops-operator/resources').Workspace | undefined;
+    return (cat.find('Policy', w?.spec.policy ?? 'default', ws)?.resource as import('@devops-operator/resources').Policy | undefined)?.spec.links?.delegation === true;
+  };
+  const links = new core.LinkHub({ workspace: ws, path: `${flags.f.data ?? 'data'}/${ws}/links.json`, audit: (actor, kind, data) => store.audit({ actor, kind, data }), log: (s) => io.err(`${ws}: ${s}`), delegation });
   const reads: import('@devops-operator/core').ReadDeps = { ...(kube ? { kube } : {}), gitea: (c, f) => connections.gitea(c, f), db, monitoring, ...(clusters ? { clusters } : {}) };
   // DOP_REMOTE_WORKERS_CLUSTER: Fleet → Workers reads the remote pool through that cluster's agent while it is connected
   const poolCluster = process.env.DOP_REMOTE_WORKERS_CLUSTER;
   if (x && clusters && poolCluster && exec?.remote) { const ns = exec.remote.namespace; x.poolVia = () => (clusters.connected(poolCluster) ? { cluster: poolCluster, reader: clusters.reader(poolCluster, ns) } : undefined); }
   op = new core.Operator({
     store, catalogue: settings.catalogue, model, workspace: ws, watcher, knowledge,
-    ...(x?.broker ? { broker: x.broker } : {}), ...(x?.workers ? { workers: x.workers } : {}), runner: hostless ? refuse : guarded, reads, modelKey: (c, t) => connections.forAgent(c, t).value,
+    ...(x?.broker ? { broker: x.broker } : {}), ...(x?.workers ? { workers: x.workers } : {}), runner: hostless ? refuse : guarded, reads, links, modelKey: (c, t) => connections.forAgent(c, t).value,
     ssh: { runner: core.opensshRunner(), key: (c: string, t: string) => connections.forAgent(c, t).value },
     // DOP_TWO_PERSON (checked by serve already): the two-person rule where the Policy does not say
     ...((): { twoPerson?: boolean } => { try { const v = core.parseTwoPerson(process.env.DOP_TWO_PERSON); return v === undefined ? {} : { twoPerson: v }; } catch { return {}; } })(),
   });
   if (x) { const o = op; x.onEgressDenied = (d) => o.recordEgressDenial(d); }
-  return { model, store, op, watcher, pollers, events, ws, settings, config, connections, reads, exec: x, hostless, knowledge, clusters, people };
+  // claudeModel: the model is Claude (not a scripted one of a test): the profile's Claude state means something
+  return { model, claudeModel: m === 'claude', store, op, watcher, pollers, events, ws, settings, config, connections, reads, exec: x, hostless, knowledge, clusters, people, links };
 }
 
 function outcome(key: string, o: { state: string } & Record<string, unknown>): string {

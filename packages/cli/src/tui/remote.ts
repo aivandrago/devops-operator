@@ -8,7 +8,7 @@
  */
 import { CredStore, normUrl, type Saved } from './creds.js';
 
-export const VERSION = '1.9.0';
+export const VERSION = '1.10.0';
 
 export class HttpErr extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -103,13 +103,14 @@ export class Remote {
   }
 
   /** A call as the signed-in person: JSON in, JSON out; 401 refreshes once. */
-  async call<T = any>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  async call<T = any>(method: string, path: string, body?: unknown, signal?: AbortSignal, headers?: (text: string) => Record<string, string>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       const token = await this.access();
       const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(this.o.timeoutMs ?? 30_000)]) : AbortSignal.timeout(this.o.timeoutMs ?? 30_000);
       const r = await this.f(`${this.base}${path}`, {
         method, signal: sig,
-        headers: { Authorization: `Bearer ${token}`, 'User-Agent': ua(), Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        // `headers`: more headers made from the exact body sent (a signature over it; made again on a retry)
+        headers: { Authorization: `Bearer ${token}`, 'User-Agent': ua(), Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(headers ? headers(body !== undefined ? JSON.stringify(body) : '') : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
       if (r.status === 401 && attempt === 0) { this.saved.accessUntil = 0; continue; }

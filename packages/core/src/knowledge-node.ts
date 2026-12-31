@@ -23,7 +23,7 @@ export const FACT_GROUPS = [
   ['learned', 'Learned from tasks'],
 ] as const;
 export type FactGroup = (typeof FACT_GROUPS)[number][0];
-export const FACT_FILTERS = ['all', 'confirmed', 'proposed', 'learned', 'stale', 'doubt'] as const;
+export const FACT_FILTERS = ['all', 'confirmed', 'proposed', 'learned', 'stale', 'doubt', 'archived'] as const;
 export type FactFilter = (typeof FACT_FILTERS)[number];
 /** A fact neither changed nor found still true for this long is "not checked for a while" (the filter `stale`, a mark on its row). */
 export const STALE_MS = 90 * 86_400_000;
@@ -136,7 +136,8 @@ export function nodeView(o: { store: StateStore; know: KnowledgeStore; tree: Kno
 
   // every fact of the scope that is not retired; the environment names come from the services in the subtree
   const envNames = [...new Set(subtree.concat(tree.ancestors(id)).flatMap((x) => { const m = tree.nodes.get(x)!; return m.kind === 'service' ? tree.services.get(m.name)?.environments ?? [] : m.kind === 'env' ? [m.name] : []; }))];
-  const all = know.listFacts({ nodes: scope, status: ['confirmed', 'proposed'], limit: 5000 });
+  // Archived: the retired facts instead, each with Restore (the fact goes back as it was)
+  const all = know.listFacts({ nodes: scope, status: q.filter === 'archived' ? ['retired'] : ['confirmed', 'proposed'], limit: 5000 });
   const kindOf = (node: string) => tree.nodes.get(node)?.kind;
   // a learned fact proposed to its team's repository (SPEC §5.20.4): "proposed in acme/platform#12"
   const inPr = new Map<number, { repo: string; number: number; url: string }>();
@@ -164,7 +165,7 @@ export function nodeView(o: { store: StateStore; know: KnowledgeStore; tree: Kno
   });
   const filter = q.filter ?? 'all';
   const words = (q.q ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const kept = rows.filter((f) => (filter === 'all' || (filter === 'confirmed' && f.status === 'confirmed') || (filter === 'proposed' && f.status === 'proposed') || (filter === 'learned' && f.learned) || (filter === 'stale' && f.stale) || (filter === 'doubt' && !!f.claim?.doubt))
+  const kept = rows.filter((f) => (filter === 'all' || filter === 'archived' || (filter === 'confirmed' && f.status === 'confirmed') || (filter === 'proposed' && f.status === 'proposed') || (filter === 'learned' && f.learned) || (filter === 'stale' && f.stale) || (filter === 'doubt' && !!f.claim?.doubt))
     && (!q.env || f.envs.includes(q.env)) && words.every((w) => `${f.text} ${f.where} F${f.id}`.toLowerCase().includes(w)));
   const order = FACT_GROUPS.map((g) => g[0]) as FactGroup[];
   const groups = FACT_GROUPS.map(([key, label]) => ({ key, label, count: kept.filter((f) => f.group === key).length }));

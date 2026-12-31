@@ -32,7 +32,7 @@ describe.skipIf(!PW)('send as yourself', () => {
     const cat = loadCatalogue(EXAMPLES);
     const connections = memConnections('acme', () => Buffer.alloc(32, 5));
     const conns = new ConnectionService({ connections, store, workspace: 'acme', catalogue: () => cat });
-    conns.save({ name: 'jira-app', provider: 'jira-oauth-app', fields: { clientId: 'atl-client-1', clientSecret: 'atl-secret' } }, 'admin');
+    conns.save({ name: 'jira-app', provider: 'jira-oauth-app', fields: { clientId: 'atl-client-1', clientSecret: 'atl-secret' } }, 'admin', ['platform-lead']);
     const atl: SigninFetch = async (url, init) => {
       if (url === 'https://auth.atlassian.com/oauth/token') return JSON.parse(String(init?.body)).code === 'good' ? json(200, { access_token: 'atl-access', refresh_token: 'atl-refresh', expires_in: 3600 }) : json(403, { error: 'invalid_grant' });
       if (url.endsWith('/accessible-resources')) return json(200, [{ id: CLOUD, url: SITE, name: 'acme' }]);
@@ -64,7 +64,7 @@ describe.skipIf(!PW)('send as yourself', () => {
     const jiraReply = (await outbox.queue({ workspace: 'acme', once: 'PLAT-21:reply:1', target: 'jira', where: { via: 'comment', source: 'jira:platform-jira', label: 'PLAT-21' }, kind: 'reply', task: 'PLAT-21', facts: {}, author: 'ann', text: 'Thanks, Maria: we prune the cache tonight at 22:00.' })).draft;
     const slackNote = (await outbox.queue({ workspace: 'acme', once: 'slack:PLAT-21:status', target: 'slack', where: { via: 'slack-thread', label: 'the Slack thread of PLAT-21' }, kind: 'status-note', task: 'PLAT-21', facts: { note: 'We found it: the docker cache grows by 40 GB a night.' }, author: 'core' })).draft;
     const tokens = new ApiTokens(join(dir, 'tokens.json'));
-    const token = tokens.add('ann');
+    const token = tokens.add('ann', ['platform-lead']);
     const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({}), workspace: 'acme', owner: 't' });
     const api = new ApiServer({ store, operator: op, catalogue: cat, workspace: 'acme', tokens, connections: conns, trackers: () => [tracker], trackersWrite: () => true, outbox, slackThreads: () => threads, signins, ui: (p) => uiFile(p) } as ConstructorParameters<typeof ApiServer>[0]);
     const { port } = await api.listen(0);

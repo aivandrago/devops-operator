@@ -12,7 +12,11 @@
  *   accepted by itself. Pinning the new key (Add host) is a person's change of the ToolServer, and that clears the stop.
  * - Output: redacted, cut, on the worker screen of the task when there is one; at most `maxCommands` per task or
  *   conversation; a timeout per command.
+ * - dop link (SPEC §9.1.9): a server whose credential is kept on the laptop (heldBy link, tool ssh) runs a task's
+ *   command on the laptop of the task's person, with their own key or agent for the host's ssh:<name>, and only the
+ *   pinned host keys trusted; core reads no key. Only the result comes back.
  */
+import { RERUN_DESCRIPTION, RERUN_FIELD } from './step-journal.js';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +25,7 @@ import { shellQuote, splitCommand, sshHostKey, sshServersFor, type Decision } fr
 import type { Agent, SshHost, ToolServer } from '@devops-operator/resources';
 import type { StateStore } from '@devops-operator/state';
 import type { AgentTool, Gate } from './model.js';
+import { LinkError, type LinkRunner } from './link-hub.js';
 import type { Redactor } from './redact.js';
 import type { CommandLog } from './sessions.js';
 import { parseDuration } from './watches.js';
@@ -154,6 +159,8 @@ export interface SshServerDeps {
   task?: string;
   /** The worker screen of the task, when there is one. */
   screen?: (argv: string[]) => CommandLog | undefined;
+  /** dop link: is this credential kept on a person's laptop, and whose laptop runs the command (a task's step). */
+  link?: { runner?: LinkRunner; person: string; step?: string; held: (credential: string | undefined) => boolean; /** Asked from a conversation: the person reads "your laptop". */ chat?: string };
 }
 
 /** Commands run so far per task or conversation (in this process), for spec.ssh.maxCommands. */
@@ -185,9 +192,12 @@ export async function runSshCommand(d: SshServerDeps, server: string, d0: Decisi
   if (counts.size > 5000) counts.delete(counts.keys().next().value!);
   const timeoutMs = (() => { try { return parseDuration(spec.ssh?.timeout ?? '60s', 60_000, 3_600_000); } catch { return 3_600_000; } })();
   const maxBytes = spec.ssh?.maxOutput ?? 65_536;
-  const shown = ['ssh', `${host.user}@${host.name}`, ...d0.argv];
+  const viaLink = !!d.link?.held(spec.credential);
+  const shown = ['ssh', `${viaLink ? d.link!.person : host.user}@${host.name}`, ...d0.argv];
   const screen = d.screen?.(shown);
-  const base = { workspace: d.workspace, server, host: host.name, user: host.user, argv: d0.argv, tier: d0.tier, why: d.redact(why).slice(0, 500), ...(d0.rule ? { rule: d0.rule } : {}), ...(d0.permission ? { permission: d0.permission.id } : {}) };
+  const base = { workspace: d.workspace, server, host: host.name, user: host.user, argv: d0.argv, tier: d0.tier, why: d.redact(why).slice(0, 500), ...(d0.rule ? { rule: d0.rule } : {}), ...(d0.permission ? { permission: d0.permission.id } : {}), ...(d0.allowance ? { allowance: d0.allowance } : {}) };
+  // dop link: the person's laptop runs it with their own key; core reads none
+  if (viaLink) return runSshViaLink(d, server, spec, host, jump, d0, base, screen, timeoutMs, signal);
   let key: string;
   try { key = await d.key(spec.credential!, d.usedFor); } catch (e) {
     const error = d.redact((e as Error).message);
@@ -204,6 +214,11 @@ export async function runSshCommand(d: SshServerDeps, server: string, d0: Decisi
     d.store.audit({ ...(d.task ? { task: d.task } : {}), actor: d.actor, kind: 'ssh.failed', data: { ...base, error } });
     return { text: `${host.name}: ${error}`, isError: true, code: null };
   }
+  return sshDone(d, server, host, r, base, shown, screen, timeoutMs);
+}
+
+/** The end of an ssh command, run by core or by a laptop: a changed host key stops the host; the audit; the text. */
+function sshDone(d: SshServerDeps, server: string, host: SshHost, r: SshRunResult, base: Record<string, unknown>, shown: string[], screen: CommandLog | undefined, timeoutMs: number, where?: string): { text: string; isError?: boolean; code: number | null; out?: string } {
   screen?.end({ code: r.code, timedOut: r.timedOut, ms: r.ms, truncated: r.truncated });
   if (r.hostKeyChanged) {
     stopHost(d.store, d.workspace, server, host, d.actor);
@@ -213,9 +228,53 @@ export async function runSshCommand(d: SshServerDeps, server: string, d0: Decisi
   const cut = (s: string) => (s.length > 20_000 ? `… [only the end]\n${s.slice(-19_900)}` : s);
   const out = d.redact(cut(r.stdout)).trimEnd();
   const err = d.redact(cut(r.stderr)).trimEnd();
-  const head = `$ ${shown.join(' ')}\nexit ${r.timedOut ? `(killed after ${Math.round(timeoutMs / 1000)} s)` : r.code}${r.truncated ? ', output cut' : ''}`;
+  const head = `$ ${shown.join(' ')}\nexit ${r.timedOut ? `(killed after ${Math.round(timeoutMs / 1000)} s)` : r.code}${r.truncated ? ', output cut' : ''}${where ? ` (${where})` : ''}`;
   // `out`: the stdout alone (redacted, cut), for code that reads it (server-check.ts); never more than the text has
   return { text: [head, out ? `--- stdout\n${out}` : '', err ? `--- stderr\n${err}` : ''].filter(Boolean).join('\n'), ...(r.code !== 0 ? { isError: true } : {}), code: r.code, out };
+}
+
+/** ssh_run through the dop link of the task's person: the host's ssh:<name> offered by their laptop. */
+async function runSshViaLink(d: SshServerDeps, server: string, spec: ToolServer['spec'], host: SshHost, jump: SshHost | undefined, d0: Decision, base0: Record<string, unknown>,
+  screen: CommandLog | undefined, timeoutMs: number, signal?: AbortSignal): Promise<{ text: string; isError?: boolean; code: number | null; out?: string }> {
+  const credential = `ssh:${host.name}`;
+  // the account is the person's own (their laptop's Host), not the server's
+  const { user: _user, ...base } = base0;
+  const lh = (h: SshHost) => ({ name: h.name, address: h.address, ...(h.port ? { port: h.port } : {}), hostKeys: h.hostKeys ?? [] });
+  const person = d.link!.person;
+  const refuse = (why: string, hint = '') => {
+    screen?.end({ code: null, error: why });
+    d.store.audit({ ...(d.task ? { task: d.task } : {}), actor: d.actor, kind: 'ssh.refused', data: { ...base, link: credential, reason: why } });
+    return { text: `refused: ${why}${hint}`, isError: true, code: null };
+  };
+  if (!d.link!.runner) return refuse(`${spec.credential} is kept on a person's laptop (dop link), and this dop has no links`);
+  if (!host.hostKeys?.length) return refuse(`${host.name} has no pinned host key yet: no command runs there until a person confirms one (Add host)`);
+  let res;
+  try {
+    res = await d.link!.runner.run(person, credential, d0.argv!, {
+      ...(d.task ? { task: d.task } : {}), ...(d.link!.step ? { step: d.link!.step } : {}), ...(d.link!.chat ? { chat: d.link!.chat } : {}), ...(d0.tier ? { tier: d0.tier } : {}), timeoutMs, redact: d.redact,
+      ssh: { host: lh(host), ...(jump ? { jump: lh(jump) } : {}) }, ...(signal ? { signal } : {}),
+    });
+  } catch (e) {
+    if (!(e instanceof LinkError)) throw e;
+    return refuse(d.redact(e.message), e.code === 'offline' ? (d.link!.chat ? linkOfflineHint(credential) : `. Ask ${person || 'the requester'} to run dop link and offer ${credential}, or wait for them; do not try another way around it.`) : '');
+  }
+  const changed = res.code === 255 && /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed|host key for .* has changed/i.test(res.stderr);
+  screen?.out('stdout', res.stdout);
+  screen?.out('stderr', res.stderr);
+  return sshDone(d, server, host, { code: res.code, stdout: res.stdout, stderr: res.stderr, timedOut: res.timedOut, truncated: res.truncated, ms: res.ms, ...(changed ? { hostKeyChanged: true } : {}) },
+    { ...base, link: credential, person, ...(res.owner ? { owner: res.owner } : {}) }, ['ssh', `${person}@${host.name}`, ...d0.argv!], screen, timeoutMs, linkWhere(person, res, !!d.link!.chat));
+}
+
+/** Where a command through a link ran, as the person reads it. */
+export function linkWhere(person: string, r: { laptop?: string; owner?: string }, chat: boolean): string {
+  const laptop = r.laptop ? ` ${r.laptop}` : '';
+  if (r.owner) return `ran on the laptop${laptop} of ${r.owner}, who delegated it to ${chat ? 'you' : person}`;
+  return chat ? `ran on your laptop${laptop}` : `ran on the laptop${laptop} of ${person}`;
+}
+
+/** What the chat says when the person's link is not up: in their words, and what to do. */
+export function linkOfflineHint(credential: string): string {
+  return `. It runs on your own laptop: start \`dop link\` on your laptop and offer ${credential}, then ask again. Tell the person exactly this; do not try another way around it.`;
 }
 
 export interface SshToolOptions extends Omit<SshServerDeps, 'servers'> {
@@ -224,6 +283,8 @@ export interface SshToolOptions extends Omit<SshServerDeps, 'servers'> {
   gate: Gate;
   /** A command that needs a person: the chat posts an approval card and returns what the model is told. Without it: refused. */
   ask?: (server: string, d: Decision, why: string, more?: { risk?: string; estimate?: string }) => string;
+  /** A command a person's task allowance lets run without a card (d.allowance): the audit row and the line people see. */
+  allowed?: (d: Decision) => void;
 }
 
 /** `ssh_run` for an agent granted one or more ssh ToolServers; none when it has none. */
@@ -265,12 +326,20 @@ export function sshTools(o: SshToolOptions): AgentTool[] {
         why: s('why you run it, in one sentence, for the person who approves'),
         risk: s('optional, for a change: low, medium or high, then one short sentence of what could go wrong'),
         estimate: s('optional, for a change: how long it takes and what it touches, e.g. "~5 s, frees ~2 GB"'),
+        [RERUN_FIELD]: s(`optional, ${RERUN_DESCRIPTION}`),
         ...(granted.length > 1 ? { server: s('the ssh tool server, when the host name is ambiguous') } : {}),
       },
       required: ['host', 'argv', 'why'],
       additionalProperties: false,
     },
     toCall: (i) => callOf(i),
+    journal: (i) => {
+      let argv: string[];
+      try { argv = parseArgv(i.argv); } catch { return undefined; }
+      const call = { ...callOf(i), argv };
+      const d = o.gate(call);
+      return d.verdict === 'allow' && d.tier !== 'R' ? { tier: d.tier ?? 'W0', target: call.host } : undefined;
+    },
     run: async (i, signal) => {
       let argv: string[];
       try { argv = parseArgv(i.argv); } catch (e) { return { text: `refused: ${(e as Error).message}; argv is a JSON list of strings`, isError: true }; }
@@ -288,8 +357,9 @@ export function sshTools(o: SshToolOptions): AgentTool[] {
         const estimate = String(i.estimate ?? '').trim().slice(0, 120);
         return { text: o.ask(call.server, d, why, { ...(risk ? { risk } : {}), ...(estimate ? { estimate } : {}) }) };
       }
+      if (d.allowance) o.allowed?.(d);
       const { out: _out, ...r } = await runSshCommand(o, call.server, d, why || '(read)', signal);
-      return r;
+      return d.allowance ? { ...r, text: `(ran without a card: under the task allowance ${d.allowance}, which a person gave for this task)\n${r.text}` } : r;
     },
   }];
 }

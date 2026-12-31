@@ -16,8 +16,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { loadKurwa, type KurwaStore } from './kurwa.js';
-import { ClusterKv, clusterConfig, clusterClientPath, namespaceOf, type ClusterView } from './kurwa-cluster.js';
+import { ClusterKv, clusterConfig, clusterClientPath, namespaceClash, namespaceOf, type ClusterView } from './kurwa-cluster.js';
 import { FILE_COLL, RecordDb, type RecordDbOptions, type TableUse } from './record-db.js';
+import { HISTORY_FILE, HISTORY_SAVE_MS, StoreHistory, engineOf, type HistoryCounts, type StoreEngine, type StoreSeries } from './record-history.js';
 import type { RecordUpgrade } from './record-upgrade.js';
 import { dirKey, hashId } from './store-rows.js';
 import { StateError } from './store.js';
@@ -133,13 +134,16 @@ export interface RecordCluster {
   down?: { since: number; why: string };
 }
 
-/** The record mode on the store's page: Health's numbers, a status, and the whole cluster view (the cluster backend). */
+/** The record mode on the store's page: Health's numbers and a status, all of them this profile's (no other profile's, not even as totals). */
 export interface RecordMetrics extends RecordHealth {
   now: number;
   /** healthy: written, a fresh backup, every replica answers; degraded: one of those is not so; down: the record is away. */
   status: 'healthy' | 'degraded' | 'down';
   why: string;
-  view?: ClusterView & { placement?: RecordCluster['placement'] };
+  /** The last 24 hours or 7 days, per hour; what the engine reports (an embedded store only); the records of each table. Left out when not asked for. */
+  series?: StoreSeries;
+  engine?: StoreEngine;
+  records?: Record<string, number>;
 }
 
 /** The status of the record: down when it cannot be written at all, degraded when a part of its safety is missing. */
@@ -209,6 +213,8 @@ export function embeddedBackup(env: NodeJS.ProcessEnv, now: number): RecordBacku
 
 interface Shared { p: RecordProfile; refs: number }
 const open = new Map<string, Shared>();
+/** The cluster namespaces this process has open, and whose they are: one profile per namespace. */
+const openNs = new Map<string, { key: string; dir: string }>();
 
 /**
  * A copy of the embedded store before its schema is upgraded, with the backups (DOP_BACKUP_DIR) or beside the store.
@@ -260,6 +266,56 @@ export class RecordProfile {
     const a = this.rows.open();
     const b = this.config.open();
     this.opened = { at: o.now(), ms: Date.now() - t0, rows: a.rows + b.rows, fresh: a.fresh };
+    if (!o.readOnly) { this.histTimer = setInterval(() => this.noteHistory(), 60_000); this.histTimer.unref(); }
+  }
+
+  // ---------------------------------------------------------------- the history of the store's page (record-history.ts)
+  private readonly histTimer?: NodeJS.Timeout;
+  private hist?: StoreHistory;
+  private histSeen = { txns: 0, ops: 0, us: 0, conflicts: 0, failures: 0 };
+  private histSearch = { searches: 0, searchUs: 0 };
+  private histSaved = 0;
+  private sized?: { at: number; records: Record<string, number>; total: number; engine?: StoreEngine };
+
+  /** One search of the knowledge took this long (µs). */
+  searched(us: number): void { this.histSearch.searches++; this.histSearch.searchUs += us; }
+
+  /**
+   * The records of every table and the engine's own numbers, asked of the store at most once per HISTORY_SAVE_MS. On a
+   * store cluster the engine's numbers are the whole cluster's, every profile's together: a profile never sees them
+   * (profiles are isolated from each other's data, even as totals), so they are not asked for.
+   */
+  private size(now: number): NonNullable<RecordProfile['sized']> {
+    if (this.sized && now - this.sized.at < HISTORY_SAVE_MS) return this.sized;
+    const records: Record<string, number> = {};
+    let total = 0;
+    for (const db of [this.rows, this.config]) for (const t of db.tables.values()) { const n = t.rows ? t.rows.size : this.kv.count(t.coll); records[t.name] = (records[t.name] ?? 0) + n; total += n; }
+    this.sized = { at: now, records, total, ...(this.cluster ? {} : { engine: engineOf(this.kv.stats(), now, 'profile') }) };
+    return this.sized;
+  }
+
+  /**
+   * What was counted since the last look goes into the history; the file is written every HISTORY_SAVE_MS (and by
+   * `save`). The history is never a reason to fail: the store away, the counts wait for the next look.
+   */
+  private noteHistory(save = false): void {
+    if (this.closed || this.readOnly) return;
+    try {
+      if (this.cluster && (!this.cluster.available() || !this.cluster.leaseHeld())) return;
+      const now = this.now();
+      this.hist ??= StoreHistory.read(this.getFile(HISTORY_FILE)?.text);
+      const s = [this.rows.stats, this.config.stats];
+      const of = (k: 'txns' | 'ops' | 'us' | 'conflicts' | 'failures') => s.reduce((n, x) => n + x[k], 0);
+      const cur = { txns: of('txns'), ops: of('ops'), us: of('us'), conflicts: of('conflicts'), failures: of('failures') };
+      const seen = this.histSeen;
+      const c: HistoryCounts = { txns: cur.txns - seen.txns, ops: cur.ops - seen.ops, us: cur.us - seen.us, conflicts: cur.conflicts - seen.conflicts, failures: cur.failures - seen.failures, maxUs: Math.max(...s.map((x) => x.maxUs)), ...this.histSearch };
+      const { total } = this.size(now);
+      this.hist.add(now, c, total);
+      this.histSeen = cur;
+      this.histSearch = { searches: 0, searchUs: 0 };
+      for (const x of s) x.maxUs = 0;
+      if (save || now - this.histSaved >= HISTORY_SAVE_MS) { this.putFile(HISTORY_FILE, this.hist.text(), now); this.histSaved = now; }
+    } catch { /* the next look counts it */ }
   }
   private readonly cluster?: ClusterKv;
 
@@ -296,6 +352,7 @@ export class RecordProfile {
     const now = o.now ?? Date.now;
     const log = o.log ?? ((s: string) => { process.stderr.write(`${s}\n`); });
     let p: RecordProfile;
+    let ns: string | undefined;
     if (mode === 'kurwa-embedded') {
       const mod = loadKurwa(env) as unknown as { Store: { open(d: string, x?: object): KurwaStore; openReadOnly?(d: string): KurwaStore; backup?(dir: string, into: string): unknown } };
       const sdir = join(dir, 'kurwa');
@@ -322,7 +379,11 @@ export class RecordProfile {
       try { p = new RecordProfile(dir, mode, kv, { ...(readOnly ? { readOnly } : {}), vectors, backup, now, log, env, beforeUpgrade: (u) => copyBeforeUpgrade(mod.Store, sdir, env, u, now(), log) }); } catch (e) { kv.close(); throw e; }
     } else {
       const cfg = clusterConfig(env);
-      const kv = o.cluster ? o.cluster() : new ClusterKv(cfg, { namespace: namespaceOf(dir, cfg), clientJs: clusterClientPath(env), ...(env.DOP_EMBED_MODEL ? { embedModel: env.DOP_EMBED_MODEL } : {}), env });
+      // two profiles in one namespace would read and write each other's state: refused before anything is opened
+      ns = namespaceOf(dir, cfg);
+      const holder = openNs.get(ns);
+      if (holder && holder.key !== key) throw new StateError(`DOP_STORE=kurwa: ${namespaceClash([holder.dir, dir], cfg) ?? `the namespace "${ns}" is open for another profile`}`, 'invalid');
+      const kv = o.cluster ? o.cluster() : new ClusterKv(cfg, { namespace: ns, clientJs: clusterClientPath(env), ...(env.DOP_EMBED_MODEL ? { embedModel: env.DOP_EMBED_MODEL } : {}), env });
       let readOnly: string | undefined;
       try {
         if (o.readOnly) readOnly = 'opened read only';
@@ -349,6 +410,7 @@ export class RecordProfile {
       } catch (e) { kv.close(); throw e; }
     }
     open.set(key, { p, refs: 1 });
+    if (ns !== undefined) openNs.set(ns, { key, dir });
     return p;
   }
 
@@ -396,10 +458,13 @@ export class RecordProfile {
     if (!s || s.p !== this) { this.close(); return; }
     if (--s.refs > 0) return;
     open.delete(key);
+    for (const [ns, h] of openNs) if (h.key === key) openNs.delete(ns);
     this.close();
   }
   private close(): void {
     if (this.closed) return;
+    if (this.histTimer) clearInterval(this.histTimer);
+    if (this.hist) this.noteHistory(true); // a process that lived a minute (core, not a command): its last minutes too
     this.closed = true;
     try { this.kv.close(); } catch { /* closed */ }
   }
@@ -407,13 +472,25 @@ export class RecordProfile {
   health(): RecordHealth { return this.look().health; }
 
   /**
-   * GET /api/store/metrics in the record mode (the store's page and its card on Fleet → Operators): Health's numbers,
-   * a status and the cluster as its client's worker last saw it, whole (term, learners, snapshot, lease, connection).
+   * GET /api/store/metrics in the record mode (the store's page and its card on Fleet → Operators): Health's numbers
+   * and a status; unless `series` is false, the history per hour, the records of each table and (an embedded store)
+   * the engine's own numbers. All of it is this profile's alone. On a store cluster the cluster is only its health
+   * (`cluster`: replicas answering, leader, placement): the whole view (applied and snapshot indexes, term, the
+   * engine's totals) grows with every profile's writes, so it is never part of a profile's answer.
    */
-  metrics(): RecordMetrics {
-    const { health, view } = this.look();
+  metrics(range: '24h' | '7d' = '24h', o: { series?: boolean } = {}): RecordMetrics {
+    const { health } = this.look();
     const now = this.now();
-    return { ...health, now, ...recordStatus(health), ...(view ? { view: { ...view, ...(this.placement ? { placement: this.placement } : {}) } } : {}) };
+    let more: Pick<RecordMetrics, 'series' | 'engine' | 'records'> = {};
+    if (o.series !== false && !this.closed && !(this.cluster && !this.cluster.available())) {
+      this.noteHistory();
+      try {
+        const hist = this.hist ?? StoreHistory.read(this.getFile(HISTORY_FILE)?.text);
+        const { records, engine } = this.size(now);
+        more = { series: hist.series(range, now), records, ...(engine ? { engine } : {}) };
+      } catch { /* the page shows the rest */ }
+    }
+    return { ...more, ...health, now, ...recordStatus(health) };
   }
 
   private look(): { health: RecordHealth; view?: ClusterView } {

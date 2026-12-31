@@ -47,7 +47,14 @@ async function world() {
     const r = await fetch(url + path, { method, headers: { Authorization: `Bearer ${anna}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() as any };
   };
-  return { url, anna, call, data: join(dir, 'data'), stop: async () => { ac.abort(); await done; } };
+  // a person signed in (a cookie): only a person archives, rejects or edits facts; an API token gets 403
+  const cookie = (await fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: anna }) })).headers.get('set-cookie')!.split(';')[0]!;
+  const person = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(url + path, { method, headers: { Cookie: cookie, 'X-DOP': '1', 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
+    return await r.json() as any;
+  };
+  return { url, anna, call, person, data: join(dir, 'data'), stop: async () => { ac.abort(); await done; } };
 }
 
 const shot = async (page: Page, name: string) => { if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }); } };
@@ -111,8 +118,8 @@ describe.runIf(!!PW)('knowledge review as one list', () => {
     const b = await chromium.launch();
     const errors: string[] = [];
     try {
-      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } })).body;
-      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.call('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
+      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: 'acme/shop', facts: true } })).body;
+      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.person('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
       const id = seed(w.data, { grant: true });
       const v = (await w.call('GET', '/api/knowledge/desk')).body;
       // the list, once: the number is its length, the groups add up to it, a task first
@@ -328,8 +335,8 @@ describe.runIf(!!PW)('knowledge review as one list', () => {
     const b = await chromium.launch();
     const errors: string[] = [];
     try {
-      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } })).body;
-      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.call('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
+      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: 'acme/shop', facts: true } })).body;
+      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.person('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
       const id = seed(w.data);
       const ib = (await w.call('GET', '/api/inbox')).body;
       // core: per task, and the rest (its counts add up to the list's)
@@ -521,8 +528,8 @@ describe.runIf(!!PW)('knowledge review as one list', () => {
     const order = (page: Page) => page.$$eval('main [data-desk-week], main [data-desk-group], main [data-after-slot]', (xs) => [...new Set(xs.map((x) => (x.hasAttribute('data-desk-week') ? 'week' : x.hasAttribute('data-desk-group') ? 'group' : 'after')))]);
     const stub = (page: Page) => page.route('**/api/knowledge/after', safeRoute((route) => route.fulfill({ json: { state: { on: true }, runs: after } })));
     try {
-      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', repo1: 'globex/billing' } })).body;
-      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.call('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
+      const made = (await w.call('POST', '/api/templates/knowledge/apply', { id: 'knowledge-small-company', inputs: { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: 'acme/shop', facts: true } })).body;
+      for (const f of made.facts.filter((x: { status: string }) => x.status === 'proposed')) await w.person('POST', `/api/knowledge/facts/${f.id}`, { action: 'reject' });
       seed(w.data);
       const page = await b.newPage({ viewport: { width: 1440, height: 1000 } });
       page.on('pageerror', (e) => errors.push(e.message));

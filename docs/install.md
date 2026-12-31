@@ -195,6 +195,7 @@ DOP_BACKUP_DIR=/op/backups              # core copies the embedded store there e
 DOP_BACKUP_KEEP=7                       # how many copies it keeps
 DOP_KURWA_ADDON=/opt/kurwa/core         # another store module than the one in the image and the full package
 DOP_EMBED_MODEL=/opt/kurwa/potion-base-8M   # optional: a static embedding model (vocab.txt + model.safetensors)
+DOP_MODEL_PROCESSES=4                   # at most this many Claude Code processes at once, all profiles together (0: no limit)
 ```
 
 - **Without `DOP_BACKUP_DIR`** core starts, and Health and the bell say there is no backup. With `DOP_STORE=kurwa-embedded`

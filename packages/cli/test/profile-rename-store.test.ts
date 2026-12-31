@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { connectionStoreFor, loadKurwa, openProfileConfig, openProfileState, peopleStoreFor, RecordProfile } from '@devops-operator/state';
+import { connectionStoreFor, loadKurwa, moveProfileKey, openProfileConfig, openProfileState, peopleStoreFor, profileIdOf, profileMaster, RecordProfile } from '@devops-operator/state';
 import { renamePending, renameProfileData } from '@devops-operator/core';
 
 const able = (() => { try { return !!process.env.DOP_KURWA_ADDON && !!loadKurwa().Store.backup; } catch { return false; } })();
@@ -73,6 +73,23 @@ describe.skipIf(!able)('renaming a profile in the embedded store', () => {
     renameProfileData({ dataRoot: root, from: 'hs', to: 'acme', masterKey: () => key });
     expect(lstatSync(join(root, 'acme')).isSymbolicLink()).toBe(false);
     expect(look(root, 'acme')).toMatchObject({ task: { workspace: 'acme' }, denied: true, audit: { ok: true }, fact: ['fact'], chunk: ['chunk'], links: 1, token: 'fixture-token', seed: 'FIXTURESEED' });
+  });
+
+  it('a profile with a key of its own keeps it, and its id, under the new name (issue 574)', () => {
+    const root = world();
+    const c = openProfileConfig(root, 'acme');
+    expect(moveProfileKey(c, 'acme', () => key)).toMatchObject({ moved: true, connections: 1, people: 1 });
+    const id = profileIdOf(c);
+    c.close();
+    renameProfileData({ dataRoot: root, from: 'acme', to: 'hs', masterKey: () => key });
+    const n = openProfileConfig(root, 'hs');
+    try {
+      expect(profileIdOf(n)).toBe(id);
+      const k = profileMaster(n, () => key);
+      expect(connectionStoreFor(n, 'hs', k).open('linear').secret.token).toBe('fixture-token');
+      expect(peopleStoreFor(n, 'hs', k).secret('dana')).toBe('FIXTURESEED');
+      expect(() => connectionStoreFor(n, 'hs', () => key).open('linear')).toThrow(/another key/);
+    } finally { n.close(); }
   });
 
   it('changes nothing with another key, or while another dop has the store open', () => {

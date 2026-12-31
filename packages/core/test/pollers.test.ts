@@ -57,6 +57,26 @@ describe('pollers registry', () => {
     expect(next.last?.ok).toBe(false);
   });
 
+  it('an intake says its tickets as a person counts them: open on the last good look, new today; others have none', () => {
+    const { clock, pollers } = world();
+    pollers.register({ id: 'intake:gitea:x', name: 'Gitea intake x', service: 'Gitea', kind: 'intake', unit: 'ticket', everyMs: 60_000, perRun: 'look', perItem: 'ticket' });
+    pollers.register({ id: 'comments:gitea:x', name: 'Gitea comments x', service: 'Gitea', kind: 'comments', unit: 'comment', perRun: 'look', perItem: 'comment' });
+    expect(pollers.view().components.find((c) => c.id === 'intake:gitea:x')!.tickets).toEqual({ open: null, newToday: 0 });
+    pollers.report('intake:gitea:x', { ok: true, read: 2, byModel: 2, byCode: 0 });
+    for (let i = 0; i < 600; i++) { clock.t += 60_000; pollers.report('intake:gitea:x', { ok: true, read: 2, byCode: 2 }); }
+    pollers.report('intake:gitea:x', { ok: true, read: 3, byModel: 1, byCode: 2 });
+    let x = pollers.view().components.find((c) => c.id === 'intake:gitea:x')!;
+    expect(x.today.read).toBe(1205);
+    expect(x.tickets).toEqual({ open: 3, newToday: 3 });
+    pollers.report('intake:gitea:x', { ok: false, error: 'HTTP 502' });
+    expect(pollers.view().components.find((c) => c.id === 'intake:gitea:x')!.tickets).toEqual({ open: 3, newToday: 3 });
+    expect(pollers.view().components.find((c) => c.id === 'comments:gitea:x')!.tickets).toBeUndefined();
+    // the next UTC day: none new yet, the open ones stay
+    clock.t = Date.UTC(2026, 11, 20, 1);
+    x = pollers.view().components.find((c) => c.id === 'intake:gitea:x')!;
+    expect(x.tickets).toEqual({ open: 3, newToday: 0 });
+  });
+
   it('the median run time and the last failure come from the ring of runs', () => {
     const { clock, pollers } = world();
     pollers.register({ id: 'intake:jira:x', name: 'Jira intake x', service: 'Jira', kind: 'intake', unit: 'ticket', everyMs: 60_000, perRun: 'look', perItem: 'ticket' });
@@ -207,6 +227,10 @@ describe('the loop reports to the registry', () => {
     const intake = v.components.find((c) => c.id === 'intake:jira:platform-jira')!;
     expect(intake).toMatchObject({ name: 'Jira intake platform-jira', kind: 'intake', on: true, everyMs: 60_000, link: { href: '#config/Intake/platform-jira/shared' } });
     expect(intake.today).toMatchObject({ runs: 2, read: 4, byModel: 2, byCode: 2 });
+    // what a person counts: 2 open on the last look, 2 new today (the read of 4 is the same two tickets looked at twice)
+    expect(intake.tickets).toEqual({ open: 2, newToday: 2 });
+    for (let i = 0; i < 5; i++) { clock.t += 61_000; await d.tick(); }
+    expect(pollers.view().components.find((c) => c.id === 'intake:jira:platform-jira')).toMatchObject({ today: { runs: 7, read: 14 }, tickets: { open: 2, newToday: 2 } });
     // the comment is passed on once; read again on the next look, it is settled by code
     expect(v.components.find((x) => x.id === 'comments:jira:platform-jira')!.today).toMatchObject({ runs: 2, read: 2, byModel: 1, byCode: 1 });
     fail = true;
@@ -214,8 +238,11 @@ describe('the loop reports to the registry', () => {
     await d.tick();
     v = pollers.view();
     expect(v.components.find((x) => x.id === 'intake:jira:platform-jira')!.last).toMatchObject({ ok: false, error: 'Jira answered 503' });
+    // a failed look keeps the open tickets of the last good one
+    expect(v.components.find((x) => x.id === 'intake:jira:platform-jira')!.tickets).toEqual({ open: 2, newToday: 2 });
     // a failed poll does not stop the comments
-    expect(v.components.find((x) => x.id === 'comments:jira:platform-jira')!.today).toMatchObject({ runs: 3, read: 3, byModel: 1, byCode: 2 });
+    expect(v.components.find((x) => x.id === 'comments:jira:platform-jira')!.today).toMatchObject({ runs: 8, read: 8, byModel: 1, byCode: 7 });
+    expect(v.components.find((x) => x.id === 'comments:jira:platform-jira')!.tickets).toBeUndefined();
     off = 'switched off in Settings';
     expect(pollers.view().components.find((x) => x.id === 'intake:jira:platform-jira')).toMatchObject({ on: false, why: 'switched off in Settings' });
     await d.runs.idle();

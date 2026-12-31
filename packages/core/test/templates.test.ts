@@ -149,10 +149,48 @@ describe('starter packs', () => {
 });
 
 describe('knowledge templates', () => {
+  // every part of the small company filled in (each is optional: only the company name is needed)
+  const SMALL = { company: 'globex', companyTitle: 'Globex', team: 'platform', teamTitle: 'Platform team', service1: 'billing', service2: 'shop', repo2: 'acme/shop', facts: true };
+
+  it('the form as the page sends it: every field, empty ones as empty text, the starter facts ticked', () => {
+    const { templates } = world();
+    const form = { companyTitle: 'Globex', company: '', teamTitle: 'Platform team', team: '', service1: 'billing', repo1: 'globex/billing', service2: 'shop', repo2: '', facts: true };
+    const plan = templates.knowledgePlan('knowledge-small-company', form);
+    expect(plan.problems).toEqual({});
+    expect(plan.items.map((i) => `${i.kind}/${i.name}`)).toEqual(['OrgUnit/globex', 'OrgUnit/platform-team', 'Service/billing', 'Service/shop']);
+    expect(plan.facts.map((f) => f.node)).toEqual(['org:globex', 'org:globex', 'org:globex', 'org:platform-team', 'service:billing', 'service:shop']);
+  });
+
+  it('only the company name: the plan and the apply make the company node and nothing else (owner 2026-12-31)', () => {
+    const { settings, templates, store } = world();
+    const view = new KnowledgeView({ store, know: store.knowledge('acme'), catalogue: () => settings.catalogue, workspace: 'acme' });
+    for (const id of ['knowledge-small-company', 'knowledge-product-company', 'knowledge-agency']) {
+      const empty = templates.knowledgePlan(id, {});
+      expect(empty.problems, id).toEqual({ companyTitle: 'Fill this in.', company: 'Fill this in.' });
+      const plan = templates.knowledgePlan(id, { companyTitle: 'Initech Corp.' });
+      expect(plan.problems, id).toEqual({});
+      expect(plan.items.map((i) => [`${i.kind}/${i.name}`, i.action]), id).toEqual([['OrgUnit/initech-corp', 'create']]);
+      expect(plan.facts, id).toEqual([]);
+    }
+    const r = templates.knowledgeApply('knowledge-product-company', { companyTitle: 'Initech Corp.' }, 'anna', (f) => view.draft('anna', f, 'knowledge-product-company'));
+    expect(r.results.map((x) => [`${x.kind}/${x.name}`, x.status])).toEqual([['OrgUnit/initech-corp', 'saved']]);
+    expect(r.facts).toEqual([]);
+    const nodes = view.view().nodes.filter((n) => ['company', 'department', 'team', 'service'].includes(n.kind));
+    expect(nodes.map((n) => [n.id, n.kind, n.title])).toEqual([['org:initech-corp', 'company', 'Initech Corp.']]);
+    expect(view.waiting()).toBe(0);
+    // an optional part filled in makes its nodes; a service without its team is refused, a name that makes no short name too
+    const team = templates.knowledgePlan('knowledge-product-company', { companyTitle: 'Initech Corp.', team1Title: 'Payments team', service2: 'billing', repo2: 'initech/billing' });
+    expect(team.problems).toEqual({});
+    expect(team.items.map((i) => `${i.kind}/${i.name}`)).toEqual(['OrgUnit/initech-corp', 'OrgUnit/payments-team', 'Service/billing']);
+    expect(templates.knowledgePlan('knowledge-product-company', { companyTitle: 'Initech', service4: 'shop' }).problems).toEqual({ service4: 'Fill in "Second product team" too: this belongs to it.' });
+    expect(templates.knowledgePlan('knowledge-small-company', { companyTitle: 'Ромашка' }).problems).toEqual({ company: 'Give it a short name: lower case letters, digits and dashes.' });
+    expect(templates.knowledgePlan('knowledge-small-company', { companyTitle: 'Ромашка', company: 'romashka' }).items.map((i) => i.name)).toEqual(['romashka']);
+  });
+
   it('the small company: the tree is in force at once, each starter fact is a proposal with a [to fill] part that cannot be confirmed as it is', () => {
     const { settings, templates, store } = world();
     const view = new KnowledgeView({ store, know: store.knowledge('acme'), catalogue: () => settings.catalogue, workspace: 'acme' });
-    const plan = templates.knowledgePlan('knowledge-small-company', { company: 'globex', companyTitle: 'Globex' });
+    const plan = templates.knowledgePlan('knowledge-small-company', SMALL);
     expect(plan.problems).toEqual({});
     expect(plan.items.map((i) => [`${i.kind}/${i.name}`, i.action])).toEqual([
       ['OrgUnit/globex', 'create'], ['OrgUnit/platform', 'create'], ['Service/billing', 'create'], ['Service/shop', 'create'],
@@ -161,7 +199,7 @@ describe('knowledge templates', () => {
     // nothing was made by the plan
     expect(inForce(settings, 'OrgUnit', 'globex')).toBe(false);
 
-    const r = templates.knowledgeApply('knowledge-small-company', { company: 'globex', companyTitle: 'Globex' }, 'anna', (f) => view.draft('anna', f, 'knowledge-small-company'));
+    const r = templates.knowledgeApply('knowledge-small-company', SMALL, 'anna', (f) => view.draft('anna', f, 'knowledge-small-company'));
     expect(r.results.map((x) => x.status)).toEqual(['saved', 'saved', 'saved', 'saved']);
     expect(r.facts.map((f) => f.status)).toEqual(['proposed', 'proposed', 'proposed', 'proposed', 'proposed', 'proposed']);
     expect(inForce(settings, 'Service', 'shop')).toBe(true);
@@ -180,7 +218,7 @@ describe('knowledge templates', () => {
     expect(store.auditRows(0, 500).filter((x) => x.kind === 'knowledge.drafted')).toHaveLength(6);
 
     // again: the tree is there (skipped), the same facts are not made twice
-    const again = templates.knowledgeApply('knowledge-small-company', { company: 'globex', companyTitle: 'Globex' }, 'anna', (f) => view.draft('anna', f, 'knowledge-small-company'));
+    const again = templates.knowledgeApply('knowledge-small-company', SMALL, 'anna', (f) => view.draft('anna', f, 'knowledge-small-company'));
     expect(again.results.every((x) => x.status === 'skipped')).toBe(true);
     expect(again.facts.filter((f) => f.status === 'failed').length).toBe(5);
   });

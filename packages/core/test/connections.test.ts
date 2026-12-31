@@ -59,21 +59,68 @@ function world(more = '', base = YAML) {
 const audit = (w: ReturnType<typeof world>) => JSON.stringify(w.store.auditRows(1, 1000));
 
 describe('connections of a work profile', () => {
-  it('anyone signed in changes them when the Policy lists no approvers.connections', () => {
+  it('without approvers.connections the W1 approvers change them (owner 2026-12-31); anyone only when the Policy names neither', async () => {
     const w = world('', YAML.replace('approvers: { W1: [lead], connections: [lead] }', 'approvers: { W1: [lead] }'));
-    w.s.save({ name: 'linear', provider: 'linear', fields: { token: 'lin_api_secretsecret' } }, 'eve');
-    expect(w.s.list().map((c) => c.name)).toContain('linear');
-    expect(audit(w)).toContain('"actor":"eve"');
+    const fields = { token: 'lin_api_secretsecret' };
+    expect(() => w.s.save({ name: 'linear', provider: 'linear', fields }, 'eve')).toThrow(/eve may not change connections \(lead may\)/);
+    w.s.save({ name: 'linear', provider: 'linear', fields }, 'anna', ['lead']);
+    expect(() => w.s.remove('linear', 'eve')).toThrow(/may not/);
+    // a test is a read-only call: any person of the profile
+    expect((await w.s.test('linear', 'eve')).ok).toBe(true);
+    const o = world('', YAML.replace('approvers: { W1: [lead], connections: [lead] }', 'approvers: {}'));
+    o.s.save({ name: 'linear', provider: 'linear', fields }, 'eve');
+    expect(o.s.list().map((c) => c.name)).toContain('linear');
+    expect(audit(o)).toContain('"actor":"eve"');
   });
-  it('only a W1 approver changes them; values stay out of the list and the audit', async () => {
+  it('an API token needs the role itself: its name is not enough, and nothing is open to it', async () => {
+    const w = world();
+    const fields = { token: 'lin_api_secretsecret' };
+    // a token named like the role, without it
+    expect(() => w.s.save({ name: 'linear', provider: 'linear', fields }, 'lead', [], { token: true })).toThrow(/API token lead may not change connections: it needs the role lead/);
+    w.s.save({ name: 'linear', provider: 'linear', fields }, 'ci', ['lead'], { token: true });
+    await expect(w.s.test('linear', 'ci', [], { token: true })).rejects.toThrow(/API token/);
+    expect((await w.s.test('linear', 'ci', ['lead'], { token: true })).ok).toBe(true);
+    expect(() => w.s.remove('linear', 'ci', [], { token: true })).toThrow(/API token/);
+    expect(() => w.s.mayChange('ci', ['dev'], { token: true })).toThrow(/API token/);
+    // a Policy that names nobody: people change connections, tokens never
+    const o = world('', YAML.replace('approvers: { W1: [lead], connections: [lead] }', 'approvers: {}'));
+    expect(() => o.s.save({ name: 'linear', provider: 'linear', fields }, 'ci', ['lead'], { token: true })).toThrow(/only people may/);
+    o.s.save({ name: 'linear', provider: 'linear', fields }, 'eve');
+    await expect(o.s.test('linear', 'ci', ['lead'], { token: true })).rejects.toThrow(/only people may/);
+  });
+  it('a person\'s own sign-in or a staged import row never becomes a Credential, whatever grants it', () => {
+    const w = world(`---
+${M} Credential
+metadata: { name: mine, workspace: acme }
+spec: { type: slack-bot, source: { store: me-slack-0123456789abcdef } }
+---
+${M} Credential
+metadata: { name: staged, workspace: acme }
+spec: { type: linear-token, source: { store: imp1-0 } }
+`);
+    w.s.rawStore.put({ name: 'me-slack-0123456789abcdef', provider: 'slack-user', public: { person: 'anna' }, secret: { accessToken: 'xoxp-personal-secret' }, by: 'anna' });
+    w.s.rawStore.put({ name: 'imp1-0', provider: 'import-staged', public: { name: 'linear', provider: 'linear', fields: '{}' }, secret: { token: 'lin_api_stagedsecret' }, by: 'anna' });
+    // an Agent granted the Credential asks for it (ToolServer credential, deliver): refused before anything is decrypted
+    expect(() => w.s.forAgent('mine', 'agent coordinator')).toThrow(/not a shared connection/);
+    expect(() => w.s.forAgent('staged', 'agent coordinator')).toThrow(/not a shared connection/);
+    expect(() => w.s.secret('me-slack-0123456789abcdef', 'slack-bot', 'x')).toThrow(/not a shared connection/);
+    for (const k of ['jira-user', 'slack-user']) {
+      w.s.rawStore.put({ name: 'me-x', provider: k, public: { person: 'anna' }, secret: { accessToken: 'tok' }, by: 'anna' });
+      expect(() => w.s.secret('me-x', 'atlassian-token', 'x')).toThrow(/not a shared connection/);
+    }
+    expect(audit(w)).toContain('connection.refused');
+    expect(audit(w)).not.toContain('personal-secret');
+    expect(audit(w)).not.toContain('connection.used');
+  });
+  it('only a connections approver changes them; values stay out of the list and the audit', async () => {
     const w = world();
     const fields = { token: 'lin_api_secretsecret' };
     expect(() => w.s.save({ name: 'linear', provider: 'linear', fields }, 'eve')).toThrow(/eve may not change connections/);
     w.s.save({ name: 'linear', provider: 'linear', fields }, 'anna', ['lead']);
-    await expect(w.s.test('linear', 'eve')).rejects.toThrow(/may not/);
+    expect((await w.s.test('linear', 'eve')).ok).toBe(true);
     expect(() => w.s.remove('linear', 'eve')).toThrow(/may not/);
     expect((await w.s.test('linear', 'anna', ['lead'])).ok).toBe(true);
-    expect(w.asked.map((a) => new URL(a.url).host)).toEqual(['api.linear.app']);
+    expect(w.asked.map((a) => new URL(a.url).host)).toEqual(['api.linear.app', 'api.linear.app']);
     expect(w.asked[0]!.init!.redirect).toBe('manual');
     expect(JSON.stringify(w.s.list()) + audit(w)).not.toContain('secretsecret');
     expect(audit(w)).toContain('connection.saved');
@@ -159,6 +206,42 @@ spec: { type: gitea-token, source: { store: gitea }, repositories: ["acme/*", ac
     w.s.save({ name: 'claude', provider: 'claude', fields: { key: 'sk\x2dant-oat01-abcdefghijklmnop' } }, 'lead');
     expect(w.s.claudeEnv()).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'sk\x2dant-oat01-abcdefghijklmnop' });
     expect(w.s.list().find((c) => c.name === 'claude')!.usedBy).toEqual(['the model']);
+  });
+
+  it('Claude in a profile without a ModelConfig: its one Claude connection signs in; the state says what is missing', () => {
+    // an empty new profile (owner 2026-12-31): no spec.model, no ModelConfig of its own
+    const bare = `${M} Workspace
+metadata: { name: acme }
+spec: { title: Acme, keychainPrefix: devops-operator/acme/, intake: [], policy: p, state: { dir: data/acme } }
+---
+${M} Policy
+metadata: { name: p, workspace: acme }
+spec: { autonomy: dry-run, environments: {}, approvers: { W1: [lead], connections: [lead] } }
+`;
+    const w = world('', bare);
+    expect(w.catalogue.find('ModelConfig', 'm')).toBeUndefined();
+    const env = {} as NodeJS.ProcessEnv;
+    expect(w.s.claudeEnv()).toEqual({});
+    expect(w.s.claudeStatus(env)).toMatchObject({ state: 'none', via: 'none', link: '#connections/add/other/claude' });
+    // core's environment (an install of one person) is a sign-in too; it is not this profile's own
+    expect(w.s.claudeStatus({ CLAUDE_CODE_OAUTH_TOKEN: 'x' } as NodeJS.ProcessEnv)).toMatchObject({ state: 'connected', via: 'environment' });
+    w.s.save({ name: 'claude', provider: 'claude', fields: { key: 'sk-ant-oat01-abcdefghijklmnop' } }, 'lead');
+    expect(w.s.claudeEnv()).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-abcdefghijklmnop' });
+    expect(w.s.claudeStatus(env)).toMatchObject({ state: 'connected', via: 'connection', connection: 'claude', route: 'subscription' });
+    // Claude Code refused it: refused until the connection changes or a call answers
+    w.s.noteClaudeSignIn({ reason: 'refused', message: 'Claude refused the sign-in of this profile' });
+    expect(w.s.claudeStatus(env)).toMatchObject({ state: 'refused', connection: 'claude' });
+    w.s.save({ name: 'claude', provider: 'claude', fields: { key: 'sk-ant-api03-abcdefghijklmnop' } }, 'lead');
+    expect(w.s.claudeStatus(env)).toMatchObject({ state: 'connected', route: 'api' });
+    // an API key with no ModelConfig: the key's own kind decides the route
+    expect(w.s.claudeEnv()).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-api03-abcdefghijklmnop' });
+    w.s.noteClaudeSignIn({ reason: 'refused', message: 'x' });
+    w.s.noteClaudeSignIn(undefined);
+    expect(w.s.claudeStatus(env).state).toBe('connected');
+    // two Claude connections and no ModelConfig to say which: none is guessed
+    w.s.save({ name: 'claude-2', provider: 'claude', fields: { key: 'sk-ant-oat01-zyxwvutsrqponmlk' } }, 'lead');
+    expect(w.s.claudeEnv()).toEqual({});
+    expect(w.s.claudeStatus(env).state).toBe('none');
   });
 
   it('a connection that a Credential names cannot be deleted, and its type must fit', () => {

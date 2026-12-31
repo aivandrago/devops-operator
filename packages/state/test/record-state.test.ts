@@ -358,6 +358,36 @@ describe.skipIf(!ADDON)('record specifics (embedded store)', () => {
     s.close();
   });
 
+  it('a conversation archived by hand and brought back: kept on its row, the chat and what was read stay', () => {
+    let now = 1000;
+    const s = open(tmp(), {}, () => now);
+    const m = s.addChatMessage({ workspace: 'w', chat: 't1', by: 'anna', role: 'person', text: 'why blocked?' });
+    s.setChatContext('w', 't1', 'anna', 'task:OPS-1');
+    s.markChatSeen('w', 't1', m.id);
+    now = 2000;
+    s.addChatMessage({ workspace: 'w', chat: 't1', by: 'anna', role: 'agent', text: 'an approval waits' });
+    expect(s.listChats('w', 'anna')[0]).toMatchObject({ id: 't1', last: 2000, unread: 1 });
+    expect(s.listChats('w', 'anna')[0]!.archivedAt).toBeUndefined();
+    expect(s.chatArchive('w', 't1')).toEqual({});
+    now = 3000;
+    s.setChatArchived('w', 't1', 'anna', 2500);
+    expect(s.listChats('w', 'anna')[0]).toMatchObject({ archivedAt: 2500, unread: 1, context: 'task:OPS-1' });
+    expect(s.chatArchive('w', 't1')).toEqual({ archivedAt: 2500 });
+    s.setChatArchived('w', 't1', 'anna', null);
+    expect(s.chatArchive('w', 't1')).toEqual({ keptAt: 3000 });
+    s.setChatArchived('w', 't1', 'anna', 3100);
+    expect(s.chatArchive('w', 't1')).toEqual({ archivedAt: 3100 });
+    expect(s.chatContext('w', 't1')).toBe('task:OPS-1');
+    // a chat from before contexts (no row): archived as a question, its answers read as they were (none unread)
+    const q = s.addChatMessage({ workspace: 'w', chat: 'old', by: 'anna', role: 'person', text: 'hi' });
+    s.addChatMessage({ workspace: 'w', chat: 'old', by: 'anna', role: 'agent', text: 'hello' });
+    expect(s.listChats('w', 'anna').find((c) => c.id === 'old')).toMatchObject({ unread: 0, context: 'question' });
+    s.setChatArchived('w', 'old', 'anna', 4000);
+    expect(s.listChats('w', 'anna').find((c) => c.id === 'old')).toMatchObject({ unread: 0, context: 'question', archivedAt: 4000 });
+    expect(s.chatMessages('w', 'old').map((x) => x.id)).toContain(q.id);
+    s.close();
+  });
+
   it('the outbox: drafted once, one claim wins, sent or discarded, never both', () => {
     let now = 1000;
     const s = open(tmp(), {}, () => now);

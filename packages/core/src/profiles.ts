@@ -14,11 +14,11 @@
  * - A copy never carries a secret: a stored connection comes over only as a placeholder to re-enter.
  * - Delete never removes files: the data folder moves to a dated trash folder in the data root.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decideTier } from '@devops-operator/policy';
 import { API_VERSION, loadTemplates, packItems, renderTemplate, type Catalogue, type Entry, type Override, type Policy, type ProfileTemplate, type TemplateCatalogue, type Workspace } from '@devops-operator/resources';
-import { openProfileConfig, openProfileState, profileDataExists, profileFile, scratchProfile, type ConfigStoreApi, type StateStore } from '@devops-operator/state';
+import { namespaceOf, openProfileConfig, openProfileState, profileDataExists, recordMode, profileFile, scratchProfile, type ConfigStoreApi, type StateStore } from '@devops-operator/state';
 import type { ConnectionService } from './connection-service.js';
 import { PROVIDERS } from './connections.js';
 import { Settings } from './settings.js';
@@ -48,6 +48,24 @@ export function profileNameProblem(name: unknown): string | undefined {
   if (!PROFILE_NAME.test(name)) return 'a name is lower case letters, digits and dashes, starts and ends with a letter or digit, at most 63 characters';
   if (RESERVED.has(name)) return `"${name}" is reserved: choose another name`;
   return undefined;
+}
+
+/**
+ * In cluster mode (DOP_STORE=kurwa), why a new profile `name` cannot be made beside the others, or undefined: it would
+ * land in the namespace of a profile that is there (its name, a data folder, an archived one), so the two would share
+ * state; with DOP_STORE_CLUSTER_NS=none there is room for one profile only.
+ */
+export function clusterNamespaceClash(dataRoot: string, name: string, known: string[], env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (recordMode(env) !== 'kurwa') return undefined;
+  const cfg = { ns: (env.DOP_STORE_CLUSTER_NS ?? 'profile').trim() === 'none' ? 'none' as const : 'profile' as const };
+  let folders: string[] = [];
+  try { folders = readdirSync(dataRoot, { withFileTypes: true }).filter((d) => d.isDirectory() || d.isSymbolicLink()).map((d) => d.name).filter((n) => PROFILE_NAME.test(n)); } catch { /* no data root yet */ }
+  const others = [...new Set([...known, ...folders])].filter((n) => n !== name);
+  if (!others.length) return undefined;
+  if (cfg.ns === 'none') return `DOP_STORE_CLUSTER_NS=none keeps the store cluster's names without a profile prefix, so it holds one profile only, and ${others[0]} is there: a new profile needs DOP_STORE_CLUSTER_NS=profile`;
+  const mine = namespaceOf(join(dataRoot, name), cfg);
+  const other = others.find((n) => namespaceOf(join(dataRoot, n), cfg) === mine);
+  return other ? `name: ${name} would share the store cluster's namespace "${mine}" with the profile ${other}, and so its state: choose another name` : undefined;
 }
 
 export interface ProfileEntry {
@@ -223,6 +241,12 @@ export interface ProfileHost {
   load(overrides: Override[]): Catalogue;
   /** Does this API token sign in to that profile (also one that does not run: its tokens file, or DOP_TOKEN)? */
   opens?(name: string, token: string): boolean;
+  /**
+   * The text of a sign-in file (api-tokens.json, api-users.json) of profile `from` for a new profile: only the entries
+   * whose seal holds there, without their seals (owner 2026-12-31: each profile seals under its own key, so the new
+   * profile seals them at its first start). Without it the file is copied as it is.
+   */
+  signinsFor?(from: string, file: string, text: string): string;
 }
 
 export interface Actor { name: string; roles: string[]; profile: string }
@@ -410,6 +434,8 @@ export class ProfileManager {
       if (bad) throw new ProfileError(400, `name: ${bad}`);
       if (this.names().includes(name) || this.host.folderNames().includes(name)) throw new ProfileError(409, `there is a profile ${name} already${this.registry.isArchived(name) ? ' (archived)' : ''}`);
       if (profileDataExists(join(this.host.dataRoot, name))) throw new ProfileError(409, `the data folder of ${name} exists already: choose another name`);
+      const clash = clusterNamespaceClash(this.host.dataRoot, name, [...this.names(), ...this.host.folderNames(), ...Object.keys(this.registry.read().archived)]);
+      if (clash) throw new ProfileError(409, clash);
       if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 80) throw new ProfileError(400, 'title: a title is needed, at most 80 characters');
       if (input.colour !== undefined && (typeof input.colour !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(input.colour))) throw new ProfileError(400, 'colour: a colour like #3b5bdb');
       if (input.description !== undefined && (typeof input.description !== 'string' || input.description.length > 300)) throw new ProfileError(400, 'description: at most 300 characters');
@@ -648,7 +674,7 @@ export class ProfileManager {
       // on disk, or in the profiles' records in the record mode (profile-files.ts)
       const text = profileFile(join(this.host.dataRoot, r.profile, f)).read();
       const to = profileFile(join(dir, f));
-      if (text !== undefined && !to.exists()) to.write(text);
+      if (text !== undefined && !to.exists()) to.write(this.host.signinsFor ? this.host.signinsFor(r.profile, f, text) : text);
     }
     this.registry.update((f) => {
       f.profiles.push({ name, title: String(r.input.title).trim(), ...(r.input.colour ? { colour: String(r.input.colour) } : {}), ...(r.input.description ? { description: String(r.input.description) } : {}), created: this.now(), by: r.by, ...(r.input.from ? { from: String(r.input.from), copied: made.copied } : {}) });
@@ -787,7 +813,9 @@ export class ProfileManager {
         if (store) next.push({ kind: 'connection', credential: i.name, connection: store, ...(provider ? { provider } : {}), text: `Store the secret of credential ${i.name} as the connection ${store}${provider ? ` (${PROVIDERS.find((p) => p.id === provider)!.title})` : ''}.` });
       }
       const mdoc = base.docs.find((d) => d.kind === 'ModelConfig') as { spec: { route?: string; apiKeyRef?: { env?: string } } } | undefined;
+      // every profile connects its own Claude (owner 2026-12-31): a profile without a ModelConfig signs in with its one Claude connection
       if (mdoc?.spec.route === 'subscription') next.push({ kind: 'connection', connection: 'claude', provider: 'claude', text: 'Connect Claude with a subscription token, so that the model can answer.' });
+      else if (!mdoc) next.push({ kind: 'connection', connection: 'claude', provider: 'claude', text: 'Connect Claude in this profile (an API key or your subscription token): until then the model answers nothing here, and no other profile\'s Claude is used.' });
       if (mdoc?.spec.route === 'api') next.push({ kind: 'model-env', text: `Set ${mdoc.spec.apiKeyRef?.env ?? 'the API key variable'} in core's environment (it is never stored in a resource).` });
       const strip = (p: Plan) => ({ ...p, items: p.items.map(({ doc, ...rest }) => rest) });
       return {

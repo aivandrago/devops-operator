@@ -245,6 +245,7 @@ export class Broker {
     // a credential must belong to this workspace: a shared one would cross the line between jobs (§9.1.1)
     if (!cred || cred.workspace !== ws) this.refuse(taskKey, name, `no credential ${name} in workspace ${ws}`);
     if (cred.spec.heldBy === 'core') this.refuse(taskKey, name, 'held by core only: workers never get it');
+    if (cred.spec.heldBy === 'link') this.refuse(taskKey, name, 'kept on the laptop of the task\'s person: its commands run there through their dop link, never with a copy here');
     const pb = t.playbook ? this.spec<Playbook['spec']>('Playbook', t.playbook) : undefined;
     const agent = pb ? this.spec<Agent['spec']>('Agent', pb.spec.agent) : undefined;
     if (!agent?.spec.credentials?.includes(name)) this.refuse(taskKey, name, `not granted to the task's agent${pb ? ` ${pb.spec.agent}` : ''}`);
@@ -275,6 +276,7 @@ export class Broker {
     const cred = this.spec<Credential['spec']>('Credential', name);
     if (!cred || cred.workspace !== this.o.workspace) this.refuse(taskKey, name, `no credential ${name} in workspace ${this.o.workspace}`);
     if (cred.spec.heldBy === 'core') this.refuse(taskKey, name, 'held by core only: workers never get it');
+    if (cred.spec.heldBy === 'link') this.refuse(taskKey, name, 'kept on the laptop of the task\'s person: its commands run there through their dop link, never with a copy here');
     const pb = t.playbook ? this.spec<Playbook['spec']>('Playbook', t.playbook) : undefined;
     const s = pb?.spec.steps.find((x) => x.id === step);
     if (!s || s.runBy !== 'core' || !s.run || s.credential !== name) this.refuse(taskKey, name, `step ${step} of the task's playbook is not run by core with this credential`);

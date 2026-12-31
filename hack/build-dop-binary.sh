@@ -10,13 +10,15 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUN=${BUN_IMAGE:-oven/bun:1.3}
 VERSION=$(sed -n "s/^export const VERSION = '\(.*\)';$/\1/p" "$ROOT/packages/cli/src/tui/remote.ts")
 mkdir -p "$OUT"
-# Only the client's sources and core's dependency-free discover-paths go in: the binary cannot pull the rest of core.
+# Only the client's sources and core's dependency-free discover-paths and link-kit (with redact) go in: the binary
+# cannot pull the rest of core.
 docker run --rm --cpus 3 --cpu-shares 64 --memory 6g -v "$ROOT/packages/cli/src:/src:ro" \
-  -v "$ROOT/packages/core/src/discover-paths.ts:/core/discover-paths.ts:ro" -v "$(cd "$OUT" && pwd):/out" -w /tmp "$BUN" sh -ec '
+  -v "$ROOT/packages/core/src/discover-paths.ts:/core/discover-paths.ts:ro" -v "$ROOT/packages/core/src/link-kit.ts:/core/link-kit.ts:ro" \
+  -v "$ROOT/packages/core/src/redact.ts:/core/redact.ts:ro" -v "$(cd "$OUT" && pwd):/out" -w /tmp "$BUN" sh -ec '
   # bun keeps the cross-target runtimes next to the build: work on a writable copy
   cp -r /src /tmp/src
-  mkdir -p /tmp/node_modules/@devops-operator/core && cp /core/discover-paths.ts /tmp/node_modules/@devops-operator/core/
-  echo "{\"name\":\"@devops-operator/core\",\"type\":\"module\",\"exports\":{\"./discover-paths\":\"./discover-paths.ts\"}}" > /tmp/node_modules/@devops-operator/core/package.json
+  mkdir -p /tmp/node_modules/@devops-operator/core && cp /core/discover-paths.ts /core/link-kit.ts /core/redact.ts /tmp/node_modules/@devops-operator/core/
+  echo "{\"name\":\"@devops-operator/core\",\"type\":\"module\",\"exports\":{\"./discover-paths\":\"./discover-paths.ts\",\"./link-kit\":\"./link-kit.ts\"}}" > /tmp/node_modules/@devops-operator/core/package.json
   cd /tmp/src
   for t in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
     bun build ./dop.ts --compile --minify --target=bun-$t --outfile /out/dop-$t >/dev/null

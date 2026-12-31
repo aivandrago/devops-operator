@@ -42,7 +42,7 @@ async function world(o: { licence?: () => LicenceState; seatsInPolicy?: boolean 
   expect(catalogue.ok).toBe(true);
   const op = new Operator({ store, catalogue, model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'mcp-test' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
-  const lead = tokens.add('platform-lead');
+  const lead = tokens.add('platform-lead', ['platform-lead']);
   const mcpTokens = new ApiTokens(join(dir, 'mcp-tokens.json'));
   const reader = mcpTokens.add('claude', ['scope:tasks:read', 'scope:findings:read', 'scope:approvals:read', 'scope:health:read', 'scope:knowledge:read'], 'dopmcp_');
   const writer = mcpTokens.add('helper', ['scope:tasks:read', 'scope:tasks:message', 'scope:tasks:open'], 'dopmcp_');
@@ -59,7 +59,7 @@ async function world(o: { licence?: () => LicenceState; seatsInPolicy?: boolean 
     const r = (await rpc(token, 'tools/call', { name, arguments: args })).result as { content: { text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
     return { ...r, text: r.content[0]!.text, data: r.structuredContent };
   };
-  return { dir, store, op, port, lead, reader, writer, mcpTokens, post, rpc, tool };
+  return { dir, store, op, port, lead, tokens, reader, writer, mcpTokens, post, rpc, tool };
 }
 
 describe('dop as an MCP server (SPEC §5.3 b)', () => {
@@ -197,6 +197,11 @@ describe('dop as an MCP server (SPEC §5.3 b)', () => {
   it('settings: tokens are made with scopes (shown once) and revoked; MCP off without a token store', async () => {
     const w = await world();
     const call = (method: string, path: string, body?: unknown) => fetch(`http://127.0.0.1:${w.port}${path}`, { method, headers: { Authorization: `Bearer ${w.lead}`, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }).then(async (r) => ({ status: r.status, json: await r.json() as Record<string, unknown> }));
+    // a token named after the role but not holding it (owner 2026-12-31: a token's name never counts as its role)
+    const bare = w.tokens.add('platform-lead-bot');
+    const refused = await fetch(`http://127.0.0.1:${w.port}/api/settings/mcp/laptop`, { method: 'POST', headers: { Authorization: `Bearer ${bare}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'make', scopes: ['tasks:read'] }) });
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain('it needs the role platform-lead');
     const made = await call('POST', '/api/settings/mcp/laptop', { action: 'make', scopes: ['tasks:read', 'health:read'] });
     expect(made.status).toBe(200);
     expect(String(made.json.token)).toMatch(/^dopmcp_/);

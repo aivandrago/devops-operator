@@ -1,14 +1,40 @@
-import { mkdtempSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, statSync, symlinkSync } from 'node:fs';
+import { namespaceName } from '@devops-operator/state';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { profileNameProblem, profileRegistry, strictPolicy } from '../src/profiles.js';
+import { clusterNamespaceClash, profileNameProblem, profileRegistry, strictPolicy } from '../src/profiles.js';
 
 describe('profile names', () => {
   it('a DNS label, not a reserved word', () => {
     for (const ok of ['lab', 'client-b', 'a', 'x1', 'a'.repeat(63)]) expect(profileNameProblem(ok), ok).toBeUndefined();
     for (const bad of ['', 'Lab', 'a_b', '-a', 'a-', 'a'.repeat(64), 'a.b', '../x', 'api', 'manage', 'requests', 'trash']) expect(profileNameProblem(bad), bad).toBeDefined();
     expect(profileNameProblem(undefined)).toBe('a name is needed');
+  });
+});
+
+describe('a new profile in the store cluster', () => {
+  const kurwa = { DOP_STORE: 'kurwa', DOP_STORE_CLUSTER: 'a:7700' };
+  it('is refused when its namespace is an existing profile\'s, or when the names have no prefix (NS=none)', () => {
+    const root = join(mkdtempSync(join(tmpdir(), 'dop-ns-')), 'data');
+    mkdirSync(join(root, 'hs'), { recursive: true });
+    mkdirSync(join(root, 'cloud'));
+    // the embedded store keeps each profile apart on disk: nothing to check
+    const long = 'q'.repeat(50), short = namespaceName(long);
+    mkdirSync(join(root, long));
+    expect(clusterNamespaceClash(root, short, ['hs', 'cloud'], {})).toBeUndefined();
+    expect(clusterNamespaceClash(root, 'lab', ['hs', 'cloud'], kurwa)).toBeUndefined();
+    expect(clusterNamespaceClash(root, `${'q'.repeat(50)}r`, [], kurwa)).toBeUndefined();
+    // a data folder, a known name or an archived one
+    expect(clusterNamespaceClash(root, short, [], kurwa)).toBe(`name: ${short} would share the store cluster's namespace "${short}" with the profile ${long}, and so its state: choose another name`);
+    expect(clusterNamespaceClash(root, long, [short], kurwa)).toMatch(/would share the store cluster's namespace/);
+    // a linked (renamed) profile is the folder it links to
+    symlinkSync(join(root, 'hs'), join(root, 'sandbox'));
+    expect(clusterNamespaceClash(root, 'lab', [], kurwa)).toBeUndefined();
+    // no prefix: one profile only
+    expect(clusterNamespaceClash(root, 'lab', [], { ...kurwa, DOP_STORE_CLUSTER_NS: 'none' })).toMatch(/DOP_STORE_CLUSTER_NS=none .*one profile only/);
+    const empty = join(mkdtempSync(join(tmpdir(), 'dop-ns-')), 'data');
+    expect(clusterNamespaceClash(empty, 'lab', [], { ...kurwa, DOP_STORE_CLUSTER_NS: 'none' })).toBeUndefined();
   });
 });
 

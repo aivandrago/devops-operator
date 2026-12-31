@@ -7,7 +7,8 @@
  *   dop profile import hs hs.dop.age [--identity key.txt] [--yes]
  *
  * - The server makes and opens the files: the terminal sends the passphrase (or identity) over the session's HTTPS for
- *   that one request, and never prints, logs or writes it. An encrypted export also needs a fresh one-time code.
+ *   that one request, and never prints, logs or writes it. An encrypted export also needs a fresh one-time code and
+ *   a second person's approval: the first run asks for it (exit 3, nothing written), the run after the approval exports.
  * - An import is never in force at once: the plan (a diff) is shown first, then each change becomes a proposal, and
  *   secrets wait for a W1 approval in the dashboard.
  * - Scripts: DOP_PASSPHRASE_FILE (a file with the passphrase on its first line) and DOP_TOTP (the one-time code).
@@ -158,7 +159,9 @@ async function exportCmd(args: string[], io: ProfileIo, context?: string): Promi
   if (typeof recipient === 'string') body.recipient = recipient;
   else body.passphrase = await passphrase(io, true);
   body.totp = await totp(io);
-  const x = await r.call<{ name: string; file: string; bytes: number; sha256: string }>('POST', '/api/profile/export/encrypted', body);
+  const x = await r.call<{ name: string; file: string; bytes: number; sha256: string } | { name: string; waiting: true; request: number; note: string }>('POST', '/api/profile/export/encrypted', body);
+  // a second person approves an export with secrets first (docs/profile-export.md): nothing is written meanwhile
+  if ('waiting' in x) { io.err(`profile ${x.name}: ${x.note}`); return 3; }
   const file = Buffer.from(x.file, 'base64');
   write(file);
   io.err(`profile ${x.name}: an encrypted export WITH its secrets, ${file.length} bytes, sha256 ${x.sha256}. Keep it like the secrets themselves; the export is in the audit.`);

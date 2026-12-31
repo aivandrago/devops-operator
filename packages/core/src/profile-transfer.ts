@@ -6,8 +6,9 @@
  *   agents, tools, intakes, sources, playbooks), its stored connections with their public fields and every secret
  *   field as the placeholder `<fill in>`, and optionally the confirmed knowledge facts.
  * - The encrypted file is the same YAML with the secret fields filled, in the age format (a passphrase or an age
- *   public key). Only the API decides who may make one (a person with a fresh one-time code); this module never logs
- *   or audits a value.
+ *   public key). Only the API decides who may make one: a person who holds the connections approver role, with a
+ *   fresh one-time code, once a second person approved the request (second-approval.ts); this module never logs or
+ *   audits a value.
  * - Import is never in force by itself: it first shows a plan (per resource: new, changed, the same, or invalid, its
  *   tier and diff), then every changed resource becomes a config proposal of the usual approval path, facts become
  *   proposed facts of the review list, and connections with secrets wait, encrypted under this install's store key,
@@ -122,18 +123,27 @@ export class ProfileTransfer {
     return { yaml: yamlOf(b), placeholders: b.connections.reduce((n, c) => n + Object.keys(c.secret).length, 0), facts: b.metadata.facts };
   }
 
-  /** The encrypted file with secrets: for a passphrase (scrypt) or an age public key. The caller checked who may. */
-  async exportEncrypted(o: { by: string; facts?: boolean; passphrase?: string; recipient?: string; logN?: number; via: string }): Promise<{ file: Buffer; sha256: string }> {
+  /** Throws unless the target of an encrypted export is usable: one passphrase of 12 or more characters, or one age key. */
+  checkTarget(o: { passphrase?: string; recipient?: string }): void {
     if (!!o.passphrase === !!o.recipient) throw new TransferError(400, 'either a passphrase or an age recipient (age1…), one of them');
     if (o.passphrase !== undefined && o.passphrase.length < 12) throw new TransferError(400, 'the passphrase is at least 12 characters (better: several words)');
     if (o.recipient) { try { parseRecipient(o.recipient); } catch (e) { throw new TransferError(400, (e as Error).message); } }
+  }
+
+  /**
+   * The encrypted file with secrets: for a passphrase (scrypt) or an age public key. The caller checked who may: the
+   * connections approver role, a fresh one-time code and a second person's approval (api.ts, second-approval.ts).
+   */
+  async exportEncrypted(o: { by: string; facts?: boolean; passphrase?: string; recipient?: string; logN?: number; via: string; request?: number; approvedBy?: string }): Promise<{ file: Buffer; sha256: string; connections: string[] }> {
+    this.checkTarget(o);
     const b = this.bundle({ by: o.by, facts: !!o.facts, secrets: true });
     const file = await encryptAsync(Buffer.from(yamlOf(b)), o.passphrase ? { passphrase: o.passphrase, ...(o.logN ? { logN: o.logN } : {}) } : { recipients: [o.recipient!] });
     const sha256 = createHash('sha256').update(file).digest('hex');
     // names and counts only: never a value, never the passphrase
     this.o.store.audit({ actor: o.by, kind: 'profile.exported', data: { workspace: this.o.workspace, secrets: true, to: o.passphrase ? 'passphrase' : 'age-recipient', ...(o.recipient ? { recipient: o.recipient.trim() } : {}), via: o.via,
+      ...(o.request !== undefined ? { request: o.request } : {}), ...(o.approvedBy ? { approvedBy: o.approvedBy } : {}),
       resources: b.resources.length, connections: b.connections.map((c) => c.name), facts: b.metadata.facts, sha256 } });
-    return { file, sha256 };
+    return { file, sha256, connections: b.connections.map((c) => c.name) };
   }
 
   // ---------------------------------------------------------------- import

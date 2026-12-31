@@ -111,7 +111,7 @@ async function world() {
   const hh = new FakeHH();
   await hh.start();
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
-  const lead = tokens.add('platform-lead');
+  const lead = tokens.add('platform-lead', ['platform-lead']);
   let api: ApiServer | undefined;
   const link = new HyperhandsLink({ store, workspace: 'acme', connections: service.rawStore, statePath: join(dir, 'hyperhands.json'), backend: () => api!.mcpBackend(), version: '1.0.1-test', defaultUrl: hh.url, backoffMs: 20 });
   api = new ApiServer({ store, operator: op, catalogue, workspace: 'acme', tokens, connections: service, hyperhands: link, pollMs: 20 });

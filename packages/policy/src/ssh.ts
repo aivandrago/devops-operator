@@ -317,6 +317,10 @@ export function decideSsh(i: SshDecideInput): Decision & { host?: string; user?:
   }
   const tier = perm?.effect === 'ask' ? 'W1' : ht.tier;
   const d = decideTier(policy, tier, ht.env);
-  const permNote = perm ? `; ${perm.why}` : '';
+  // an allow rule that did not run it here says why, never "runs it at once" (the card of 2026-12-31 said that, and asked)
+  const notNow = perm?.effect === 'auto' && !perm.readOnly
+    ? `permission rule ${perm.rule.id} (${perm.rule.command}) allows this write, but ${(policy.autonomy ?? 'dry-run') === 'dry-run' ? 'never by itself in dry-run' : `never by itself on production (${host.name})`}: a person approves it`
+    : undefined;
+  const permNote = perm ? `; ${notNow ?? perm.why}` : '';
   return { ...d, ...prod(d), reason: `${c.reason}; ${d.reason}${prodNote}${permNote}`, server: call.server, tool: 'run', argv: c.argv, ...where, ...(permission ? { permission } : {}) };
 }

@@ -8,13 +8,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Io } from './commands.js';
-import type { AutofixConfig, KubeApi } from '@devops-operator/core';
+import type { AutofixConfig, KubeApi, TokenSeal } from '@devops-operator/core';
+import { USERS_SEAL_MARK, fileSeal, storeKey, storeKeyPath, tokensSealMark } from './store-key.js';
 import { open, parse, profilesKnown } from './task.js';
 import { EXECUTION_HELP, executionConfig } from './execution.js';
 import { ReleaseCheck, type Feed } from './release-feed.js';
 import { startAutoBackup } from './auto-backup.js';
 import { askCore, openDoor } from './core-door.js';
-import { recordMode } from '@devops-operator/state';
+import { clusterConfig, namespaceClash, profileMaster, recordMode } from '@devops-operator/state';
 import { UI_DIR, buildId as uiBuildId, uiFile } from './ui-files.js';
 
 export { uiFile };
@@ -75,6 +76,8 @@ ${EXECUTION_HELP}
                                                   that machine to that source (Source with machines: true); shown once
   api machine rm <skt source> <machine>
   api machine ls
+  api key status|rotate|to-master                 the profile's own key (issue 574): rotate seals only this profile again;
+                                                  to-master puts it back under the store key (before a rollback)
   api user add <name> [--roles a,b]               sign-in with a one-time code: prints an otpauth:// link once,
                                                   add it to an authenticator app (new seed if the user exists)
   api user rm <name>
@@ -132,6 +135,32 @@ export function defaultGateways(route: string): string[] {
   return out;
 }
 
+/**
+ * The seal of a profile's token file (core TokenSeal): the store key, and the mark that it was sealed in the profile's
+ * config meta (outside the file it guards). Every kind of token since 2026-12-31: API, MCP, poller, machine and source
+ * tokens. API tokens made before with no roles get their name as an explicit role once (TokenSeal.nameRoles).
+ */
+type Meta = { meta(k: string): string | undefined; setMeta(k: string, v: string): void };
+function tokenSeal(fl: { f: Record<string, string> }, config: Meta, writer = true, file = 'api-tokens.json'): TokenSeal {
+  const s = fileSeal(profileMaster(config, storeKey(storeKeyPath(fl.f['store-key']), fl.f.data ?? 'data')), config, tokensSealMark(file), writer);
+  const named = `tokens.named-roles/${file}`;
+  return { ...s, ...(file === 'api-tokens.json' ? { nameRoles: { done: () => config.meta(named) === '1', mark: () => config.setMeta(named, '1') } } : {}) };
+}
+
+/**
+ * The same for a command (`dop admin api …`, `dop source token`): it reads the mark from the profile's config each time
+ * and never seals; once serve has sealed a file, what it adds there needs the store key.
+ */
+async function cliSeal(fl: { f: Record<string, string> }, ws: string, file: string): Promise<TokenSeal> {
+  const { openProfileConfig } = await import('@devops-operator/state');
+  const data = fl.f.data ?? 'data';
+  const meta: Meta = {
+    meta: (k) => { const c = openProfileConfig(data, ws); try { return c.meta(k); } finally { c.close(); } },
+    setMeta: () => { throw new Error('a command does not mark a file sealed'); },
+  };
+  return tokenSeal(fl, meta, false, file);
+}
+
 function tokensPath(fl: { f: Record<string, string> }, ws: string): string {
   return join(fl.f.data ?? 'data', ws, 'api-tokens.json');
 }
@@ -165,7 +194,8 @@ function seconds(s: string): number {
 
 export async function api(args: string[], io: Io, o: { inCore?: boolean } = {}): Promise<number> {
   const [what, sub, ...rest] = args;
-  if (!['token', 'user', 'machine'].includes(what ?? '') || !['add', 'rm', 'ls', ...(what === 'token' ? ['add-poller', 'rm-poller', 'add-mcp', 'rm-mcp'] : [])].includes(sub ?? '')) { io.err(SERVE_HELP); return 2; }
+  const keyCmd = what === 'key' && ['status', 'rotate', 'to-master'].includes(sub ?? '');
+  if (!keyCmd && (!['token', 'user', 'machine'].includes(what ?? '') || !['add', 'rm', 'ls', ...(what === 'token' ? ['add-poller', 'rm-poller', 'add-mcp', 'rm-mcp'] : [])].includes(sub ?? ''))) { io.err(SERVE_HELP); return 2; }
   const fl = parse(rest);
   // a running core that keeps its record in the embedded store is its only writer: it runs the command (core-door.ts)
   if (!o.inCore) { const code = await askCore(fl.f.data ?? 'data', 'api', args, io); if (code !== undefined) return code; }
@@ -176,13 +206,36 @@ export async function api(args: string[], io: Io, o: { inCore?: boolean } = {}):
   mkdirSync(join(fl.f.data ?? 'data', ws), { recursive: true, mode: 0o700 });
   const core = await import('@devops-operator/core');
   const roles = fl.f.roles ? fl.f.roles.split(',').map((r) => r.trim()).filter(Boolean) : [];
+  if (what === 'key') {
+    // the profile's own key (issue 574): its state, a new one (only this profile is sealed again), or none again for
+    // a rollback to a build before 574 without restoring the store (`to-master`: then roll back before the next start)
+    const st = await import('@devops-operator/state');
+    const data = fl.f.data ?? 'data';
+    const cfg = st.openProfileConfig(data, ws);
+    try {
+      if (sub === 'status') {
+        io.out(`profile ${ws}: ${st.profileKeyState(cfg) === 'none' ? 'no key of its own yet (the store key): the next dop serve gives it one' : `a key of its own (${st.profileKeyState(cfg)}), id ${st.profileIdOf(cfg) ?? '?'}`}`);
+        return 0;
+      }
+      const m = storeKey(storeKeyPath(fl.f['store-key']), data)(false);
+      if (!m) { io.err('the key of the credential store is needed: --store-key or DOP_STORE_KEY_FILE'); return 1; }
+      const mv = st.moveProfileKey(cfg, ws, () => m, sub === 'rotate' ? { rotate: true } : { toMaster: true });
+      const files = core.resealProfileFiles(join(data, ws), cfg, m) ?? {};
+      if (!mv.moved && st.profileKeyState(cfg) !== 'ready' && sub === 'rotate') { io.err(`profile ${ws} has no key of its own yet, or this process only reads it (dop serve writes it: run this while it is stopped, or through it)`); return 1; }
+      io.out(`profile ${ws}: ${sub === 'rotate' ? 'a new key' : 'the store key again, no key of its own'}: ${mv.connections} connections, ${mv.people} people, ${mv.roles} roles and ${Object.values(files).reduce((a, b) => a + b, 0)} sign-in entries sealed again`);
+      return 0;
+    } catch (e) { io.err((e as Error).message); return 1; } finally { cfg.close(); }
+  }
   if (what === 'user') {
     // the people of the profile: Settings → People keeps them in the store (seeds encrypted); this command writes the
     // older file, which a running core takes in when it changes, and removes from both
     const { openProfileConfig, peopleStoreFor } = await import('@devops-operator/state');
     const data = fl.f.data ?? 'data';
-    const table = peopleStoreFor(openProfileConfig(data, ws), ws, () => undefined);
-    const u = new core.ApiUsers(usersPath(fl, ws));
+    const cfg = openProfileConfig(data, ws);
+    const table = peopleStoreFor(cfg, ws, () => undefined);
+    // once serve has sealed the file, a person added here carries a seal made with the store key (issue 578)
+    const cmeta = { meta: (k: string) => cfg.meta(k), setMeta: () => { throw new Error('a command does not mark a file sealed'); } };
+    const u = new core.ApiUsers(usersPath(fl, ws), undefined, fileSeal(profileMaster(cmeta, storeKey(storeKeyPath(fl.f['store-key']), data)), cmeta, USERS_SEAL_MARK, false));
     if (sub === 'ls') {
       const inTable = table.list();
       const l = [...inTable, ...u.list().filter((e) => !inTable.some((x) => x.name === e.name))].sort((a, b) => a.name.localeCompare(b.name)) as { name: string; roles: string[]; created: number; email?: string }[];
@@ -206,7 +259,7 @@ export async function api(args: string[], io: Io, o: { inCore?: boolean } = {}):
   }
   if (what === 'machine') {
     // a machine token may only send the skt-agent report of that machine to that source
-    const m = new core.ApiTokens(machinesPath(fl, ws));
+    const m = new core.ApiTokens(machinesPath(fl, ws), undefined, await cliSeal(fl, ws, 'machine-tokens.json'));
     if (sub === 'ls') {
       const l = m.list();
       io.out(l.length ? l.map((e) => `${e.name}  ${new Date(e.created).toISOString().slice(0, 10)}`).join('\n') : 'no machine tokens');
@@ -236,9 +289,9 @@ export async function api(args: string[], io: Io, o: { inCore?: boolean } = {}):
       return 0;
     } catch (e) { io.err((e as Error).message); return 1; }
   }
-  const t = new core.ApiTokens(tokensPath(fl, ws));
-  const pt = new core.ApiTokens(pollerTokensPath(fl, ws));
-  const mt = new core.ApiTokens(mcpTokensPath(fl, ws));
+  const t = new core.ApiTokens(tokensPath(fl, ws), undefined, await cliSeal(fl, ws, 'api-tokens.json'));
+  const pt = new core.ApiTokens(pollerTokensPath(fl, ws), undefined, await cliSeal(fl, ws, 'poller-tokens.json'));
+  const mt = new core.ApiTokens(mcpTokensPath(fl, ws), undefined, await cliSeal(fl, ws, 'mcp-tokens.json'));
   if (sub === 'ls') {
     const l = t.list();
     const p = pt.list();
@@ -304,6 +357,7 @@ export async function api(args: string[], io: Io, o: { inCore?: boolean } = {}):
     return 0;
   }
   try {
+    // sealed with the store key once serve has sealed the file (their roles bound to them)
     const token = t.add(name, roles);
     io.out(`${token}\n\nthe token of ${name} for workspace ${ws}; it is shown only now. Sign in to the dashboard with it.`);
     return 0;
@@ -353,7 +407,7 @@ export async function source(args: string[], io: Io, o: { inCore?: boolean } = {
   const { mkdirSync } = await import('node:fs');
   mkdirSync(join(fl.f.data ?? 'data', ws), { recursive: true, mode: 0o700 });
   const core = await import('@devops-operator/core');
-  const t = new core.ApiTokens(sourceTokensPath(fl, ws));
+  const t = new core.ApiTokens(sourceTokensPath(fl, ws), undefined, await cliSeal(fl, ws, 'source-tokens.json'));
   const have = t.list();
   if (what === 'tokens') {
     io.out(have.length ? have.map((e) => `${e.name}  ${new Date(e.created).toISOString().slice(0, 16).replace('T', ' ')} UTC`).join('\n') : 'no source tokens');
@@ -493,6 +547,13 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   const picked = await profileNames(fl, io);
   if (!picked) return 2;
   const names = picked.names;
+  // one cluster namespace per profile: two profiles in one (or several with DOP_STORE_CLUSTER_NS=none) would share state
+  if (recordMode() === 'kurwa') {
+    let cfg: ReturnType<typeof clusterConfig> | undefined;
+    try { cfg = clusterConfig(); } catch { /* said when the profile opens */ }
+    const clash = cfg ? namespaceClash(names.map((n) => join(fl.f.data ?? 'data', n)), cfg) : undefined;
+    if (clash) { io.err(`DOP_STORE=kurwa: ${clash}`); return 2; }
+  }
   const withWorkers = !!(exec.docker || exec.kubernetes);
   if (picked.folder.length > 1 && withWorkers) {
     io.err('several profiles with workers: run one serve per profile (--ws <name>), so that no worker shares a Docker proxy, a workers namespace or an egress proxy with another profile');
@@ -502,7 +563,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
   // profiles made in Settings → Profiles share no workers: with workers they plan only (a serve of their own runs them)
   const openOne = (ws: string) => (withWorkers && !picked.folder.includes(ws) ? open({ ...fl, f: { ...fl.f, ws } }, io, undefined, { noHost: true, serve: true, ...(opts.db ? { db: opts.db } : {}) }) : open({ ...fl, f: { ...fl.f, ws } }, io, exec, { serve: true, ...(opts.db ? { db: opts.db } : {}) }));
   const opened: Opened[] = [];
-  const closeOne = async (w: Opened) => { await w.exec?.close(); w.clusters?.close(); w.store.close(); w.config.close(); };
+  const closeOne = async (w: Opened) => { await w.exec?.close(); w.clusters?.close(); w.links?.close(); w.store.close(); w.config.close(); };
   const closeAll = async () => { for (const w of opened.splice(0)) await closeOne(w); };
   for (const ws of names) {
     const w = await openOne(ws);
@@ -581,7 +642,16 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     dataRoot, folderNames: () => folderNames,
     handles: () => parts.map((x) => ({ name: x.w.ws, settings: x.w.settings, store: x.w.store, config: x.w.config, connections: x.w.connections })),
     load: (overrides) => loadCatalogue(agents, { overrides, folder: false }),
-    opens: (name, token) => (!!given && sameText(token, given)) || !!new core.ApiTokens(tokensPath(fl, name)).verify(token),
+    // a new profile takes the sign-ins of the one it was asked in: only those whose seal holds there, sealed again
+    // under its own key at its first start (issue 574)
+    signinsFor: (from, file, text) => {
+      const c = parts.find((x) => x.w.ws === from)?.w.config;
+      let key: Buffer | undefined;
+      try { key = c ? profileMaster(c, storeKey(storeKeyPath(fl.f['store-key']), dataRoot))(false) : undefined; } catch { key = undefined; }
+      const sealed = !c || c.meta(file === 'api-users.json' ? USERS_SEAL_MARK : tokensSealMark(file)) === '1';
+      return core.signinsForCopy(join(dataRoot, from, file), file, text, key, sealed);
+    },
+    opens: (name, token) => (!!given && sameText(token, given)) || !!new core.ApiTokens(tokensPath(fl, name), undefined, ((c) => (c ? tokenSeal(fl, c) : undefined))(parts.find((x) => x.w.ws === name)?.w.config)).verify(token),
     start: async (name, grantFrom) => {
       if (parts.some((x) => x.w.ws === name)) throw new Error(`profile ${name} runs already`);
       const errs: string[] = [];
@@ -631,11 +701,25 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
         if (n) log(`databases: removed ${n} runner${n === 1 ? '' : 's'} (or their NetworkPolicies) left from before`);
       } catch (e) { log(`databases: cannot look for runners left from before: ${(e as Error).message}`); }
     }
-    const tokens = new core.ApiTokens(tokensPath(fl, w.ws));
+    const tokens = new core.ApiTokens(tokensPath(fl, w.ws), undefined, tokenSeal(fl, w.config));
+    // the first start with the key seals the tokens there (their roles bound to them); then a hand edit fails closed
+    // every kind of token (2026-12-31): API, machine, source, poller and MCP tokens
+    const sealStart = (t: import('@devops-operator/core').ApiTokens, what: string) => {
+      try {
+        const n = t.sealAll();
+        if (n) log(`${what}: sealed ${n} token${n === 1 ? '' : 's'} of ${w.ws}`);
+        const named = t.nameRolesOnce();
+        if (named.length) log(`${what}: ${named.join(', ')} had no roles; each now has its name as its role, sealed (a token's name no longer counts by itself)`);
+      } catch (e) { log(`${what}: not sealed: ${(e as Error).message}`); }
+    };
+    sealStart(tokens, 'api tokens');
     const users = w.people;
-    const machineTokens = new core.ApiTokens(machinesPath(fl, w.ws));
-    const sourceTokens = new core.ApiTokens(sourceTokensPath(fl, w.ws));
-    const pollerTokens = new core.ApiTokens(pollerTokensPath(fl, w.ws));
+    const machineTokens = new core.ApiTokens(machinesPath(fl, w.ws), undefined, tokenSeal(fl, w.config, true, 'machine-tokens.json'));
+    const sourceTokens = new core.ApiTokens(sourceTokensPath(fl, w.ws), undefined, tokenSeal(fl, w.config, true, 'source-tokens.json'));
+    const pollerTokens = new core.ApiTokens(pollerTokensPath(fl, w.ws), undefined, tokenSeal(fl, w.config, true, 'poller-tokens.json'));
+    sealStart(machineTokens, 'machine tokens');
+    sealStart(sourceTokens, 'source tokens');
+    sealStart(pollerTokens, 'poller tokens');
     if (pollerToken) pollerTokens.forThisRun('pollers', ['pollers', 'receiver'], pollerToken);
     for (const g of groupTokens) pollerTokens.forThisRun(g.name, g.roles, g.token);
     if (knowledgeToken && !groupTokens.some((g) => g.name === 'knowledge-worker')) pollerTokens.forThisRun('knowledge-worker', ['knowledge'], knowledgeToken);
@@ -670,13 +754,16 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     // every message core writes outside waits here for a person's Send (SPEC §7.2): the loop, the auto-filer and the API share it
     // My sign-ins (person-signins.ts): a person's own Jira and Slack sign-in, in the profile's encrypted connections store;
     // the outbox uses one only on that person's own Send
-    const signins = new core.PersonSignins({ connections: w.connections.rawStore, store: w.store, workspace: w.ws, log });
+    // each row bound to the person's immutable id (owner 2026-12-31): a new person of the same name inherits nothing
+    const personId = (name: string) => { const p = w.people.get(name); return p ? core.personIdOf(w.ws, p) : undefined; };
+    const signins = new core.PersonSignins({ connections: w.connections.rawStore, store: w.store, workspace: w.ws, log, personId });
+    try { const a = signins.adopt(w.people.list()); if (a.adopted.length || a.left.length) log(`my sign-ins: ${a.adopted.length} bound to their person, ${a.left.length} older than their person left unused (revoke them in People)`); } catch (e) { log(`my sign-ins: ${(e as Error).message}`); }
     const outbox = new core.Outbox({ store: w.store, workspace: w.ws, policy: () => core.outboxPolicy(w.settings.catalogue, w.ws), model: w.model, modelId: () => slackModel(w.settings.catalogue, w.ws, 'reply'), blocked, log, signins: () => signins });
     const autoFiler = new core.AutoFiler({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, trackers: () => w.connections.trackers(), writes: () => policyWrites(w.settings.catalogue, w.ws), filer, outbox, log });
     // the docs import and the Knowledge page (SPEC §5.6): docs of the Service repositories, read with this profile's connections
     const docs = new core.DocsSync({ know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, hostFor: core.docsHostFor(w.connections), pollers: w.pollers, log });
     // a person's own documents (Knowledge → Import) are read with the learn step's model and budget: the learner is made just below
-    const knowledge = new core.KnowledgeView({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, docs, model: w.model, learn: () => learner });
+    const knowledge = new core.KnowledgeView({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, docs, model: w.model, learn: () => learner, ...(w.claudeModel ? { claude: () => w.connections.claudeStatus() } : {}) });
     // the learn step (SPEC §5.6.5): finished tasks, chats with tool use and work items become knowledge (small model, own daily budget)
     const learner = new core.Learner({ store: w.store, know: w.knowledge, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, blocked, log });
     // why tasks failed (SPEC §5.10.21): rules on every failed or blocked task, a small capped model call when they are not sure; the first turn classifies the old ones
@@ -743,7 +830,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     const branch = new core.BranchConfirm({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws });
     const answerKnowledge = new core.AnswerKnowledge({ store: w.store, know: w.knowledge, catalogue: () => w.settings.catalogue, workspace: w.ws, model: w.model, learner, log });
     const knowledgeChat: InstanceType<typeof core.KnowledgeChat> = new core.KnowledgeChat({ store: w.store, know: w.knowledge, workspace: w.ws, view: () => knowledge, model: w.model, modelId: (): string => chat.modelOf() ?? core.LEARN_DEFAULTS.model });
-    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, onDuty: (ru) => apiRef?.oncall.whoWords(ru) ?? 'The on-call schedules are not read yet.', blocked, log, propose, ssh, sessions: w.op.sessions, knowledge: knowledgeChat, know: w.knowledge, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked(), direct: () => chatDirect, access: () => chatAccess, answers: () => chatAnswers, budget: () => chatBudget });
+    const chat = new core.ChatService({ store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, model: w.model, reads: w.reads, onDuty: (ru) => apiRef?.oncall.whoWords(ru) ?? 'The on-call schedules are not read yet.', blocked, log, propose, ssh, ...(w.links ? { links: w.links } : {}), sessions: w.op.sessions, knowledge: knowledgeChat, know: w.knowledge, giteaHosts: () => w.connections.list().filter((c) => c.provider === 'gitea').map((c) => { try { return new URL(c.public.url ?? '').hostname.toLowerCase(); } catch { return ''; } }).filter(Boolean), memory, ...(twoPerson !== undefined ? { twoPerson } : {}), issues: () => !!chatIssues && chatIssues.targets().length > 0 && !chatIssues.blocked(), direct: () => chatDirect, access: () => chatAccess, answers: () => chatAnswers, budget: () => chatBudget });
     chatAccess = new core.ChatAccess({
       store: w.store, workspace: w.ws, catalogue: () => w.settings.catalogue, settings: () => core.accessSettings(w.settings, w.store), log,
       solo: () => !!apiRef?.solo().on, resume: (id, text) => { chat.resume(id, text); },
@@ -810,7 +897,7 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     };
     const arbiter = new core.Arbiter({ store: w.store, know: w.knowledge, workspace: w.ws, auto: autoApply, second, learner, model: w.model, agent: arbiterAgent, blocked, log });
     second.afterRun = () => arbiter.afterSecond();
-    w.op.sshCardsVia((task, person, server, d, why) => chat.taskCard(task, person, server, d, why));
+    w.op.sshCardsVia((task, person, server, d, why) => chat.taskCard(task, person, server, d, why), (task, person, d) => chat.taskAllowanceRan(task, person, d));
     const slack = new core.SlackService({
       store: w.store, workspace: w.ws, media, model: w.model, logins: () => w.connections.slacks(), log, pollers: w.pollers,
       openTasks: () => w.store.listTasks({ workspace: w.ws }).filter((t) => t.state !== 'Done' && t.state !== 'Failed').map((t) => ({ key: t.key, title: t.title })),
@@ -825,7 +912,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
       },
     });
     // MCP (SPEC §5.3 b): tokens of their own, with scopes; DOP_MCP=off serves no /api/mcp
-    const mcpTokens = process.env.DOP_MCP === 'off' ? undefined : new core.ApiTokens(mcpTokensPath(fl, w.ws));
+    const mcpTokens = process.env.DOP_MCP === 'off' ? undefined : new core.ApiTokens(mcpTokensPath(fl, w.ws), undefined, tokenSeal(fl, w.config, true, 'mcp-tokens.json'));
+    if (mcpTokens) sealStart(mcpTokens, 'MCP tokens');
     // the Hyperhands service (SPEC §5.14): off until a person links it; DOP_HYPERHANDS=off keeps it off
     const hyperhands = new core.HyperhandsLink({
       store: w.store, workspace: w.ws, connections: w.connections.rawStore, statePath: join(dataRoot, w.ws, 'hyperhands.json'),
@@ -834,6 +922,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     });
     // device sign-in (dop login, the TUI): sessions of people, confirmed in the dashboard; hashes only, 600
     const devices = users && !noAuth ? new core.DeviceLogins(join(dataRoot, w.ws, 'device-sessions.json'), { audit: (actor, kind, data) => w.store.audit({ actor, kind, data }) }) : undefined;
+    // a link ends with the terminal session that made it (Settings → Devices)
+    if (devices && w.links) w.links.alive = (person, session) => devices.sessions(person).some((x) => x.id === session);
     // profile export and import (docs/profile-export.md): what waits for approval is kept next to the profile's state
     const transfer = new core.ProfileTransfer({ workspace: w.ws, store: w.store, settings: () => w.settings, connections: w.connections, know: w.knowledge, requestsPath: join(dataRoot, w.ws, 'imports.json') });
     // Sources → Discover (docs/discover.md): the person's machine through the host helper, names only, as proposals
@@ -862,8 +952,8 @@ export async function serve(args: string[], io: Io, opts: { signal?: AbortSignal
     cloud?.register();
     const server = new core.ApiServer({
       ...(cloud ? { cloud } : {}), ...(issuer ? { issuer } : {}),
-      licence, hyperhands, prefs, release, transfer, discover, ...(cliCreds ? { cliCreds } : {}), ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}),
-      ...(w.model instanceof core.RoutedModel ? { models: w.model } : {}),
+      licence, hyperhands, prefs, release, transfer, secondPath: join(dataRoot, w.ws, 'second-approvals.json'), discover, ...(cliCreds ? { cliCreds } : {}), ...(mcpTokens ? { mcpTokens } : {}), ...(oauth ? { oauth } : {}), ...(oauthIssuer ? { oauthIssuer } : {}), ...(devices ? { devices } : {}), ...(w.clusters ? { clusters: w.clusters } : {}), ...(devices && w.links ? { links: w.links } : {}),
+      ...(w.model instanceof core.RoutedModel ? { models: w.model } : {}), ...(w.claudeModel ? { claudeStatus: () => w.connections.claudeStatus() } : {}),
       replier: (a) => slack.replier(a), slackThreads: () => slack.threads()?.threads, signins, sources, chat, chatIssues, chatDirect, chatAccess, chatAnswers, chatBudget, knowledgeChat, memory, answerKnowledge, branch, knowSources, kb, claims, recheck, afterTask, suggester, askSuggester, findingSuggester, learner, failures, autofix, reviewer, quick, autoApply, desk, knowledgeWorker: knowWorker, second, arbiter, vacuum, ...(w.reads.db ? { db: w.reads.db } : {}), ...(w.reads.monitoring ? { monitoring: w.reads.monitoring } : {}), knowledge, sshRunner, sshKey: ssh.key, ...(process.env.DOP_EGRESS_IP ? { sshEgress: process.env.DOP_EGRESS_IP } : {}), machineTokens, sourceTokens, media, ticketHooks: daemon, pollers: w.pollers, pollerTokens, ...(hub ? { pollerHub: hub } : {}), ...(internal ? { internalApart: true } : {}),
       build: buildId(), store: w.store, operator: w.op, runs, wip, ...(w.exec?.pools ? { workerPools: w.exec.pools } : {}), sessions, catalogue: w.settings.catalogue, settings: w.settings, connections: w.connections, workspace: w.ws, tokens, users, ...(noAuth ? { noAuth } : {}), ...(soloOwner ? { soloOwner } : {}), ...(twoPerson !== undefined ? { twoPerson } : {}),
       trackers: () => w.connections.trackers(), trackersWrite: () => policyWrites(w.settings.catalogue, w.ws), filer, autoFiler, outbox, profiles,

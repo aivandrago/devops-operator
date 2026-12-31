@@ -107,6 +107,11 @@ export function giteaTools(o: GiteaToolsOptions): AgentTool[] {
   // a write: checked (repository, input, labels that exist) before the gate is asked and before anything is sent
   const writeTool = (name: string, description: string, s: AgentTool['schema'], prepare: (i: Record<string, string>, c: Ctx) => Promise<Write>): AgentTool => ({
     name: `gitea_${name}`, description, schema: s, toCall: () => ({ server: o.server, kind: 'mcp', tool: name }),
+    // the step journal: a write that goes out now (not a card for a person)
+    journal: () => {
+      const d = o.gate?.({ server: o.server, kind: 'mcp', tool: name });
+      return !d ? { tier: 'W0', target: o.server } : d.verdict === 'allow' && d.tier !== 'R' ? { tier: d.tier ?? 'W0', target: o.server } : undefined;
+    },
     run: async (i, signal) => {
       try {
         const w = await prepare(i, ctx(i, s, signal, true));

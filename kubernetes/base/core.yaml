@@ -90,9 +90,12 @@ spec:
             - { name: DOP_EGRESS_URL, value: "http://dop-egress.hypersurgery.svc:3128" }
           ports: [{ containerPort: 8770, name: http }, { containerPort: 3128, name: egress }]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
-          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: "1", memory: 768Mi } }
-          readinessProbe: { httpGet: { path: /api/session, port: 8770 }, periodSeconds: 10 }
-          livenessProbe: { httpGet: { path: /api/session, port: 8770 }, initialDelaySeconds: 20, periodSeconds: 30, failureThreshold: 4 }
+          # core itself is about 300-450 MiB; each model call is a Claude Code process of 150-250 MiB more, at most
+          # DOP_MODEL_PROCESSES (default 4) at once: 768Mi was OOM-killed with two calls running
+          resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { cpu: "1", memory: 2Gi } }
+          # a busy event loop may answer in more than a second: the probes wait 5 s (default 1 s)
+          readinessProbe: { httpGet: { path: /api/session, port: 8770 }, periodSeconds: 10, timeoutSeconds: 5 }
+          livenessProbe: { httpGet: { path: /api/session, port: 8770 }, initialDelaySeconds: 20, periodSeconds: 30, timeoutSeconds: 5, failureThreshold: 4 }
           volumeMounts:
             - { name: data, mountPath: /op/data }
             - { name: backups, mountPath: /op/backups }

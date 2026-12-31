@@ -377,7 +377,7 @@ describe('ssh over the API', () => {
     const w = world(() => (turn++ === 0 ? { calls: [runCall('web-1', ['systemctl', 'restart', 'nginx'], 'down')], text: 'proposed' } : { calls: [], text: 'it runs' }));
     const dir = mkdtempSync(join(tmpdir(), 'dop-sshapi-'));
     const tokens = new ApiTokens(join(dir, 't.json'));
-    const lead = tokens.add('platform-lead');
+    const lead = tokens.add('platform-lead', ['platform-lead']);
     const anna = tokens.add('anna');
     const db = memConfig();
     const connections = new ConnectionService({ connections: connectionStoreFor(db, 'acme', () => Buffer.alloc(32, 3)), store: w.store, workspace: 'acme', catalogue: () => w.cat });
@@ -394,8 +394,8 @@ describe('ssh over the API', () => {
       expect(scan.status).toBe(200);
       expect(scan.body.keys).toEqual([{ type: 'ssh-ed25519', key: HOSTKEY, fingerprint: expect.stringMatching(/^SHA256:/), command: 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub' }]);
       expect((await call(lead, 'POST', '/api/ssh/keyscan', { address: 'web-1.example.com; reboot' })).status).toBe(400);
-      // anyone signed in may look at host keys (no Policy approvers.connections here)
-      expect((await call(anna, 'POST', '/api/ssh/keyscan', { address: 'web-1.example.com' })).status).toBe(200);
+      // a keyscan makes core reach out to an address: a connections approver's (here the Policy's W1), a token with the role
+      expect((await call(anna, 'POST', '/api/ssh/keyscan', { address: 'web-1.example.com' })).status).toBe(403);
       const kg = await call(lead, 'POST', '/api/ssh/keygen', { name: 'ssh-ops' });
       expect(kg.status).toBe(200);
       expect(String(kg.body.authorizedKeys)).toMatch(/^from="192\.0\.2\.10",no-agent-forwarding/);

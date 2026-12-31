@@ -5,7 +5,7 @@
  * /api/inbox (`needOrder`), the voice answer (whats_waiting) sorts with it, the tests pin it.
  *
  * - **approve**: a step of a task (W1), a settings change (also a right the chat asks for), a server command, a SQL
- *   change, an issue to file, a profile change, sign-ins to connect, a credentials file to trust, a fix dop drafted
+ *   change, an issue to file, a profile change, sign-ins to connect (Claude of this profile among them), a credentials file to trust, a fix dop drafted
  *   that a person approves (fix-ready, the same cause again, a draft to run).
  * - **answer**: a decision, a task's question (Before I start, the agent's ask), dop's clarifying question, a task
  *   nothing fits (the person picks how it goes on), a failure with no playbook.
@@ -29,6 +29,7 @@ export const NEED_GROUP_OF: Readonly<Record<string, NeedGroup>> = {
   issues: 'approve',
   profiles: 'approve',
   clicreds: 'approve',
+  claude: 'approve',
   'failures:fix-ready': 'approve',
   'failures:same-cause': 'approve',
   'failures:draft-fix': 'approve',
