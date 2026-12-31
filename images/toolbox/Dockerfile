@@ -1,7 +1,7 @@
 # dop-toolbox: the CLIs a task's commands run with, in the task's worker container (SPEC §4).
 # Every download is pinned by version and sha256, for amd64 and arm64. Runs as user 10001 with a read-only root;
 # HOME (/work) and /tmp are tmpfs mounts made by core. Build: docker build -t dop-toolbox images/toolbox
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ARG TARGETARCH
 ARG KUBECTL_VERSION=1.37.3

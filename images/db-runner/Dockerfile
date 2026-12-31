@@ -5,7 +5,7 @@
 # on its stdin.
 # Build from the repository root: docker build -f images/db-runner/Dockerfile -t dop-db-runner .
 # Size (amd64): 113 MB unpacked, 40 MB to pull; the bookworm-slim base is 82 MB and 28 MB of that.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 # Debian packages pinned to their exact version (as the toolbox image had them): a security update of bookworm
 # replaces the version, and then the build fails until these are moved on. Check with

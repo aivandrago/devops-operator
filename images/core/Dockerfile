@@ -5,7 +5,7 @@
 # Needs BuildKit (the default builder of Docker 23+, and buildx): the npm cache is a cache mount. The stages are cut so
 # that a change of the sources rebuilds only the TypeScript: the installs (manifests and lockfile only) and the store
 # module (its checksum file only) stay cached.
-FROM node:22-bookworm-slim AS manifests
+FROM node:26-bookworm-slim AS manifests
 WORKDIR /src
 COPY package.json package-lock.json ./
 COPY packages/resources/package.json ./packages/resources/
@@ -27,7 +27,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked npm ci --omit=dev --no-a
 
 # the store module of this architecture, checked against hack/store-module.json; cached until that file (the release
 # and its checksums) or DOP_STORE_MODULE_URL changes
-FROM node:22-bookworm-slim AS store
+FROM node:26-bookworm-slim AS store
 ARG DOP_STORE_MODULE_URL=
 WORKDIR /src
 COPY hack/fetch-store-module.mjs hack/store-module.json ./hack/
@@ -45,7 +45,7 @@ RUN npm run build \
  && rm -rf packages/*/src packages/*/test \
  && printf '{"version":"%s","commit":"%s","date":"%s"}\n' "$DOP_VERSION" "$DOP_COMMIT" "$DOP_BUILD_DATE" > build.json
 
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 # git and the ssh client for the tools core runs itself; tini reaps child processes (Claude Code, ssh-agent). No
 # database clients: sql_query runs them in the db-runner image, a container or pod per call (images/db-runner).
 RUN apt-get update \
