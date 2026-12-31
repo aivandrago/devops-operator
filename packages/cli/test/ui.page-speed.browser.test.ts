@@ -117,7 +117,8 @@ describe.runIf(!!PW)('page speed and cut answers in the browser', () => {
       const held = new Promise<void>((r) => { release = r; });
       const gets: string[] = [];
       page.on('request', (r) => { const u = new URL(r.url()); if (r.method() === 'GET' && u.pathname.startsWith('/api/')) gets.push(u.pathname + u.search); });
-      await page.route('**/api/knowledge/desk', async (r) => { await held; await r.continue(); });
+      // the badge reads only the number (?count=1), not the whole list
+      await page.route((u) => u.pathname === '/api/knowledge/desk', async (r) => { await held; await r.continue(); });
       const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/knowledge/desk');
       await page.evaluate(() => { (window as unknown as { kcStale: () => void }).kcStale(); location.hash = '#sources'; });
       await page.waitForSelector('main [data-feed], main #systems', { timeout: 10_000 });
@@ -131,6 +132,7 @@ describe.runIf(!!PW)('page speed and cut answers in the browser', () => {
       // Sources asks for the resources and the connections in two places at once: one request each
       expect(gets.filter((x) => x === '/api/config/resources').length).toBe(1);
       expect(gets.filter((x) => x === '/api/connections').length).toBe(1);
+      expect(gets.filter((x) => x.startsWith('/api/knowledge/desk'))).toEqual(['/api/knowledge/desk?count=1']);
       expect(errors).toEqual([]);
     } finally { await b.close(); await w.stop(); }
   }, 120_000);

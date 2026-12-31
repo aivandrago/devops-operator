@@ -84,8 +84,8 @@ describe.skipIf(!PW)('a chat fits the window', () => {
       const pages: { name: string; hash: string; panel: string; open?: () => Promise<void> }[] = [
         { name: 'inbox', hash: '#inbox', panel: '[data-chatpanel=side]' },
         { name: 'inbox-needs', hash: '#inbox/needs', panel: '[data-chatpanel=side]' },
-        // #inbox/jobs opens the expanded list, the chat on the right (owner 2026-12-24)
-        { name: 'inbox-jobs', hash: '#inbox/jobs', panel: '[data-chatpanel=side]' },
+        // #inbox/tasks opens the expanded list, the chat on the right (owner 2026-12-24)
+        { name: 'inbox-jobs', hash: '#inbox/tasks', panel: '[data-chatpanel=side]' },
         { name: 'job', hash: '#task/PAY-3', panel: '.taskdesk [data-chatpanel=side]' },
       ];
       for (const vp of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {

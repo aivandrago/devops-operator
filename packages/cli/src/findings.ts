@@ -1,5 +1,6 @@
 /** `dop findings`: the flow scan's findings (SPEC §5.11.1). */
 import type { Io } from './commands.js';
+import { askCore, type InCore } from './core-door.js';
 import { open, parse } from './task.js';
 
 export const FINDINGS_HELP = `dop findings [--scan] [--status open|dismissed|ticketed] [--json]
@@ -12,10 +13,11 @@ dop findings ticket <id> <KEY> --as <name>
                                               record the ticket you filed for it
 `;
 
-export async function findings(args: string[], io: Io): Promise<number> {
+export async function findings(args: string[], io: Io, o: { core?: InCore } = {}): Promise<number> {
   const fl = parse(args);
   if (fl.f.help !== undefined || fl.pos[0] === 'help') { io.out(FINDINGS_HELP); return 0; }
-  const w = await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
+  if (!o.core) { const code = await askCore(fl.f.data ?? 'data', 'findings', args, io); if (code !== undefined) return code; }
+  const w = o.core?.w ?? await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
   if (!w) return 2;
   const core = await import('@devops-operator/core');
   const [verb, idArg, key] = fl.pos;
@@ -62,7 +64,6 @@ export async function findings(args: string[], io: Io): Promise<number> {
     io.out(`#${f.id} → ${key}`);
     return 0;
   } finally {
-    w.store.close();
-    w.config.close();
+    if (!o.core) { w.store.close(); w.config.close(); }
   }
 }

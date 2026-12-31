@@ -1,9 +1,594 @@
 # Changelog
 
 All notable changes. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
-[Semantic Versioning](https://semver.org/).
+[Semantic Versioning](https://semver.org/). Changes not yet folded in wait in [changelog.d/](changelog.d/README.md),
+one file per pull request; `hack/changelog-fold.mjs` moves them here at release time.
 
 ## [Unreleased]
+
+## [1.9.0] - 2026-12-31
+
+The dashboard loads in parts (faster reloads) and keeps everything in its own store, with the clusters of the DOP
+Cluster Agent in it too (state schema 29); the chat goes full width; you can join a running task: write to the agent,
+**Pause** and **Resume** it, and only a person stops it; quick answers on findings and a **Muted** list; Why tasks fail
+filters by cause and closes one task or many; a knowledge worker scores new knowledge and discards stale drafts by
+itself; Knowledge tiles of one size; Settings without boxes and a quiet animation behind them; the explainer sentences
+moved to the Help; the Appearance sheet on a grid; replies sent to Jira and Slack as yourself (**My sign-ins**);
+`claude-opus-5-6` is the default model everywhere, with a cap per call, and the cost guard books at least the list
+price; the on-call escalation list suggests the people of the profile; the toolbox and db-runner images without
+`sqlite3`; DOP Cluster Agent 0.1.2. **Some items need a step from you** (they are marked below): an install that kept
+its data in SQLite starts empty in 1.9.0, SQLite tool servers are gone, `add-poller` needs `--groups`, sending as
+yourself and Slack files need new scopes, and a joined cluster takes the agent 0.1.2 image by hand. Then, from 1.8.0,
+`dop local update`.
+
+The store engine is KurwaDB 0.2.0: the store module `node-v0.2.0` (pinned by SHA-256 in `hack/store-module.json`) in the
+core image and the full packages; the store cluster (`DOP_STORE=kurwa`) is tested against kurwadb `27e9efe`.
+
+- **Connections is calmer.** One way in to adding a system: the **Add** tab (the **+ Add a system** button in the
+  title row and the link under the list are gone; an empty Connected links to Add). The Connected tab looks like the
+  Inbox's tabs: its count of systems, and beside it a small amber count of those that need a look (the words in its
+  tooltip) instead of a big pill. Under the tabs there is one line instead of three: the filters with how many systems
+  each shows on the left (the readers flowing and the repositories in their tooltips), the view switch **By system |
+  Every sign-in** (with the number of sign-ins) and **Pollers →** on the right. The long explanation under the list
+  moved to the Help. Every address stays as it was.
+- **Knowledge → To review: the buttons come right after the chart.** On the List the "Knowledge after tasks (N)"
+  block stood between the week's chart and the items you accept or reject; it now comes under them, folded when it
+  holds more than two tasks (its count and what waits stay in its title). Details is as before.
+
+- **An answered question leaves Needs you at once; knowledge left to check is one line, not rows.** A done or failed
+  task whose only open thing was what it taught dop stayed in Inbox → Needs you as a row ("Knowledge · MCP-22 · Failed
+  · only knowledge left: 4 items to check"), counted like a question, until a person checked every item; nothing timed
+  it out. Now knowledge alone is never a row of Needs you and never counted: those tasks and what has no task are one
+  line under the list ("5 finished tasks left 11 items to check · 75 more not from a task → Knowledge review"), which
+  opens To review with just those tasks (`#knowledge/review?tasks=…`, **Show all N**). Each task's group there has
+  **Accept all from this task (N)** next to **Accept N** recommended and Yes / Drop per item; a person only, as before.
+  A task that also has an approval or a question keeps its knowledge on that card. Nothing expires on its own.
+  `POST /api/knowledge/quick/accept-all` takes an optional `answer` per item (the person's own pick).
+- **Buttons have room around them.** One spacing rule for every group of buttons, chips and button-like links: 6 px
+  between two on a line, 8 px between the lines of a group that wraps and under a page head's buttons. The page heads
+  (+ Add, Export / Import) no longer touch the tabs under them, the Connected filters no longer touch each other or the
+  list, and the chips of Knowledge, Tasks, Failures, Review, the map's zoom buttons, form errors under + Add and pickers
+  inside a line of text have their gap. A browser test walks the main pages in Haze and Dusk at 1440 and 390 px and
+  fails when a button touches the block under it or the button beside it. Connected's filter **Brings work in** is now
+  **Tickets & alerts** (its address `?f=reads` is unchanged).
+- **A profile can be renamed with the embedded store.** The same way as before: the new name in the Workspace, the old
+  one in `spec.aliases`, start core again. Everything that names the profile moves, with stored connections and the
+  sign-in codes of people encrypted again under the new name; a copy of the store from before is kept. On the store
+  cluster a rename is still refused. Docs: laptop.md, The store.
+- **Jobs are called Tasks in the dashboard.** The Inbox tab is **Tasks** now, at `#inbox/tasks` (a task's session
+  `#inbox/tasks/<id>`, its Context `#inbox/tasks/<id>/context`); every old `#inbox/jobs…` address, a bookmark or a link
+  in a message, lands on the same place with its query kept. The words follow: the task page's crumb (Inbox › Tasks ›
+  key), **Task chat**, the Tasks tile and its counts, **Running tasks**, the empty states, the Help, and the agent
+  page's **Tasks** block (its playbooks, **+ New task**, **Route to task…**). `#tasks` and `#tasks/failures` were
+  already this same list (its filter All, and its view Why tasks fail), so there is one thing called Tasks. API paths,
+  config kinds, CLI commands and audit names stay as they were; the terminal UI keeps its words for now.
+- **Fixed: the Inbox was slow to open, and small reads waited behind it.** On a live profile `GET /api/tasks` (490 KB)
+  and `GET /api/inbox` took 0.6-1.9 s each, and the chat list waited behind them. The cause: for every task that had
+  not ended (a stopped task above all) the reasons it is not moving were read from the audit one row at a time, up to
+  80 rows a task, and on the store cluster each read is a round trip that holds the event loop: about 500 round trips
+  per call. The task index of the audit now keeps the rows it has read (they never change) and reads the missing ones
+  in one call (`auditAt`, no schema change); the failures, the Inbox's Blocked rows, a task waiting on a source, the
+  questions dop asked and the auto-fixes read from it or from the kind cache instead of once per task; the index is
+  read ahead in small steps as core starts. `GET /api/tasks?view=list` is the list without the versions each task
+  pinned (`pins`, most of the answer); the Inbox, Jobs, the agents page and the TUI read it, the full form stays the
+  default. At live size (77 tasks, measured on a three-replica store cluster) the Inbox went from 703 round trips and
+  153 ms to none and 4 ms, the task list from 678 round trips, 140 ms and 331 KB to none, 14 ms and 63 KB, and the
+  Inbox's reads together from 299 ms (the event loop held 318 ms) to 15 ms (18 ms). `packages/cli/scripts/inbox-bench.mjs`
+  measures them; a test on the store cluster pins the round trips, the time, the size and the longest hold.
+
+- **`dop admin config`, `dop connection`, `dop operators`, `dop findings` and `dop task new` work beside a core with the
+  embedded store.** Core runs them on the profile it has open, so what they save is in force at once; before, a change
+  was refused until core was stopped. The files of `config apply` and typed secrets are read at your terminal.
+- **A new local dop keeps everything in the embedded store.** Tasks, audit, knowledge, resources, people and stored
+  connections live in it and no SQLite file is opened: `dop local up`, with containers and with `--native`. **A local
+  dop from before starts empty**: tasks, knowledge, settings, people and connections are not carried over. Its old
+  files stay untouched, and `dop local up --store sqlite` goes on with them for now; SQLite is removed in a later
+  release. The store module now comes with the full package (Linux and macOS, x64 and arm64) and the core image. Docs:
+  laptop.md, The store.
+- **That store is backed up every day by itself**: a checked copy of one moment, the newest seven kept, Health and the
+  bell when it is late. `dop admin backup` and `restore` know the store too: before, its files were copied one by one
+  while core wrote them. A backup now also says to keep a copy of the key of the stored connections elsewhere.
+- **`dop admin api …`, `dop source token …` and `dop admin doctor` work beside a core with the embedded store** (core
+  runs them); before, they were refused until core was stopped.
+- **Connections has two tabs: Connected and Add.** Five views (All systems, All sign-ins, What dop reads,
+  Repositories, Found on this machine) and a system's page in tabs become two tabs. **Connected** is one list, one row
+  per system, problems first: its state, its sign-ins with their last check, what dop takes from it as tags (Tickets,
+  Alerts, Findings, Docs, Knowledge base, Skills, Tools) and, for a code host, how many repositories it has. A row opens
+  in place with all of the system: its sign-ins (Test, Rotate, Edit, Remove; a failing one shows its fix first), what
+  dop takes from it (each reader with Run now and Turn off), its tools for agents, its repositories (roles, Edit,
+  Remove, + Add repositories, a knowledge base's sync card with Read now), its check history and Advanced (YAML).
+  Filters: Needs a look, Tickets & alerts, Code & repositories, Tools for agents. **Every sign-in (audit)** is All
+  sign-ins with its Checks, and each token now shows its last check; **How each is read (pollers) →** keeps the
+  Pollers page. **Add** (and **+ Add a system**) puts **Suggested from this machine** on top, then every system with
+  **Find a system**; both open the same Connect form. A dop on a server no longer shows the scan block (the
+  `dop discover --send` command, Copy, the scan.json drop zone): until a scan is sent it has nothing to suggest, and Add
+  starts with the catalogue; `dop discover --send` and its API are unchanged. Every old address lands on its place with its query
+  (`#connections/systems`, `/sign-ins[/…]`, `/reads[/…]`, `/repositories[?host=]`, `/found`, `/<system>[/<tab>]`,
+  `#connect[/…]`). The actions, their API and the approvals are unchanged.
+- **Fixed: a code change started from an old `master` while the repository works on `main`.** The base branch is now
+  always the repository's default branch as Gitea or GitHub reports it, never a name core assumes: a checkout or a
+  pull request that says `main` or `master` (or nothing) takes the default branch, also when an old branch of that name
+  is still there, and the step's prompt names the default branch. Any other branch a plan names must exist: core checks
+  it when the plan is made and again when the step runs, reads once more when it is not found (a branch pushed a moment
+  ago, a default branch renamed), and otherwise stops with an error that names the default branch, instead of a
+  checkout of the wrong tree. The learned-facts pull request no longer falls back to `main`.
+- **The built-in investigate reads the repository it is about.** It failed five times because its agent could not read
+  the issue or the code. When the ticket names a repository (`owner/name#n`, a `repo` input, or the task it follows
+  up) and the agent signs in to its host, core checks the repository out read-only into `repo/` for the first step, at
+  the default branch; the step also says to read files with the gitea or github file tool. `answer` does the same.
+- **The store upgrades its own schema.** A dop whose record is the store (`DOP_STORE=kurwa`, `kurwa-embedded`) refused to
+  start after an update with a new schema, and asked for a run through SQLite. Now it upgrades the record at its start;
+  the embedded store is copied before. An older dop still refuses a newer record.
+- **The "dop asked" card fills itself in too.** The questions dop asks the requester of a Clarifying task now get their
+  answers drafted when the card shows, as the question card of a step does: the chat's model (at most $0.25 a draft and
+  never more than one chat reply; before, the small model and $0.05 on a press), marked "suggested by dop · why: …"
+  with the sources, **Use** / **Clear** per question and **Use all suggestions**; only empty fields are filled, the
+  open ones stay empty and highlighted, and nothing is sent until you press Send. A draft is made once per round of
+  questions and kept for redraws; **✦ Suggest answers** drafts again and is the way when your switch **Suggest answers
+  in question cards** (or the Policy's `chat.suggestAnswers: false`) has it off.
+- **Fixed: switching tabs was slow and jumped to the top of the page.** Every switch between the sub-tabs of Inbox →
+  Findings (Proposals, Filed, Resolved alerts, Recipes and tags) drew the whole Inbox again: twelve reads, the Inbox's
+  own lists first (about 1.7 s on a busy profile) and then every findings list (about 1.7 MB with 2,000 findings),
+  whichever tab was picked. Now each sub-tab reads only its own list, the counts on the tabs come from the new
+  `GET /api/findings/counts`, and a switch between tabs (the sub-tabs and the Inbox's own tabs) draws from what the
+  page read a moment ago: a tab seen in the last 15 s reads nothing, an older copy is drawn at once and read again in
+  the background. After any change (an action, a mute) everything is read anew. With 2,000 findings a switch back to
+  a tab seen before reads 0 KB instead of 1.7 MB. A switch no longer scrolls to the top: on every tabbed page (the
+  Inbox, Findings, Knowledge, Settings, Connections) the tab picked gets its own scroll of this session back, else the
+  tab bar stays where it was on the screen (one scrolled off comes to the top, under the bar); going to another page
+  starts at the top and forgets the tabs' scrolls. `packages/cli/scripts/findings-bench.mjs` measures the endpoints
+  at 2,000 findings (ms, KB, store round trips); a test on the store cluster pins them at 2 round trips at most.
+- **Fixed: Why tasks fail said only a category, and two of its links were dead ends.** The page now explains the
+  reasons itself: **Top reasons** names each cause in plain words, how many tasks it failed (and blocks now), the one
+  action that fixes it (Grant the tool, Allow it in Permissions, Raise the budget, Name the right branch, Check the
+  workers then retry, **Investigate** as a button) and the newest tasks it hit with what they said and how they ended.
+  A recipe or an agent in **Fail most** opens that one's failures with their reasons and its tasks
+  (`#tasks/failures?recipe=<name>`, `GET /api/failures?playbook=<name>` or `?agent=<name>`), with a small "agent
+  settings →" link beside it, instead of jumping to the agent's settings. The built-in **investigate** recipe (and
+  answer and the ops runbooks) has no editor: its row opened "no Playbook "investigate" in workspace …"; it opens its
+  failures now, its fix links go to the task, and the old address is a short page of its own.
+- **Suggested answers right in the question card.** When a task's agent asks you something (Inbox → Needs you, the
+  task page), dop now drafts an answer to each question by itself, with the chat's model and the task's context (the
+  task, its step, its recent log, the knowledge, the Policy's limits), and puts it into the answer field, marked
+  "suggested by dop · why: …" with its sources. **Use** and **Clear** per question and **Use all suggestions** on the
+  card; one dop cannot tell stays empty with the reason; a yes/no question gets Yes or No and why, and follow-ups are
+  drafted consistently. Nothing is sent by itself: only your **Send answers** sends, and an API token or an agent can
+  no longer send answers to a task's questions. A draft is made once per card and kept for its redraws (never billed
+  again), at most $0.25 and never more than one chat reply (`chat.usdPerReply`); **✦ Suggest answers** drafts again.
+  Your switch **Suggest answers in question cards** (Settings → Access → Rules & approvals → Chat, on by default) and
+  the Policy's `chat.suggestAnswers: false` for the whole profile. The audit says when a sent answer came from a
+  suggestion (unchanged or edited); MCP `answer_question`'s summary shows the suggestion.
+- **Datadog as an alerts source.** Datadog monitors in Alert, Warn or No Data now become alerts in Inbox → Findings,
+  through the same path as Alertmanager alerts. That gives one finding per monitor and group, no duplicates,
+  recovered monitors resolved and reopened when they trigger again, Create ticket and auto-filing (kind
+  `source:datadog`), and Fleet points per host. Each finding links back to its monitor. There are two ways in:
+  **polling** (`GET /api/v1/monitor`) with a new connection kind **Datadog** (site, API key, and an application key
+  that needs only `monitors_read`; **Test** checks the key and then reads the monitors), which respects ETag,
+  `X-RateLimit-*` and 429 and backs off after failures; or the **Webhooks integration** (`POST
+  /api/sources/<name>/datadog` with the source's token as a custom `Authorization: Bearer` header, payload in
+  docs/datadog.md, Triggered/Warn/No Data open and Recovered resolves). It is read-only: dop never mutes or edits a
+  monitor. Datadog has a card under Monitoring in Connections → Add, and its row in Connected says it "reads alerts".
+  The claude.ai Datadog connector in discover now links to Connections → Add → Datadog, and Propose all lists it as skipped
+  with that action. `dop source token` and `dop server receiver` handle Datadog sources too.
+- **Fixed: Run on a command card did nothing while the agent was still answering.** The agent may go on looking
+  after it asks for a command, and a press of **Run** (or **Run on <host> (production)**) in that time was refused
+  with "the agent is still answering" in a toast that went by in seconds: the card and its Needs you row stayed as if
+  nobody had pressed it. The press counts now: the card says "approved by <you> · runs when the agent's answer is
+  done", it leaves Needs you at once, and the command runs (decided again then) as soon as that answer ends. A
+  rejection is taken at once as well. Any refusal of Run or Reject is shown on the card itself, on every copy of it
+  (the chat and the Inbox row) and after redraws, until the next press goes through. A run that fails unexpectedly
+  says "Not run" on its card instead of leaving it waiting. The chat no longer redraws under a pressed button (a
+  redraw between press and release lost the click).
+- **Connections → Add → Suggested from this machine: Propose all (N).** One button at the top of the found list proposes every
+- **Knowledge bases from GitHub.** A GitHub repository can be a knowledge base now, as a Gitea one is: a `github`
+  Intake lists it with the role `knowledge-base`, read with a fine-grained token or a GitHub App that needs only
+  **Contents: read** (an App token is made for that one repository with `contents: read` and `metadata: read`, and a
+  token that comes back with more is refused). The same sync as Gitea (placement, links, secret scan, internal files,
+  stable chunk refs, change events): the branch head is looked at with an ETag (a 304 does not count against the
+  rate limit), a moved branch is read through the compare API (renames and deletes included, also a rename with an
+  edit), else the tree; a rate limit stops the reads of that sign-in until the time GitHub names. **Connect a
+  repository** lists the repositories of every Gitea and GitHub sign-in, grouped by host with its icon; with no
+  GitHub sign-in it links **Connect GitHub**. Sync cards show the host; **Edit** on a GitHub repository (Connections →
+  Code & repositories) offers **Knowledge base**. The push webhook (`POST /api/hooks/knowledge/<name>`) may be
+  signed: with `knowledge.webhookSecret` (a stored connection of kind **Webhook secret**) only a webhook with a
+  matching `X-Hub-Signature-256` (GitHub) or `X-Gitea-Signature` (Gitea) is taken, anything else is 401.
+- **Discover finds claude.ai connectors.** The MCP servers connected in claude.ai (Slack, Atlassian, Datadog…) that
+  Claude Code shows as `claude.ai <name>` are in no config file, so discover missed them. dop on your machine and
+  `dop discover` now ask `claude mcp list` as you (45 s limit, cached 10 minutes, in an empty untrusted folder so no
+  stdio server starts; names, transports and hosts only, never a command line or a token). Each connector is a
+  **claude.ai connector** item under Claude Code: its sign-in stays in claude.ai, dop cannot reuse it, and the action
+  is dop's own connection (Slack → Connect Slack, Atlassian → Connect Jira; Datadog and others: "not supported yet").
+  Propose all lists them as skipped with that action. Plugin MCP servers and servers of other scopes from the same
+  list are found too, and the `.mcp.json` of the folder `dop discover` runs in. In the host helper container, the
+  connector names come from `~/.claude.json`. `DOP_CLAUDE_MCP_LIST=off` turns the ask off.
+- **Inbox → Findings has no summary tiles on top.** The four tiles (Open, Filed, Recurring themes, People's hours)
+  told nothing the page below does not; the sub-tabs with their counts come first now, then By problem. The API is
+  unchanged.
+- **Settings → AI → Findings → tickets is simpler.** One line on top ("Turn findings into tickets an agent then works
+  on.") and the switch with one status line of what is in force ("On · up to 5 a day · Medium and worse · to the
+  owner's repo, else acme/ops"). Then the three things people change: **How serious**, **At most per day** and
+  **From** (one chip per operator, and repeating ticket themes), with "Last 7 days: 15 tickets · now: 1 · Show them"
+  right under them. Where the tickets go (by owner or one place, the default, the rules) and the label are folded
+  under **Where tickets go**, closed on each visit. The saved rule, Save (a proposal where a second person is asked
+  for) and the API are unchanged.
+- **Knowledge → From git is simpler.** One line on top ("Your team's notes in git — a handbook, runbooks, a wiki —
+  read into dop's knowledge"); Docs vs Knowledge base, front matter, folder rules and Needs a place are under a folded
+  **How it works**. With no knowledge base yet the page has one action, **Connect a repository**: pick one of the
+  repositories dop can already read, optionally a folder, **Save**. It goes through the same config save as
+  Connections → Repositories → Edit (a proposal where the Policy wants a second person; the page then says it waits
+  for approval). With knowledge bases: a small card for each (last read, files taken and flagged, **Read now**), then
+  **Needs a place (N)** only when a file waits, then the files with the source filter.
+- **The whole Jira ticket on its task page, and a Jira webhook.** A task from Jira shows **The ticket** (its
+  description) and **Comments on the ticket** as written there, in Markdown: headings, lists, code with its language,
+  tables, links, mentions; the pictures of the ticket in place, and **Files of the ticket** (pictures as thumbnails,
+  other files as downloads). Core reads every comment page, not only the newest 50, and keeps a comment up to 64 KB
+  (was 4,000 characters) with a *truncated* marker; one deleted in Jira leaves the page. Files are kept up to 10 MB each
+  and 50 MB a task, in a cache beside the profile; a larger one is listed with the reason and the ticket's link. A Jira
+  intake with `spec.webhookSecret` takes Jira's webhook at `POST /api/sources/<intake>/jira` (also through the
+  receiver), signed with `X-Hub-Signature` (or the secret as a Bearer token for an Automation rule): a comment created,
+  updated or deleted, or an issue updated, makes core read that ticket at once. Polling stays the fallback, every 15
+  minutes while webhooks come. No change to the state's tables. Docs: jira.md.
+- **Needs a step from you: dop keeps its data only in its own store; SQLite is gone.** Every install, also a checkout's `compose.yaml`, the
+  Kubernetes manifests and `dop server serve` from source, now has its whole state in the embedded store (or on the store
+  cluster with `DOP_STORE=kurwa`). What to know before the update:
+  - **An install that kept its data in SQLite starts empty.** Nothing is moved. The old `state.db` and `config.db` stay
+    where they are and are not read; a backup leaves them out and names them. To keep the old data, stay on 1.8.0.
+  - `DOP_STORE` is unset or `kurwa-embedded` (embedded) or `kurwa` (the cluster). Any other value, such as
+    `kurwa-dual`, is refused at the start.
+  - Gone: `dop local up --store`, `dop admin migrate-store`, `dop admin store export-sqlite`, `verify-rows` and
+    `cluster-seed`, and the store page's comparison with SQLite.
+  - `dop admin audit verify|export` takes the profile's folder (`data/<profile>`); the old path of its `state.db` still
+    names it. `dop admin restore` refuses a backup whose data is only in SQLite.
+  - `compose.yaml` and `kubernetes/base` have a new volume for the daily backups (`backups`; the claim `dop-backups`).
+  - Databases as tools of the agents (PostgreSQL, MySQL) are not touched by this.
+- **A task's Slack thread works, and a task page has a Reply box.** The per-task Slack thread was built but never
+  switched on: the outbox's Slack replies waited for ever with "Slack is not connected". Now a task gets a thread where
+  someone first names it in Slack (or, with the Slack Intake's new `taskThreads: "#channel"`, its own card there);
+  replies in that thread reach the task without its key, also after a restart (the binding is a `slack.thread` audit
+  row, no new table); the outbox drafts Slack replies only for tasks that have a thread; **Approve**, **Reject**,
+  **Stop task** in the thread and `stop` typed there act as the person (their Slack groups as roles), who alone sees
+  the outcome. The Slack app needs **Interactivity** on. The task page's **Reply** box (Steps tab, under To send) writes
+  a person's own message to the task's ticket (Jira, Gitea or Linear comment) or its Slack thread, in any state: a draft
+  under To send with the person as author, sent by a person only (an API token, MCP or an agent gets 403), listed under
+  Messages sent. `POST /api/tasks/<key>/reply`. Docs: settings.md (Reply on a task, A task's Slack thread), SPEC §7.1,
+  §7.2.
+- **One timeline per task.** A task's page (Steps tab, under the plan) tells what happened on it in one list, in
+  time order, each item with its source (Jira, Slack, Gitea, Linear, GitHub, dop, a person): the ticket's creation and
+  later changes, every comment with its edits and deletions, the Slack thread, files of the ticket and the thread,
+  dop's plan and steps, approvals, questions and answers, changes of state, messages sent (by whom, or by dop itself,
+  or dropped) and the findings that joined the task. The ticket's description stays on top. One line of chips filters
+  by source and kind; **Oldest first** or **Newest first** is remembered in the browser; 50 items at a time with
+  **Show earlier**; new items come in live. To send and the Reply box sit where the next message goes. A reply that
+  Jira gives back is shown once. It replaces the lists Comments on the ticket, Files of the ticket, Said in Slack and
+  Messages sent. API: `GET /api/tasks/<key>/timeline` (paged, filtered). No change to the state's tables.
+
+### Added
+
+- **Task agents read the other dop tasks of their profile.** A follow-up about MCP-8 or FIX-13 can now look it up: `get_task` gives the ticket, the steps and how each ended, why it blocked, failed, was stopped or closed, its comments and pull requests; `list_tasks` lists them by state or words. Read-only, the same profile only, secrets redacted as in the API, at most 40 reads a task, counted apart from the knowledge searches.
+- **The chat full width.** The chat beside the Inbox and a task has a third state next to folded and docked: **Full
+  width** (the arrows beside Hide, `f` with the focus in the chat, or Shift+C from any page) gives it the whole page under
+  the header, as a place to work all day. The messages read in a centred column of 860 px, code blocks and tables may go
+  wider and scroll inside, the input at the bottom grows with what you write (Enter sends, Shift+Enter a new line, a
+  draft stays). Your conversations are on a rail to the left with a search over their titles and what they are about;
+  the rail folds to icons. What the conversation is about (a task, a finding, a knowledge node, a free question) is a
+  chip in its header with a link back. Esc or the same button returns it to the column. This browser remembers the
+  choice, and the address `#chat` (or `?chat=full`) opens the chat full width, as a bookmark or a start page. On a phone
+  the chat is a full-screen sheet as before.
+- **The task chat knows what the team knows.** A task's chat is given the facts and docs of the task's service, the teams above it and its dependencies (as a step of that task is), any other chat the company's facts; both may `search_knowledge` and `read_doc` and cite `[F12]` / `[D7]`. Drafted answers (`answer_task_question`) and Suggest answers use the same knowledge. The knowledge counts toward the reply's cost limit, which is unchanged.
+- **Live values only by a fresh read.** After each chat answer dop checks image and commit tags, disk and memory percentages, pod counts and pod statuses: one no read of this answer returned is read again by dop (the same earlier read, no model call) or marked *(as of <time>, not re-read)* beside it.
+- **What the knowledge was used for.** Each agent step and chat answer records the cited facts and docs that were really given or found (`knowledge.used`); those cited by tasks that ended Done rank a little higher in the next searches (bounded).
+- **Every component answers the contract of SPEC §5.22.7.** The core, the three poller groups, the receiver, the workers,
+  the remote pool, the DOP Cluster Agent and the store are registered with an answer for each row of the contract
+  (identity, reads, writes, fail safe, scaling, limits, health, stop) and where it lives in the code. A contract test
+  fails when a component skips a row, when its evidence is not in the code, or when the internal API gets a route or a
+  token role that no registered component declares.
+- **Health shows the components.** `GET /api/health` has `components` (one line each: live, silent, inline, off,
+  waiting) with the heartbeats of the poller pods and of each receiver replica, and `killSwitch`.
+- **Why tasks fail: the causes filter the list.** Click a cause (Missing tool, Missing context…) to see only its failures, several for either, again to clear it; **Open only** hides the resolved and older ones. The address keeps the filter (`?cause=tool&open=1`), so a reload or a link shows the same. A line under the chips says whether the counts are all failures of the period or the open ones. Select all and the bulk Close / Dismiss then act on what is shown ("Select all 10 Missing tool").
+- **Quick answers on every finding: Not current, Expected, Not needed.** Next to Mute, Ticket and Fix, on each finding
+  card and list row and in the bulk bar, with a toast with **Undo** and an audit row with who and why. **Not current**
+  resolves it now; the same condition reported again reopens it as the same finding. **Expected** mutes exactly that
+  finding for good with a short reason (required, shown on hover). **Not needed** stops its source raising it: its rule
+  (alert name, Ward check, FinOps saving kind) on that target, or **Everywhere**, one mute that holds new findings too;
+  for a URL probe it says the fix is to remove the probe in the monitoring configuration, with the file when the
+  knowledge names it, and offers **Create ticket**. Several at once: the same three in the bulk bar, with the count to
+  confirm and one Undo. Every mute is listed under the new **Inbox → Findings → Muted** tab with who, why and
+  **Unmute**. Only a person signed in: API and MCP tokens and agents get 403 (`POST /api/findings/quick`,
+  `/api/findings/quick/undo`). Docs: SPEC §5.11.6, Help → Inbox.
+- **Suggest on findings.** A small button per finding and in the bulk bar marks which quick answer fits, with one line
+  of why: by code from the live state (resolved, not reported for 48 h) and the knowledge's facts (decommissioned,
+  expected), at $0, else one capped model call ($0.10 a finding, 10 a press, 30 in ten minutes a person).
+  It never applies anything (`POST /api/findings/suggest`).
+- **Auto-discard of learned drafts.** A learned fact that waits under To review is dropped by itself when it repeats
+  an accepted fact on the same node, a live read contradicts it (the code host, the running build, a setting), its
+  score is under the low-score line (default 20) and dop's review says drop too, or it is a one-off event or talk
+  about the team's own development (a pull request merged, an item marked done, tests run once). English and Russian
+  patterns decide first; the model is asked only about the rest, within a small daily budget. Each one is under
+  **To review → Discarded automatically** with its reason, the fact it repeats, and **Bring back** for 7 days. What a
+  person wrote, an agent's proposal, an import and a fact a person decides are never dropped. On by default; the
+  switch and the low-score line are in Settings → Knowledge, beside the score line.
+- **Second-opinion disagreements settled by themselves.** When the arbiter took a side and a fresh live read says
+  the same, dop keeps the decision or applies the correction, and lists it beside the discarded drafts with Undo.
+  Everything else still waits for a person.
+- **The knowledge worker scores new knowledge items.** Every proposed fact gets a score from 0 to 100, shown with its
+  grounds under To review (Details). The score weighs who said it (a person, a repository document it quotes, an
+  agent, the learn step), confirmation only from independent sources (a task, its retries and the chat that made it
+  count once), conflicts with accepted knowledge, its use in other tasks that ended Done, and read-only looks at the code host: the pull request is merged or
+  open as the text says, the commit, tag or file is there, and a "not deployed" merge is not in the running build yet.
+  A claim about a setting is compared with what dop runs. The model's own confidence counts for little, and text
+  similarity is never used as confidence. It runs inside dop by default (`DOP_KNOWLEDGE_WORKER=inline`), or in a
+  process of its own (`dop server knowledge-worker`, `compose.knowledge-worker.yaml`, `kubernetes/knowledge-worker/`)
+  with its own token (`api token add-poller <name> --knowledge`). Its heartbeat shows in Health and `dop doctor`. It
+  is capped at 300 scores a day and stops with the kill switch or its own switch in Settings → Knowledge.
+- **Facts by dop's score.** A new scope of the standing policy (Settings → Knowledge, off by default) adds a fact
+  scored at or above the line (default 50), with Undo for 7 days. A fact that grants a right, sets an approval or
+  budget rule, is always-on, sits on a company, department or team, or corrects another fact always waits for a
+  person, whatever its score. Code decides this from the fact (English and Russian), never the model.
+- **Check all N** under To review looks again at every waiting fact and adds what passes as your answer, with one
+  Undo. Only the rest is left for you.
+- **Added automatically this week** (it was "Accepted by dop this week") says who added each fact (your standing
+  policy with its score, the auto mode, or the AI) and marks it "not yet seen". **Seen and fine (N)** clears the mark
+  for all of them at once, and each item keeps its own Undo.
+- **The Pollers page lists the receiver replicas.** Connections → What dop reads → Pollers shows *Receiver replicas*
+  below the poller pods: each replica of `dop server receiver` with its version, last heartbeat and live or silent,
+  from the receiver line of `GET /api/health`.
+- **Send as yourself: My sign-ins.** What a person sends from dop (their reply in the Reply box, Send on one of dop's
+  drafts) now goes out under their own name in Jira and Slack once they connect their own sign-in in **Connections →
+  My sign-ins** (also in the person's menu): Jira Cloud through OAuth 2.0 (3LO, scopes `write:jira-work`,
+  `read:jira-user`, `offline_access`), Slack through the workspace's Slack app with user scopes `chat:write` and
+  `users:read`. Each card says before Send **as you** or **as dop** (with *Connect your Jira/Slack to send as you*);
+  the timeline says *sent by ann as Ann Smith* or *as dop*. Without a sign-in a message goes as dop and says so;
+  messages dop sends by itself always come from dop. An expired or revoked token is one error on the card with
+  **Reconnect** and **Send as dop instead**: nothing goes out until the person chooses. Tokens are stored encrypted in
+  the profile's connections store (no schema change), refreshed by themselves, never shown, out of every connections
+  list, test and Credential, and only a person's own session uses them (403 for API tokens, MCP and agents); Remove
+  revokes the Slack token at Slack. A comment posted with a person's token is still known as dop's own (its property
+  and its kept id), so it is never heard back as their new input. API `/api/me/signins`, `/signin-callback/<service>`,
+  `POST /api/outbox/<id>/send {as: me | dop}`. Docs: settings.md (Send as yourself), jira.md, SPEC §7.2.4.
+- **Needs a step from you:** to let people send as themselves, store the two sign-in apps once (Connections → Add):
+  (1) Jira: in the Atlassian developer console create an OAuth 2.0 integration; Permissions → Jira API: add
+  `write:jira-work` and `read:jira-user`; Authorization → OAuth 2.0 (3LO) callback URL
+  `<your dashboard address>/signin-callback/jira`; copy its Client ID and Secret into a *Jira sign-in app (OAuth 2.0)*
+  connection. (2) Slack: in the Slack app dop's bot uses, OAuth & Permissions → User Token Scopes: add `chat:write` and
+  `users:read`; Redirect URLs: add `<your dashboard address>/signin-callback/slack`; reinstall the app if Slack asks; copy
+  Basic Information → Client ID and Client Secret into a *Slack sign-in app (user tokens)* connection. Set
+  `DOP_OAUTH_ISSUER` to the public dashboard address if it is not set, so the callback addresses stay the same. Then
+  each person presses **Connect my Jira** / **Connect my Slack** in My sign-ins.
+- **Write to the agent while it works.** Under a running task's session screen, **Write to the agent…** sends the
+  step's agent a message (`POST /api/tasks/<key>/message`, a person only). The agent reads it between two of its turns
+  (Claude through the Agent SDK's PostToolBatch hook, an own model with its next request), framed as a person's
+  guidance that cannot widen the step; one it did not read before the step ended goes with the next model call. The
+  screen shows "You → agent: …" and then "delivered at <time>"; both are kept in the audit (`step.message`,
+  `step.message.delivered`), redacted.
+- **Pause and Resume a running task.** **Pause** on the task page and under its session screen (a person only) makes
+  the agent end its turn at its next tool call; the step then waits on a watch of kind `pause`, with no tokens and its
+  work kept, and a step not started yet waits before it starts. **Resume** goes on where it stopped: Claude resumes
+  its session, another model gets the step again with a recap of its last tool calls. The page shows "Paused by <who>
+  at <time>"; a paused task is under Needs you and never counts as stalled or failed. Audit rows `task.paused`,
+  `task.resumed`; `POST /api/tasks/<key>/pause|resume`.
+- **Files from a task's Slack thread.** A file posted in a task's Slack thread, in the message that started it, or in a message that names the task becomes a file of the task, like a ticket's attachments: the task page lists both under **Files**, with **Jira** or **Slack** beside each. Pictures show in place, other files are downloads; a snippet or text file shows its text (up to 16 KB). One cache and one limit for both (10 MB a file, 50 MB a task). A file deleted in Slack says so and its copy is removed; nothing is written down twice, also after a restart (the threads of open tasks are read again on connect). Each file is an audit row `slack.file`.
+- **Needs a step from you:** to read Slack files, add the bot scope `files:read` to your Slack app (OAuth & Permissions) and reinstall it; optionally subscribe the bot to the `file_deleted` event. Without the scope each file is listed as "no access (needs files:read)" and read once the scope is there.
+- **SPEC §5.22: the base components.** The system described as one core and the parts that attach to it: the core
+  and its writer lease, the pollers, the receiver, the workers and the remote pool, the toolbox, the store (what the
+  engine owns and what dop owns) and the operators dop reads, with the contract every component follows (identity and
+  token, reads and writes, failing safe, scaling, budget, health, stopping it). The knowledge worker is described as
+  planned, not built. Docs only.
+- **Close a failed or blocked task, one or many at once.** A task that needs nothing more gets **Close…** on its page with a reason: obsolete, done another way, a duplicate of another task, or won't do. It leaves the counts, the lists and Why tasks fail; **Tasks → Closed** keeps it with who closed it and why, and **Undo**. A blocked task is stopped first. **Select** on Tasks and the boxes of Why tasks fail (with **Select all**, all of a theme, all of a cause) close several at once or dismiss their fixes, after one confirmation with the count. Only a person can do it, never an API token, MCP or an agent, and every task gets its own row in the history.
+- **Close a work item yourself, at any status.** An item of our own development that has not ended (running, waiting
+  for CI, waiting for you, blocked) now has **Mark done** and **Not needed** beside its status on its page and on its
+  row in Inbox → Tasks (on hover; always shown on a phone). Not needed takes an optional one-line reason; the toast's
+  **Undo** puts the item back as it was. Only a person signed in can do it (API and MCP tokens get 403); the history
+  and the audit (`work.closed`, `work.reopened`) say who closed it and why. Agents still end their own items with
+  `work_done`.
+
+### Changed
+
+- **A refused identity ends the DOP Cluster Agent.** dop now answers `403` with `code: refused` when an agent calls with
+  a cluster id it does not know, or with an identity key that does not verify on hello (before: `401`, the same as a
+  clock that is off). Agent 0.1.2 ends with exit 1 on that answer instead of retrying for ever; a clock off by more than
+  5 minutes, a nonce twice or a forgotten session key are still `401` and retried with backoff. Older agents read the
+  403 as any other error and keep retrying, as before.
+- **Needs a step from you:** to get the new behaviour in a cluster that is already joined, set the agent image
+  `registry.hypersurgery.dev/public/dop-cluster-agent:0.1.2`
+  (`@sha256:7984f50d85b0752269a2109a98817219a0c70753a2019305ba012cf1e3bfdcf2`) in the agent's Deployment there, for
+  example `kubectl -n dop-cluster-agent set image deployment/dop-cluster-agent agent=<image>` (or join the cluster again with
+  `dop cluster add`).
+- **Changelog entries are fragments.** A pull request adds `changelog.d/<short-name>.md` instead of editing
+  `CHANGELOG.md`, so parallel pull requests no longer conflict on it; `hack/changelog-fold.mjs` folds the fragments
+  into `Unreleased` (and, with `--release <version>`, cuts the version) at release time. `changelog.d/README.md` has
+  the format; a test checks every fragment.
+- **The core image builds faster after a change of the sources.** `images/core/Dockerfile` installs the packages from
+  the manifests and the lockfile alone, in their own stages (the npm cache is a BuildKit cache mount), and fetches the
+  store module in a stage of its own, cached until `hack/store-module.json` or `DOP_STORE_MODULE_URL` changes; only
+  the TypeScript build runs again. The image holds the same files. It needs BuildKit (Docker 23+ or buildx);
+  `hack/publish-images.sh` builds the core image with it, for the `ARCH` it is given.
+- **DOP Cluster Agent 0.1.2 is published and is the default.** The image
+  `registry.hypersurgery.dev/public/dop-cluster-agent:0.1.2` is on the public registry, signed with the dop key and
+  with an SPDX SBOM attestation. `dop cluster add` and the join manifest now name it (before: 0.1.1);
+  `DOP_CLUSTER_AGENT_IMAGE` still overrides it.
+- **The clusters of the DOP Cluster Agent are in the store (state schema 29).** The registered clusters and the last
+  inventory and events of each were files beside the profile (`clusters.json`, `clusters/<name>.json`), outside the
+  store's backups, history and writer lease. They are now two tables of the profile's store; every change of a
+  cluster (a code, the install, a session key, a removal) is one store write with its audit row. At its first start
+  the writer takes the files in once, in one transaction (audit `cluster.imported`), and keeps them, renamed
+  `clusters.json.imported-<date>` and `clusters.imported-<date>/`; a reader never does. Installed agents keep working
+  with the image they have. An image from before refuses the newer schema and does not start: to go back, restore the
+  store backup taken before the upgrade and rename the kept files back.
+- **The receiver says it is there, and ends on a refused token.** `dop server receiver` sends a heartbeat every 15 s
+  (`--pod`, default the pod's name) to the new `POST /api/internal/receiver/beat`; core shows each replica on Health.
+  When core refuses the receiver's own token it no longer answers 502 for ever while looking ready: its readiness
+  fails and the process ends with exit 1. An older core without the heartbeat is left alone.
+- **The DOP Cluster Agent's install manifest lets nothing in.** A NetworkPolicy `dop-cluster-agent-no-ingress` (no
+  ingress rule) comes with a new install; installed agents are unchanged.
+- **dop doctor warns about a shared poller token.** With `DOP_POLLER_TOKEN_FILE` one token opens every group and the
+  receiver; doctor and Health now say so and point to `DOP_POLLER_TOKENS_DIR`.
+- **Connections → Every sign-in is one quiet list.** The long explanations are gone from the page (they are in Help →
+  Connections): All shows every stored connection, token or key and keyless cloud account as one row, grouped by kind,
+  problems first, with its system, kind, scope, last check (a dot and how long ago), when its value was set (amber
+  after 90 days) and Check now, Rotate and Open on hover. The header sorts by name, state or the oldest value and stays
+  in sight while scrolling; on a phone each row is a small card. The filters are one line with quiet counts, as on
+  Connected, and each filter shows that kind alone with its whole table. The hint about your own CLI sign-ins (run
+  `dop connect` in your terminal) shows only when dop cannot read them here and none is shared yet, and can be hidden.
+- **Inbox and Tasks without explainer sentences.** Inbox → Findings no longer opens with a paragraph about the daily
+  scan: **Scan now** stands alone, and where **Ticket** files (the profile's tracker) is the button's tooltip. The
+  sentences above Recipes and tags, the Security group of Needs you, the Decided fold and the Tasks timeline are gone
+  too. The explanations are in Help → Inbox.
+- **No explainer sentences inside sections either.** The Budget card on Spend & budget shows today's spend and its
+  Policy as chips; Devices & sessions says whose devices you see in a chip; the Permissions list names its Policy (a
+  warning when it is not in force here); Allowed doc sites show their limits as chips; Every sign-in's groups and the
+  cloud accounts lose their paragraphs. Knowledge → Learned shows its model, today's spend and the at-once line as
+  chips at the top. The Add and template pages lose their lead lines (a purpose chip's tooltip says what it is for).
+  The explanations are in Help.
+- **Knowledge and Connections without explainer sentences.** Knowledge → Tree no longer opens with a paragraph about the
+  tree: the context budget is a chip, **Budget N tokens**, that opens where it is set. The lead lines of To review
+  (details), From git, Pollers and Connections → Add are gone too. The explanations are in Help → Knowledge and
+  Help → Connections.
+- **Settings pages without intro sentences.** No Settings page opens with a paragraph of explanation any more:
+  Operators, Servers & clusters, Workers, Health & build, Hyperhands service, Spend & budget, Agents, Models,
+  Knowledge settings, Findings → tickets, Profiles, Recently deleted, People, Rules & approvals and Tokens for dop.
+  What a number said is a quiet count by the title (Operators, Workers, Recently deleted); a live state is a small chip
+  in the head (**Two-person rule: off** in a warning tone, operators that are off); cross-links are small links in the
+  head (Map on Knowledge, Agents, Permissions, Devices & sessions, Every sign-in). The explanations are in Help.
+- **The Settings start without boxes, a quiet memory animation behind it.** The items of the Settings start are plain
+  lines now (a name and what is in it, under each group's heading), no longer boxes. Behind the page a slow, faint
+  animation about memory: **Graph** (facts drift, links form and fade, now and then a recall runs along a few; the
+  default), **Recall** (a field of memory cells, a wave of light and a query lighting a short path) or **Settle** (new
+  facts drift in and settle into a slow-turning lattice, now and then one fades). Your menu → **Appearance…** →
+  **Animation** picks one or **Off**, kept in this browser. It runs only on the Settings start, at most 30 frames a
+  second, stops in a hidden tab and shows one still frame with reduced motion; the text keeps at least 4.5:1 contrast
+  over it in every theme.
+- **A Findings problem page has no intro sentence.** The page of one problem (Inbox → Findings → a problem) opens with its title and numbers; what its actions do is in Help, under Inbox → Findings.
+- **The Node poller and the receiver say their version.** `dop server poller` and `dop server receiver` send
+  `node-<version>` in their heartbeat, as the Go pollers send `go-<version>`, so Health and the Pollers page show which
+  build each pod and replica runs.
+- **Knowledge numbers: one tile size on Overview and Tree.** The stats tiles of Knowledge → Overview and Knowledge →
+  Tree are now the same row at the same fixed height on both pages: label, number, one line (long words end in an
+  ellipsis, so no tile stretches the row). The number opens its view; a tile still turns for its chart and lists. When
+  the row is wider than the page (a phone), it scrolls sideways.
+- **Knowledge → Tree shows the Overview's numbers on top.** The same tiles as Knowledge → Overview (services and facts,
+  learned, to review, recurring themes, gaps) sit in one low row above the tree; each number opens its view, and a tile
+  still turns for its details. On a phone the row scrolls sideways.
+- **The default model is now `claude-opus-5-6`.** Tasks, the chat and every background job (learning, second opinion,
+  re-check, failure explanations, autofix, Slack sorting and replies, wording) use it unless a ModelConfig, a setting or
+  a route names another; `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` stay selectable, and the model
+  pick lists put `claude-opus-5-6` first.
+- **Background jobs cost more per call.** Their per-call and per-run caps were sized for a small model and now fit one
+  `claude-opus-5-6` call: learning `usdPerItem` 0.02 → 0.1, failures `usdPerItem` 0.005 → 0.05, recheck
+  `usdPerCheck` 0.02 → 0.35, autofix `usdPerFix` 0.05 → 0.15, and the run caps of second opinion, arbiter, wording,
+  re-check, Fill all, Suggest answers, Slack sorting, chat-to-issue and the one-off check of learned drafts (0.02 → 0.05). **Daily budgets are unchanged**, so a day now
+  holds fewer background calls; raise a `usdPerDay` in `spec.context` if a job stops early.
+- **A poller token is for one part by default.** `dop admin api token add-poller <name>` now needs `--groups
+  intakes|sources|checks` (or `--receiver --no-pollers` for the receiver); a token for every group is made only with
+  `--all-groups`. Before, a token without `--groups` opened every group.
+- **Needs a step from you:** a script that runs `add-poller <name>` without `--groups` now stops with exit 2: add
+  `--groups <group>`, or `--all-groups` where one token for everything is meant (a laptop).
+- **The shared poller token is warned about, with the way out.** `DOP_POLLER_TOKEN_FILE` keeps working (compose on a
+  laptop), but `dop server serve` says at start that it opens every group, and `dop doctor` prints how to move to
+  `DOP_POLLER_TOKENS_DIR` (one file per part). A token in `poller-tokens.json` that opens every group gets the exact
+  `add-poller … --groups …` and `rm-poller` commands from doctor.
+- **To send is one simple card per message: Send, Regenerate, Cancel.** Every prepared message (dop's drafts for a
+  task's Slack thread and its Jira, Gitea or Linear comment, on the task page and in Needs you) shows where it goes and
+  exactly the text that goes, rendered as it will look there (Slack mrkdwn for a thread), with three buttons. The text
+  box, the language and source line, the versions list and the Discard confirmation are gone. **Regenerate** writes a
+  new version with the task as it is now: its state and the newest comments, Slack thread messages and messages sent
+  are in the prompt, with an optional **What to change**; the card says **Writing…** meanwhile; one capped call, the
+  plain template under the kill switch or a spent budget; **Undo** brings the text before back. **Cancel** drops the
+  draft and **Undo** puts it back (`POST /api/outbox/<id>/reopen`, audit `outbox.reopened`). A person's own reply has
+  **Send**, **Edit**, **Cancel**: dop does not rewrite it (`/regenerate` of a `reply` answers 409). Slack asks in Needs
+  you get the same card (**Send**, **Regenerate** with Undo, **Not ours**). Docs: settings.md (To send), SPEC §7.2.
+- **Claude Agent SDK 0.3.358.** The bundled SDK now knows `claude-opus-5-6` and prices it ($4 in / $20 out per million tokens), so calls on it are booked at their real cost.
+- **Stop is a person's.** `POST /api/tasks/<key>/stop` now answers 403 to API tokens, MCP tokens (`mcp:<name>`),
+  Hyperhands and agents. A person still stops from the dashboard, a terminal they signed in, their own Claude connector
+  (MCP `stop_task` after they say yes) and Slack (the Stop button, `stop` in the task's thread). The kill switch and a
+  ticket closed in its tracker stop tasks as before. **Needs a step from you:** a script that stopped tasks with an API
+  token must use a person's sign-in (`dop login`) or the kill switch.
+- **The session shows triage, the plan and the report.** Each coordinator call is a line on the task's screen as it
+  starts, then a summary of its answer (the playbook picked, the plan's steps and risks, the report's outcome) with
+  what it cost; a failed call says why.
+- **The dashboard loads in parts.** The page was one 2.1 MB file asked for whole on every load (about 640 KB
+  compressed). It now loads as a shell (the menu, sign-in, the router and what every page shares) and each area's
+  parts when its address first opens; a part is asked for ahead when the pointer is over a link to it and when the
+  browser is idle. The server names every script and style sheet of the page with its content hash and serves those
+  names as immutable, so the browser keeps them and asks again only for the page itself. Parts so far: Help, the
+  terminal sign-in (#device), the operators' dashboards (#op/…), the resource editor (#config/…), Connections,
+  Settings, the Inbox (asked for beside the sign-in check when the page opens on it), Knowledge, the task page, and
+  the code areas share; the page itself is now a 1 KB frame, its script (shell.js), style sheet (app.css) and Help's
+  text (help.json) files the browser keeps. Nothing on screen changes; a test checks that no part uses another part's
+  code before it is loaded (`ui-parts.test.ts`).
+- **The dashboard's code moves to TypeScript, one file at a time.** `packages/cli/ui-src/<name>.ts` is built by
+  `tsc -b` into the script the page loads (`ui/<name>.js`); the first one is the night sky (`space.ts`). A test
+  type-checks every file of the page: the TypeScript strictly, the JavaScript still to convert beside it (its errors
+  counted). Nothing on screen changes.
+
+### Removed
+
+- **Dead code.** The old All tasks and Our development tab renderers, which nothing called any more.
+- **The "Task scratchpads" line under the tree.** It only listed task keys; a task's scratchpad is on that task's page
+  (Context, marked "its scratchpad").
+- **Needs a step from you: an agent no longer queries SQLite files.** The ToolServer type `sqlite`, its template
+  `tools-sqlite` and the field `spec.db.file` are gone, and `sqlite3` is in neither the toolbox nor the db-runner image.
+  If you made such a server, delete it and its line in the agent's `tools` before the update: afterwards its type is not
+  known and the settings show an error for it. PostgreSQL and MySQL servers do not change; a change of theirs that waits
+  for approval can still be approved.
+
+### Fixed
+
+- **The Appearance sheet lines up.** Each setting's name sits in a fixed column, centred on its options, and the
+  description starts under the options. Every row is one segmented control with cells of equal height and width. The
+  ten themes are two even lines of five. A chosen option now changes only its colour and fill, so the other options no
+  longer move. The Done button is centred on the title. On a phone the name sits above its options and nothing runs
+  off the side. The theme switch in your menu also keeps its size when you pick a theme.
+- **The folded chat's button sits in one clean spot.** Folded, the chat beside the Inbox and a task's page is now one
+  square button with the same chat glyph as the menu, centred, docked to the page's right edge under the header's last
+  control and level with the page's first row, at the same place on both pages and while the page scrolls (it sat lower
+  on the Inbox than on a task, inset from the edge, with a sideways "Chat" label). Hover or keyboard focus shows "Show
+  chat (c)" in a tip to its left; a question dop waits on is still a dot on its corner with "dop asked" under it. On
+  narrower screens the floating "Chat" button keeps a standard inset from the corner plus the phone's safe area, and a
+  task's page leaves room under its last line so the button never covers it.
+- **Knowledge headers and scopes agree with the tools.** Triage and the plan are no longer told to use `search_knowledge` (they have no tools); a step's `search_knowledge` uses the same scopes as the knowledge it was given, so `where: dependencies` works when `memory.read` is unset.
+- **The model cost warning no longer floods the log.** When the SDK books a call below list price, dop still books the list price, but now says so once per model per UTC day; the calls after that are counted and reported as one line when the day is over.
+- **Model cost is never booked below list price.** dop books, for each model that answered a call, the SDK's figure or
+  the list price of its tokens, whichever is higher, and logs a warning when the SDK's figure is below 0.9x list. A
+  call is booked under the model that really answered it. Spend booked before this change is not rewritten.
+- **A task you stopped no longer stays open in Why tasks fail.** A task that blocked on something else (a missing tool, a refused command) and was then stopped by a person counted as an open failure for good, because only a plain stop resolved it. Any stop by someone now resolves it: the row moves to **Resolved** and says "stopped by" who, and it leaves Needs you.
+- **A recheck correction is filed on the task's own node** when the task is not a knowledge node. Before, it was
+  attached to the company.
+- **A code change that needs no change ends Done instead of Blocked.** When a step concluded that nothing needs to change (for example, the branch is already right), the pull request step still demanded a pull request and blocked the task with "no pull request was drafted". The agent now reports this as a flag of its step result (`noChange`, not read from its words): the steps that would write are skipped, nothing is verified because nothing was written, and the task ends Done with "no change needed". A ticket comment still goes.
+- **On call: the escalation list suggests people again.** The schedule editor's "Who it pages" field offered nobody, because `GET /api/oncall` did not say who the people of the profile are. It now lists their names, as the People page shows them: an approver sees everyone, anyone else themselves.
+- **Operators grouped by cluster: one tile per operator per cluster.** An operator source that reads two clusters (the one dop runs in and one more through its DOP Cluster Agent) showed the same tile, with the numbers of both clusters, under each cluster, so it looked like a duplicate. Each cluster now shows its own tile: that cluster's objects and controller, and where dop reads it from (in-cluster or DOP Cluster Agent). Two sources of one kind that read the same cluster are merged into one tile there that names both. Ungrouped and by kind a source stays one tile that names its clusters.
+- **A retried step keeps the agent's edits.** When a task blocked, failed or was stopped, its worker went, and a retry started from a fresh checkout without the changes the agent had made, so it began again or opened an empty pull request. Core now keeps those changes before the worker goes (changed, new and deleted text files, never one that looks like it holds a secret) and puts them back into the new checkout of the same commit; the step is told which files came back.
+- **A call is never booked at $0.** When the SDK reports no cost for a call that used tokens (for example a model newer than the SDK), dop works the cost out from the tokens, pricing unknown models like the dearest known one, so daily budgets and per-call caps still trip.
+- **Stop works while a task is checking its result.** Stop during Verifying now aborts the check's model call, and the
+  stopped task stays Failed: it no longer moved on to Blocked or Done after the stop.
+- **A silent SKT machine is one finding, and a restart of dop is not the machines' silence.** After dop itself was down
+  (a restart, the server it runs on off for a few minutes) the first read found every machine's last report minutes
+  old and said "<machine> has sent no SKT report since <time>" for all of them, though they were reporting again a
+  few seconds later. The finding was deleted when reports came back, so every new silence was a new finding and the
+  auto-filing rule drafted a new ticket each time, with the time in its title. Now the silence counts from when dop
+  was up to take reports; the finding is "<machine> sends no SKT reports" with the time of the last report as a
+  figure; a report resolves it and the next silence reopens the same one, so it keeps one draft or ticket. An
+  auto-filed draft whose finding is no longer open leaves Inbox → To send; one whose finding is gone is discarded.
+- **Spend booked under list price can be corrected.** `POST /api/usage/correct` books again, append only, the model calls the SDK booked under 0.9x their list price before the cost guard: one `spend.correction` audit row per day and the difference in that day's spend counters, so the Spend page, the spend by day and the totals show it. A dry run is the default and a call is corrected once.
+- **More slow spots of the dashboard on the store cluster.** After the Inbox (#475), a pass over every endpoint
+  the dashboard reads, on a live-sized profile. Many pages read the audit one kind at a time (one round trip each on
+  the cluster, each holding the event loop): a task's page 20-56 round trips, on call and the production bell 9-36,
+  the chat 5-13, the knowledge pages 4-69; the pollers read each component's ring of runs by itself (34-46 round trips
+  per `/api/pollers`, `/api/services` and `/api/repositories`); and every open dashboard tab cost 4 round trips a
+  second with nobody clicking (the event stream asked the store twice a second whether a session or a work log had
+  new lines). The writer now keeps the audit rows of each kind asked for and each component's ring of runs in memory
+  (filled once, then appended as rows are committed; only while it holds its lease, never in a reader, dropped when a
+  table changes by anything else or the record is read again), and knows its newest session and work log lines
+  without asking. No schema change. Measured on a three-replica store cluster: those endpoints need 0 round trips once
+  loaded (the chat 2-3), and an idle tab none. In the page: a page no longer waits for the production bell's read
+  before its own reads (it draws with the copy of the last 30 s and reads it beside the page), and redraws that follow
+  the audit are spaced out (the next one no sooner than 1.5 s after the last, or four times as long as that page took
+  to draw, at most 10 s; events in between fold into one), so a busy profile no longer reads every list of the open
+  page again with each audit row. The knowledge drafts (the batches of Accept all, the model's wordings; ~800 on a live
+  profile) are parsed once while they stay the same in the record mode, not several times per request: with 800 drafts
+  the Inbox, Accept all's preview and the knowledge desk take 2-4 ms (SQLite, which still parses them each time: 28-45 ms).
+  The knowledge badge of the side menu, read on every page, asks `/api/knowledge/desk?count=1` (the number alone)
+  instead of the whole To review list (70-350 KB). `packages/cli/scripts/ui-bench.mjs` measures every endpoint and every page;
+  `record-pages.test.ts` pins the round trips of every endpoint the dashboard reads.
 
 ## [1.8.0] - 2026-12-29
 

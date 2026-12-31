@@ -3,7 +3,7 @@ import { accessSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   DockerApi, LABEL_TASK, LABEL_WS, Operator, ScriptedModel, WorkerPool, demux, makeRedactor,
   type ContainerSpec, type DockerPort, type ExecRequest, type Script,
@@ -81,7 +81,7 @@ describe('worker pool (fake Docker)', () => {
 
   it('the operator runs a task\'s commands in its worker and removes it when the task ends', async () => {
     const d = new FakeDocker();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const script: Script = {
       structured: {
         triage: () => ({ summary: 'resize', playbook: 'p6-terraform-change', environment: 'staging', inputs: [{ name: 'repo', value: 'acme/infra' }, { name: 'environment', value: 'staging' }, { name: 'change', value: 'x' }], questions: [], tags: [] }),

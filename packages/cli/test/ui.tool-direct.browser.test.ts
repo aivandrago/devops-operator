@@ -139,7 +139,7 @@ describe.runIf(!!PW)('Tool switches: in force at once for an approver', () => {
       expect(await page.getAttribute(`${row('gitea-dop')} [data-tool-level=write]`, 'disabled')).toBe('');
       const nw = `${row('gitea-dop')} [data-tool-nowrite]`;
       expect(await page.textContent(nw)).toContain('Read + write: this tool server has no write commands — dop opens pull requests itself with the sign-in\'s write access (Connections → Gitea → Sign-in → gitea-dop → write repositories)');
-      expect(await page.getAttribute(`${nw} [data-tool-nowrite-link]`, 'href')).toBe('#connections/gitea?credential=gitea-dop');
+      expect(await page.getAttribute(`${nw} [data-tool-nowrite-link]`, 'href')).toBe('#connections?open=gitea&credential=gitea-dop');
       expect(await page.textContent(`${nw} [data-tool-write-in]`)).toBe('Write commands are in gitea: switch it on (it takes gitea-dop\'s place: an agent has one Gitea tool server).');
       await shot('nowrite', '[data-blk=access]');
 

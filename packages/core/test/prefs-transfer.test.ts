@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { connectionStoreFor } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, ConnectionService, DeviceLogins, Operator, ProfileTransfer, ScriptedModel, Settings, UiPrefs, ageDecrypt, ageEncrypt, ageIdentity, ageRecipientOf, isAge, stepAt, totp, PLACEHOLDER } from '../src/index.js';
 import { bech32Decode, bech32Encode, decryptAsync, encryptAsync } from '../src/age.js';
 
@@ -120,13 +121,13 @@ afterEach(async () => { await api?.close(); api = undefined; });
 async function served(o: { people?: string[]; owner?: string; twoPersonOff?: boolean; dir?: string; seed?: boolean } = {}) {
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), 'dop-xfer-'));
   if (!o.dir) cpSync(EXAMPLES, dir, { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   let op: Operator | undefined;
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: (c) => op?.reload(c) });
   op = new Operator({ store, catalogue: settings.catalogue, model: new ScriptedModel(script as never), workspace: 'acme', owner: 'test' });
   const key = randomBytes(32);
-  const connections = new ConnectionService({ connections: new ConnectionStore(config.db, 'acme', () => key), store, workspace: 'acme', catalogue: () => settings.catalogue });
+  const connections = new ConnectionService({ connections: connectionStoreFor(config, 'acme', () => key), store, workspace: 'acme', catalogue: () => settings.catalogue });
   const know = store.knowledge('acme');
   const tokens = new ApiTokens(join(dir, `api-tokens-${randomBytes(3).toString('hex')}.json`));
   let clock = Date.now();

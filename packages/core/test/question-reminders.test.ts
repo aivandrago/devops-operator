@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Daemon, Operator, ScriptedModel, outboxMessage as message, prodSignals, questionPlan, waitMs, type Script, type TriageAnswer } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -27,7 +27,7 @@ function catalogue(questions?: string) {
 }
 
 function world(questions?: string) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   let now = Date.parse('2026-12-27T10:00:00Z');
   const script: Script = {
     structured: {

@@ -16,16 +16,16 @@ export interface TestCluster { addrs: string[]; http: string[]; root: string; ki
  * (test files run in parallel, each with clusters of its own): a replica that exits while starting, or a cluster with no
  * leader in time, is stopped and started again on new ports.
  */
-export async function threeReplicas(bin: string, tries = 3): Promise<TestCluster> {
+export async function threeReplicas(bin: string, tries = 3, extra: string[] = []): Promise<TestCluster> {
   let why = '';
   for (let k = 0; k < tries; k++) {
-    const r = await startThree(bin);
+    const r = await startThree(bin, extra);
     if ('cluster' in r) return r.cluster;
     why = r.why;
   }
   throw new Error(`three kurwa-server replicas did not start in ${tries} tries: ${why}`);
 }
-async function startThree(bin: string): Promise<{ cluster: TestCluster } | { why: string }> {
+async function startThree(bin: string, extra: string[]): Promise<{ cluster: TestCluster } | { why: string }> {
   const root = tmp();
   const ports: { client: number; peer: number; http: number }[] = [];
   for (let i = 0; i < 3; i++) ports.push({ client: await freePort(), peer: await freePort(), http: await freePort() });
@@ -34,7 +34,7 @@ async function startThree(bin: string): Promise<{ cluster: TestCluster } | { why
   const tail = ['', '', ''];
   const start = (i: number) => {
     const p = ports[i]!;
-    const c = spawn(bin, ['--id', String(i), '--dir', join(root, `r${i}`), '--peers', peers, '--client', `127.0.0.1:${p.client}`, '--peer', `127.0.0.1:${p.peer}`, '--http', `127.0.0.1:${p.http}`, '--heartbeat-ms', '50', '--election-ms', '300-600', '--auto-enable-version'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const c = spawn(bin, ['--id', String(i), '--dir', join(root, `r${i}`), '--peers', peers, '--client', `127.0.0.1:${p.client}`, '--peer', `127.0.0.1:${p.peer}`, '--http', `127.0.0.1:${p.http}`, '--heartbeat-ms', '50', '--election-ms', '300-600', '--auto-enable-version', ...extra], { stdio: ['ignore', 'ignore', 'pipe'] });
     c.stderr!.on('data', (d) => { tail[i] = (tail[i] + String(d)).slice(-400); if (process.env.KURWA_TEST_LOG) process.stderr.write(d); });
     procs[i] = c;
   };

@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Agent } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   KnowledgeTree, KnowledgeView, Operator, ScriptedModel, assembleKnowledge, chunkMarkdown, giteaDocs, knowledgeTools, makeRedactor, narrowAgent,
   scopesOf, serviceOf, signalsOf, syncRepo, type AgentTool, type DocsFile, type DocsHost, type Runner, type StepContext,
@@ -38,7 +39,7 @@ function catalogue() {
   return cat;
 }
 
-const ticket = (store: SqliteStateStore, key: string, data: Record<string, unknown>, actor = 'jira:platform-jira') => {
+const ticket = (store: RecordStateStore, key: string, data: Record<string, unknown>, actor = 'jira:platform-jira') => {
   store.upsertTask({ key, workspace: 'acme', title: String(data.title ?? key), state: 'New' });
   store.audit({ task: key, actor, kind: 'ticket', data: { key, ...data } });
 };
@@ -56,7 +57,7 @@ describe('the knowledge tree and which service a task is about', () => {
   it('by Jira project, Gitea repository, alert labels and labels; a tie names none', () => {
     const cat = catalogue();
     const tree = new KnowledgeTree(cat, 'acme');
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const of = (key: string) => serviceOf(tree, signalsOf(store, cat, 'acme', key, tree));
     ticket(store, 'PAY-12', { title: 'Invoices are slow' });
     expect(of('PAY-12')).toMatchObject({ service: 'billing', why: 'project PAY' });
@@ -80,7 +81,7 @@ describe('context assembly', () => {
   function seeded() {
     const cat = catalogue();
     const tree = new KnowledgeTree(cat, 'acme');
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     const p = { kind: 'person' as const, by: 'anna' };
     const f = {
@@ -167,7 +168,7 @@ describe('tools per step and the knowledge tools', () => {
   it('search_knowledge and read_doc stay in the scopes; propose_fact only proposes, never a secret; a person confirms', async () => {
     const cat = catalogue();
     const tree = new KnowledgeTree(cat, 'acme');
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     k.putFile({ service: 'shop', repo: 'gitea:acme/shop', path: 'docs/a.md', sha: 'x', commit: 'c', bytes: 1, chunks: [{ heading: 'A', text: 'shop secrets of restart' }] });
     k.putFile({ service: 'billing', repo: 'gitea:acme/billing', path: 'docs/a.md', sha: 'y', commit: 'c', bytes: 1, chunks: [{ heading: 'Restart', text: 'billing restart in order' }, { heading: 'Rollback', text: 'roll back with argo' }] });
@@ -205,7 +206,7 @@ describe('tools per step and the knowledge tools', () => {
 describe('a step gets its knowledge in the cached prefix and only its tools; what went in is recorded', () => {
   it('triage, plan and the agent step of a PAY ticket', async () => {
     const cat = catalogue();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     k.addFact({ node: 'service:billing', text: 'Billing terraform lives in acme/infra under billing/.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
     const seen: { system: string; tools: string[] }[] = [];
@@ -246,7 +247,7 @@ describe('a step gets its knowledge in the cached prefix and only its tools; wha
 
   it('the job context: where each item came from, how sure and how old, what did not fit; Mark wrong and Pin', () => {
     const cat = catalogue();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     const anna = { kind: 'person' as const, by: 'anna' };
     const own = k.addFact({ node: 'service:billing', text: 'Billing terraform lives in acme/infra under billing/.', status: 'confirmed', source: anna });
@@ -307,7 +308,7 @@ describe('docs import', () => {
   });
 
   it('only changed files, removed ones dropped, caps, binary and credential files skipped, secrets redacted', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     const files: Record<string, string | Buffer> = {
       'docs/a.md': md(1), 'docs/b.md': `# B\n\nDeploy key: ghp\x5fabcdefghijklmnopqrstuvwxyz0123456789AB\n`, 'docs/c.md': 'x'.repeat(3000), 'docs/.env.md': 'TOKEN=1',

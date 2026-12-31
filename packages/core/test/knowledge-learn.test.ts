@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, KnowledgeTree, KnowledgeView, Learner, Operator, ScriptedModel, assembleKnowledge, scopesOf, serviceOf, signalsOf, usageView, type StructuredRequest } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -33,7 +33,7 @@ function world(o: { script?: Script; costUsd?: number; extra?: string; learning?
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   const clock = o.clock ?? { t: Date.UTC(2026, 11, 19, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const know = store.knowledge('acme');
   const requests: StructuredRequest[] = [];
   const model = new ScriptedModel({ structured: { report: (r) => { requests.push(r); return (o.script ?? (() => ({ nodes: [], edges: [], facts: [] })))(r); } }, costUsd: o.costUsd ?? 0.004 });
@@ -84,9 +84,9 @@ describe('the learn step', () => {
     expect(r.facts).toEqual({ accepted: 1, review: 1 });
     expect(r.dropped.join('\n')).toMatch(/secret/);
     expect(r.dropped.join('\n')).toMatch(/log or a dump/);
-    // the small model, the cap, no tools
+    // the learn model, the cap, no tools
     expect(w.requests).toHaveLength(1);
-    expect(w.requests[0]).toMatchObject({ model: 'claude-haiku-5-5', maxBudgetUsd: 0.02, role: 'report' });
+    expect(w.requests[0]).toMatchObject({ model: 'claude-opus-5-6', maxBudgetUsd: 0.1, role: 'report' });
     const facts = w.know.listFacts({ nodes: ['service:shop'] });
     const how = facts.find((f) => f.text.includes('certbot'))!;
     expect(how).toMatchObject({ status: 'confirmed', source: { kind: 'learned', task: 'acme/shop#7', learnedKind: 'howto', confidence: 0.9, origin: { kind: 'task', ref: 'acme/shop#7' } } });
@@ -297,7 +297,7 @@ describe('the API', () => {
       const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json', 'X-DOP': '1' }, ...(body ? { body: JSON.stringify(body) } : {}) });
       return { status: r.status, body: await r.json() as Record<string, any> };
     };
-    expect((await call('GET', '/api/knowledge/learn')).body).toMatchObject({ on: true, model: 'claude-haiku-5-5', usdPerDay: 0.5, minConfidence: 0.8, spentToday: 0 });
+    expect((await call('GET', '/api/knowledge/learn')).body).toMatchObject({ on: true, model: 'claude-opus-5-6', usdPerDay: 0.5, minConfidence: 0.8, spentToday: 0 });
     const dry = await call('POST', '/api/knowledge/learn', { since: 0, dry: true });
     expect(dry.body.pending.map((s: { ref: string }) => s.ref)).toEqual(['acme/shop#40']);
     expect(w.requests).toHaveLength(0);

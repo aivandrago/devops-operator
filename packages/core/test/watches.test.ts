@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   BACKOFF_MS, Operator, ScriptedModel, Watcher, dnsRecord, githubChecks, httpStatus, jiraStatus, parseDuration,
   type ProbeDeps, type Runner, type WatchEvent,
@@ -80,7 +80,7 @@ describe('probes', () => {
 
 function world(routes: Parameters<typeof fakeFetch>[0], extra: { allow?: () => string | undefined } = {}) {
   const clock = { t: T0 };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   store.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 't', state: 'Executing' });
   const events: WatchEvent[] = [];
   const { fetch, calls } = fakeFetch(routes);
@@ -161,7 +161,7 @@ describe('operator with watches', () => {
     const p = join(dir, 'policy.yaml');
     writeFileSync(p, readFileSync(p, 'utf8').replace('metadata: { name: default }\nspec:\n', 'metadata: { name: default }\nspec:\n  autonomy: auto\n'));
     const clock = { t: T0 };
-    const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+    const store = memState({ now: () => clock.t });
     let green = false;
     const { fetch } = fakeFetch({
       '/pulls/812': () => ({ body: { head: { sha: 'abc1234' } } }),

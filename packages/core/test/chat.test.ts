@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ChatService, cleanObject, parseChatContext, clusterReaderManifest, kubeTools, ScriptedModel, type AgentRequest, type KubeApi } from '../src/index.js';
 
 const POD = { metadata: { name: 'web-1', namespace: 'shop', creationTimestamp: '2026-12-17T10:00:00Z', managedFields: [1], annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{"env":"hunter2hunter2"}' } },
@@ -66,7 +66,7 @@ function world(agent: (r: AgentRequest) => { calls: { tool: string; input: Recor
   edit(dir);
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const model = new ScriptedModel({ structured: {}, agent });
   let why: string | undefined;
   const chat = new ChatService({ store, workspace: 'acme', catalogue: () => cat, model, reads: { kube: cluster().kube }, blocked: () => why });

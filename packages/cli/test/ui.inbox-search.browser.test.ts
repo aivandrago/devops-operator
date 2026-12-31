@@ -58,7 +58,7 @@ const WORK = [
 ];
 
 async function sample(page: Page) {
-  await page.route('**/api/tasks', safeRoute(async (r) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     const res = await r.fetch();
     await r.fulfill({ response: res, json: [...(await res.json() as unknown[]), ...SAMPLE_TASKS.map((t) => ({ workspace: 'acme', ...t }))] });
@@ -179,9 +179,9 @@ describe.skipIf(!PW)('Inbox search', () => {
     await expect.poll(() => needRows(page)).toEqual(['step:OPS-120/restart']);
     expect(await page.$('[data-isearch-open]')).toBeNull();
     // the tab keeps the words: Jobs filters by them
-    await page.click('[data-itab=jobs]');
-    await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
-    expect(await hash(page)).toBe('#inbox/jobs?q=OPS-120');
+    await page.click('[data-itab=tasks]');
+    await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
+    expect(await hash(page)).toBe('#inbox/tasks?q=OPS-120');
     await expect.poll(() => jobRows(page)).toEqual(['OPS-120']);
     expect(await page.inputValue(Q)).toBe('OPS-120');
     // a bare number is the end of a key: acme/api#41
@@ -208,7 +208,7 @@ describe.skipIf(!PW)('Inbox search', () => {
   }, 120_000);
 
   it('Jobs: words filter and mark the rows; core finds a task by its question; Back restores the words and the scroll', async () => {
-    const page = await fresh('#inbox/jobs', 1440, 600);
+    const page = await fresh('#inbox/tasks', 1440, 600);
     await page.waitForSelector('[data-jobs-list] [data-job-row="PLAT-7"]');
     await page.fill(Q, 'node group');
     await expect.poll(() => jobRows(page)).toEqual(['PLAT-7']);
@@ -216,17 +216,17 @@ describe.skipIf(!PW)('Inbox search', () => {
     // the words of a question asked on PLAT-8 are not in the list: core's search finds them
     await page.fill(Q, 'jumphost fingerprint');
     await expect.poll(() => jobRows(page)).toEqual(['PLAT-8']);
-    expect(await hash(page)).toBe('#inbox/jobs?q=jumphost fingerprint');
+    expect(await hash(page)).toBe('#inbox/tasks?q=jumphost fingerprint');
     // Back restores: the words in the field, the list filtered, the scroll where it was
     await page.fill(Q, 'a');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?q=a' && document.querySelectorAll('[data-jobs-list] [data-job-row]').length > 2);
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?q=a' && document.querySelectorAll('[data-jobs-list] [data-job-row]').length > 2);
     await page.evaluate(() => window.scrollTo(0, 120));
     const y = await page.evaluate(() => scrollY);
     const before = await jobRows(page);
     await page.click('[data-job-row="PLAT-7"] .nti');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs/PLAT-7');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks/PLAT-7');
     await page.goBack();
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?q=a');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?q=a');
     await page.waitForSelector('[data-isearch-count]');
     expect(await page.inputValue(Q)).toBe('a');
     expect(await jobRows(page)).toEqual(before);
@@ -248,7 +248,7 @@ describe.skipIf(!PW)('Inbox search', () => {
     expect(geo.over).toBeLessThanOrEqual(0);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'inbox-search-needs-390-haze.png') });
     await page.close();
-    const dusk = await fresh('#inbox/jobs?q=ops', 1440, 900, 'dark');
+    const dusk = await fresh('#inbox/tasks?q=ops', 1440, 900, 'dark');
     await dusk.waitForSelector('[data-isearch-count]');
     if (SHOTS) {
       await dusk.screenshot({ path: join(SHOTS, 'inbox-search-jobs-1440-dusk.png') });

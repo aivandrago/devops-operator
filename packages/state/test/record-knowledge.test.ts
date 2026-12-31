@@ -1,17 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ConfigStore, ConnectionStore, KnowledgeError, connectionStoreFor, openProfileConfig, openProfileState, peopleStoreFor, KnowledgeStore, PeopleStore, RecordConfigStore, RecordConnectionStore, RecordKnowledgeStore, RecordPeopleStore,
-  SEARCH_EVAL_QUERIES, exportRows, openWorkspaceState, rowsDigest, type ConfigStoreApi,
+  KnowledgeError, connectionStoreFor, ftsQuery, openProfileConfig, openProfileState, peopleStoreFor, RecordConfigStore, RecordConnectionStore, RecordKnowledgeStore, RecordPeopleStore,
+  type ConfigStoreApi, type ConnectionStore, type KnowledgeStore, type PeopleStore,
 } from '../src/index.js';
 import { RecordProfile } from '../src/record-profile.js';
 
-// The knowledge, config, people and connection stores of the record mode (record-knowledge.ts, record-config.ts) against
-// SQLite's: the same calls give the same answers, the same search ranking, and the same rows (export-sqlite).
+// The knowledge, config, people and connection stores of a profile (record-knowledge.ts, record-config.ts).
 const ADDON = process.env.DOP_KURWA_ADDON;
 const recEnv = () => ({ DOP_STORE: 'kurwa-embedded', DOP_STORE_RECORD_NO_BACKUP: 'accept', DOP_KURWA_ADDON: ADDON! });
 const dirs: string[] = [];
@@ -20,17 +18,6 @@ afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true 
 
 interface Side { name: string; know(ws?: string, now?: () => number): { k: KnowledgeStore; close(): void }; config(now?: () => number): { c: ConfigStoreApi; people(key: () => Buffer | undefined): PeopleStore; conns(key: (create: boolean) => Buffer | undefined): ConnectionStore; close(): void } }
 
-const sqlite: Side = {
-  name: 'SQLite',
-  know(ws = 'acme', now) {
-    const s = openWorkspaceState(dir(), 'acme', { env: {}, ...(now ? { now } : {}) });
-    return { k: s.knowledge(ws), close: () => s.close() };
-  },
-  config(now) {
-    const c = new ConfigStore(join(dir(), 'config.db'), now ? { now } : {});
-    return { c, people: (key) => new PeopleStore(c.db, 'acme', key, now ? { now } : {}), conns: (key) => new ConnectionStore(c.db, 'acme', key, now ? { now } : {}), close: () => c.close() };
-  },
-};
 const record: Side = {
   name: 'record (embedded store)',
   know(ws = 'acme', now) {
@@ -48,7 +35,7 @@ const agent = { kind: 'agent' as const, by: 'task-default', task: 'OPS-1' };
 const doc = (enabled: boolean) => ({ apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Source', metadata: { name: 's' }, spec: { type: 'skt', enabled } });
 const origin = (ref: string) => ({ kind: 'task' as const, ref, title: ref, at: 1 });
 
-for (const side of ADDON ? [sqlite, record] : [sqlite]) {
+for (const side of ADDON ? [record] : []) {
   describe(`knowledge: ${side.name}`, () => {
     it('claims: kept with the fact through every write, the end of a replaced one, and the past by the day', () => {
       let t = Date.UTC(2026, 10, 1, 12);
@@ -213,7 +200,17 @@ for (const side of ADDON ? [sqlite, record] : [sqlite]) {
       k.setDraft('L2', [1, 2]);
       expect(k.getDraft('F1')!.draft).toEqual({ text: 'y' });
       expect([...k.drafts().keys()].sort()).toEqual(['F1', 'L2']);
+      // drafts() parses each draft once while its text stays the same: a change and a drop are seen at once, and the
+      // shared copy is frozen in the tests (a caller that changes one fails)
+      const d1 = k.drafts<{ text: string }>().get('F1')!.draft;
+      if (side.name.startsWith('record')) {
+        expect(k.drafts<{ text: string }>().get('F1')!.draft).toBe(d1);
+        expect(() => { (d1 as { text: string }).text = 'z'; }).toThrow();
+      }
+      k.setDraft('F1', { text: 'w' });
+      expect(k.drafts<{ text: string }>().get('F1')!.draft).toEqual({ text: 'w' });
       k.dropDraft('F1');
+      expect([...k.drafts().keys()]).toEqual(['L2']);
       expect(k.getDraft('F1')).toBeUndefined();
       k.markDistinct('F2', 'F1', 'anna');
       k.markDistinct('F1', 'F2', 'anna');
@@ -354,132 +351,43 @@ for (const side of ADDON ? [sqlite, record] : [sqlite]) {
       expect(() => conns(() => randomBytes(32)).open('linear')).toThrow(/another key/);
       expect(() => conns(() => undefined).open('linear')).toThrow(/key of the credential store is missing/);
       expect(() => put('Bad Name')).toThrow(/lower case/);
+      expect(() => put('third', 'x') && undefined).not.toThrow();
+      expect(() => conns(() => randomBytes(32)).put({ name: 'fourth', provider: 'linear', public: {}, secret: { token: 'x' }, by: 'anna' })).toThrow(/another key/);
       expect(s.remove('linear')).toBe(true);
       expect(() => s.open('linear')).toThrow(/no connection/);
       close();
     });
+
+    it('connections: another workspace, a changed or a swapped row: none decrypts; nothing in plain text on disk', () => {
+      const d = dir(), key = randomBytes(32), SECRET = 'lin_api_very-secret-value-123';
+      const c = RecordConfigStore.open(d, recEnv());
+      const s = new RecordConnectionStore(c.profile, 'acme', () => key);
+      s.put({ name: 'linear', provider: 'linear', public: { site: 'x' }, secret: { token: SECRET }, by: 'anna' });
+      s.put({ name: 'second', provider: 'linear', public: { site: 'x' }, secret: { token: 'second-value' }, by: 'anna' });
+      expect(JSON.stringify(s.list())).not.toContain(SECRET);
+      expect(() => new RecordConnectionStore(c.profile, 'globex', () => key).open('linear')).toThrow(/another key/);
+      const db = c.profile.config, t = db.t('connections');
+      const set = (name: string, v: Record<string, unknown>) => db.tx((w) => { w.update(t, t.get(name)!, v); });
+      const first = t.get('linear')!;
+      set('second', { data: first.data, nonce: first.nonce });
+      expect(() => s.open('second')).toThrow(/does not decrypt/);
+      set('linear', { public: '{"site":"evil"}' });
+      expect(() => s.open('linear')).toThrow(/does not decrypt/);
+      c.close();
+      const files = readdirSync(join(d, 'kurwa'));
+      expect(files.length).toBeGreaterThan(0);
+      for (const f of files) expect(readFileSync(join(d, 'kurwa', f)).includes(SECRET), f).toBe(false);
+    });
   });
 }
 
-describe.skipIf(!ADDON)('the record against SQLite', () => {
-  // the docs of this repository as facts and chunks
-  const corpus = (() => {
-    const root = join(__dirname, '..', '..', '..', 'docs');
-    const files = readdirSync(root).filter((f) => f.endsWith('.md')).sort();
-    const paras: string[] = [];
-    const chunks: { path: string; chunks: { heading: string; text: string }[] }[] = [];
-    for (const f of files) {
-      const text = readFileSync(join(root, f), 'utf8');
-      let heading = f;
-      const cs: { heading: string; text: string }[] = [];
-      for (const part of text.split(/\n\n+/)) {
-        const h = /^#+\s+(.*)/.exec(part.trim());
-        if (h) { heading = h[1]!.slice(0, 200); continue; }
-        const p = part.trim();
-        if (p.length < 40) continue;
-        if (paras.length < 1500 && p.length <= 2000) paras.push(p);
-        cs.push({ heading, text: p.slice(0, 4000) });
-      }
-      chunks.push({ path: `docs/${f}`, chunks: cs.slice(0, 200) });
-    }
-    return { paras: [...new Set(paras)], chunks };
-  })();
-  const nodes = ['service:a', 'service:b', 'service:c'];
-  const fill = (k: KnowledgeStore) => {
-    corpus.paras.forEach((p, i) => k.addFact({ node: nodes[i % 3]!, text: p, status: i % 7 === 0 ? 'proposed' : 'confirmed', source: person }));
-    corpus.chunks.forEach((f, i) => k.putFile({ service: ['a', 'b', 'c'][i % 3]!, repo: 'gitea:acme/docs', path: f.path, sha: 's', commit: 'c', bytes: 1, chunks: f.chunks }));
-  };
-  const queries = [...SEARCH_EVAL_QUERIES, ...corpus.paras.filter((_, i) => i % 9 === 0).map((p) => p.split(/\s+/).slice(3, 9).join(' '))].filter((q) => q.trim());
-
-  it('the same search ranking as FTS5 (recall@10 of facts and of chunks), the same rows in an export', async () => {
-    let t1 = 1_700_000_000_000, t2 = t1;
-    const a = sqlite.know('acme', () => t1++);
-    const b = record.know('acme', () => t2++);
-    fill(a.k); fill(b.k);
-    const recall = (kind: 'fact' | 'chunk') => {
-      let want = 0, got = 0;
-      const diff: string[] = [];
-      for (const q of queries) {
-        const x = a.k.search({ text: q, nodes, kinds: [kind], limit: 10 });
-        const y = new Set(b.k.search({ text: q, nodes, kinds: [kind], limit: 10 }).map((h) => h.id));
-        // a tie at the 10th score may be broken either way: the ones tied with the last are not counted
-        const last = x.length === 10 ? x[9]!.score : -Infinity;
-        for (const h of x) {
-          if (Math.abs(h.score - last) < 1e-6 * Math.max(1, Math.abs(last))) continue;
-          want++;
-          if (y.has(h.id)) got++; else diff.push(`${q.slice(0, 30)}: ${h.id}`);
-        }
-      }
-      return { recall: want ? got / want : 1, want, diff: diff.slice(0, 5) };
-    };
-    const rf = recall('fact'), rc = recall('chunk');
-    console.log(`record search vs FTS5: facts recall@10 ${rf.recall.toFixed(4)} (${rf.want}), chunks ${rc.recall.toFixed(4)} (${rc.want}); queries ${queries.length}`);
-    expect(rf.recall, JSON.stringify(rf.diff)).toBeGreaterThanOrEqual(0.99);
-    expect(rc.recall, JSON.stringify(rc.diff)).toBeGreaterThanOrEqual(0.99);
-    // writes of every kind, then the rows: the export of the record against state.db
-    for (const k of [a.k, b.k]) {
-      const f = k.listFacts({ limit: 3 });
-      k.updateFact(f[0]!.id, { text: 'zyxwvut text of a fact' }, 'anna');
-      k.decideFact(f[1]!.id, 'retired', 'anna');
-      k.markRead('fact', [f[2]!.id]);
-      k.combine({ action: 'merge', keep: `F${f[2]!.id}`, items: [`F${f[0]!.id}`], by: 'anna' });
-      k.upsertLearned({ kind: 'node', type: 'service', name: 'a', title: 'A', node: 'service:a', status: 'review', confidence: 0.5, source: origin('T'), by: 'learn' });
-      k.setDraft('F1', { x: 1 }); k.markDistinct('F1', 'F2', 'anna');
-      k.removeFile('a', 'gitea:acme/docs', corpus.chunks[0]!.path);
-      k.markRead('chunk', [k.chunks({ limit: 1 })[0]!.id]);
-      k.setRepo({ service: 'a', repo: 'gitea:acme/docs', at: 1, ok: true, files: 1, chunks: 1, skipped: [], errors: [] });
-    }
-    const file = join(dir(), 'export.db');
-    const p = (b.k as RecordKnowledgeStore).profile;
-    await exportRows(p.kv, 'row', file);
-    const sdb = (a.k as unknown as { db: DatabaseSync }).db;
-    const want = rowsDigest(sdb), got = rowsDigest(new DatabaseSync(file));
-    const rowsOf = (db: DatabaseSync, t: string) => JSON.stringify(db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all());
-    for (const t of Object.keys(want).filter((n) => n.startsWith('knowledge_'))) {
-      if (got[t] !== want[t]) console.log(`${t}\n sqlite ${rowsOf(sdb, t).slice(0, 1500)}\n record ${rowsOf(new DatabaseSync(file), t).slice(0, 1500)}`);
-      expect(got[t], t).toBe(want[t]);
-    }
-    // the FTS5 rows made again: the export searches as the record did
-    const e = new DatabaseSync(file);
-    expect(Number((e.prepare("SELECT COUNT(*) AS n FROM knowledge_facts_fts WHERE knowledge_facts_fts MATCH 'zyxwvut'").get() as { n: number }).n)).toBe(1);
-    e.close();
-    a.close(); b.close();
-  }, 300_000);
-
-  it('config rows: the export of the record equals config.db for the same calls; ciphertext opens with the same key', async () => {
-    let t1 = 5000, t2 = 5000;
-    const a = sqlite.config(() => t1++), b = record.config(() => t2++);
-    const key = randomBytes(32);
-    for (const s of [a, b]) {
-      s.c.save({ kind: 'Source', workspace: 'acme', name: 's', doc: doc(false), by: 'anna', why: 'off' });
-      const pr = s.c.propose({ kind: 'Source', workspace: 'acme', name: 's', doc: doc(true), by: 'anna', why: 'on' });
-      s.c.decide(pr.id, 'ben', 'approved', 'ok');
-      s.c.setMeta('imported', '{"at":1}');
-      s.people(() => key).put({ name: 'anna', secret: 'SEED', roles: ['admin'], created: 1, seeded: 1 });
-      s.conns(() => key).put({ name: 'linear', provider: 'linear', public: { site: 'x' }, secret: { token: 'TOKEN' }, by: 'anna' });
-    }
-    const file = join(dir(), 'config.db');
-    await exportRows((b.c as RecordConfigStore).profile.kv, 'cfg', file);
-    const sdb = (a.c as ConfigStore).db;
-    const want = rowsDigest(sdb), got = rowsDigest(new DatabaseSync(file));
-    expect(got.versions).toBe(want.versions);
-    expect(got.meta).toBe(want.meta);
-    const e = new DatabaseSync(file);
-    const strip = (db: DatabaseSync, t: string) => db.prepare(`SELECT * FROM ${t}`).all().map((r) => { const { nonce: _n, data: _d, ...rest } = r as Record<string, unknown>; return rest; });
-    expect(strip(e, 'people')).toEqual(strip(sdb, 'people'));
-    expect(strip(e, 'connections')).toEqual(strip(sdb, 'connections'));
-    expect(new ConnectionStore(e, 'acme', () => key).open('linear').secret).toEqual({ token: 'TOKEN' });
-    expect(new PeopleStore(e, 'acme', () => key).secret('anna')).toBe('SEED');
-    e.close();
-    a.close(); b.close();
-  });
-
-  it('records copied from SQLite (no terms) are indexed at the first open of the knowledge store', () => {
+describe.skipIf(!ADDON)('records without terms', () => {
+  it('are indexed at the first open of the knowledge store', () => {
     const d = dir();
     const p = RecordProfile.open(d, recEnv());
     const k = new RecordKnowledgeStore(p, 'acme');
     const f = k.addFact({ node: 'org:acme', text: 'The bastion host rotates its keys weekly', status: 'confirmed', source: person });
-    // as the double write copies a row: the same body, no terms, and the layout mark gone
+    // as another writer left it: the same body, no terms, and the layout mark gone
     const coll = 'row.t.knowledge_facts';
     const r = p.kv.get(coll, f.id)!;
     p.kv.txn!([{ put: coll, record: { id: f.id, body: r.body, fields: { workspace: 'acme', status: 'confirmed', node: 'org:acme' } } }, { delete: 'row.m', id: 4 }], []);
@@ -490,17 +398,14 @@ describe.skipIf(!ADDON)('the record against SQLite', () => {
   });
 });
 
+it('a query is built from words only: search syntax in ticket text cannot break it', () => {
+  expect(ftsQuery('restart "billing" NEAR(a b) -- OR *')).toBe('"restart" OR "billing" OR "near"');
+  expect(ftsQuery('!!')).toBe('');
+  expect(ftsQuery('add a runbook_url')).toBe('"add" OR "runbook" OR "url"');
+});
+
 describe('composition', () => {
-  it('without the record mode: config.db, and the stores on its file', () => {
-    const d = dir();
-    const c = openProfileConfig(d, 'acme', { env: {} });
-    expect(c).toBeInstanceOf(ConfigStore);
-    expect(existsSync(join(d, 'acme', 'config.db'))).toBe(true);
-    expect(peopleStoreFor(c, 'acme', () => undefined)).not.toBeInstanceOf(RecordPeopleStore);
-    expect(connectionStoreFor(c, 'acme', () => undefined)).not.toBeInstanceOf(RecordConnectionStore);
-    c.close();
-  });
-  it.skipIf(!ADDON)('in the record mode: no config.db, one record for state, knowledge, config, people and connections', () => {
+  it.skipIf(!ADDON)('no SQLite file, one record for state, knowledge, config, people and connections', () => {
     const d = dir();
     const st = openProfileState(d, 'acme', { env: recEnv() });
     const c = openProfileConfig(d, 'acme', { env: recEnv() });

@@ -31,7 +31,7 @@ SPEC §5.19.6. The file scan of the same machine (clouds, kubectl, Claude Code) 
 
 ## The card: Connect selected, Not now, Never for this one
 
-The first start makes one card in **Inbox → Needs you** and on **Connections → Found on this machine**:
+The first start makes one card in **Inbox → Needs you** and on **Connections → Add → Suggested from this machine**:
 
 > Found on this machine: GitHub (anna-dev), Bitbucket (anna-bb), GitLab (anna)
 >
@@ -41,7 +41,7 @@ The first start makes one card in **Inbox → Needs you** and on **Connections �
 > **Connect 2 selected** · Not now · Never for this one
 
 - Admin-looking contexts or profiles and the "shown only" ones are not ticked.
-- **Not now** takes the card out of the Inbox; the sign-ins stay on Connections → Found on this machine.
+- **Not now** takes the card out of the Inbox; the sign-ins stay on Connections → Add → Suggested from this machine.
 - **Never for this one** hides it until you undo it there.
 - A later start that finds something new makes a **new** card with only the new ones. Nothing is ever connected by
   itself.

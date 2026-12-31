@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   EgressProxy, LocalOnlyError, ModelUnavailableError, OwnModel, QuotaError, RoutedModel, configTier, extractJson, fitText, modelApiHost, modelsInForce,
   recordUsage, routeKeys, schemaProblems, taskEgress, usageView,
@@ -253,7 +253,7 @@ describe('routing', () => {
   });
 
   it('local only: Claude and external providers are never called; nothing local fits: refused and audited', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const cat = catalogue({ policy: '  models: { localOnly: true }\n', ws: '  models:\n    routes: { learn: [ext/gpt, local/small], execute: [ext/gpt, claude-sonnet-5-5] }\n' });
     expect(modelsInForce(cat, 'w1')).toMatchObject({ localOnly: true, localOnlyBy: ['Policy'] });
     const c = claude();
@@ -312,7 +312,7 @@ describe('local only in egress, config tiers, Spend, validation', () => {
   });
 
   it('Spend: own model calls are tokens at $0, shown apart', () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     recordUsage(store, { costUsd: 0, inputTokens: 900, outputTokens: 100, model: 'local/small', provider: 'local', local: true }, 'learn');
     recordUsage(store, { costUsd: 0.03, inputTokens: 2000, outputTokens: 300, model: 'claude-sonnet-5-5' }, 'triage', 'T-1');
     const u = usageView(store, { from: 0 });

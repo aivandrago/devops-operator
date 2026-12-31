@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { KnowledgeView, ageDecrypt, alike, fromMarkdown, isAge, toMarkdown, unzip, zip, type KnowledgeBundle, type XFact } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -30,7 +30,7 @@ function world(o: { tree?: boolean } = {}) {
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   const clock = { t: Date.parse('2026-12-25T10:00:00Z') };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const know = store.knowledge('acme');
   const view = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme', now: () => clock.t });
   return { store, know, view, kt: view.transfer(), clock, tick: (ms = 60_000) => { clock.t += ms; } };

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { AnswerKnowledge, LEARN_DEFAULTS, ScriptedModel, addAsk, answerAsk, makeRedactor } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -24,7 +24,7 @@ function world(facts: unknown[], o: { blocked?: string } = {}) {
   ].join('\n---\n'));
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   store.upsertTask({ key: 'PAY-12', workspace: 'acme', title: 'Roll the invoice worker to 2.4', state: 'Clarifying' });
   store.audit({ task: 'PAY-12', actor: 'core', kind: 'task.service', data: { service: 'billing', why: 'project PAY' } });

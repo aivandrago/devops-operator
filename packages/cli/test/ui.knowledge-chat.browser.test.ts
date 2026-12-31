@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ChatService, KnowledgeChat, KnowledgeView, Operator, ScriptedModel } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -37,7 +37,7 @@ function world() {
   ].join('\n---\n'));
   const cat = loadCatalogue(join(dir, 'agents'));
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const k = store.knowledge('acme');
   const anna = { kind: 'person' as const, by: 'anna' };
   const f = {

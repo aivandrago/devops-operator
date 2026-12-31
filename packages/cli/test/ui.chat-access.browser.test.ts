@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ApiUsers, ChatAccess, ChatService, Operator, ScriptedModel, Settings, accessSettings, generateSshKey, stepAt, totp, type AgentRequest, type SshRunRequest, type SshRunResult, type SshRunner } from '@devops-operator/core';
 import { loadCatalogue, type ToolServer } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -46,8 +46,8 @@ function world() {
   writeFileSync(join(a, 'ssh.yaml'), SSH_YAML);
   writeFileSync(join(a, 'agents/cluster-chat.yaml'), readFileSync(join(a, 'agents/cluster-chat.yaml'), 'utf8').replace('metadata: { name: cluster-chat }', 'metadata: { name: cluster-chat, workspace: acme }').replace('  limits:', '    - { server: servers, allow: [run] }\n  limits:'));
   writeFileSync(join(a, 'policy.yaml'), readFileSync(join(a, 'policy.yaml'), 'utf8').replace('spec:\n  environments:\n    dev:', 'spec:\n  autonomy: assisted\n  approvals: { twoPerson: false }\n  environments:\n    dev:'));
-  const store = new SqliteStateStore(':memory:');
-  const settings = new Settings({ config: new ConfigStore(':memory:'), store, workspace: 'acme', load: (overrides) => loadCatalogue(a, { overrides }), apply: () => undefined });
+  const store = memState();
+  const settings = new Settings({ config: memConfig(), store, workspace: 'acme', load: (overrides) => loadCatalogue(a, { overrides }), apply: () => undefined });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   let release: () => void = () => undefined;
   let hold: Promise<void> | undefined;

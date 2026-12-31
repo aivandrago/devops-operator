@@ -30,7 +30,7 @@ export interface Script {
 }
 
 export class ScriptedModel implements ModelPort {
-  readonly log: { kind: 'structured' | 'agent'; role: Role; model: string; prompt: string }[] = [];
+  readonly log: { kind: 'structured' | 'agent'; role: Role; model: string; prompt: string; heard?: string[] }[] = [];
 
   constructor(private readonly script: Script) {}
 
@@ -42,7 +42,8 @@ export class ScriptedModel implements ModelPort {
   }
 
   async agent(req: AgentRequest): Promise<AgentResult> {
-    this.log.push({ kind: 'agent', role: req.role, model: req.model, prompt: req.prompt });
+    const entry: (typeof this.log)[number] = { kind: 'agent', role: req.role, model: req.model, prompt: req.prompt };
+    this.log.push(entry);
     const given = this.script.agent?.(req) ?? { calls: [], text: 'nothing to do' };
     // like a model that follows its instructions: the step's outcome is reported last, unless the script says otherwise
     const reports = req.tools.some((t) => t.name === 'step_result') && given.outcome !== 'none' && !given.calls.some((c) => c.tool === 'step_result');
@@ -64,6 +65,9 @@ export class ScriptedModel implements ModelPort {
       }
       const out = (await tool.run(checked.value, req.signal ?? new AbortController().signal)).text;
       if (c.tool !== 'step_result') outputs.push(out);
+      // like the SDK's PostToolBatch hook: what a person wrote reaches the next turn
+      const said = req.inbox?.();
+      if (said) (entry.heard ??= []).push(said);
     }
     return { ok: true, text: [plan.text, ...outputs].join('\n'), usage: { costUsd: this.script.costUsd ?? 0.01, model: req.model }, denied, turns: given.calls.length + 1 };
   }

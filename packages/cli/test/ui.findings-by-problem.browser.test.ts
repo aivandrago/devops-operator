@@ -138,7 +138,7 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and no Fleet findings block
       await page.waitForSelector('[data-blk=by-problem] [data-fd-list] .fd-row');
       expect(groupAsks.at(-1)).toBe('?hosts=all');
       expect(await page.locator('[data-blk=cloud]').count()).toBe(0);
-      expect(await page.isVisible('[data-pattern-tiles]')).toBe(true);
+      expect(await page.isVisible('[data-fd-views]')).toBe(true);
       const rows = () => attrs(page, '[data-fd-list] > .fd-row', 'data-fd-rule');
       expect(await rows()).toEqual(G.rules.slice(0, 12).map((g) => g.key));
       expect(await page.getAttribute('[data-fd-rest]', 'data-fd-rest')).toBe('34');
@@ -229,6 +229,8 @@ describe.runIf(!!PW)('Inbox → Findings by problem, and no Fleet findings block
       expect(await hash(page)).toBe(`#inbox/findings?rule=${top.key}`);
       expect(await page.textContent('[data-blk=problem] .blkh')).toContain(top.label);
       expect(await page.getAttribute('[data-fd-rule-view] [data-fd-hosts]', 'data-fd-hosts')).toBe(String(top.hostN));
+      // no lead sentence under the title: the explanation is in Help (Inbox → Findings)
+      expect(await page.textContent('[data-blk=problem]')).not.toContain('Every host with this problem');
       const card = `[data-fd-rule-list] [data-fd-host="${top.hosts[0]!.host}"]`;
       for (const a of ['[data-discuss]', '[data-fa-mute]', '[data-fa-ticket]', '[data-fa-fix]', '[data-fsel]']) expect(await page.locator(`${card} ${a}`).count(), a).toBe(1);
       expect(await attrs(page, '[data-fd-rule-list] > [data-fd-host]', 'data-fd-host')).toEqual(top.hosts.slice(0, 50).map((x) => x.host));

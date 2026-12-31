@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Daemon, FailureAnalyzer, Operator, ScriptedModel, WorkerPool, expiryFollowUps, type OperatorOptions, type Runner, type ScriptedCall, type Tracker, type TriageAnswer, autoOutbox } from '../src/index.js';
 import { ShellDocker, repoArchive } from './shell-docker.js';
 
@@ -63,7 +63,7 @@ interface Drive {
 
 /** One playbook driven with a scripted model from intake as far as it goes: the coordinator triages and plans, the agent calls the tools given per step. */
 async function drive(d: Drive) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const prompts: Record<string, string> = {};
   const systems: Record<string, string> = {};
   const offered: Record<string, string[]> = {};
@@ -170,6 +170,7 @@ describe('P5 red CI', () => {
 
   it('auto: the root cause goes into the ticket, core opens the fix PR on a new branch; never merges', async () => {
     const gh = fakeHost({
+      'GET /repos/acme/platform-api': () => [200, { default_branch: 'main' }],
       'GET /repos/acme/platform-api/git/ref/heads/main': () => [200, { object: { sha: 'c0ffee' } }],
       'POST /repos/acme/platform-api/git/refs': () => [201, {}],
       'PUT /repos/acme/platform-api/contents/package.json': () => [201, {}],
@@ -215,6 +216,38 @@ describe('P5 red CI', () => {
     expect(r.audit('output.failed')[0]).toMatchObject({ step: 'fix', reason: 'no pull request was drafted (open_pull_request)' });
     const outside = await drive({ playbook: 'p5-red-ci', title: 'CI is red', inputs: [{ name: 'repo', value: 'acme/payroll' }], steps: { cause: [{ tool: 'ticket_comment', input: { text: 'cause' } }] } });
     expect(outside.first).toMatchObject({ state: 'Blocked', reason: expect.stringContaining('acme/payroll is not in the repositories of credential gh-app') });
+  });
+});
+
+describe('no change needed (step_result noChange, owner 2026-12-30; repro MCP-5-r1)', () => {
+  const NONE = { tool: 'step_result', input: { outcome: 'done', reason: 'The branch is main already: nothing to change.', noChange: 'yes' } };
+  it('the PR step that finds nothing to change drafts nothing and is not blocked: the task ends Done, "no change needed"', async () => {
+    const r = await drive({ playbook: 'p5-red-ci', title: 'CI is red', inputs: [{ name: 'repo', value: 'acme/platform-api' }], steps: { cause: [{ tool: 'ticket_comment', input: { text: 'cause' } }], fix: [NONE] } });
+    expect(r.first).toMatchObject({ state: 'Done' });
+    expect(r.steps()).toMatchObject({ fix: 'done' });
+    expect(r.audit('output.failed')).toEqual([]);
+    expect(r.store.getSteps('PLAT-1').find((x) => x.step === 'fix')!.result).toMatchObject({ noChange: true, reason: 'The branch is main already: nothing to change.' });
+    expect(r.store.auditOf(['task.state'], { task: 'PLAT-1' }).at(-1)!.data).toMatchObject({ to: 'Done', reason: 'no change needed: The branch is main already: nothing to change.' });
+  });
+  it('an earlier step that finds nothing to change: the PR step is skipped and nothing is written; the ticket comment still goes', async () => {
+    const gh = fakeHost({});
+    const r = await drive({
+      playbook: 'p5-red-ci', title: 'CI is red', inputs: [{ name: 'repo', value: 'acme/platform-api' }], cat: catalogue({ autonomy: 'auto' }),
+      steps: { logs: [{ tool: 'run', input: { server: 'github-cli', command: 'gh run view 4711 -R acme/platform-api --log-failed' } }, NONE], cause: [{ tool: 'ticket_comment', input: { text: 'CI is green again: no change needed.' } }], fix: [{ tool: 'stage_file', input: { path: 'a.txt', content: 'x' } }] },
+      runner: async () => ({ code: 0, signal: null, stdout: LOG, stderr: '', truncated: false, timedOut: false, ms: 1 }),
+      extra: { vcs: { fetch: gh.fetch, github: async () => 'ghs_test' } },
+    });
+    expect(r.first).toMatchObject({ state: 'Done' });
+    expect(r.steps()).toMatchObject({ logs: 'done', cause: 'done', fix: 'skipped' });
+    expect(r.prompts.fix).toBeUndefined();
+    expect(gh.writes()).toEqual([]);
+    expect(r.audit('step.skipped')).toContainEqual({ step: 'fix', why: 'no change needed', after: 'logs' });
+    expect(r.audit('ticket.note')[0]).toMatchObject({ text: 'CI is green again: no change needed.' });
+  });
+  it('a word in the reason is no flag: "no change" said without noChange still demands the pull request', async () => {
+    const r = await drive({ playbook: 'p5-red-ci', title: 'CI is red', inputs: [{ name: 'repo', value: 'acme/platform-api' }], steps: { cause: [{ tool: 'ticket_comment', input: { text: 'cause' } }], fix: [{ tool: 'step_result', input: { outcome: 'done', reason: 'no change needed' } }] } });
+    expect(r.first).toMatchObject({ state: 'Blocked' });
+    expect(r.audit('output.failed')[0]).toMatchObject({ step: 'fix', reason: 'no pull request was drafted (open_pull_request)' });
   });
 });
 
@@ -266,6 +299,7 @@ spec:
     });
     const logFetch = async (url: string, init: RequestInit = {}) => (url.endsWith('/actions/jobs/90/logs') ? new Response('2026-12-17T10:00:00Z Error: Unsupported argument "instance_class"\n2026-12-17T10:00:01Z cleanup\n') : reads.fetch(url, init));
     const host = fakeHost({
+      'GET /api/v1/repos/acme/infra': () => [200, { default_branch: 'main' }],
       'POST /api/v1/repos/acme/infra/branches': () => [201, {}],
       'POST /api/v1/repos/acme/infra/contents/modules/db/main.tf': () => [201, {}],
       'GET /api/v1/repos/acme/infra/pulls': () => [200, []],
@@ -438,7 +472,8 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
       ...STEPS,
       change: () => (++tries === 1
         ? [{ tool: 'write_file', input: { path: 'repo/versions.tf', content: BUMPED } }, { tool: 'step_result', input: { outcome: 'blocked', reason: 'which version?' } }]
-        : [{ tool: 'read_file', input: { path: 'repo/main.tf' } }, { tool: 'write_file', input: { path: 'repo/versions.tf', content: BUMPED } }]),
+        // the retry: the edit of the first try is back in the new worker, nothing to write again
+        : [{ tool: 'read_file', input: { path: 'repo/main.tf' } }, { tool: 'read_file', input: { path: 'repo/versions.tf' } }]),
     };
     const r = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump random to 3.6.3', inputs: INPUTS(), steps, cat: catalogue({ autonomy: 'auto', files: files() }), extra: w.extra });
     expect(r.first).toMatchObject({ state: 'Blocked' });
@@ -451,9 +486,17 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     expect(w.docker.dir()).not.toBe(before);
     expect(r.audit('repo.checkout').map((c) => [c.step, c.commit, c.again ?? false])).toEqual([['checkout', SHA, false], ['checkout', SHA, true], ['plan-pr', BRANCH_SHA, false]]);
     expect(r.prompts.change).toContain(`Core checked out acme/dop-sandbox again at commit ${SHA.slice(0, 12)} into repo/`);
-    expect(r.prompts.change).toContain('What earlier steps changed there is not in it');
+    // what the first try changed was kept when its worker went, and put back into the new one (repro MCP-12, MCP-22)
+    expect(r.audit('work.kept')).toMatchObject([{ dir: 'repo', repo: 'acme/dop-sandbox', commit: SHA, why: 'Blocked', files: [{ path: 'versions.tf', content: BUMPED }], deleted: [] }]);
+    expect(r.audit('work.restored')).toMatchObject([{ dir: 'repo', step: 'checkout', files: 1, deleted: 0, paths: ['versions.tf'] }]);
+    expect(r.prompts.change).toContain('Core put back what earlier steps of this task changed in repo/');
+    expect(r.prompts.change).toContain('1 changed or new file (versions.tf)');
+    expect(r.prompts.change).not.toContain('What earlier steps changed there is not in it');
     expect(r.prompts.change).not.toContain('still has the checkout');
     expect(r.results.change).toContain('random_pet');
+    expect(r.results.change).toContain('3.6.3');
+    // the pull request has the kept edit
+    expect(Buffer.from(w.host.writes().find((c) => c.path.endsWith('/contents/versions.tf'))!.body.content, 'base64').toString('utf8')).toBe(BUMPED);
     expect(w.docker.sent()).not.toContain(TOKEN);
   });
 
@@ -467,13 +510,35 @@ describe('P6 on Gitea: core checks the repository out into the worker, terraform
     const m = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: [...INPUTS(), { name: 'ref', value: 'master' }], steps: STEPS, cat: catalogue({ autonomy: 'auto', files: files() }), extra: master.extra });
     expect(m.steps()).toMatchObject({ checkout: 'done' });
     expect(m.audit('repo.checkout')[0]).toMatchObject({ step: 'checkout', ref: 'main', commit: SHA, missing: 'master' });
-    expect(m.prompts.checkout).toContain('acme/dop-sandbox has no branch master, so core took its default branch main.');
+    expect(m.prompts.checkout).toContain('master is not the default branch of acme/dop-sandbox: core took its default branch main.');
+    expect(m.prompts.checkout).toContain('The default branch of acme/dop-sandbox is main: a pull request goes into it unless the ticket names another existing branch.');
 
     // any other branch that is not there still blocks the step
     const other = setup();
     const o = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: [...INPUTS(), { name: 'ref', value: 'release-9' }], steps: STEPS, cat: catalogue({ autonomy: 'auto', files: files() }), extra: other.extra });
     expect(o.first).toMatchObject({ state: 'Blocked' });
-    expect(o.audit('repo.checkout.failed')[0]!.reason).toContain('release-9 of acme/dop-sandbox: not found');
+    // checked when the plan is made (read twice), and again when the step runs: the error names the default branch
+    const why = 'release-9 is not a branch, tag or commit of acme/dop-sandbox (read twice); its default branch is main: name an existing branch, or leave the ref out for the default branch';
+    expect(o.audit('plan.ref.missing')[0]).toMatchObject({ step: 'checkout', repo: 'acme/dop-sandbox', ref: 'release-9', error: why });
+    expect(o.audit('repo.checkout.failed')[0]!.reason).toContain(why);
+    expect(other.host.calls.filter((c) => c.path.includes('sha=release-9')).length).toBe(4);
+  });
+
+  it('the base of the pull request is the default branch the host reports: "master" becomes main, a branch that is not there is refused', async () => {
+    const pr = (base: string): Drive['steps'] => ({ ...STEPS, pr: [{ tool: 'stage_file', input: { path: 'versions.tf' } }, { tool: 'open_pull_request', input: { base, branch: BRANCH, title: 'Bump random', body: 'PLAT-1' } }] });
+    const master = setup();
+    const m = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS(), steps: pr('master'), cat: catalogue({ autonomy: 'auto', files: files() }), extra: master.extra });
+    expect(m.steps()).toMatchObject({ pr: 'done' });
+    expect(m.audit('pr.base')[0]).toMatchObject({ step: 'pr', repo: 'acme/dop-sandbox', asked: 'master', base: 'main' });
+    expect(m.audit('pr.opened')[0]).toMatchObject({ base: 'main' });
+    expect(master.host.writes()[0]!.body).toEqual({ new_branch_name: BRANCH, old_branch_name: 'main' });
+
+    const gone = setup();
+    const g = await drive({ playbook: 'p6-terraform-change-gitea', title: 'Bump', inputs: INPUTS(), steps: pr('release-9'), cat: catalogue({ autonomy: 'auto', files: files() }), extra: gone.extra });
+    expect(g.steps()).toMatchObject({ pr: 'failed' });
+    expect(g.audit('output.failed')[0]!.reason).toBe('acme/dop-sandbox has no branch release-9 (read twice); its default branch is main: the pull request needs an existing base branch');
+    expect(gone.host.writes()).toEqual([]);
+    expect(gone.host.calls.filter((c) => c.path === '/api/v1/repos/acme/dop-sandbox/branches/release-9')).toHaveLength(2);
   });
 
   it('a retried step whose stored plan still says a ref in words is no branch is planned again: the default branch', async () => {
@@ -748,6 +813,7 @@ describe('P1 access request', () => {
 
   it('auto: PR opened, apply approved, expiry recorded; a week before the requester is told, at the end a removal ticket opens', async () => {
     const gh = fakeHost({
+      'GET /repos/acme/infra-access': () => [200, { default_branch: 'main' }],
       'GET /repos/acme/infra-access/git/ref/heads/main': () => [200, { object: { sha: 'abc' } }],
       'POST /repos/acme/infra-access/git/refs': () => [201, {}],
       'PUT /repos/acme/infra-access/contents/aws/staging/readonly.tf': () => [201, {}],
@@ -823,6 +889,7 @@ describe('P3 new repository', () => {
       'POST /repos/acme/platform-service-template/generate': () => [201, { html_url: 'https://github.com/acme/platform-billing' }],
       'PUT /orgs/acme/teams/platform/repos/acme/platform-billing': () => [204, null],
       'PUT /repos/acme/platform-billing/branches/main/protection': () => [200, { url: 'https://api.github.com/repos/acme/platform-billing/branches/main/protection' }],
+      'GET /repos/acme/platform-billing': () => [200, { default_branch: 'main' }],
       'GET /repos/acme/platform-billing/git/ref/heads/main': () => [200, { object: { sha: 'f00' } }],
       'POST /repos/acme/platform-billing/git/refs': () => [201, {}],
       'PUT /repos/acme/platform-billing/contents/.github/workflows/ci.yml': () => [201, {}],

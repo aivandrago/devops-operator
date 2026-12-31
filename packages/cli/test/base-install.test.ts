@@ -48,8 +48,8 @@ describe('the base install', () => {
 
   it('a profile whose data is there but that no folder names is listed, never the known ones', () => {
     const d = mkdtempSync(join(tmpdir(), 'dop-left-'));
-    for (const n of ['acme', 'main', 'old-name', '.trash']) { mkdirSync(join(d, n), { recursive: true }); writeFileSync(join(d, n, 'config.db'), ''); }
-    mkdirSync(join(d, 'empty'));
+    for (const n of ['acme', 'main', 'old-name', '.trash']) { mkdirSync(join(d, n, 'kurwa'), { recursive: true }); }
+    mkdirSync(join(d, 'empty')); mkdirSync(join(d, 'old-files')); writeFileSync(join(d, 'old-files', 'config.db'), '');
     expect(leftProfiles(d, ['main', 'old-name'])).toEqual(['acme']);
     expect(leftProfiles(join(d, 'none'), [])).toEqual([]);
   });

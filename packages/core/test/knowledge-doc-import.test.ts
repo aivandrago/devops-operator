@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { DOCS_SERVICE, DOC_CALLS_MAX, KnowledgeView, LEARN_DEFAULTS, ScriptedModel, decodeText, docFiles, zip, type DocsPlan } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -28,7 +28,7 @@ function world(o: { model?: boolean; blocked?: string; usdPerItem?: number; fact
   writeFileSync(join(dir, 'knowledge.yaml'), TREE);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const facts = o.facts ?? ((p: string) => [
     ...(p.includes('Argo CD') ? [{ text: 'Billing deploys go through Argo CD from the main branch.', quote: 'Billing deploys go through Argo CD from the main branch.' }] : []),

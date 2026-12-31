@@ -73,9 +73,16 @@ export interface AgentRequest extends Routing {
   gate: Gate;
   maxTurns?: number;
   maxBudgetUsd?: number;
-  /** Continue an earlier session of the same task agent (paused for approval or quota). */
+  /** Continue an earlier session of the same task agent (a step a person paused). Claude only; others start afresh. */
   resume?: string;
+  /** The prompt to send when `resume` is used (the session has the rest); `prompt` is used without it. */
+  resumePrompt?: string;
   signal?: AbortSignal;
+  /**
+   * What a person wrote to the agent while it works (SPEC §5.13), already framed; read after each batch of tool calls,
+   * before the next model request, and given to the model with it. Undefined: nothing new.
+   */
+  inbox?: () => string | undefined;
   /** What the agent does as it goes, for the session screen: its visible text (never hidden reasoning) and refused calls. */
   onEvent?: (e: AgentEvent) => void;
 }

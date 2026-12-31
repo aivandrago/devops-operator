@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
 import { Daemon, JiraClient, JiraPoster, Operator, ScriptedModel, type FetchLike, type Runner, type Script, autoOutbox } from '../src/index.js';
+import { stateIn } from '../../state/test/stores.js';
 
 function autoCatalogue() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-cat-'));
@@ -58,8 +58,8 @@ function fakeJira() {
   return { j, f };
 }
 
-function core(db: string, f: FetchLike) {
-  const store = new SqliteStateStore(db);
+function core(root: string, f: FetchLike) {
+  const store = stateIn(root);
   const operator = new Operator({ store, catalogue: autoCatalogue(), model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'core-1' });
   const client = new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'bot@acme.example:tok', fetch: f, sleep: async () => {} });
   const daemon = new Daemon({ operator, store, outbox: autoOutbox(store), jira: { client, poster: new JiraPoster(client, store), jql: 'labels = devops-operator', source: 'jira:platform-jira', doneStatus: 'Done' } });
@@ -68,9 +68,9 @@ function core(db: string, f: FetchLike) {
 
 describe('licence read-only', () => {
   it('a paused daemon picks nothing up and says why once', async () => {
-    const db = join(mkdtempSync(join(tmpdir(), 'dop-daemon-')), 'state.db');
+    const db = mkdtempSync(join(tmpdir(), 'dop-daemon-'));
     const { j, f } = fakeJira();
-    const store = new SqliteStateStore(db);
+    const store = stateIn(db);
     const operator = new Operator({ store, catalogue: autoCatalogue(), model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'core-1' });
     const client = new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'bot@acme.example:tok', fetch: f, sleep: async () => {} });
     const said: string[] = [];
@@ -88,7 +88,7 @@ describe('licence read-only', () => {
 
 describe('M4 acceptance', () => {
   it('a labelled Jira ticket is picked up once and answered once, even across restarts', async () => {
-    const db = join(mkdtempSync(join(tmpdir(), 'dop-daemon-')), 'state.db');
+    const db = mkdtempSync(join(tmpdir(), 'dop-daemon-'));
     const { j, f } = fakeJira();
 
     // 1. picked up; the plan runs to the W1 apply step, which needs a person
@@ -129,7 +129,7 @@ describe('M4 acceptance', () => {
     expect(j.comments.map((x) => x.once)).toEqual([expect.stringMatching(/^PLAT-1:approval\.requested:\d+$/), expect.stringMatching(/^PLAT-1:report:\d+$/)]);
     expect(c.store.verifyAudit().ok).toBe(true);
     c.store.close();
-  }, 20_000); // file-backed SQLite and three restarts: slow on a busy CI runner
+  }, 20_000); // a store on disk and three restarts: slow on a busy CI runner
 
   it('a 5xx on a write is not retried (it may have happened); on a read it is', async () => {
     let posts = 0;

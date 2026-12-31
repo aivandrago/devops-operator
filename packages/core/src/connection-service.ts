@@ -15,11 +15,15 @@ import { LinearClient, linearTracker } from './linear.js';
 import { GiteaIssues, giteaTracker, type GiteaHttp } from './gitea-intake.js';
 import type { SlackLogin } from './slack-service.js';
 import { makeRedactor, type Redactor } from './redact.js';
+import { isPersonProvider } from './person-signins.js';
 import { jiraTracker, type Tracker } from './tracker.js';
 import { parseDuration } from './watches.js';
 import type { DbLogin } from './db.js';
 import { authorizedKeysLine, generateSshKey } from './ssh-keys.js';
 import { isMonitoringProvider, monitoringServersOf, type MonLogin, type MonSource } from './monitoring.js';
+import { appListed, githubAppReadToken, githubAvailable } from './github-kb.js';
+
+type Fetchy = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface ConnectionServiceOptions {
   connections: ConnectionStore;
@@ -59,7 +63,8 @@ export class ConnectionService implements ConnectionSecrets {
   get rawStore(): ConnectionStore { return this.o.connections; }
 
   list(): ConnectionView[] {
-    return this.o.connections.list().filter((c) => c.provider !== 'hyperhands' && c.provider !== 'import-staged').map((c) => ({ ...c, title: provider(c.provider)?.title ?? c.provider, usedBy: this.usedBy(c) }));
+    // a person's own sign-in (My sign-ins) is theirs alone: never listed, tested, deleted or used from here
+    return this.o.connections.list().filter((c) => c.provider !== 'hyperhands' && c.provider !== 'import-staged' && !isPersonProvider(c.provider)).map((c) => ({ ...c, title: provider(c.provider)?.title ?? c.provider, usedBy: this.usedBy(c) }));
   }
 
   /**
@@ -117,6 +122,7 @@ export class ConnectionService implements ConnectionSecrets {
     const c = this.o.connections.get(name);
     if (!c) throw new Error(`no connection "${name}"`);
     if (c.provider === 'hyperhands') throw new Error('the Hyperhands service is disconnected on its own page (Connections → All sign-ins → Hyperhands service)');
+    if (isPersonProvider(c.provider)) throw new Error(`no connection "${name}"`);
     const creds = this.credentialsOf(name);
     if (creds.length) throw new Error(`${name} is used by ${creds.map((x) => `Credential ${x}`).join(', ')}: delete or change that first`);
     this.o.connections.remove(name);
@@ -134,6 +140,7 @@ export class ConnectionService implements ConnectionSecrets {
    * runs it can read the connections anyway). Recorded and audited like a test from Settings.
    */
   async check(name: string, by: string): Promise<{ ok: boolean; note: string }> {
+    if (isPersonProvider(this.o.connections.get(name)?.provider ?? '')) throw new Error(`no connection "${name}"`);
     const c = this.o.connections.open(name);
     const p = provider(c.provider)!;
     for (const v of Object.values(c.secret)) this.redact.add(...secretParts(v));
@@ -260,7 +267,8 @@ export class ConnectionService implements ConnectionSecrets {
     const out: Tracker[] = [];
     for (const e of this.entries('Intake')) {
       const s = (e.resource as Intake).spec;
-      if (s.type === 'slack') continue;
+      // a github intake reads knowledge bases only (knowledge-repos.ts), never tickets
+      if (s.type === 'slack' || s.type === 'github') continue;
       const auth = this.intakeAuth(e);
       // why it is not polled now, for the Pollers page
       const off = (): string | undefined => {
@@ -397,6 +405,65 @@ export class ConnectionService implements ConnectionSecrets {
     return { credential, repos: out.sort((a, b) => a.repo.localeCompare(b.repo)), more };
   }
 
+  /** A Credential of this workspace (or shared) by name. */
+  private credential(name: string): Credential | undefined {
+    const all = this.entries('Credential');
+    return (all.find((e) => e.name === name && e.workspace === this.o.workspace) ?? all.find((e) => e.name === name && !e.workspace))?.resource as Credential | undefined;
+  }
+
+  /** Installation tokens of GitHub Apps for one repository (read only), kept until shortly before they expire. */
+  private readonly ghTokens = new Map<string, { token: string; expiresAt: number }>();
+
+  /**
+   * The token a knowledge base (or a Service's docs) on GitHub is read with, for one repository: a github-token's own
+   * value, or a GitHub App installation token made for that repository with contents: read and metadata: read only.
+   * Core only: it never reaches an agent.
+   */
+  async githubToken(credential: string, repo: string, usedFor: string): Promise<string> {
+    const c = this.credential(credential);
+    const name = c?.spec.source?.store;
+    if (!c || !name || (c.spec.type !== 'github-token' && c.spec.type !== 'github-app')) throw new Error(`${credential}: no github-token or github-app credential with a stored connection in workspace ${this.o.workspace}`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins`);
+    if (c.spec.type === 'github-token') return this.secret(name, 'github-token', usedFor).trim();
+    if (!appListed(c.spec.repositories, repo)) throw new Error(`${repo} is not in the repositories of credential ${credential}`);
+    const k = `${credential}\n${repo.toLowerCase()}`;
+    const had = this.ghTokens.get(k);
+    if (had && had.expiresAt - 5 * 60_000 > this.now()) return had.token;
+    const appId = c.spec.appId ?? Number(this.o.connections.get(name)?.public.appId);
+    if (!appId) throw new Error(`${credential}: a github-app credential needs appId`);
+    const t = await githubAppReadToken({ appId, pem: this.secret(name, 'github-app', usedFor), ...(c.spec.installationId ? { installationId: c.spec.installationId } : {}), repo, fetch: this.fetch as Fetchy, now: this.now });
+    this.redact.add(t.token);
+    this.ghTokens.set(k, t);
+    return t.token;
+  }
+
+  /** The repositories a github-token or github-app credential can see, each marked whether its list holds it. */
+  async githubAvailable(credential: string): Promise<{ credential: string; host: 'github'; repos: { repo: string; private: boolean; allowed: boolean }[]; more: boolean }> {
+    const c = this.credential(credential);
+    const name = c?.spec.source?.store;
+    if (!c || !name || (c.spec.type !== 'github-token' && c.spec.type !== 'github-app')) throw new Error(`${credential}: no github-token or github-app credential with a stored connection in workspace ${this.o.workspace}`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins`);
+    const f = this.fetch as Fetchy;
+    const r = c.spec.type === 'github-token'
+      ? await githubAvailable({ kind: 'token', token: this.secret(name, 'github-token', 'the repository list').trim(), ...(c.spec.repositories ? { repositories: c.spec.repositories } : {}), fetch: f })
+      : await githubAvailable({ kind: 'app', appId: c.spec.appId ?? Number(this.o.connections.get(name)?.public.appId), pem: this.secret(name, 'github-app', 'the repository list'), ...(c.spec.installationId ? { installationId: c.spec.installationId } : {}), ...(c.spec.repositories ? { repositories: c.spec.repositories } : {}), fetch: f, now: this.now });
+    return { credential, host: 'github', ...r };
+  }
+
+  /** The type of a Credential of this workspace (or shared), for the repository list to ask the right host. */
+  credentialType(name: string): string | undefined { return this.credential(name)?.spec.type; }
+
+  /** The secret of a stored webhook-secret connection (a knowledge base's push webhook is signed with it); core only. */
+  webhookSecret(name: string): string {
+    const c = this.o.connections.get(name);
+    if (!c) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins (Webhook secret)`);
+    if (c.provider !== 'webhook-secret') throw new Error(`connection ${name} is not a webhook secret`);
+    const v = String(this.o.connections.open(name).secret.secret ?? '');
+    if (!v) throw new Error(`connection ${name} holds no secret`);
+    this.redact.add(v);
+    return v;
+  }
+
   /** The address, token and repository list of a gitea-token credential of this workspace. */
   gitea(credential: string, usedFor: string): { url: string; token: string; repositories: string[]; writeRepositories?: string[] } {
     const c = this.entries('Credential').find((e) => e.name === credential && e.workspace === this.o.workspace)?.resource as Credential | undefined;
@@ -433,6 +500,15 @@ export class ConnectionService implements ConnectionSecrets {
     if (!c || !name || c.spec.type !== 'alertmanager-auth') throw new Error(`${credential}: no alertmanager-auth credential with a stored connection in workspace ${this.o.workspace}`);
     if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → All sign-ins`);
     return JSON.parse(this.secret(name, 'alertmanager-auth', usedFor)) as { url: string; user?: string; password?: string; token?: string };
+  }
+
+  /** The site and keys of a datadog-auth credential of this workspace (a Datadog Source reads with it). */
+  datadog(credential: string, usedFor: string): { site: string; apiKey: string; appKey: string } {
+    const c = this.entries('Credential').find((e) => e.name === credential && (e.workspace === this.o.workspace || !e.workspace))?.resource as Credential | undefined;
+    const name = c?.spec.source?.store;
+    if (!c || !name || c.spec.type !== 'datadog-auth') throw new Error(`${credential}: no datadog-auth credential with a stored connection in workspace ${this.o.workspace}`);
+    if (!this.has(name)) throw new Error(`there is no connection ${name} yet: add it in Connections → Datadog`);
+    return JSON.parse(this.secret(name, 'datadog-auth', usedFor)) as { site: string; apiKey: string; appKey: string };
   }
 
   /**
@@ -484,7 +560,7 @@ export function intakeTracker(s: Intake['spec'], auth: () => Promise<string>, c:
 
 function intakeTrackerOf(s: Intake['spec'], auth: () => Promise<string>, common: { source: string; once: OncePort; doneStatus?: string; everyMs?: number; enabled?: () => boolean; off?: () => string | undefined; settings?: string }, fetchLike?: FetchLike): Tracker {
   const http = { auth, ...(fetchLike ? { fetch: fetchLike } : {}) };
-  if (s.type === 'jira') return jiraTracker(new JiraClient({ site: s.site!, ...http }), { ...common, jql: s.jql!, ...(s.project ? { project: s.project } : {}), ...(s.issueType ? { issueType: s.issueType } : {}) });
+  if (s.type === 'jira') return jiraTracker(new JiraClient({ site: s.site!, ...http }), { ...common, jql: s.jql!, ...(s.project ? { project: s.project } : {}), ...(s.issueType ? { issueType: s.issueType } : {}), ...(fetchLike ? { fetch: fetchLike } : {}) });
   if (s.type === 'gitea') return giteaTracker(new GiteaIssues({ repository: s.repository!, auth, ...(fetchLike ? { fetch: fetchLike as unknown as GiteaHttp } : {}) }), { ...common, labels: s.labels ?? [] });
   if (s.type === 'linear') return linearTracker(new LinearClient(http), { ...common, ...(s.project ? { team: s.project } : {}), select: { ...(s.teams ? { teams: s.teams } : {}), ...(s.labels ? { labels: s.labels } : {}), ...(s.assignee ? { assignee: s.assignee } : {}) } });
   throw new Error(`an intake of type ${String(s.type)} is not a ticket tracker`);

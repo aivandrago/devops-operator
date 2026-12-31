@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, DeviceLogins, KnowledgeView, Operator, ScriptedModel, ageDecrypt, isAge, stepAt, totp, unzip, zip } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -23,7 +23,7 @@ async function served() {
   cpSync(EXAMPLES, dir, { recursive: true });
   writeFileSync(join(dir, 'knowledge.yaml'), TREE);
   const cat = loadCatalogue(dir);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }) } as never), workspace: 'acme', owner: 'test' });
   const knowledge = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme' });

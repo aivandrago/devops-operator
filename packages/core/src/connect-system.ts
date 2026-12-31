@@ -61,6 +61,8 @@ export const SYSTEMS: SystemDef[] = [
     credential: { template: 'cred-slack' }, reads: { template: 'intake-slack', what: 'tickets', kind: 'Intake', type: 'slack', asks: ['channels'] } },
   { id: 'alertmanager', title: 'Prometheus Alertmanager', line: 'firing alerts in the Inbox, read-only', provider: 'alertmanager', types: ['alertmanager-auth'],
     credential: { template: 'cred-alertmanager' }, reads: { template: 'source-alertmanager', what: 'alerts', kind: 'Source', type: 'alertmanager', asks: [] } },
+  { id: 'datadog', title: 'Datadog', line: 'monitors in Alert, Warn or No Data in the Inbox, read-only', provider: 'datadog', types: ['datadog-auth'],
+    credential: { template: 'cred-datadog' }, reads: { template: 'source-datadog', what: 'alerts', kind: 'Source', type: 'datadog', asks: [] } },
   { id: 'prometheus', title: 'Prometheus', line: 'PromQL queries, rules and alerts for agents, read-only', provider: 'prometheus', types: ['monitoring-auth'],
     tools: { template: 'tools-prometheus', types: ['cli', 'monitoring'], match: /prometheus|monitoring/, asks: ['prometheusHost', 'alertmanagerHost'] }, noSignIn: true },
 ];
@@ -302,7 +304,7 @@ export function connectionCards(i: CardsInput): ConnectionCard[] {
     const st = i.credState(name);
     const reads: ConnectionCard['reads'] = [
       ...[...i.intakes].filter(([, s]) => credOfIntake(s) === name).map(([n, s]) => ({ kind: 'Intake' as const, name: n, what: 'tickets', on: (s as { enabled?: boolean }).enabled !== false })),
-      ...[...i.sources].filter(([, s]) => credOfSource(s) === name).map(([n, s]) => ({ kind: 'Source' as const, name: n, what: (s as { type?: string }).type === 'alertmanager' ? 'alerts' : 'findings', on: (s as { enabled?: boolean }).enabled !== false })),
+      ...[...i.sources].filter(([, s]) => credOfSource(s) === name).map(([n, s]) => ({ kind: 'Source' as const, name: n, what: ['alertmanager', 'datadog'].includes(String((s as { type?: string }).type)) ? 'alerts' : 'findings', on: (s as { enabled?: boolean }).enabled !== false })),
     ];
     const tools = [...i.servers].filter(([, t]) => t.credential === name).map(([n, t]) => ({ server: n, title: describeServer(n, t).title, agents: agentsOf(n, t) }));
     const holders = [...i.agents].filter(([, a]) => (a.credentials ?? []).includes(name)).map(([n]) => n);
@@ -353,7 +355,7 @@ export function connectAsk(text: string): SystemDef | undefined {
   if (!/\b(connect|hook up|link|add)\b|подключ|присоедин|добав/.test(t)) return undefined;
   if (/\bagent\b|агент/.test(t) && /\baccess\b|доступ/.test(t)) return undefined;
   const words: [string, RegExp][] = [['github', /github|гитхаб/], ['gitlab', /gitlab|гитлаб/], ['bitbucket', /bitbucket|битбакет/], ['gitea', /gitea|гитеа/], ['kubernetes', /kubernetes|k8s|кластер|кубер/],
-    ['ssh', /\bssh\b|сервер/], ['aws', /\baws\b|амазон/], ['jira', /\bjira\b|джир/], ['linear', /\blinear\b/], ['slack', /\bslack\b|слак/], ['alertmanager', /alertmanager|алерт/], ['prometheus', /prometheus|прометеус/]];
+    ['ssh', /\bssh\b|сервер/], ['aws', /\baws\b|амазон/], ['jira', /\bjira\b|джир/], ['linear', /\blinear\b/], ['slack', /\bslack\b|слак/], ['alertmanager', /alertmanager|алерт/], ['datadog', /datadog|датадог/], ['prometheus', /prometheus|прометеус/]];
   const hit = words.find(([, re]) => re.test(t));
   return hit ? SYSTEMS.find((s) => s.id === hit[0]) : undefined;
 }
@@ -519,11 +521,13 @@ export function systemsView(i: GroupsInput): SystemsView {
   for (const g of groups.values()) for (const r of g.reads) {
     const rs = i.readState?.(r.kind, r.name);
     const spec = r.kind === 'Source' ? i.sources.get(r.name) : undefined;
-    const am = spec?.type === 'alertmanager' && spec.alertmanager?.receive === true ? spec.alertmanager : undefined;
+    const dd = spec?.type === 'datadog' && spec.datadog?.receive === true ? spec.datadog : undefined;
+    const am = spec?.type === 'alertmanager' && spec.alertmanager?.receive === true ? spec.alertmanager : dd;
     if (am) {
-      const staleAfter = am.staleAfter ?? '3h';
+      // Datadog posts only when a monitor changes: without staleAfter, only "nothing received yet" is stale
+      const staleAfter = am.staleAfter ?? (dd ? 'never' : '3h');
       const pushedAt = rs?.pushedAt ?? null;
-      r.receive = { path: `api/sources/${r.name}/alertmanager`, staleAfter, pushedAt, stale: pushedAt === null || now - pushedAt > staleAfterMs(staleAfter) };
+      r.receive = { path: `api/sources/${r.name}/${dd ? 'datadog' : 'alertmanager'}`, staleAfter, pushedAt, stale: pushedAt === null || (staleAfter !== 'never' && now - pushedAt > staleAfterMs(staleAfter)) };
     }
     if (!r.on) r.state = 'off';
     else if (rs?.state === 'failing') r.state = 'failing';
@@ -561,8 +565,9 @@ export function systemsView(i: GroupsInput): SystemsView {
     else if (missing.length) g.warning = `${missing[0]!.kind} ${missing[0]!.name} has no sign-in yet${missing[0]!.reason ? `: ${missing[0]!.reason}` : ''}`;
     else if (stale.length) {
       const r = stale[0]!;
-      g.warning = r.receive!.pushedAt === null ? `nothing received yet: point the Alertmanager's webhook at /${r.receive!.path}`
-        : `nothing received for ${r.receive!.staleAfter} or more (last ${ago(r.receive!.pushedAt)} ago): check the Alertmanager's webhook to /${r.receive!.path}`;
+      const sender = r.receive!.path.endsWith('/datadog') ? 'Datadog' : 'the Alertmanager';
+      g.warning = r.receive!.pushedAt === null ? `nothing received yet: point ${sender}'s webhook at /${r.receive!.path}`
+        : `nothing received for ${r.receive!.staleAfter} or more (last ${ago(r.receive!.pushedAt)} ago): check ${sender}'s webhook to /${r.receive!.path}`;
     } else if (noCred.length) g.warning = `ToolServer ${noCred[0]!.server} signs in with ${noCred[0]!.credential}, which is not a Credential of this profile: its tools cannot sign in`;
     let state: SystemGroup['state'];
     if (st.includes('failing') || failing.length) state = 'failing';

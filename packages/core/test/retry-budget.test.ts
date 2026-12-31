@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, raiseTaskBudget, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -24,7 +24,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 /** A task the daily budget stopped between two steps (as CHAT-1 on 12-27): nothing failed, the next step never began. */
 async function world(o: { costUsd?: number; dayGone?: boolean } = {}) {
   const clock = { now: Date.UTC(2026, 11, 27, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.now });
+  const store = memState({ now: () => clock.now });
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(EXAMPLES);
   const op = new Operator({ store, catalogue, model: new ScriptedModel(script(o.costUsd ?? 0.01)), workspace: 'acme', runner, owner: 'budget-test' });

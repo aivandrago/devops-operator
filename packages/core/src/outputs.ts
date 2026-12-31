@@ -146,7 +146,7 @@ export function draftTools(output: StepOutput, draft: Draft, o: {
       {
         name: 'open_pull_request',
         description: 'Draft the pull request of the staged files: core makes the branch from base, commits the files and opens it. It never merges. In a dry run it is only shown.',
-        schema: str({ repo: 'owner/name', base: 'the branch it goes into, e.g. main', branch: 'the new branch, e.g. fix/PLAT-1-lockfile', title: 'one line', body: 'what and why, the evidence, and the ticket key' }, ['base', 'branch', 'title', 'body']),
+        schema: str({ repo: 'owner/name', base: 'the branch it goes into: the repository\'s default branch (the checkout note names it) unless the ticket names another existing branch; "main" or "master" is taken as the default branch', branch: 'the new branch, e.g. fix/PLAT-1-lockfile', title: 'one line', body: 'what and why, the evidence, and the ticket key' }, ['base', 'branch', 'title', 'body']),
         run: async (i) => {
           try {
             const repo = repoOf(i.repo);

@@ -7,7 +7,7 @@
 #   <byte cap of stdout>
 #   <number of files>    then per file: <name>, <content>      (CA, client certificate and key)
 #   <number of env>      then per variable: <NAME=value>       (PG*, PSQL_HISTORY, MYSQL_PWD only)
-#   <number of args>     then per argument: <arg>              (the first: psql, mysql or sqlite3)
+#   <number of args>     then per argument: <arg>              (the first: psql or mysql)
 #   ...the rest of stdin is the client's own (the SQL for mysql)
 #
 # The password lives only in this process's environment and its client's; the files only in /tmp/dop (the runner's
@@ -50,7 +50,6 @@ for ((i = 0; i < n; i++)); do line; dec "$REPLY"; args+=("$DEC"); done
 case "${args[0]}" in
   psql) args[0]=/usr/lib/postgresql/15/bin/psql ;;
   mysql) args[0]=/usr/bin/mariadb ;;
-  sqlite3) args[0]=/usr/bin/sqlite3 ;;
   *) die "not a database client: ${args[0]}" ;;
 esac
 

@@ -41,7 +41,7 @@ import { FULL_INSTALL_CMD } from './full-install.js';
 export const FULL_DOP = 'https://hypersurgery.dev/dop/install/';
 /** Commands of the full dop only (docs/cli.md), old flat forms included. */
 const FULL_ONLY = new Set(['server', 'admin', 'get', 'task', 'source', 'operators', 'kube', 'connection', 'findings', 'api',
-  'serve', 'poller', 'receiver', 'toolbox', 'docker-proxy', 'egress-relay', 'host-helper', 'doctor', 'backup', 'restore', 'migrate-store', 'store', 'migrate-resources',
+  'serve', 'poller', 'receiver', 'knowledge-worker', 'toolbox', 'docker-proxy', 'egress-relay', 'host-helper', 'doctor', 'backup', 'restore', 'store', 'migrate-resources',
   'audit', 'secret', 'validate', 'schema', 'config', 'licence', 'mcp', 'up', 'connect', 'helper']);
 export const CLIENT_BUILD_HINT = `this is the client build; install the full dop: ${FULL_INSTALL_CMD} (${FULL_DOP})`;
 

@@ -203,7 +203,7 @@ export class Vacuum {
       // 1. no model: the same text, the same node
       doGroups(this.o.reviewer.groups(), 'exact');
       // 2. the model, near duplicates only, within the day's budget
-      const blocked = () => this.o.blocked?.() ?? (this.spentToday() + 0.02 > s.usdPerDay ? `the vacuum budget of today is spent ($${this.spentToday()} of $${s.usdPerDay})` : undefined);
+      const blocked = () => this.o.blocked?.() ?? (this.spentToday() + this.o.reviewer.perCallUsd() > s.usdPerDay ? `the vacuum budget of today is spent ($${this.spentToday()} of $${s.usdPerDay})` : undefined);
       if (s.usdPerDay > 0 && !blocked()) {
         const d = await this.o.reviewer.dedupe('vacuum', Math.max(0, s.usdPerDay - this.spentToday()), { what: 'vacuum', blocked });
         run.costUsd = d.spent;

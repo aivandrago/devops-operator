@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, type LicenceState, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -24,14 +24,14 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function world(o: { build?: string; licence?: () => LicenceState } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-api-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(EXAMPLES);
   const op = new Operator({ store, catalogue, model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'api-test' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
   const lead = tokens.add('platform-lead');
   const mallory = tokens.add('mallory');
-  api = new ApiServer({ store, operator: op, catalogue, workspace: 'acme', tokens, pollMs: 20, ...(o.build ? { build: o.build } : {}), ...(o.licence ? { licence: o.licence } : {}), ui: (p) => (p === '/index.html' ? { type: 'text/html', body: Buffer.from('<meta name="dop-build" content="%DOP_BUILD%"><h1>dashboard</h1>') } : undefined) });
+  api = new ApiServer({ store, operator: op, catalogue, workspace: 'acme', tokens, pollMs: 20, ...(o.build ? { build: o.build } : {}), ...(o.licence ? { licence: o.licence } : {}), ui: (p) => (p === '/index.html' ? { type: 'text/html', body: Buffer.from('<meta name="dop-build" content="%DOP_BUILD%"><h1>dashboard</h1>') } : p === '/part.0123456789.js' ? { type: 'text/javascript', body: Buffer.from("'use strict';"), immutable: true } : undefined) });
   const { port } = await api.listen(0);
   const call = async (method: string, path: string, o: { token?: string; body?: unknown; cookie?: string; xdop?: boolean } = {}) => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -120,6 +120,9 @@ describe('core API', () => {
     expect(page.text).toContain('<h1>dashboard</h1>');
     expect(page.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    // the page is asked for again every time; a content-hashed part of it is kept by the browser
+    expect(page.headers.get('cache-control')).toBe('no-cache');
+    expect((await w.call('GET', '/part.0123456789.js')).headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
     expect((await w.call('GET', '/robots.txt')).text).toContain('Disallow: /');
     expect((await w.call('GET', '/api/tasks/NOPE-1', { token: w.lead })).status).toBe(404);
   });

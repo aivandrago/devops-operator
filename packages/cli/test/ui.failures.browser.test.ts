@@ -49,7 +49,9 @@ async function world() {
   // a real task that ends Failed (triage refused, then a person stops it): its page is real, its failure is sample data
   const t = await call('POST', '/api/tasks', { title: 'Do issue acme/web#34: comment the pull request link on the issue' });
   for (let i = 0; i < 50 && (await call('GET', `/api/tasks/${t.task as string}`) as { task: { state: string } }).task.state !== 'Blocked'; i++) await new Promise((r) => setTimeout(r, 100));
-  await call('POST', `/api/tasks/${t.task as string}/stop`, { reason: 'the issue was closed' });
+  // only a person stops (SPEC §5.13): the token signs in as the dashboard does
+  const cookie = (await fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })).headers.get('set-cookie')!.split(';')[0]!;
+  await fetch(`${url}/api/tasks/${t.task as string}/stop`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-DOP': '1' }, body: JSON.stringify({ reason: 'the issue was closed' }) });
   return { url, token, key: t.task as string, stop: async () => { ac.abort(); await done; } };
 }
 
@@ -64,14 +66,31 @@ const FAILURE = (key: string) => ({
   by: 'rules', confidence: 'high', playbook: 'p6-terraform-change', agent: 'terraform-specialist', updated: now, at: now,
 });
 const fix = (code: string, title: string, text: string, where: string, href: string, n: number) => ({ code, title, text, where, href, n });
+/** A reason of the Failures page (owner 2026-12-30): the cause, its counts, the one action, the newest examples. */
+const reason = (code: string, category: string, title: string, n: number, blocked: number, doIt: string, f: Record<string, unknown>, examples: [string, string, string?][]) => ({
+  category, code, title, n, failed: n - blocked, blocked, do: doIt, fix: f, tasks: examples.map((x) => x[0]),
+  examples: examples.map(([task, why, state], i) => ({ task, title: `Change of ${task}`, state: state ?? 'Failed', why: `${title}: ${why}`, at: now - (i + 1) * 3_600_000, ...(state ? {} : { ended: { by: 'lee', reason: 'not needed' } }) })),
+});
+const R_CHECKOUT = reason('wrong-checkout', 'context', 'The checkout is the wrong branch or incomplete', 4, 1, 'Name the right branch',
+  { text: 'Check out the right branch: name the base branch in the ticket, or fix the checkout ref of playbook p6-terraform-change, then run it again.', where: 'playbook p6-terraform-change', href: '#config/Playbook/p6-terraform-change/edit' },
+  [['MCP-2', 'no packages/ folder.'], ['MCP-3', 'the plan was built on master, the repo works on main.', 'Blocked']]);
+const R_TOOL = reason('missing-tool', 'tool', 'A tool the step needs is not granted', 2, 0, 'Grant the tool',
+  { text: 'Grant agent ops-admin a tool server that can do this (it tried gitea), or take the step out of playbook investigate.', where: 'Agent ops-admin → tool servers', href: '#settings/ai/agents/ops-admin' },
+  [['OPS-7', 'I couldn\'t read the issue: gitea isn\'t granted to me.']]);
+const R_NONE = reason('no-playbook', 'context', 'No playbook fits the ticket', 2, 0, 'Investigate',
+  { text: 'Investigate this one read-only now; add a playbook if this kind of ticket comes often.', where: 'Investigate', href: '#task/MCP-4', action: 'investigate' }, [['MCP-4', 'no playbook fits']]);
+const R_STOP = reason('stopped', 'human', 'A person stopped it', 1, 0, '', { text: 'Nothing to fix in dop: a person stopped it.', where: 'The task', href: null }, [['MCP-5', 'not needed any more']]);
 /** Settings → AI → Models → Failures, shaped like the live profile: a playbook that failed 12 of 13 runs. */
 const SUMMARY = {
+  scope: null, reasons: [R_CHECKOUT, R_TOOL, R_NONE, R_STOP],
   days: 30, failed: 15, blocked: 1, categories: { context: 6, plan: 3, infra: 2, tool: 2, permission: 1, human: 1 },
   playbooks: [
-    { name: 'p6-terraform-change', agent: 'terraform-specialist', failed: 12, categories: { context: 4, plan: 3, infra: 2, tool: 2, permission: 1 }, top: 'context', fixes: [] },
-    { name: '(no playbook)', agent: null, failed: 3, categories: { context: 2, human: 1 }, top: 'context', fixes: [] },
+    { name: 'p6-terraform-change', agent: 'terraform-specialist', failed: 12, categories: { context: 4, plan: 3, infra: 2, tool: 2, permission: 1 }, top: 'context', fixes: [], reasons: [R_CHECKOUT] },
+    { name: '(no playbook)', agent: null, failed: 3, categories: { context: 2, human: 1 }, top: 'context', fixes: [], reasons: [R_NONE, R_STOP] },
+    // a built-in fallback: it has no editor; its name opens its failures, its agent's settings beside it
+    { name: 'investigate', agent: 'ops-admin', builtin: true, failed: 2, categories: { tool: 2 }, top: 'tool', fixes: [], reasons: [R_TOOL] },
   ],
-  agents: [{ name: 'terraform-specialist', failed: 12, categories: { context: 4, plan: 3, infra: 2, tool: 2, permission: 1 }, top: 'context', fixes: [] }],
+  agents: [{ name: 'terraform-specialist', failed: 12, categories: { context: 4, plan: 3, infra: 2, tool: 2, permission: 1 }, top: 'context', fixes: [], reasons: [R_CHECKOUT] }],
   fixes: [
     fix('wrong-checkout', 'The checkout is the wrong branch or incomplete', 'Check out the right branch: name the base branch in the ticket, or fix the checkout ref of playbook p6-terraform-change, then run it again.', 'playbook p6-terraform-change', '#config/Playbook/p6-terraform-change/edit', 4),
     fix('no-playbook', 'No playbook fits the ticket', 'Add a playbook for this kind of ticket, or widen the match hints of one that fits.', 'Agents → playbooks', '#settings/ai/agents', 2),
@@ -138,7 +157,20 @@ async function sample(page: Page, key: string) {
     const j = await (await r.fetch()).json() as Record<string, unknown>;
     await r.fulfill({ json: { ...j, failure: FAILURE(key), autofix: FIX(key, { category: 'tool', code: 'missing-tool', failureAt: now, action: 'config', safe: false, status: 'proposed', proposal: 7, inputs: undefined, text: 'Grant agent terraform-specialist the tools it was refused (gitea: comment_issue).', config: { kind: 'Agent', name: 'terraform-specialist', shared: false, yaml: 'kind: Agent\n', why: 'x', diff: [{ op: '+', text: '  - { server: gitea, allow: [comment_issue] }' }] } }) } });
   }));
-  await page.route('**/api/failures?*', safeRoute((r) => r.fulfill({ json: SUMMARY })));
+  // ?playbook=<recipe>: that recipe's failures and reasons only (the filtered view)
+  const scoped: string[] = [];
+  (page as Page & { scoped?: string[] }).scoped = scoped;
+  await page.route('**/api/failures?*', safeRoute((r) => {
+    const pb = new URL(r.request().url()).searchParams.get('playbook');
+    if (pb === null) return r.fulfill({ json: SUMMARY });
+    scoped.push(pb);
+    return r.fulfill({ json: pb === 'p6-terraform-change'
+      ? { ...SUMMARY, scope: { playbook: pb, agentOf: 'terraform-specialist' }, failed: 12, blocked: 1, reasons: [R_CHECKOUT, R_STOP], playbooks: [], agents: [] }
+      : { ...SUMMARY, scope: { playbook: pb, agentOf: 'ops-admin', ...(pb === 'investigate' ? { builtin: true } : {}) }, failed: 2, blocked: 0, reasons: pb === 'investigate' ? [R_TOOL] : [], playbooks: [], agents: [] } });
+  }));
+  const investigated: string[] = [];
+  (page as Page & { investigated?: string[] }).investigated = investigated;
+  await page.route('**/api/tasks/*/investigate', safeRoute((r) => { investigated.push(decodeURIComponent(new URL(r.request().url()).pathname.split('/')[3]!)); return r.fulfill({ status: 202, json: { task: 'MCP-4', accepted: 'investigate' } }); }));
   // Inbox → Failures: approving the fix changes what the list says next
   let approved = false;
   const posts: { path: string; body: unknown }[] = [];
@@ -158,7 +190,7 @@ async function sample(page: Page, key: string) {
     if ((r.request().postDataJSON() as { action: string }).action === 'approve') approved = true;
     await r.fulfill({ status: 200, json: { ok: true } });
   }));
-  await page.route('**/api/tasks', safeRoute(async (r) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     const real = await (await r.fetch()).json() as unknown[];
     await r.fulfill({ json: [...real, ...TASKS.map((t) => ({ workspace: 'acme', eta: null, ...t }))] });
@@ -231,7 +263,7 @@ describe.skipIf(!PW)('Why tasks failed', () => {
     await page.goto(`${w.url}/#inbox/needs`);
     await page.waitForSelector('[data-fail-need="fix-ready"]');
     // no Failures tab any more
-    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
+    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'tasks']);
     const rows = await page.$$eval('[data-needs-top] [data-sec=failures]', (xs) => xs.map((x) => `${x.getAttribute('data-fail-task')}:${x.getAttribute('data-fail-need')}`));
     expect(rows.sort()).toEqual(['FIX-2:same-cause', 'MCP-4:needs-playbook', 'MCP-7:draft-fix', 'OPS-3:fix-ready']);
     const btns = (k: string) => page.$$eval(`[data-fail-task="${k}"] > .nline .nact > *`, (xs) => xs.map((x) => x.textContent));
@@ -274,14 +306,30 @@ describe.skipIf(!PW)('Why tasks failed', () => {
     await page.goto(`${w.url}/#tasks/failures`);
     await page.waitForSelector('[data-fail-item="acme/site#186"]');
     // the Jobs tab with its third view pressed, the chat column kept
-    expect(await page.getAttribute('[data-itab=jobs]', 'aria-selected')).toBe('true');
+    expect(await page.getAttribute('[data-itab=tasks]', 'aria-selected')).toBe('true');
     expect(await page.$$eval('.jvsw [aria-pressed=true]', (xs) => xs.map((x) => x.getAttribute('data-jobs-view')))).toEqual(['failures']);
     expect(await page.$$eval('.jvsw button', (xs) => xs.map((x) => x.textContent))).toEqual(['List', 'Timeline', 'Why tasks fail']);
     expect(await page.$$eval('[data-wf-days][aria-pressed=true]', (xs) => xs.map((x) => x.getAttribute('data-wf-days')))).toEqual(['30']);
-    expect(await page.$$eval('[data-wf-causes] [data-fail-chip]', (xs) => xs.map((x) => x.textContent))).toEqual(['Missing context 6', 'Wrong plan or model mistake 3', 'Infrastructure error 2', 'Missing tool 2', 'Missing permission 1', 'Stopped by a person 1']);
-    expect(await page.textContent('[data-wf-blocked]')).toBe('· 1 task blocked now');
-    expect(await page.$$eval('[data-wf-top=playbooks] [data-wf-row]', (xs) => xs.map((x) => x.textContent))).toEqual(['p6-terraform-change12Missing context']);
-    expect(await page.$$eval('[data-wf-top=agents] [data-wf-row]', (xs) => xs.map((x) => x.textContent))).toEqual(['terraform-specialist12Missing context']);
+    expect(await page.$$eval('[data-wf-causes] [data-wf-cause]', (xs) => xs.map((x) => x.textContent))).toEqual(['Missing context 6', 'Wrong plan or model mistake 3', 'Infrastructure error 2', 'Missing tool 2', 'Missing permission 1', 'Stopped by a person 1']);
+    expect(await page.textContent('[data-wf-blocked]')).toBe('1 task blocked now.');
+    expect(await page.getAttribute('[data-wf-counts]', 'data-wf-counts')).toBe('all');
+    // the top reasons, each with its one action and the tasks it hit (a plain stop is no reason to fix: left out here)
+    expect(await page.$$eval('[data-wf-reason]', (xs) => xs.map((x) => `${x.getAttribute('data-wf-reason')}:${x.getAttribute('data-wf-reason-n')}`))).toEqual(['wrong-checkout:4', 'missing-tool:2', 'no-playbook:2']);
+    expect(await page.textContent('[data-wf-reason=wrong-checkout] .wfn')).toBe('3 tasks failed · 1 blocked now');
+    expect(await page.getAttribute('[data-wf-reason=wrong-checkout] [data-wf-do]', 'href')).toBe('#config/Playbook/p6-terraform-change/edit');
+    expect(await page.textContent('[data-wf-reason=wrong-checkout] [data-wf-do]')).toBe('Name the right branch');
+    expect(await page.$$eval('[data-wf-reason=wrong-checkout] [data-wf-example]', (xs) => xs.map((x) => x.getAttribute('data-wf-example')))).toEqual(['MCP-2', 'MCP-3']);
+    expect(await page.textContent('[data-wf-reason=wrong-checkout] [data-wf-example=MCP-2]')).toContain('then lee stopped it: not needed');
+    // Investigate of a reason nothing fitted: a button, on its newest failed task
+    expect(await page.getAttribute('[data-wf-reason=no-playbook] [data-fail-investigate]', 'data-fail-investigate')).toBe('MCP-4');
+    // the recipes and agents that fail most: the name opens its failures (not the agent settings), a small settings link beside it
+    expect(await page.$$eval('[data-wf-top=playbooks] [data-wf-row]', (xs) => xs.map((x) => x.getAttribute('data-wf-row')))).toEqual(['p6-terraform-change', '(no playbook)', 'investigate']);
+    expect(await page.$$eval('[data-wf-top=playbooks] [data-wf-scope-link]', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#tasks/failures?recipe=p6-terraform-change', '#tasks/failures?recipe=(no%20playbook)', '#tasks/failures?recipe=investigate']);
+    expect(await page.$$eval('[data-wf-top=playbooks] [data-wf-settings]', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#settings/ai/agents/terraform-specialist?recipe=p6-terraform-change', '#settings/ai/agents/ops-admin']);
+    expect(await page.textContent('[data-wf-top=playbooks] [data-wf-row="(no playbook)"] code')).toBe('no recipe fitted');
+    expect(await page.textContent('[data-wf-top=playbooks] [data-wf-row=investigate] [data-wf-why]')).toBe('Missing tool A tool the step needs is not granted (2)');
+    expect(await page.getAttribute('[data-wf-top=agents] [data-wf-scope-link]', 'href')).toBe('#tasks/failures?agent=terraform-specialist');
+    expect(await page.getAttribute('[data-wf-top=agents] [data-wf-settings]', 'href')).toBe('#settings/ai/agents/terraform-specialist');
     // the autofix log: what dop fixed, its cost, did it help
     expect(await page.textContent('[data-fail-auto]')).toBe('1 of 2 helped (the re-run ended done) · $0.013 of model calls in 30 days. Automatic fixes are on; the model spent $0.02 of $3 today.');
     expect(await page.$$eval('[data-autofix-log]', (xs) => xs.map((x) => `${x.getAttribute('data-autofix-log')}:${x.querySelector('[data-autofix-outcome]')!.textContent}`))).toEqual(['MCP-1:helped: the re-run ended done', 'MCP-9:did not help']);
@@ -323,13 +371,58 @@ describe.skipIf(!PW)('Why tasks failed', () => {
     expect((page as Page & { logDays?: string[] }).logDays!.at(-1)).toBe('7');
     // List and back: the switch leads to the other views of Jobs
     await page.click('.jvsw [data-jobs-view=list]');
-    await page.waitForFunction(() => location.hash.startsWith('#inbox/jobs'));
+    await page.waitForFunction(() => location.hash.startsWith('#inbox/tasks'));
     await page.waitForSelector('.jvsw [data-jobs-view=failures]');
     await page.click('.jvsw [data-jobs-view=failures]');
     await page.waitForFunction(() => location.hash === '#tasks/failures');
     // a deep link opens at one of them, its fold opened for this address
     await page.goto(`${w.url}/#tasks/failures/MCP-2`);
     await page.waitForSelector('[data-blk=failures-old][data-open="1"] [data-fail-item="MCP-2"].sel');
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 120_000);
+
+  it('a recipe\'s link opens its failures with their reasons, its tasks, the agent settings beside; Investigate on a reason works', async () => {
+    const page = await fresh();
+    await page.goto(`${w.url}/#tasks/failures`);
+    await page.waitForSelector('[data-wf-top=playbooks]');
+    await page.click('[data-wf-top=playbooks] [data-wf-scope-link="p6-terraform-change"]');
+    await page.waitForSelector('[data-wf-scope="p6-terraform-change"]');
+    expect(await page.evaluate(() => location.hash)).toBe('#tasks/failures?recipe=p6-terraform-change');
+    expect((page as Page & { scoped?: string[] }).scoped).toContain('p6-terraform-change');
+    expect(await page.textContent('[data-blk=wf-scope]')).toBe('Why recipe p6-terraform-change fails');
+    expect(await page.getAttribute('[data-wf-scope] [data-wf-settings]', 'href')).toBe('#settings/ai/agents/terraform-specialist?recipe=p6-terraform-change');
+    expect(await page.getAttribute('[data-wf-all]', 'href')).toBe('#tasks/failures');
+    expect(await page.textContent('[data-wf-failed]')).toBe('12 tasks failed in the last 30 days, 1 blocked now. The reasons, most tasks first, each with the one thing that fixes it:');
+    expect(await page.$$eval('[data-wf-reason]', (xs) => xs.map((x) => x.getAttribute('data-wf-reason')))).toEqual(['wrong-checkout', 'stopped']);
+    expect(await page.textContent('[data-wf-reason=stopped] [data-wf-fix]')).toBe('Nothing to fix in dop: a person stopped it.');
+    // its tasks below, the ones of this recipe (MCP-1 has no failure: not one of them)
+    expect(await page.$$eval('[data-fail-item]', (xs) => xs.map((x) => x.getAttribute('data-fail-item')))).toEqual(['acme/site#186', 'MCP-7', 'OPS-1', 'MCP-2']);
+    expect(await page.textContent('main')).not.toMatch(/NaN|undefined|\bnull\b/);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'why-recipe-fails-1440-haze.png'), fullPage: true });
+    // 7 days keeps the recipe
+    await page.click('[data-wf-days="7"]');
+    await page.waitForFunction(() => location.hash === '#tasks/failures?recipe=p6-terraform-change&days=7');
+    // a built-in recipe: its failures, its agent; Investigate on the reason nothing fitted starts the read-first follow-up
+    await page.goto(`${w.url}/#tasks/failures?recipe=investigate`);
+    await page.waitForSelector('[data-wf-scope="investigate"] [data-wf-builtin]');
+    expect(await page.getAttribute('[data-wf-scope] [data-wf-settings]', 'href')).toBe('#settings/ai/agents/ops-admin');
+    await page.goto(`${w.url}/#tasks/failures`);
+    await page.waitForSelector('[data-wf-reason=no-playbook] [data-fail-investigate]');
+    await page.click('[data-wf-reason=no-playbook] [data-fail-investigate]');
+    await expect.poll(() => (page as Page & { investigated?: string[] }).investigated!).toEqual(['MCP-4']);
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 120_000);
+
+  it('a built-in recipe\'s old address (#config/Playbook/investigate) is its own page, never "no Playbook investigate"', async () => {
+    const page = await fresh();
+    await page.goto(`${w.url}/#config/Playbook/investigate/shared/edit`);
+    await page.waitForSelector('[data-builtin-recipe="investigate"]');
+    expect(await page.textContent('main')).not.toMatch(/no Playbook/);
+    expect(await page.getAttribute('[data-builtin-failures]', 'href')).toBe('#tasks/failures?recipe=investigate');
+    await page.goto(`${w.url}/#config/Playbook/ops-disk-space`);
+    await page.waitForSelector('[data-builtin-recipe="ops-disk-space"]');
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);
@@ -347,7 +440,7 @@ describe.skipIf(!PW)('Why tasks failed', () => {
     await page.waitForSelector('[data-blk=failures-old][data-open="1"] [data-fail-item="MCP-2"].sel');
     // a bare #tasks still lands on Jobs
     await page.goto(`${w.url}/#tasks`);
-    await page.waitForFunction(() => location.hash.startsWith('#inbox/jobs'));
+    await page.waitForFunction(() => location.hash.startsWith('#inbox/tasks'));
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);
@@ -385,6 +478,66 @@ describe.skipIf(!PW)('Why tasks failed', () => {
     await page.close();
   }, 120_000);
 
+  it('the causes filter the failures below: one chip or several (either), again off, Open only; in the address; Select all takes the shown ones', async () => {
+    const page = await fresh();
+    await page.goto(`${w.url}/#tasks/failures`);
+    await page.waitForSelector('[data-fail-item="acme/site#186"]');
+    const shown = () => page.$$eval('[data-fail-item]', (xs) => xs.map((x) => x.getAttribute('data-fail-item')));
+    expect(await shown()).toEqual(['acme/site#186', 'MCP-7', 'OPS-1', 'MCP-2', 'MCP-1']);
+    expect(await page.$$eval('[data-wf-cause][aria-pressed=true]', (xs) => xs.length)).toBe(0);
+    // one cause: only its failures, the address says so
+    await page.click('[data-wf-cause=tool]');
+    await page.waitForFunction(() => location.hash === '#tasks/failures?cause=tool');
+    await page.waitForSelector('[data-wf-cause=tool][aria-pressed=true]');
+    expect(await shown()).toEqual(['acme/site#186']);
+    expect(await page.textContent('[data-wf-filtered]')).toBe('Showing 1 of 5 failures: Missing tool. Show all');
+    expect(await page.textContent('[data-tsel-all-label]')).toBe('Select all 1 Missing tool');
+    // a second one: either of them; a reload keeps it
+    await page.click('[data-wf-cause=infra]');
+    await page.waitForFunction(() => location.hash === '#tasks/failures?cause=tool,infra');
+    await page.waitForSelector('[data-wf-cause=infra][aria-pressed=true]');
+    expect(await shown()).toEqual(['acme/site#186', 'MCP-7']);
+    await page.reload();
+    await page.waitForSelector('[data-wf-cause=infra][aria-pressed=true]');
+    expect(await shown()).toEqual(['acme/site#186', 'MCP-7']);
+    // Select all: the two shown, and the bulk bar acts on them only
+    await page.check('[data-tsel-all]');
+    expect(await page.textContent('[data-tbulk-n]')).toBe('2 selected');
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'failures-filtered-1440-haze.png') });
+    if (SHOTS) { await page.locator('[data-wf-causes]').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'failures-filtered-chips-1440-haze.png') }); }
+    await page.click('[data-tbulk-clear]');
+    // again: off
+    await page.click('[data-wf-cause=tool]');
+    await page.waitForFunction(() => location.hash === '#tasks/failures?cause=infra');
+    await page.waitForSelector('[data-wf-cause=tool][aria-pressed=false]');
+    expect(await shown()).toEqual(['MCP-7']);
+    // Open only: the counts are the open ones now (a stop is resolved), the older and resolved leave
+    await page.click('[data-wf-cause=infra]');
+    await page.waitForFunction(() => location.hash === '#tasks/failures');
+    await page.click('[data-wf-open]');
+    await page.waitForFunction(() => location.hash === '#tasks/failures?open=1');
+    await page.waitForSelector('[data-wf-counts=open]');
+    expect(await page.$$eval('[data-wf-cause]', (xs) => xs.map((x) => x.textContent))).toEqual(['Infrastructure error 1', 'Missing tool 1', 'Stopped by a person 1', 'Missing context 0', 'Wrong plan or model mistake 0', 'Missing permission 0']);
+    expect(await shown()).toEqual(['acme/site#186', 'MCP-7', 'OPS-1']);
+    expect(await page.$('[data-blk=failures-old]')).toBeNull();
+    // Show all: every cause, open or not
+    await page.click('[data-wf-unfilter]');
+    await page.waitForFunction(() => location.hash === '#tasks/failures');
+    await page.waitForSelector('[data-wf-counts=all]');
+    expect(await page.textContent('main')).not.toMatch(/NaN|undefined|\bnull\b/);
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 120_000);
+  it('the causes filter on a phone (390): the chips wrap, nothing scrolls sideways', async () => {
+    const page = await fresh(390, 844);
+    await page.goto(`${w.url}/#tasks/failures?cause=tool,infra`);
+    await page.waitForSelector('[data-wf-cause=infra][aria-pressed=true]');
+    expect(await page.$$eval('[data-fail-item]', (xs) => xs.map((x) => x.getAttribute('data-fail-item')))).toEqual(['acme/site#186', 'MCP-7']);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    if (SHOTS) { await page.locator('[data-wf-causes]').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, 'failures-filtered-390-haze.png') }); }
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 120_000);
   it('on a phone (390): the card, the rows of Needs you and Why tasks fail fit without sideways scrolling', async () => {
     const page = await fresh(390, 844);
     await page.goto(`${w.url}/#task/${w.key}`);
@@ -400,6 +553,10 @@ describe.skipIf(!PW)('Why tasks failed', () => {
     await page.waitForSelector('[data-fail-item="acme/site#186"]');
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'why-tasks-fail-390-haze.png'), fullPage: true });
+    await page.goto(`${w.url}/#tasks/failures?recipe=p6-terraform-change`);
+    await page.waitForSelector('[data-wf-scope="p6-terraform-change"]');
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'why-recipe-fails-390-haze.png'), fullPage: true });
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);

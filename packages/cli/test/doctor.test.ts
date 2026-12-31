@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { doctor, keyringAnswers, writable } from '../src/doctor.js';
+import { doctor, keyringAnswers, pollerTokenChecks, writable } from '../src/doctor.js';
 import { run } from '../src/main.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -37,9 +37,9 @@ describe('dop admin doctor', () => {
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/^ok {3}node/m);
     expect(r.out).toMatch(/^ok {3}resources {3}\d+ ready in workspace acme/m);
-    expect(r.out).toMatch(/^ok {3}config {6}config\.db is the source of truth/m);
+    expect(r.out).toMatch(/^ok {3}config {6}the store is the source of truth/m);
     expect(r.out).toMatch(/^ok {3}state .*audit chain ok/m);
-    expect(r.out).toMatch(/^ok {3}storage {5}state\.db and config\.db are writable/m);
+    expect(r.out).toMatch(/^ok {3}storage {5}the embedded store is writable/m);
     expect(r.out).toMatch(/^warn sign-in .*api user add <name> --ws acme/m);
     expect(r.out).toMatch(/^fail model .*CLAUDE_CODE_OAUTH_TOKEN \(run: claude setup-token\)/m);
     expect(r.out).toMatch(/^warn secrets .*not set: .*dop admin secret set acme/m);
@@ -75,6 +75,23 @@ describe('dop admin doctor', () => {
     expect(r.out).toMatch(/^warn solo {8}DOP_SOLO_OWNER is set, but solo owner mode is off: 2 people sign in \(anna, boris\)/m);
   }, 20_000);
 
+  it('a shared poller token is a warning with the commands that give each part its own; per-part tokens are quiet', async () => {
+    expect(pollerTokenChecks({ DOP_POLLER_TOKENS_DIR: '/op/pollers' }, [{ name: 'pods', roles: ['pollers', 'group:sources'] }, { name: 'edge', roles: ['receiver'] }])).toEqual([]);
+    const [file] = pollerTokenChecks({ DOP_POLLER_TOKEN_FILE: '/op/pollers/token' }, []);
+    expect(file).toEqual(['warn', 'pollers', expect.stringContaining('set DOP_POLLER_TOKENS_DIR=<dir> on core')]);
+    expect(file![2]).toContain('--token-file <dir>/<group>');
+    expect(file![2]).toContain('remove DOP_POLLER_TOKEN_FILE');
+    const [all] = pollerTokenChecks({}, [{ name: 'lap', roles: ['pollers', 'receiver'] }]);
+    expect(all![2]).toBe('poller token lap opens every group and the receiver. Make one per part: dop admin api token add-poller lap-intakes --groups intakes; dop admin api token add-poller lap-sources --groups sources; dop admin api token add-poller lap-checks --groups checks; dop admin api token add-poller lap-receiver --receiver --no-pollers; give each pod its own; then dop admin api token rm-poller lap');
+    // and doctor says it, for a token kept in the profile
+    const dir = mkdtempSync(join(tmpdir(), 'dop-doctor-'));
+    const common = ['--agents', EXAMPLES, '--data', join(dir, 'data'), '--ws', 'acme'];
+    const quiet = { out: () => undefined, err: () => undefined };
+    expect(await run(['api', 'token', 'add-poller', 'lap', '--all-groups', ...common], quiet)).toBe(0);
+    const r = await check(common, { PATH: process.env.PATH, CLAUDE_CODE_OAUTH_TOKEN: 'x', DOP_POLLERS: 'external' });
+    expect(r.out).toMatch(/^warn pollers {5}poller token lap opens every group\. Make one per part: dop admin api token add-poller lap-intakes --groups intakes;/m);
+  }, 20_000);
+
   it('takes DOP_TOKEN as a way to sign in, and refuses a short one', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-doctor-'));
     const common = ['--agents', EXAMPLES, '--data', join(dir, 'data'), '--ws', 'acme'];
@@ -89,7 +106,7 @@ describe('dop admin doctor', () => {
 
   it('lists what core cannot write', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-doctor-'));
-    const f = join(dir, 'state.db');
+    const f = join(dir, 'a-file');
     writeFileSync(f, '');
     expect(writable([dir, f, join(dir, 'missing.db')])).toEqual([]);
     chmodSync(f, 0o400);

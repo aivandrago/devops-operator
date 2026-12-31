@@ -87,9 +87,12 @@ The same files are also served from https://registry.hypersurgery.dev/dop/releas
 
 ## How we make a release
 
-1. Move the `Unreleased` part of `CHANGELOG.md` under `## [<version>] - <date>`, set the version in the
-   `package.json` files, merge to `main` with the tests green. An item a person must act on when updating starts
-   with **Needs a step from you:** (the dashboard and `dop local update` show those first).
+1. Fold the changelog fragments and cut the version: `node hack/changelog-fold.mjs --release <version>
+   [--summary <file>]` adds every `changelog.d/*.md` to the `Unreleased` part of `CHANGELOG.md`, deletes them and
+   moves `Unreleased` under `## [<version>] - <date>` (`--dry-run` first shows the result). Pull requests never edit
+   `CHANGELOG.md` themselves: each adds one fragment ([changelog.d/README.md](../changelog.d/README.md)). Set the
+   version in the `package.json` files, merge to `main` with the tests green. An item a person must act on when
+   updating starts with **Needs a step from you:** (the dashboard and `dop local update` show those first).
 2. Build and push the three images from `main` (on a machine with Docker; the token on stdin is used for this run
    only):
    ```sh
@@ -102,6 +105,9 @@ The same files are also served from https://registry.hypersurgery.dev/dop/releas
      hack/sign-images.sh $(cat images.digests)
    ```
    Each image is signed and then verified with `cosign.pub` of the repository.
+   Both the core image and the full packages take the store module from the release `hack/store-module.json` names, and
+   refuse an archive with another SHA-256 (`hack/fetch-store-module.mjs`). `DOP_STORE_MODULE_DIR=<folder>` for
+   `build-dop-full.sh`, `--build-arg DOP_STORE_MODULE_URL=<address>` for the image: another place for the same archives.
 4. Render the kit: `REGISTRY=registry.hypersurgery.dev/public VERSION=… DIGESTS=images.digests hack/render-kit.sh . dist/`.
 5. Tag `v<version>` on `main`; publish the kit, its `.sha256` and the release notes (the version's part of
    `CHANGELOG.md`) on the site, next to the previous kits.

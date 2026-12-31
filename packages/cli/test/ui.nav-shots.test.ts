@@ -65,7 +65,7 @@ describe.runIf(!!PW && !!SHOTS)('navigation screenshots', () => {
           await page.screenshot({ path: join(SHOTS!, `${tag}-3-sources-add-menu.png`) });
           await page.click('[data-add-source] > summary');
         }
-        await go(`#connections/reads/pollers/${encodeURIComponent('slack:devops-slack')}`, '[data-poller-page]');
+        await go(`#connections/pollers/${encodeURIComponent('slack:devops-slack')}`, '[data-poller-page]');
         await page.screenshot({ path: join(SHOTS!, `${tag}-4-source-detail.png`), fullPage: true });
         await go('#settings/access/rules', '[data-q=rules]');
         await page.screenshot({ path: join(SHOTS!, `${tag}-5-settings.png`), fullPage: true });

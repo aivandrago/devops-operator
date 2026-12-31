@@ -12,6 +12,8 @@
  *   (`mountPlan`), never the whole home folder: no private key of ~/.ssh, no Claude transcript, no browser profile.
  * - `scanHost`: one pass over them; a parser per tool, each tolerant of a missing or broken file.
  * - `claudeMemory`: the person's CLAUDE.md files and Claude memory notes as candidate facts, after a secret scan.
+ * - claude.ai connectors and the MCP servers no known file holds (plugins, other scopes): from what `claude mcp list`
+ *   says (discover-claude.ts), names and hosts only, when the scan is given it; else the connector names in ~/.claude.json.
  *
  * A layout maps the person's paths into the container: the file `/Users/anna/.aws/config` is read at
  * `<root>/Users/anna/.aws/config`, so the same code reads the host (root '') and the container (root /host/root).
@@ -20,24 +22,25 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseOne } from '@devops-operator/resources';
-import { connectHref } from './connect-system.js';
+import { SYSTEMS, connectHref } from './connect-system.js';
+import type { McpListEntry, McpListRun } from './discover-claude.js';
 import { secretKinds } from './redact.js';
 import { CONTAINER_ROOT, KNOWN_PATHS, claudeProjects, homePath, isDir, isFile, list, mountPlan, readText, seen, tilde, type HostLayout, type KnownPath, type Mount } from './discover-paths.js';
 
 export { CONTAINER_ROOT, KNOWN_PATHS, claudeProjects, mountPlan, seen, type HostLayout, type KnownPath, type Mount };
 
 
-export type DiscoverGroup = 'cloud' | 'kubernetes' | 'code' | 'trackers' | 'servers' | 'containers' | 'identity' | 'claude-mcp' | 'claude-permissions' | 'claude-memory';
+export type DiscoverGroup = 'cloud' | 'kubernetes' | 'code' | 'trackers' | 'servers' | 'containers' | 'identity' | 'claude-mcp' | 'claude-connectors' | 'claude-permissions' | 'claude-memory';
 export const GROUP_TITLES: Record<DiscoverGroup, string> = {
   cloud: 'Clouds', kubernetes: 'Kubernetes', code: 'Code hosting', trackers: 'Trackers and other CLIs', servers: 'Servers (SSH)',
-  containers: 'Container registries', identity: 'Who you are', 'claude-mcp': 'Claude Code: MCP servers', 'claude-permissions': 'Claude Code: permissions',
+  containers: 'Container registries', identity: 'Who you are', 'claude-mcp': 'Claude Code: MCP servers', 'claude-connectors': 'Claude Code: claude.ai connectors', 'claude-permissions': 'Claude Code: permissions',
   'claude-memory': 'Claude Code: instructions and memory',
 };
 
 
 // ---------------------------------------------------------------- findings
 
-export const WARNING_CODES = ['admin', 'secret-in-file', 'keychain-only', 'oauth', 'static-keys', 'exec-plugin', 'needs-image', 'sse', 'env-ref', 'unreadable'] as const;
+export const WARNING_CODES = ['admin', 'secret-in-file', 'keychain-only', 'oauth', 'static-keys', 'exec-plugin', 'needs-image', 'sse', 'env-ref', 'unreadable', 'claude-ai'] as const;
 export type WarningCode = typeof WARNING_CODES[number];
 export interface DiscoverWarning {
   code: WarningCode;
@@ -498,17 +501,22 @@ function mcpFindings(l: HostLayout, file: string, servers: Record<string, McpEnt
 const pkgOf = (args: string[]) => args.find((a) => !a.startsWith('-') && !secretValue(a)) ?? '';
 
 
-function scanClaude(l: HostLayout, out: Finding[], problems: string[]): void {
+function scanClaude(l: HostLayout, out: Finding[], problems: string[], o: ScanOptions = {}): void {
   const file = homePath(l, '.claude.json');
   const t = readText(l, file, 50_000_000);
+  /** claude.ai connectors Claude Code has connected once (names only): what is known without `claude mcp list`. */
+  let connectors: string[] = [];
   if (t !== undefined) {
     try {
-      const j = JSON.parse(t) as { mcpServers?: Record<string, McpEntry>; projects?: Record<string, { mcpServers?: Record<string, McpEntry> }> };
+      const j = JSON.parse(t) as { mcpServers?: Record<string, McpEntry>; projects?: Record<string, { mcpServers?: Record<string, McpEntry> }>; claudeAiMcpEverConnected?: unknown };
+      if (Array.isArray(j.claudeAiMcpEverConnected)) connectors = j.claudeAiMcpEverConnected.filter((x): x is string => typeof x === 'string' && /^claude\.ai\s+\S/.test(x) && x.length <= 120);
       mcpFindings(l, file, j.mcpServers ?? {}, ['mcpServers'], 'global', out);
       for (const [proj, v] of Object.entries(j.projects ?? {})) if (v?.mcpServers && Object.keys(v.mcpServers).length) mcpFindings(l, file, v.mcpServers, ['projects', proj, 'mcpServers'], `project ${tilde(l, proj)}`, out);
     } catch { problems.push('~/.claude.json: not JSON'); }
   }
-  for (const proj of claudeProjects(l)) {
+  // the folder `dop discover` runs in is a project of Claude Code too, even before Claude Code ran there
+  const projects = claudeProjects(l);
+  for (const proj of o.cwd && o.cwd.startsWith('/') && !projects.includes(o.cwd) ? [...projects, o.cwd] : projects) {
     const mf = join(proj, '.mcp.json');
     const mt = readText(l, mf);
     if (mt === undefined) continue;
@@ -527,6 +535,64 @@ function scanClaude(l: HostLayout, out: Finding[], problems: string[]): void {
       facts: [...rules.mapped.map((r) => `${r.effect} ${r.command}`), ...(rules.skipped.length ? [`not mapped (no dop equivalent): ${rules.skipped.slice(0, 8).join(', ')}${rules.skipped.length > 8 ? ' …' : ''}`] : [])],
       file: tilde(l, sf), warnings: [],
       drafts: rules.mapped.length ? [{ kind: 'Policy', name: 'policy', label: `Add ${rules.mapped.length} permission rule${rules.mapped.length === 1 ? '' : 's'} to the profile's Policy (allow asks once per task; nothing runs by itself)`, checked: true, doc: {}, rules: rules.mapped }] : [] }));
+  }
+  listFindings(l, out, connectors, o.mcpList, problems);
+}
+
+// ---------------------------------------------------------------- what `claude mcp list` says
+
+/** What dop offers instead of a claude.ai connector or an OAuth MCP server: its own connection of that system, if any. */
+export interface DopCounterpart { title: string; href?: string; what: string }
+const COUNTERPARTS: [RegExp, string][] = [
+  [/slack/i, 'slack'], [/atlassian|jira|confluence/i, 'jira'], [/linear/i, 'linear'], [/github/i, 'github'], [/gitlab/i, 'gitlab'],
+  [/bitbucket/i, 'bitbucket'], [/gitea/i, 'gitea'], [/alertmanager/i, 'alertmanager'], [/prometheus/i, 'prometheus'], [/datadog/i, 'datadog'],
+];
+export function dopCounterpart(service: string, host = ''): DopCounterpart {
+  if (/^dop(\s+operator)?$/i.test(service.trim())) return { title: 'dop', what: 'it is dop itself (its MCP server, reached from claude.ai): nothing to connect' };
+  const id = COUNTERPARTS.find(([re]) => re.test(service) || re.test(host))?.[1];
+  const sys = id ? SYSTEMS.find((x) => x.id === id) : undefined;
+  if (!sys) return { title: service, what: `dop has no ${service} connection yet (not supported yet)` };
+  const what = sys.id === 'jira' ? `dop's Jira connection (an Atlassian API token): ${sys.line}` : sys.id === 'datadog' ? `dop's Datadog connection (an API key and an application key with monitors_read): ${sys.line}` : `dop's ${sys.title} connection: ${sys.line}`;
+  return { title: sys.title, href: connectHref(sys.provider ?? sys.id), what };
+}
+
+function connectorFinding(service: string, host: string | undefined, file: string): Finding {
+  const c = dopCounterpart(service, host);
+  const text = `${service} is a claude.ai connector: its sign-in is held by claude.ai, not on this machine, so dop cannot reuse it. ${c.href ? `Sign in in dop instead: ${c.what}.` : `${c.what[0]!.toUpperCase()}${c.what.slice(1)}.`}`;
+  return finding({
+    id: `claude:connector:${service}`, group: 'claude-connectors', tool: 'claude', title: `claude.ai connector ${service}`,
+    facts: ['a remote MCP server you connected in claude.ai, synced into Claude Code for your account', ...(host ? [`address ${host}`] : []),
+      'the sign-in stays in claude.ai: dop cannot reuse it', `in dop: ${c.what}`],
+    file, warnings: [{ code: 'claude-ai', text, ...(c.href ? { action: { label: `Connect ${c.title} in dop`, href: c.href } } : {}) }], drafts: [],
+  });
+}
+
+/**
+ * claude.ai connectors (from the list, else the names ~/.claude.json keeps) and the servers of the list that no known
+ * file holds: a plugin's, or one of another scope. Names, transports and hosts only; a stdio server's command is not
+ * read (its arguments can hold a value).
+ */
+function listFindings(l: HostLayout, out: Finding[], known: string[], run: McpListRun | undefined, problems: string[]): void {
+  const entries: McpListEntry[] = run?.entries ?? [];
+  if (run?.problem && !/not installed/.test(run.problem)) problems.push(run.problem);
+  const svc = (name: string) => name.replace(/^claude\.ai\s+/, '').trim();
+  const conn = new Map<string, string | undefined>();
+  for (const e of entries) if (e.connector) conn.set(svc(e.name), e.host);
+  for (const n of known) if (!conn.has(svc(n))) conn.set(svc(n), undefined);
+  for (const [s, host] of conn) out.push(connectorFinding(s, host, entries.some((e) => e.connector && svc(e.name) === s) ? 'claude mcp list' : '~/.claude.json'));
+  // servers of the list that the files above did not have
+  const have = new Set(out.filter((f) => f.group === 'claude-mcp' && f.title.startsWith('MCP server ')).map((f) => f.title.slice('MCP server '.length)));
+  for (const e of entries) {
+    if (e.connector || e.status === 'not-configured') continue;
+    const short = e.plugin ? e.name.split(':').slice(2).join(':') : e.name;
+    const srv = e.plugin ? `${short} (plugin ${e.plugin})` : e.name;
+    if (have.has(srv)) continue;
+    have.add(srv);
+    const scope = e.plugin ? `plugin ${e.plugin}` : 'another scope (claude mcp list)';
+    if ((e.transport === 'http' || e.transport === 'sse') && e.url) { mcpFindings(l, 'claude mcp list', { [srv]: { type: e.transport, url: e.url } }, [], scope, out); continue; }
+    out.push(finding({ id: `claude:mcp:${scope}:${srv}`, group: 'claude-mcp', tool: 'claude', title: `MCP server ${srv}`,
+      facts: [`scope ${scope}`, `transport ${e.transport}`, ...(e.host ? [`address ${e.host}`] : []), e.transport === 'stdio' ? 'its command is not read (it can hold values): add it in dop as a tool server if agents need it' : 'no address dop can use as it is: add it in dop as a tool server if agents need it'],
+      file: 'claude mcp list', warnings: [], drafts: [] }));
   }
 }
 
@@ -557,14 +623,21 @@ export function permissionRules(p: { allow?: unknown[]; ask?: unknown[]; deny?: 
   return { mapped, skipped };
 }
 
-/** One pass over the known paths of a person's machine: names only, no network. */
-export function scanHost(l: HostLayout, now = Date.now()): Discovery {
+export interface ScanOptions {
+  /** What `claude mcp list` said, run as the person (discover-claude.ts): connectors and servers no known file holds. */
+  mcpList?: McpListRun;
+  /** The folder `dop discover` runs in: its .mcp.json is read too. */
+  cwd?: string;
+}
+
+/** One pass over the known paths of a person's machine: names only, no network (`claude mcp list` is run by the caller). */
+export function scanHost(l: HostLayout, now = Date.now(), o: ScanOptions = {}): Discovery {
   const findings: Finding[] = [];
   const problems: string[] = [];
   const steps: [string, () => void][] = [
     ['gh', () => scanGh(l, findings, problems)], ['gcloud', () => scanGcloud(l, findings, problems)], ['aws', () => scanAws(l, findings, problems)],
     ['kube', () => scanKube(l, findings, problems)], ['other', () => scanOther(l, findings, problems)], ['ssh', () => scanSsh(l, findings)],
-    ['docker', () => scanDocker(l, findings, problems)], ['git', () => scanGit(l, findings)], ['claude', () => scanClaude(l, findings, problems)],
+    ['docker', () => scanDocker(l, findings, problems)], ['git', () => scanGit(l, findings)], ['claude', () => scanClaude(l, findings, problems, o)],
   ];
   for (const [what, f] of steps) { try { f(); } catch (e) { problems.push(`${what}: ${(e as Error).message.slice(0, 200)}`); } }
   const memory = claudeMemoryFiles(l);

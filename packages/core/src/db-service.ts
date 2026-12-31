@@ -27,8 +27,8 @@ import type { AgentTool } from './model.js';
 import { makeRedactor } from './redact.js';
 import { checkSolo, type SoloApproval } from './solo.js';
 import { openAudit } from './two-person.js';
-import { workPath } from './worker.js';
 import { refuseSeat } from './seats.js';
+import { auditKinds } from './audit-scan.js';
 
 export type DbChangeState = 'pending' | 'rejected' | 'running' | 'done' | 'failed' | 'unknown';
 
@@ -38,7 +38,6 @@ export interface DbChange {
   at: number;
   server: string;
   type: string;
-  /** The database (postgres, mysql) or the file (sqlite). */
   database: string;
   host?: string;
   /** The user it runs as. */
@@ -71,8 +70,6 @@ export interface DbServiceOptions {
   login?: (credential: string, usedFor: string) => DbLogin;
   /** Runs psql and mysql: in a db-runner container or pod (DbRunner, DOP_DB_RUNNER); none: they cannot run. */
   exec?: DbExec;
-  /** Runs sqlite3 in the task's worker, where the checkout is; none: sqlite files cannot be reached. */
-  worker?: (task: string) => DbExec | undefined;
   /** Name → addresses (the egress check refuses loopback, link-local and metadata addresses). */
   resolve?: (host: string) => Promise<string[]>;
   now?: () => number;
@@ -116,7 +113,7 @@ export class DbService {
 
   /** The database servers an agent was granted. */
   granted(agent: Agent['spec'], servers = this.servers()): string[] {
-    return (agent.tools ?? []).map((t) => t.server).filter((n, i, all) => all.indexOf(n) === i && ['postgres', 'mysql', 'sqlite'].includes(servers[n]?.type ?? ''));
+    return (agent.tools ?? []).map((t) => t.server).filter((n, i, all) => all.indexOf(n) === i && ['postgres', 'mysql'].includes(servers[n]?.type ?? ''));
   }
 
   /** The tools for an agent: sql_query (and sql_changes) when it holds a database server. */
@@ -142,13 +139,12 @@ export class DbService {
   }
 
   /** The server, its target and the login, checked: granted, reachable through the egress allow-list. */
-  private async target(name: string, agent: Agent['spec'] | undefined): Promise<{ spec: ToolServer['spec']; t: DbTarget; login?: DbLogin }> {
+  private async target(name: string, agent: Agent['spec'] | undefined): Promise<{ spec: ToolServer['spec']; t: DbTarget; login: DbLogin }> {
     const servers = this.servers();
     const spec = servers[name];
-    if (!spec || !['postgres', 'mysql', 'sqlite'].includes(spec.type)) throw new Error(`"${name}" is not a database ToolServer here`);
+    if (!spec || !['postgres', 'mysql'].includes(spec.type)) throw new Error(`"${name}" is not a database ToolServer here`);
     if (agent && !this.granted(agent, servers).includes(name)) throw new Error(`"${name}" is not granted to this agent`);
     const t = targetOf(spec);
-    if (spec.type === 'sqlite') return { spec, t };
     if (!this.o.exec) throw new Error(NO_RUNNER);
     const host = t.host!;
     const allow = taskEgress(this.o.catalogue(), this.o.workspace, [name]).allow;
@@ -159,19 +155,10 @@ export class DbService {
     return { spec, t: { ...t, hostaddr: addrs[0]! }, login: this.o.login(spec.credential, `ToolServer ${name}`) };
   }
 
-  private execFor(t: DbTarget, task: string | undefined): DbExec {
-    if (t.type !== 'sqlite') {
-      if (!this.o.exec) throw new Error(NO_RUNNER);
-      return this.o.exec;
-    }
-    const w = task ? this.o.worker?.(task) : undefined;
-    if (!w) throw new Error('a sqlite file is in the task\'s checkout: it is read only while the task\'s worker runs (ask in a running task)');
-    return w;
-  }
-
-  private async exec(t: DbTarget, task: string | undefined, run: ClientRun, o: { timeoutMs?: number; maxBytes?: number; signal?: AbortSignal } = {}): Promise<ClientResult> {
-    const dest = t.type !== 'sqlite' && t.host && t.hostaddr ? { host: t.host, ip: t.hostaddr, port: t.port ?? (t.type === 'postgres' ? 5432 : 3306) } : undefined;
-    return this.execFor(t, task)(run, { timeoutMs: (o.timeoutMs ?? t.timeoutMs) + 15_000, maxBytes: o.maxBytes ?? 2 * 1024 * 1024, ...(o.signal ? { signal: o.signal } : {}), ...(dest ? { dest } : {}) });
+  private async exec(t: DbTarget, run: ClientRun, o: { timeoutMs?: number; maxBytes?: number; signal?: AbortSignal } = {}): Promise<ClientResult> {
+    if (!this.o.exec) throw new Error(NO_RUNNER);
+    const dest = t.host && t.hostaddr ? { host: t.host, ip: t.hostaddr, port: t.port ?? (t.type === 'postgres' ? 5432 : 3306) } : undefined;
+    return this.o.exec(run, { timeoutMs: (o.timeoutMs ?? t.timeoutMs) + 15_000, maxBytes: o.maxBytes ?? 2 * 1024 * 1024, ...(o.signal ? { signal: o.signal } : {}), ...(dest ? { dest } : {}) });
   }
 
   /** One sql_query call. */
@@ -181,20 +168,19 @@ export class DbService {
     if (sql.length > 100_000) throw new Error('at most 100 000 characters of SQL');
     const { spec, t, login } = await this.target(name, agent);
     const production = spec.db?.production !== false;
-    const c = classifySql(sql, t.type as 'postgres', { production });
+    const c = classifySql(sql, t.type, { production });
     if (c.tier === 'never') {
       this.o.store.audit({ ...(ctx.task ? { task: ctx.task } : {}), actor: ctx.by || 'agent', kind: 'db.refused', data: { workspace: this.o.workspace, server: name, sql: this.redact(sql).slice(0, 4000), reason: c.reason, ...(ctx.chat ? { chat: ctx.chat } : {}) } });
       throw new Error(`refused (never): ${c.reason}`);
     }
-    const file = t.type === 'sqlite' ? workPath(t.file!) : undefined;
-    if (c.tier === 'R') return this.read(name, spec, t, login, c, ctx, i, file, signal);
-    return this.propose(agent, name, spec, t, login, c.statements[0]!, ctx, i, file);
+    if (c.tier === 'R') return this.read(name, spec, t, login, c, ctx, i, signal);
+    return this.propose(agent, name, spec, t, login, c.statements[0]!, ctx, i);
   }
 
-  private async read(name: string, spec: ToolServer['spec'], t: DbTarget, login: DbLogin | undefined, c: SqlClass, ctx: DbContext, i: Record<string, string>, file: string | undefined, signal?: AbortSignal): Promise<string> {
+  private async read(name: string, spec: ToolServer['spec'], t: DbTarget, login: DbLogin, c: SqlClass, ctx: DbContext, i: Record<string, string>, signal?: AbortSignal): Promise<string> {
     const cap = Math.min(Math.max(1, Number(i.maxRows) || spec.db?.maxRows || DEFAULT_MAX_ROWS), spec.db?.maxRows ?? 5000);
     const marker = `dop-${randomBytes(8).toString('hex')}`;
-    const r = await this.exec(t, ctx.task, readCommand(t, login, c.statements.map((x) => x.text), marker, file), { maxBytes: 4 * 1024 * 1024, ...(signal ? { signal } : {}) });
+    const r = await this.exec(t, readCommand(t, login, c.statements.map((x) => x.text), marker), { maxBytes: 4 * 1024 * 1024, ...(signal ? { signal } : {}) });
     this.o.store.audit({ ...(ctx.task ? { task: ctx.task } : {}), actor: ctx.by || 'agent', kind: 'db.read', data: { workspace: this.o.workspace, server: name, sql: this.redact(c.statements.map((x) => x.text).join(';\n')).slice(0, 4000), why: i.why ?? '', ok: r.code === 0 || r.truncated, ...(ctx.chat ? { chat: ctx.chat } : {}) } });
     if (r.code !== 0 && !r.truncated) throw new Error(`the database refused it: ${clientError(r)}`);
     const tables = readTables(t.type, r.stdout, marker);
@@ -220,7 +206,7 @@ export class DbService {
     return { approvers: d.approvers ?? policy.approvers?.W1 ?? [], fourEyes: (d.fourEyes ?? false) || spec.db?.production !== false, ...(env ? { env } : {}) };
   }
 
-  private async propose(agent: Agent['spec'], name: string, spec: ToolServer['spec'], t: DbTarget, login: DbLogin | undefined, st: SqlStatement, ctx: DbContext, i: Record<string, string>, file: string | undefined): Promise<string> {
+  private async propose(agent: Agent['spec'], name: string, spec: ToolServer['spec'], t: DbTarget, login: DbLogin, st: SqlStatement, ctx: DbContext, i: Record<string, string>): Promise<string> {
     const rule = this.decision(agent, name, spec);
     const open = this.list(ctx).filter((x) => x.state === 'pending');
     if (open.length >= 5) throw new Error(`refused: ${open.length} SQL changes already wait for approval here (${open.map((x) => x.id).join(', ')}); wait for them`);
@@ -228,17 +214,14 @@ export class DbService {
     if (expect !== undefined && !(Number.isInteger(expect) && expect >= 0)) throw new Error('expectRows is a whole number');
     const estimate: DbChange['estimate'] = { ...(expect !== undefined ? { expectRows: expect } : {}) };
     const notes: string[] = [];
-    if (login) {
-      const ex = explainCommand(t, login, st.text);
-      if (ex && (st.dml || /^(SELECT|WITH)/i.test(st.kind))) {
-        const r = await this.exec(t, ctx.task, ex, { timeoutMs: 15_000 }).catch(() => undefined);
-        const n = r ? planRows(t.type, r) : undefined;
-        if (n !== undefined) estimate.planRows = n;
-      }
+    if (st.dml || /^(SELECT|WITH)/i.test(st.kind)) {
+      const r = await this.exec(t, explainCommand(t, login, st.text), { timeoutMs: 15_000 }).catch(() => undefined);
+      const n = r ? planRows(t.type, r) : undefined;
+      if (n !== undefined) estimate.planRows = n;
     }
     // a dry run only where it is rolled back whole: rows changed in a transaction, never DDL (MySQL commits DDL)
     if (st.dml && st.transactional) {
-      const r = await this.exec(t, ctx.task, writeCommand(t, login, st, null, file, true), { timeoutMs: Math.min(t.timeoutMs, 60_000) }).catch((e: Error) => ({ code: null, stdout: '', stderr: e.message, truncated: false, timedOut: false }));
+      const r = await this.exec(t, writeCommand(t, login, st, null, true), { timeoutMs: Math.min(t.timeoutMs, 60_000) }).catch((e: Error) => ({ code: null, stdout: '', stderr: e.message, truncated: false, timedOut: false }));
       const n = rowsOf(t.type, r);
       if (n !== undefined) estimate.dryRunRows = n;
       else notes.push(`no dry run: ${clientError(r)}`);
@@ -250,9 +233,9 @@ export class DbService {
     const bound = st.dml ? Math.min(...[estimate.dryRunRows, expect].filter((x): x is number => x !== undefined)) : null;
     if (notes.length) estimate.note = notes.join('; ');
     const id = `sql-${randomBytes(4).toString('hex')}`;
-    const user = t.type === 'sqlite' ? '(the file)' : usersOf(login!).write.user;
+    const user = usersOf(login).write.user;
     const ch: Omit<DbChange, 'state' | 'at'> = {
-      id, server: name, type: t.type, database: t.type === 'sqlite' ? t.file! : t.database!, ...(t.host ? { host: t.host } : {}), user, sql: this.redact(st.text), kind: st.kind, why: (i.why ?? '').slice(0, 1000),
+      id, server: name, type: t.type, database: t.database!, ...(t.host ? { host: t.host } : {}), user, sql: this.redact(st.text), kind: st.kind, why: (i.why ?? '').slice(0, 1000),
       production: spec.db?.production !== false, ...(rule.env ? { env: rule.env } : {}), approvers: rule.approvers, fourEyes: rule.fourEyes, by: ctx.by, ...(ctx.task ? { task: ctx.task } : {}), ...(ctx.chat ? { chat: ctx.chat } : {}),
       estimate, bound, transactional: st.transactional,
     };
@@ -261,16 +244,17 @@ export class DbService {
     return `Proposed as SQL change ${id} (W1, ${st.kind} on ${name}, as ${user}). It is NOT run: it waits for a person to approve it${rule.approvers.length ? ` (${rule.approvers.join(', ')})` : ''}${rule.fourEyes ? `, a second person, not ${ctx.by}` : ''}. ${est}${bound !== null ? `. Core stops and rolls it back above ${bound} rows.` : '.'} Tell the person what it does and what you expect; sql_changes shows when it ran.`;
   }
 
-  /** What the approval binds besides the SQL: the server's address, database, file and credential as they are now. */
+  /** What the approval binds besides the SQL: the server's address, database and credential as they are now. */
   private fingerprint(name: string, spec: ToolServer['spec']): string {
-    return JSON.stringify([name, spec.type, spec.db?.host ?? '', spec.db?.port ?? '', spec.db?.database ?? '', spec.db?.file ?? '', spec.credential ?? '', spec.db?.production ?? true]);
+    // the empty one was a file's path: kept, so that a change proposed before an update can still be approved after it
+    return JSON.stringify([name, spec.type, spec.db?.host ?? '', spec.db?.port ?? '', spec.db?.database ?? '', '', spec.credential ?? '', spec.db?.production ?? true]);
   }
 
   // ---------------------------------------------------------------- the state, from the audit
 
   private all(): (DbChange & { target: string })[] {
     const out = new Map<string, DbChange & { target: string }>();
-    for (const r of this.o.store.auditOf(KINDS)) {
+    for (const r of auditKinds(this.o.store).of(KINDS)) {
       const d = r.data as Record<string, any>;
       if (d.workspace !== this.o.workspace) continue;
       if (r.kind === 'db.proposed') { out.set(d.id, { ...(d as DbChange & { target: string }), at: r.at, state: 'pending' }); continue; }
@@ -341,21 +325,20 @@ export class DbService {
   private async run(c: DbChange & { target: string }): Promise<{ ok: boolean; rows?: number; text: string }> {
     const servers = this.servers();
     const spec = servers[c.server];
-    if (!spec || this.fingerprint(c.server, spec) !== c.target) return { ok: false, text: `the ToolServer ${c.server} changed since the proposal (address, database, file or credential): nothing ran; propose it again` };
+    if (!spec || this.fingerprint(c.server, spec) !== c.target) return { ok: false, text: `the ToolServer ${c.server} changed since the proposal (address, database or credential): nothing ran; propose it again` };
     const { t, login } = await this.target(c.server, undefined);
-    if (login && usersOf(login).write.user !== c.user) return { ok: false, text: `the writing user is ${usersOf(login).write.user} now, ${c.user} was approved: nothing ran; propose it again` };
+    if (usersOf(login).write.user !== c.user) return { ok: false, text: `the writing user is ${usersOf(login).write.user} now, ${c.user} was approved: nothing ran; propose it again` };
     // the approved text, classified again: the same tier and kind, or nothing runs
-    const again = classifySql(c.sql, t.type as 'postgres', { production: c.production });
+    const again = classifySql(c.sql, t.type, { production: c.production });
     const st = again.statements[0];
     if (again.tier !== 'W1' || !st || again.statements.length !== 1 || st.text !== c.sql) return { ok: false, text: `the approved SQL is not a single change any more (${again.reason}): nothing ran` };
-    const file = t.type === 'sqlite' ? workPath(t.file!) : undefined;
-    const r = await this.exec(t, c.task, writeCommand(t, login, st, c.bound, file));
+    const r = await this.exec(t, writeCommand(t, login, st, c.bound));
     const rows = rowsOf(t.type, r);
     if (r.code === 0) return { ok: true, ...(rows !== undefined ? { rows } : {}), text: rows !== undefined && st.dml ? `${rows} ${rows === 1 ? 'row' : 'rows'} changed, committed` : 'done, committed' };
     if (c.bound !== null && rows !== undefined && rows > c.bound) return { ok: false, rows, text: `it changed ${rows} rows, more than the approved ${c.bound}: rolled back, nothing changed` };
     const over = /dop-bound: (\d+) rows/.exec(r.stderr);
     if (over) return { ok: false, rows: Number(over[1]), text: `it changed ${over[1]} rows, more than the approved ${c.bound}: rolled back, nothing changed` };
-    if (/Duplicate entry|UNIQUE constraint failed|PRIMARY KEY/i.test(r.stderr) && c.bound !== null) return { ok: false, ...(rows !== undefined ? { rows } : {}), text: `it changed more rows than the approved ${c.bound}: rolled back, nothing changed` };
+    if (/Duplicate entry|PRIMARY KEY/i.test(r.stderr) && c.bound !== null) return { ok: false, ...(rows !== undefined ? { rows } : {}), text: `it changed more rows than the approved ${c.bound}: rolled back, nothing changed` };
     return { ok: false, ...(rows !== undefined ? { rows } : {}), text: `the database refused it: ${clientError(r)}${c.transactional ? '; rolled back' : ''}` };
   }
 

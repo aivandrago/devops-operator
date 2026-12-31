@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, FactSuggester, KnowledgeView, Operator, ScriptedModel, giteaDocs, type ModelPort, type StructuredRequest } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -72,7 +72,7 @@ describe.runIf(!!PW)('Suggest with AI in the browser', () => {
     writeFileSync(join(dir, 'agents', 'knowledge.yaml'), YAML);
     const cat = loadCatalogue(join(dir, 'agents'));
     expect(cat.invalid).toEqual([]);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const know = store.knowledge('acme');
     know.putFile({ service: 'billing', repo: 'gitea:acme/billing', path: 'docs/runbook.md', sha: 'a1', commit: 'c0ffee', bytes: 60, chunks: [{ heading: 'On-call', text: 'Opsgenie was tried for the on-call rotation in 2025.' }] });
     const view = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme' });
@@ -106,7 +106,7 @@ describe.runIf(!!PW)('Suggest with AI in the browser', () => {
       // one button: every fact, one at a time, with the progress and the cost
       await page.click('[data-suggest-all]');
       await page.waitForFunction(() => /^Done\./.test(document.querySelector('[data-ai-progress]')?.textContent ?? ''));
-      expect(await page.textContent('[data-ai-progress]')).toBe('Done. 4 of 4 done: 2 suggested, 1 not found, 1 unsure (not filled in) · $0.0400 of $0.50');
+      expect(await page.textContent('[data-ai-progress]')).toBe('Done. 4 of 4 done: 2 suggested, 1 not found, 1 unsure (not filled in) · $0.0400 of $1.00');
       const row = (id: number) => `[data-fill-row="${id}"]`;
       // high and medium: in the inputs, marked, with the evidence under the fact
       expect(await page.inputValue(`${row(approval.id)} input[data-blank="0"]`)).toBe('platform-lead');

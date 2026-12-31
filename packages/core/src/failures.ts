@@ -12,7 +12,8 @@
  * at start, by the rules only.
  */
 import type { Catalogue, Playbook, Policy, Workspace } from '@devops-operator/resources';
-import type { StateStore, Task } from '@devops-operator/state';
+import type { AuditRow, StateStore, Task } from '@devops-operator/state';
+import { auditKinds, auditTasksKept } from './audit-scan.js';
 import type { ModelPort, Usage } from './model.js';
 import { makeRedactor } from './redact.js';
 import { recordUsage } from './usage.js';
@@ -77,7 +78,7 @@ export const FAILURE_KINDS = ['task.state', 'task.stopped', 'step.blocked', 'ste
   'step.core-run.refused', 'triage.refused', 'question', 'egress.denied', 'cred.failed', 'cred.refused', 'quota.parked', 'task.service'];
 
 export interface FailureSettings { enabled: boolean; explain: boolean; usdPerDay: number; usdPerItem: number; model: string }
-export const FAILURE_DEFAULTS: FailureSettings = { enabled: true, explain: true, usdPerDay: 0.05, usdPerItem: 0.005, model: 'claude-haiku-5-5' };
+export const FAILURE_DEFAULTS: FailureSettings = { enabled: true, explain: true, usdPerDay: 0.05, usdPerItem: 0.05, model: 'claude-opus-5-6' };
 
 /** The failure settings of a profile: the Policy's `spec.context.failures`, else the Workspace's, else the defaults. */
 export function failureSettings(cat: Catalogue, workspace: string): FailureSettings {
@@ -250,22 +251,27 @@ function blockCause(rec: FailureRecord, row: FailureRecord['audit'][number]): Ca
 const RENEWED = new Set(['no-playbook', 'question-unanswered']);
 
 /** Context for the fix links: the agent, the playbook (and whether it is shared), the service, the task. */
-export interface FixContext { task: string; agent: string | null; playbook: string | null; playbookShared?: boolean; service?: string | null }
+export interface FixContext { task: string; agent: string | null; playbook: string | null; playbookShared?: boolean; playbookBuiltin?: boolean; service?: string | null }
 
 /** The fix of a cause: what to change and the page where it is changed. */
 export function fixOf(category: FailureCategory, code: string, c: FixContext, extra: { text?: string; server?: string; addRepo?: AddRepo } = {}): FailureFix {
   const agentPage = c.agent ? `#settings/ai/agents/${encodeURIComponent(c.agent)}` : '#settings/ai/agents';
-  const playbookPage = c.playbook ? `#config/Playbook/${encodeURIComponent(c.playbook)}${c.playbookShared ? '/shared' : ''}/edit` : '#settings/ai/agents';
   const taskPage = `#task/${encodeURIComponent(c.task)}`;
+  // a built-in fallback (investigate, answer, the ops runbooks) has no editor: its fixes are made on the task (approve,
+  // read the step log) or by the agent's grants; a profile recipe of the same name replaces it
+  const playbookPage = c.playbookBuiltin ? taskPage : c.playbook ? `#config/Playbook/${encodeURIComponent(c.playbook)}${c.playbookShared ? '/shared' : ''}/edit` : '#settings/ai/agents';
   const knowledgePage = c.service ? `#knowledge/node/service/${encodeURIComponent(c.service)}` : '#knowledge/tree';
   const pb = c.playbook ? `playbook ${c.playbook}` : 'the playbook';
+  const pbWhere = c.playbookBuiltin ? 'The task' : pb;
   const ag = c.agent ? `agent ${c.agent}` : 'the agent';
   const F = (text: string, where: string, href: string | null): FailureFix => ({ text, where, href });
   switch (code) {
     case 'missing-tool': return F(`Grant ${ag} a tool server that can do this${extra.server ? ` (it tried ${extra.server})` : ''}, or take the step out of ${pb}.`, `Agent ${c.agent ?? ''} → tool servers`.trim(), agentPage);
     case 'undeclared-tool': return F(`Declare the tool on its tool server${extra.server ? ` ${extra.server}` : ''} and allow it for ${ag}.`, 'Connections', '#connections');
     case 'refused': return F(`Allow the read or command the step needs in Permissions (only as wide as needed), or change the step in ${pb}.`, 'Rules & approvals → Permissions', '#settings/access/rules/permissions');
-    case 'needs-approval': return F('The agent tried a write that needs a person: make it a plan step with an approval in the playbook.', pb, playbookPage);
+    case 'needs-approval': return c.playbookBuiltin
+      ? F(`The built-in ${pb} only reads by itself: every command that changes something waits for a person. Approve the step on the task, or allow that exact command in Permissions.`, 'The task', taskPage)
+      : F('The agent tried a write that needs a person: make it a plan step with an approval in the playbook.', pb, playbookPage);
     case 'deny-entry': return F('A deny entry (the kill switch or a blocked target) stops it: lift it when that is safe, then retry.', 'Rules & approvals', '#settings/access/rules');
     case 'egress-denied': return F(extra.text || 'Add the host to the egress allow-list of the worker, or change the plan.', 'Rules & approvals → Permissions', '#settings/access/rules/permissions');
     case 'missing-permission': case 'expired-session': return F(extra.text || 'Give the credential the permission it lacks (or a fresh session), then retry.', 'All sign-ins', '#connections/sign-ins');
@@ -275,14 +281,14 @@ export function fixOf(category: FailureCategory, code: string, c: FixContext, ex
       return x ? { ...f, action: 'add-repo', addRepo: x } : f;
     }
     case 'no-connection': return F(extra.text || `Give ${ag} one connection of that code host (or name the step's credential in ${pb}), then retry.`, `Agent ${c.agent ?? ''} → Connections`.trim(), agentPage);
-    case 'wrong-checkout': return F(`Check out the right branch: name the base branch in the ticket, or fix the checkout ref of ${pb}, then run it again.`, pb, playbookPage);
+    case 'wrong-checkout': return F(`Check out the right branch: name the base branch in the ticket, or fix the checkout ref of ${pb}, then run it again.`, pbWhere, playbookPage);
     case 'missing-ticket': return F(`Let ${ag} read the ticket (an issue-read tool on its tool server), or put the needed text in the task itself.`, `Agent ${c.agent ?? ''} → tool servers`.trim(), agentPage);
     // since the built-in fallbacks (SPEC §7.3) a ticket nothing fits is investigated read-only; this one ended before them
     case 'no-playbook': return { ...F('dop now takes a built-in fallback when no playbook fits (answer, investigate, an ops runbook; read first). Investigate this one read-only now; add a playbook if this kind of ticket comes often.', 'Investigate', taskPage), action: 'investigate' };
     case 'not-found': return F('Something the ticket names does not exist: correct the name, or record where it lives in the knowledge.', c.service ? `Knowledge: ${c.service}` : 'Knowledge', knowledgePage);
-    case 'verify-failed': case 'edits-outside-plan': return F(`The change did not match its plan: make the steps of ${pb} narrower and clearer, or retry the step.`, pb, playbookPage);
-    case 'bad-ref': return F(`The plan named a branch that does not exist: give ${pb} a concrete checkout ref (or let it default to the repository's default branch).`, pb, playbookPage);
-    case 'no-outcome': case 'missing-output': case 'agent-blocked': return F(`Read the step log, then make the instructions of ${pb} clearer for this case.`, pb, playbookPage);
+    case 'verify-failed': case 'edits-outside-plan': return F(`The change did not match its plan: make the steps of ${pb} narrower and clearer, or retry the step.`, pbWhere, playbookPage);
+    case 'bad-ref': return F(`The plan named a branch that does not exist: give ${pb} a concrete checkout ref (or let it default to the repository's default branch).`, pbWhere, playbookPage);
+    case 'no-outcome': case 'missing-output': case 'agent-blocked': return F(`Read the step log, then make the instructions of ${pb} clearer for this case.`, pbWhere, playbookPage);
     case 'checkout-missing': case 'work-lost': return F('The worker lost its work folder between runs: check the worker pool (its volume and restarts), then run the task again.', 'Workers', '#settings/infrastructure/workers');
     case 'checkout-failed': return F('The repository could not be checked out: check the credential that reads it and the ref.', 'All sign-ins', '#connections/sign-ins');
     case 'worker': return F('The worker could not run the step: check the worker pool (image, placement, capacity).', 'Workers', '#settings/infrastructure/workers');
@@ -297,6 +303,35 @@ export function fixOf(category: FailureCategory, code: string, c: FixContext, ex
     case 'stopped': return F('Nothing to fix in dop: a person stopped it.', 'The task', null);
     case 'exception': return F('A dop error, not the task: report it with the task key and the step log; a retry may not help.', 'The step log', `${taskPage}`);
     default: return F(CATEGORY_LABEL[category], 'The task', taskPage);
+  }
+}
+
+/**
+ * The one thing a person does about a cause, as a short button-like label ("Grant the tool", "Raise the budget"):
+ * the Failures page says it beside each reason; empty when there is nothing to do (a person stopped it).
+ */
+export function fixVerb(code: string): string {
+  switch (code) {
+    case 'missing-tool': case 'undeclared-tool': case 'missing-ticket': return 'Grant the tool';
+    case 'refused': case 'egress-denied': return 'Allow it in Permissions';
+    case 'needs-approval': return 'Approve the step';
+    case 'deny-entry': return 'Lift the deny entry';
+    case 'missing-permission': case 'expired-session': case 'checkout-failed': return 'Fix the sign-in';
+    case 'repo-scope': return 'Add the repo to the connection';
+    case 'no-connection': return 'Connect the code host';
+    case 'wrong-checkout': case 'bad-ref': return 'Name the right branch';
+    case 'no-playbook': case 'question-unanswered': return 'Investigate';
+    case 'not-found': return 'Correct the knowledge';
+    case 'verify-failed': case 'edits-outside-plan': case 'no-outcome': case 'missing-output': case 'agent-blocked': return 'Make the recipe clearer';
+    case 'checkout-missing': case 'work-lost': case 'worker': return 'Check the workers, then retry';
+    case 'model-error': case 'model-quota': return 'Check the model, then retry';
+    case 'network': case 'throttled': case 'tools-failed': return 'Check Health, then retry';
+    case 'budget-spent': return 'Raise the budget';
+    case 'step-budget': case 'max-turns': return 'Raise the agent\'s limits';
+    case 'not-approved': case 'rejected': case 'needs-decision': return 'Decide on the task';
+    case 'source-off': return 'Turn the source on';
+    case 'exception': return 'Report the dop error';
+    default: return '';
   }
 }
 
@@ -339,7 +374,7 @@ export function classifyFailure(rec: FailureRecord, ctx: Omit<FixContext, 'task'
     const res = s.result && typeof s.result === 'object' ? (s.result as { denied?: { tool: string; reason: string }[] }) : undefined;
     for (const d of res?.denied ?? []) if (d && typeof d.reason === 'string') { const c = denialCause(d.reason); add(c.category, c.code); }
   }
-  if (ended && main.category !== 'human') add('human', 'stopped');
+  if (ended && stopRow && main.category !== 'human') add('human', 'stopped');
   const fctx: FixContext = { task: t.key, ...ctx };
   const step = causeStep(main);
   const head = `${TITLE[main.code] ?? CATEGORY_LABEL[main.category]}${step ? ` (step ${step})` : ''}`;
@@ -382,7 +417,23 @@ export interface FailureOptions {
 }
 
 /** A row of the summary: one playbook or one agent, its failed tasks per category and its most common fixes. */
-export interface FailureRow { name: string; agent?: string | null; failed: number; categories: Partial<Record<FailureCategory, number>>; top: FailureCategory | null; fixes: { code: string; title: string; text: string; where: string; href: string | null; n: number; action?: FailureFix['action']; tasks?: string[] }[] }
+export interface FailureRow { name: string; agent?: string | null; builtin?: true; failed: number; categories: Partial<Record<FailureCategory, number>>; top: FailureCategory | null; fixes: { code: string; title: string; text: string; where: string; href: string | null; n: number; action?: FailureFix['action']; tasks?: string[] }[]; reasons: FailureReason[] }
+
+/**
+ * One reason tasks fail, as the Failures page explains it (owner 2026-12-30): the cause, how many
+ * tasks it failed (in the period) or blocks now, the one thing that fixes it (`do`, the fix and its page), and the newest
+ * examples with their own words and how they ended.
+ */
+export interface FailureReason {
+  category: FailureCategory; code: string; title: string;
+  /** Tasks with this cause: failed in the period, and blocked now. */
+  n: number; failed: number; blocked: number;
+  do: string; fix: FailureFix;
+  tasks: string[];
+  examples: { task: string; title: string | null; state: 'Failed' | 'Blocked'; why: string; at: number; ended?: { by: string; reason: string } }[];
+}
+/** Which tasks a summary is of: one recipe (playbook) or one agent; none: all. */
+export interface FailureScope { playbook?: string; agent?: string }
 
 const DAY = 86_400_000;
 const money = (n: number) => Math.round(n * 1e6) / 1e6;
@@ -395,27 +446,42 @@ export class FailureAnalyzer {
   settings(): FailureSettings { return failureSettings(this.o.catalogue(), this.o.workspace); }
 
   /** The agent of a playbook and whether the playbook is shared (for the editor link). */
-  private ctxOf(t: Task): Omit<FixContext, 'task'> {
+  private ctxOf(t: Task, rows?: () => readonly AuditRow[]): Omit<FixContext, 'task'> {
     const pbName = t.playbook ?? null;
     const e = pbName ? this.o.catalogue().find('Playbook', pbName, this.o.workspace) : undefined;
     const agent = (e?.resource as Playbook | undefined)?.spec.agent ?? null;
-    const svc = this.o.store.auditOf(['task.service'], { task: t.key }).at(-1);
+    const all = this.rowsOf(t, rows);
+    const svc = all ? all.findLast((r) => r.kind === 'task.service') : this.o.store.auditOf(['task.service'], { task: t.key }).at(-1);
     const service = svc ? str(dataOf(svc), 'service') || null : null;
-    return { agent, playbook: pbName, ...(e ? { playbookShared: !e.workspace } : {}), service };
+    return { agent, playbook: pbName, ...(e ? { playbookShared: !e.workspace } : {}), ...(e?.builtin ? { playbookBuiltin: true } : {}), service };
   }
 
-  /** The record of a task, as the rules read it. */
-  record(t: Task): FailureRecord {
+  /**
+   * Every audit row of the task without a read of the store per task: the caller's (a list of tasks), else from the
+   * task index a running core keeps (audit-scan.ts); undefined when there is neither (the store is read by kind).
+   */
+  private rowsOf(t: Task, rows?: () => readonly AuditRow[]): readonly AuditRow[] | undefined {
+    return rows ? rows() : auditTasksKept(this.o.store)?.rows(t.key, Infinity);
+  }
+
+  /** The record of a task, as the rules read it; `rows`: every audit row of the task, when the caller has them. */
+  record(t: Task, rows?: () => readonly AuditRow[]): FailureRecord {
     const plan = this.o.store.getPlan(t.key);
     const steps = this.o.store.getSteps(t.key, plan?.version).map((s) => ({ step: s.step, state: s.state, result: s.result }));
-    const audit = this.o.store.auditOf(FAILURE_KINDS, { task: t.key }).map((r) => ({ seq: r.seq, at: r.at, actor: r.actor, kind: r.kind, data: r.data }));
-    const checkouts = this.o.store.auditOf(['repo.checkout'], { task: t.key }).length;
+    const all = this.rowsOf(t, rows);
+    const kinds = new Set(FAILURE_KINDS);
+    const audit = (all ? all.filter((r) => kinds.has(r.kind)) : this.o.store.auditOf(FAILURE_KINDS, { task: t.key })).map((r) => ({ seq: r.seq, at: r.at, actor: r.actor, kind: r.kind, data: r.data }));
+    const checkouts = all ? all.filter((r) => r.kind === 'repo.checkout').length : this.o.store.auditOf(['repo.checkout'], { task: t.key }).length;
     return { task: { key: t.key, state: t.state, updated: t.updated, ...(t.playbook ? { playbook: t.playbook } : {}), title: t.title }, steps, audit, checkouts };
   }
 
   /** Rules only, now, written nowhere. */
-  classify(t: Task): TaskFailure | undefined {
-    const f = classifyFailure(this.record(t), this.ctxOf(t), this.now);
+  classify(t: Task, rows?: () => readonly AuditRow[]): TaskFailure | undefined {
+    // read once for both (the index answers again from memory, a caller's rows are read once)
+    let once: readonly AuditRow[] | undefined;
+    const r = () => (once ??= this.rowsOf(t, rows) ?? []);
+    const have = !!rows || !!auditTasksKept(this.o.store);
+    const f = classifyFailure(this.record(t, have ? r : undefined), this.ctxOf(t, have ? r : undefined), this.now);
     return f ? this.clean(f) : undefined;
   }
   private clean(f: TaskFailure): TaskFailure {
@@ -425,7 +491,7 @@ export class FailureAnalyzer {
   /** The newest stored analysis of each task: key → failure. */
   stored(): Map<string, TaskFailure> {
     const out = new Map<string, TaskFailure>();
-    for (const r of this.o.store.auditOf(['task.failure'])) {
+    for (const r of auditKinds(this.o.store).of(['task.failure'])) {
       const d = r.data as TaskFailure & { workspace?: string };
       if (r.task && (d.workspace ?? this.o.workspace) === this.o.workspace) out.set(r.task, d);
     }
@@ -433,12 +499,20 @@ export class FailureAnalyzer {
   }
 
   /** A task's analysis: the stored one while it is current, else the rules now. Undefined unless it failed or blocked. */
-  of(key: string, stored?: Map<string, TaskFailure>): TaskFailure | undefined {
+  of(key: string, stored?: Map<string, TaskFailure>, rows?: () => readonly AuditRow[]): TaskFailure | undefined {
     const t = this.o.store.getTask(key);
     if (!t || t.workspace !== this.o.workspace || (t.state !== 'Failed' && t.state !== 'Blocked')) return undefined;
     const s = (stored ?? this.stored()).get(key);
-    if (s && s.updated === t.updated && s.state === t.state) return RENEWED.has(s.code) ? { ...s, fix: fixOf(s.category, s.code, { task: s.task, agent: s.agent, playbook: s.playbook }) } : s;
-    return this.classify(t);
+    if (s && s.updated === t.updated && s.state === t.state) {
+      if (RENEWED.has(s.code)) return { ...s, fix: fixOf(s.category, s.code, { task: s.task, agent: s.agent, playbook: s.playbook }) };
+      // an analysis stored before built-in fallbacks had no editor link: the link is made again, the words stay
+      if (s.fix.href?.startsWith('#config/Playbook/') && s.playbook && this.o.catalogue().find('Playbook', s.playbook, this.o.workspace)?.builtin) {
+        const f = fixOf(s.category, s.code, { task: s.task, ...this.ctxOf(t) });
+        return { ...s, fix: { ...s.fix, where: f.where, href: f.href } };
+      }
+      return s;
+    }
+    return this.classify(t, rows);
   }
 
   private write(f: TaskFailure, by: string): void {
@@ -544,22 +618,32 @@ export class FailureAnalyzer {
   }
 
   /** Per playbook and per agent over the last `days`: the failed tasks per category and the most common fixes. */
-  summary(days = 30): { days: number; failed: number; categories: Partial<Record<FailureCategory, number>>; playbooks: FailureRow[]; agents: FailureRow[]; fixes: FailureRow['fixes']; blocked: number; recent: (Pick<TaskFailure, 'task' | 'category' | 'code' | 'title' | 'why' | 'playbook' | 'agent' | 'at'> & { action?: FailureFix['action'] })[]; model: { on: boolean; why: string | null; spentToday: number; usdPerDay: number } } {
+  summary(days = 30, scope: FailureScope = {}): { days: number; scope: (FailureScope & { builtin?: true; agentOf?: string | null }) | null; failed: number; categories: Partial<Record<FailureCategory, number>>; playbooks: FailureRow[]; agents: FailureRow[]; fixes: FailureRow['fixes']; reasons: FailureReason[]; blocked: number; recent: (Pick<TaskFailure, 'task' | 'category' | 'code' | 'title' | 'why' | 'playbook' | 'agent' | 'at'> & { action?: FailureFix['action'] })[]; model: { on: boolean; why: string | null; spentToday: number; usdPerDay: number } } {
     const since = this.now - days * DAY;
     const stored = this.stored();
+    // playbook '' is the tasks that never had one (no recipe fitted)
+    const inScope = (f: TaskFailure) => (scope.playbook === undefined || (f.playbook ?? '') === scope.playbook) && (!scope.agent || f.agent === scope.agent);
     const failed = this.o.store.listTasks({ workspace: this.o.workspace, states: ['Failed'] }).filter((t) => t.updated >= since);
-    const blocked = this.o.store.listTasks({ workspace: this.o.workspace, states: ['Blocked'] }).length;
-    const all = failed.map((t) => this.of(t.key, stored)).filter((f): f is TaskFailure => !!f);
-    const group = (keyOf: (f: TaskFailure) => string, agentOf?: (f: TaskFailure) => string | null): FailureRow[] => {
+    const blockedNow = this.o.store.listTasks({ workspace: this.o.workspace, states: ['Blocked'] }).map((t) => this.of(t.key, stored)).filter((f): f is TaskFailure => !!f && inScope(f));
+    const blocked = blockedNow.length;
+    const all = failed.map((t) => this.of(t.key, stored)).filter((f): f is TaskFailure => !!f && inScope(f));
+    const titles = new Map<string, string>();
+    const titleOf = (k: string) => { if (!titles.has(k)) titles.set(k, this.o.store.getTask(k)?.title ?? ''); return titles.get(k) || null; };
+    const builtinPb = (name: string) => !!this.o.catalogue().find('Playbook', name, this.o.workspace)?.builtin;
+    const group = (keyOf: (f: TaskFailure) => string, agentOf?: (f: TaskFailure) => string | null, pbRows = false): FailureRow[] => {
       const m = new Map<string, TaskFailure[]>();
       for (const f of all) { const k = keyOf(f); m.set(k, [...(m.get(k) ?? []), f]); }
-      return [...m.entries()].map(([name, xs]) => ({ name, ...(agentOf ? { agent: agentOf(xs[0]!) } : {}), failed: xs.length, categories: countBy(xs), top: topOf(countBy(xs)), fixes: fixesOf(xs).slice(0, 3) })).sort((a, b) => b.failed - a.failed || a.name.localeCompare(b.name));
+      const mb = new Map<string, TaskFailure[]>();
+      for (const f of blockedNow) { const k = keyOf(f); mb.set(k, [...(mb.get(k) ?? []), f]); }
+      return [...m.entries()].map(([name, xs]) => ({ name, ...(agentOf ? { agent: agentOf(xs[0]!) } : {}), ...(pbRows && builtinPb(name) ? { builtin: true as const } : {}), failed: xs.length, categories: countBy(xs), top: topOf(countBy(xs)), fixes: fixesOf(xs).slice(0, 3), reasons: reasonsOf(xs, mb.get(name) ?? [], titleOf).slice(0, 3) })).sort((a, b) => b.failed - a.failed || a.name.localeCompare(b.name));
     };
     const s = this.settings();
     const why = this.modelBlocked();
+    const sc = scope.playbook !== undefined || scope.agent ? { ...scope, ...(scope.playbook && builtinPb(scope.playbook) ? { builtin: true as const } : {}), ...(scope.playbook ? { agentOf: (this.o.catalogue().find('Playbook', scope.playbook, this.o.workspace)?.resource as Playbook | undefined)?.spec.agent ?? null } : {}) } : null;
     return {
-      days, failed: all.length, categories: countBy(all), blocked,
-      playbooks: group((f) => f.playbook ?? '(no playbook)', (f) => f.agent), agents: group((f) => f.agent ?? '(no agent)').filter((r) => r.name !== '(no agent)'),
+      days, scope: sc, failed: all.length, categories: countBy(all), blocked,
+      reasons: reasonsOf(all, blockedNow, titleOf),
+      playbooks: group((f) => f.playbook ?? '(no playbook)', (f) => f.agent, true), agents: group((f) => f.agent ?? '(no agent)').filter((r) => r.name !== '(no agent)'),
       fixes: fixesOf(all).slice(0, 5),
       recent: all.sort((a, b) => b.updated - a.updated).slice(0, 10).map((f) => ({ task: f.task, category: f.category, code: f.code, title: f.title, why: f.why, playbook: f.playbook, agent: f.agent, at: f.updated, ...(f.fix.action ? { action: f.fix.action } : {}) })),
       model: { on: !why, why: why ?? null, spentToday: this.spentToday(), usdPerDay: s.usdPerDay },
@@ -587,6 +671,30 @@ function fixesOf(xs: TaskFailure[]): FailureRow['fixes'] {
     if (e) { e.n++; if (e.tasks && e.tasks.length < 20) e.tasks.push(f.task); } else m.set(k, { code: f.code, title: f.title, text: f.fix.text, where: f.fix.where, href: f.fix.href, n: 1, ...(f.fix.action ? { action: f.fix.action, tasks: [f.task] } : {}) });
   }
   return [...m.values()].sort((a, b) => b.n - a.n);
+}
+
+/**
+ * The reasons of a set of failures, most tasks first: grouped by cause code, the failed ones (of the period) and those
+ * blocked now counted apart; the fix and the examples of the newest. A plain stop by a person is a reason too (it says
+ * so), but it sorts after every reason something fixes.
+ */
+function reasonsOf(failed: TaskFailure[], blocked: TaskFailure[], titleOf: (k: string) => string | null): FailureReason[] {
+  const m = new Map<string, { xs: TaskFailure[]; failed: number; blocked: number }>();
+  for (const [f, b] of [...failed.map((x) => [x, false] as const), ...blocked.map((x) => [x, true] as const)]) {
+    const e = m.get(f.code) ?? { xs: [], failed: 0, blocked: 0 };
+    e.xs.push(f);
+    if (b) e.blocked++; else e.failed++;
+    m.set(f.code, e);
+  }
+  return [...m.values()].map(({ xs, failed: nf, blocked: nb }) => {
+    const sorted = xs.sort((a, b) => b.updated - a.updated);
+    const f = sorted[0]!;
+    return {
+      category: f.category, code: f.code, title: f.title, n: xs.length, failed: nf, blocked: nb, do: fixVerb(f.code), fix: f.fix,
+      tasks: sorted.slice(0, 20).map((x) => x.task),
+      examples: sorted.slice(0, 3).map((x) => ({ task: x.task, title: titleOf(x.task), state: x.state, why: x.why, at: x.updated, ...(x.ended ? { ended: { by: x.ended.by, reason: x.ended.reason } } : {}) })),
+    };
+  }).sort((a, b) => Number(a.code === 'stopped') - Number(b.code === 'stopped') || b.n - a.n || a.code.localeCompare(b.code));
 }
 
 /** One line for the voice and the chat: "missing tool: A tool the step needs is not granted (step report): …". */

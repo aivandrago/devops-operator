@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, BranchConfirm, KnowledgeView, Operator, ScriptedModel } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -29,7 +29,7 @@ function world() {
   ].join('\n---\n'));
   const cat = loadCatalogue(join(dir, 'agents'));
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const k = store.knowledge('acme');
   const learned = (node: string, text: string, confidence: number) => k.addFact({ node, text, status: 'proposed', source: { kind: 'learned', by: 'learn', confidence, origin: { kind: 'task', ref: 'PAY-1', title: 'Slow deploy of billing', at: Date.now() } } });
   const anna = k.addFact({ node: 'service:billing', text: 'Billing runs two replicas.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });

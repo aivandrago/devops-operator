@@ -13,7 +13,9 @@
  * - waiting-owner must leave the person something to act on: a decision, or a proposal ("proposal #12"), a task (PLAT-7)
  *   or an issue/PR ("issue #5", a link) named in its text or links. Otherwise it is refused. An item whose decisions
  *   and proposals were all decided since is `needsOwner: stale`: it no longer counts as waiting for anyone, and a person
- *   closes it (Mark done, Not needed) from the board; the reporter sees that in list_work.
+ *   closes it from the board; the reporter sees that in list_work.
+ * - A person may close any open item from the board (Mark done, Not needed with an optional reason) and undo that; only a
+ *   person signed in does, never a token or an agent. Agents end their own items with work_done as before.
  * - The log (SPEC §5.16.1): the reporter may ship what happens as lines (a command, its exit, a note, a step), at most
  *   200 a call; each line is redacted before it is stored; an item keeps its newest 5,000 lines and 2 MB, and its log
  *   goes 30 days after it ended. It is what a person watches in the job's Terminal; it runs nothing.
@@ -352,19 +354,43 @@ export class WorkBoard {
   }
 
   /**
-   * A person ends a waiting item from the board: done, or not needed (with an optional comment). It is kept in the
-   * item's history under the person's name and audited (`work.closed`); never a seat (an MCP token, Hyperhands).
+   * A person ends an open item from the board, whatever it is at (running, waiting-ci, waiting-owner, blocked): done, or
+   * not needed (with an optional comment). It is kept in the item's history under the person's name and audited
+   * (`work.closed`, with the status it had); never a seat (an MCP token, Hyperhands). The API lets only a person signed
+   * in through (the dashboard or a terminal they signed in); the reporter ends its own item with work_done as before.
    */
   close(by: string, id: number, a: { outcome?: unknown; comment?: unknown }): WorkView {
     try { refuseSeat(by, 'close work'); } catch (e) { throw new WorkError(403, (e as Error).message); }
     const cur = this.get(id, false);
-    if (cur.status !== 'waiting-owner') throw new WorkError(409, `work item ${id} is ${cur.status}, not waiting for a person: its reporter ends it`);
+    if (WORK_FINISHED.includes(cur.status)) throw new WorkError(409, `work item ${id} is ${cur.status} already`);
     const outcome = a.outcome === undefined || a.outcome === null || a.outcome === '' ? 'done' : a.outcome;
     if (outcome !== 'done' && outcome !== 'not-needed') throw new WorkError(400, 'outcome is done or not-needed');
     const comment = this.text(a.comment, 'comment', 1000);
     const progress = `${outcome === 'done' ? 'Marked done' : 'Not needed'} by ${by}${comment ? `: ${comment}` : ''}`;
     const next = this.o.store.updateWork(cur.id, { by, status: 'done', progress, ...(cur.decision ? { decision: null } : {}) })!;
-    this.o.store.audit({ actor: by, kind: 'work.closed', data: { id: cur.id, title: cur.title, outcome, from: cur.status, ...(comment ? { comment: comment.slice(0, 300) } : {}), reporter: cur.createdBy } });
+    this.o.store.audit({ actor: by, kind: 'work.closed', data: { id: cur.id, title: cur.title, outcome, from: cur.status, ...(cur.decision ? { decision: cur.decision } : {}), ...(comment ? { comment: comment.slice(0, 300) } : {}), reporter: cur.createdBy } });
+    return this.view(next);
+  }
+
+  /**
+   * Undo a person's close (the toast's Undo): the item goes back to the status it had, with its decision, while the
+   * close is still its last change. Audited `work.reopened`; never a seat.
+   */
+  reopen(by: string, id: number): WorkView {
+    try { refuseSeat(by, 'reopen work'); } catch (e) { throw new WorkError(403, (e as Error).message); }
+    const cur = this.get(id, true);
+    const last = [...(cur.history ?? [])].reverse().find((e) => e.status);
+    if (cur.status !== 'done' || !last || last.status !== 'done' || !/^(Marked done|Not needed) by /.test(last.progress ?? '')) {
+      throw new WorkError(409, `work item ${id} was not closed from the board (or it changed since): only a close by a person is undone`);
+    }
+    const row = this.o.store.auditOf(['work.closed'], { sinceMs: last.at - 60_000 }).filter((r) => (r.data as { id?: number }).id === id).at(-1);
+    const was = (row?.data ?? {}) as { from?: string; decision?: number };
+    const earlier = (cur.history ?? []).filter((e) => e.status && e !== last).at(-1)?.status;
+    const status: WorkStatus = WORK_STATUS.includes(was.from as WorkStatus) && !WORK_FINISHED.includes(was.from as WorkStatus) ? was.from as WorkStatus
+      : earlier && !WORK_FINISHED.includes(earlier) ? earlier : 'running';
+    const decision = status === 'waiting-owner' && was.decision && this.o.store.getDecision(was.decision) ? was.decision : undefined;
+    const next = this.o.store.updateWork(cur.id, { by, status, progress: `Reopened by ${by}`, ...(decision ? { decision } : {}) })!;
+    this.o.store.audit({ actor: by, kind: 'work.reopened', data: { id: cur.id, title: cur.title, status, ...(decision ? { decision } : {}), reporter: cur.createdBy } });
     return this.view(next);
   }
 

@@ -8,7 +8,7 @@
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
@@ -50,7 +50,7 @@ describe('duplicate questions', () => {
 /** A task triaged by a scripted coordinator: `rounds[i]` is the i-th triage answer; the prompts are kept. */
 function world(rounds: Partial<TriageAnswer>[]) {
   const cat = loadCatalogue(EXAMPLES);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const prompts: string[] = [];
   let n = 0;
   const model = new ScriptedModel({

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { A2aClient, Operator, ScriptedModel, type A2aFetch } from '../src/index.js';
 
 const CARD = 'http://kagent-controller.kagent:8083/api/a2a/kagent/cluster-reader/.well-known/agent-card.json';
@@ -60,7 +60,7 @@ describe('an agent asks kagent', () => {
       const cat = loadCatalogue(dir);
       expect(cat.invalid).toEqual([]);
       const k = kagent(Array.from({ length: 9 }, () => ({ result: said('all pods run') })));
-      const store = new SqliteStateStore(':memory:');
+      const store = memState();
       const names: string[][] = [];
       const model = new ScriptedModel({
         structured: {

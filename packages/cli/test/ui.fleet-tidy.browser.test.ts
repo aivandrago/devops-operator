@@ -63,7 +63,11 @@ describe.runIf(!!PW)('Infrastructure tidy: no task counts on its pages; the Dash
         await page.waitForSelector(`[data-set-item="infrastructure/${item}"][aria-current=page]`);
         await page.waitForSelector(ready);
         expect(await page.textContent('.sg-main'), item).not.toMatch(/\d+ tasks? (failed|done|asking the requester|executing)|\bno tasks\b/);
-        if (item === 'operators') expect(await page.textContent('[data-infra-sub=operators]')).toMatch(/operators? on/);
+        // no intro sentence on these pages (owner 2026-12-30); Operators keeps a quiet count of those on by its title
+        expect(await page.locator('[data-infra-sub]').count(), item).toBe(0);
+        expect(await page.textContent('.sg-main'), item).not.toMatch(/A tile opens its details|task slots in use|dop knows\. A name opens/);
+        if (item === 'operators') expect(Number(await page.getAttribute('[data-set-n]', 'data-set-n'))).toBeGreaterThan(0);
+        if (item === 'workers') expect(await page.textContent('[data-set-meta]')).toMatch(/\d+ running/);
         if (SHOTS && item === 'servers') await page.screenshot({ path: join(SHOTS, 'after-all.png') });
       }
 

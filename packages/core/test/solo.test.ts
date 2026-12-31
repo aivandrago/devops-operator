@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, Settings, checkSolo, soloState, stepAt, totp, type Runner, type Script, type SoloApproval } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -21,8 +21,8 @@ const script: Script = {
 function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-solo-'));
   cpSync(EXAMPLES, dir, { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'Plan: 0 to add, 1 to change, 0 to destroy.', stderr: '', truncated: false, timedOut: false, ms: 1 });
   let op: Operator | undefined;
   const settings = new Settings({

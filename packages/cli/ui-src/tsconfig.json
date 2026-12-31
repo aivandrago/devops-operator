@@ -1,0 +1,25 @@
+// The dashboard's TypeScript (packages/cli/ui-src/<name>.ts), built by `tsc -b` into packages/cli/ui/<name>.js: the
+// same classic script the page loads by that name (one global scope, no modules), types taken out. The build only
+// transpiles (noCheck; noResolve: a type taken from core in ui-src/api.d.ts is not followed into core's files);
+// packages/cli/test/ui-types.test.ts type-checks every UI file, the page's JavaScript included.
+// tsc -b trusts its build info (../dist/ui-src.tsbuildinfo), not the built files: after a branch switch that removed
+// one, `npx tsc -b --force packages/cli/ui-src` writes them again.
+{
+  "compilerOptions": {
+    "composite": true,
+    "noCheck": true,
+    "target": "ES2023",
+    "module": "preserve",
+    "noResolve": true,
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "rootDir": ".",
+    "outDir": "../ui",
+    "declarationDir": "../dist/ui-types",
+    "tsBuildInfoFile": "../dist/ui-src.tsbuildinfo",
+    "removeComments": false,
+    "sourceMap": false,
+    "skipLibCheck": true
+  },
+  "include": ["*.ts"]
+}

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ChatService, KnowledgeChat, KnowledgeView, Operator, ScriptedModel, type FactAction } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -27,7 +27,7 @@ function world(answer: (system: string, prompt: string) => Answer = () => ({ ans
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   let now = Date.parse('2026-12-21T10:00:00Z');
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   const k = store.knowledge('acme');
   const anna = { kind: 'person' as const, by: 'anna' };
   const f = {

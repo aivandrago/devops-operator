@@ -21,19 +21,19 @@ spec:
 #   models:
 #     localOnly: false                    # true: no prompt ever goes to Claude or another model outside your network
 #     routes:
-#       learn:        [local/qwen2.5:7b-instruct, claude-haiku-5-5]    # first that answers is used
-#       wording:      [local/qwen2.5:7b-instruct, claude-haiku-5-5]
+#       learn:        [local/qwen2.5:7b-instruct, claude-opus-5-6]    # first that answers is used
+#       wording:      [local/qwen2.5:7b-instruct, claude-opus-5-6]
 #       review:       [local/qwen2.5:7b-instruct]
 #       slack-sort:   [local/qwen2.5:7b-instruct]
-#       triage:       [claude-opus-5-5]
-#       execute:      [claude-sonnet-5-5]
-#       "agent:cluster-chat": [local/qwen2.5:32b-instruct, claude-sonnet-5-5]
+#       triage:       [claude-opus-5-6]
+#       execute:      [claude-opus-5-6]
+#       "agent:cluster-chat": [local/qwen2.5:32b-instruct, claude-opus-5-6]
 #
-# Or name the model in a ModelConfig (spec.model: local/qwen2.5:7b-instruct, spec.fallback: [claude-haiku-5-5]) and give
+# Or name the model in a ModelConfig (spec.model: local/qwen2.5:7b-instruct, spec.fallback: [claude-opus-5-6]) and give
 # it to an Agent, or set spec.context.learning.model of the Workspace to local/qwen2.5:7b-instruct.
 apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ModelConfig
 metadata: { name: local-small, workspace: acme }
 spec:
   model: local/qwen2.5:7b-instruct
-  fallback: [claude-haiku-5-5]
+  fallback: [claude-opus-5-6]

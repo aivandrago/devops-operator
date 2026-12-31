@@ -6,14 +6,16 @@
  *   would need a person still stops for one, so the approval path is exercised end to end.
  * - Every step runs at most once (claim with lease + fencing); spend is recorded; a quota refusal parks the task.
  */
+import { capText } from './jira.js';
 import { assembleSkills, skillBudget } from './team-repos.js';
 import type { Agent, Catalogue, ModelConfig, Playbook, Policy, ToolServer, Workspace } from '@devops-operator/resources';
 import { Estimates, playbookEstimate } from './estimates.js';
 import { builtinX, decide, decideTier, splitCommand, type Call, type Decision } from '@devops-operator/policy';
-import type { ClusterChange, KnowledgeStore, Plan, PlanStep, StateStore, StepCheckout, StepOutput, StepRun, Task, Tier } from '@devops-operator/state';
+import type { AuditRow, ClusterChange, KnowledgeStore, Plan, PlanStep, StateStore, StepCheckout, StepOutput, StepRun, Task, Tier } from '@devops-operator/state';
+import { auditKinds } from './audit-scan.js';
 import { tokensOf } from '@devops-operator/state';
-import { agentGitSignIn, globMatch, gitScopeRefused, type Credential, type GitHost, type GitSignIn } from '@devops-operator/resources';
-import { randomUUID } from 'node:crypto';
+import { agentGitSignIn, globMatch, gitScopeRefused, isBuiltinPlaybook, type Credential, type GitHost, type GitSignIn } from '@devops-operator/resources';
+import { createHash, randomUUID } from 'node:crypto';
 import { changeServer, makeChange, planChange, type ChangeInput, type ChangeRun } from './cluster-changes.js';
 import { makeSettingsChange, type SettingsPlan } from './operator-settings.js';
 import { NEEDS_PERSON, diagnose, tail, type Diagnosis, type Failure } from './diagnose.js';
@@ -39,16 +41,18 @@ import { workPath, type Grant, type WorkerPool } from './worker.js';
 import { taskEgress } from './egress.js';
 import { sortTags, themesOf } from './themes.js';
 import { draftMissing, draftTools, fileSummary, MAX_CHANGE_FILE, sizeText, type Draft } from './outputs.js';
-import { githubWriter, giteaWriter, type VcsFetch, type VcsWriter } from './vcs.js';
+import { githubWriter, giteaWriter, resolveBase, type VcsFetch, type VcsWriter } from './vcs.js';
 import { repoAllowed, type GiteaLogin } from './gitea.js';
-import { checkRef, downloadArchive, readArchive, writeTar, CHECKOUT_MAX_BYTES, CHECKOUT_MAX_FILES, DEFAULT_BRANCH_NAMES, type CheckoutFetch } from './checkout.js';
+import { checkRef, downloadArchive, isDefaultBranchName, readArchive, resolveRef, writeTar, CHECKOUT_MAX_BYTES, CHECKOUT_MAX_FILES, type CheckoutFetch } from './checkout.js';
 import { planSchema, reportSchema, triageSchema, TRIAGE_WHY_MAX, type PlanAnswer, type ReportAnswer, type TriageAnswer } from './schemas.js';
 import { asksSame, dedupeQuestions } from './question-dedupe.js';
 import { intakeOfSource, offerFor, offerText, OPS_PLAYBOOK_HINT, OPS_SOURCE } from './fit.js';
 import { fallbacksOf, NEEDS_PLAYBOOK_ACTIONS, pickFallback } from './fallback.js';
 import { QuestionReminders } from './question-reminders.js';
 import { STEP_RESULT_NOTE, judgeStep, stepResultTool, trackCalls } from './step-result.js';
+import { taskReadTools } from './task-read.js';
 import { KnowledgeTree, assembleKnowledge, knowledgeBudget, knowledgeTools, narrowAgent, resolveTaskService, scopesOf, taskService, type Assembled } from './knowledge.js';
+import { knowledgeBoost, recordKnowledgeUsed } from './knowledge-used.js';
 import { agentReadsInternal } from './knowledge-repos.js';
 import { refuseSeat } from './seats.js';
 import { READ_CAP, readSlice, replaceOnce, searchHits, wholeNumber } from './file-tools.js';
@@ -202,8 +206,47 @@ export function stepModelGate(gate: Gate): Gate {
 /** The longest ticket text a step or the check reads: the request, not a document. */
 const STEP_TICKET_CHARS = 8000;
 
+/** The step name of a pause before the check (a plan step may be called "verify"). */
+export const PAUSE_CHECK = '(the check)';
+/** How long a paused step waits for Resume before it goes on by itself (the watch's deadline). */
+const PAUSE_MAX_MS = 30 * 24 * 3_600_000;
+/** What the agent's tool call gets while a person has paused its task. */
+export const PAUSE_REFUSAL = 'A person paused this step. End your turn now: call no more tools and do not report an outcome. Your work so far is kept, and you go on from here when they resume it.';
+
+export class PauseError extends Error {
+  readonly status = 409;
+}
+
+/** The states a person may write to the agent in (a running step, the check, a task that waits). */
+const MESSAGE_STATES = ['Executing', 'Verifying', 'Waiting'];
+/** The longest message to the agent. */
+export const MESSAGE_MAX = 4000;
+
 /** A task moved to Blocked because its task or daily budget was spent (overBudget's words). */
 export const BUDGET_SPENT = /^(task|daily) budget of \$[\d.]+ is spent$/;
+
+/**
+ * The step of a plan that concluded nothing needs to change (step_result noChange, with outcome done), and its reason.
+ * A structured flag the agent set: never guessed from its words.
+ */
+export function noChangeOf(steps: { step: string; state: string; result?: unknown }[]): { step: string; reason: string } | undefined {
+  for (const s of steps) {
+    const r = s.result as { noChange?: boolean; reason?: string; text?: string; after?: string } | undefined;
+    if (s.state === 'done' && r && typeof r === 'object' && r.noChange === true) return { step: s.step, reason: String(r.reason || r.text || 'nothing to change').replace(/\s+/g, ' ').slice(0, 300) };
+  }
+  return undefined;
+}
+/**
+ * A step that writes a change (a cluster change, commands, an output, a pull request it must open, a write tier). A
+ * comment for the ticket is not: it still says what was found, "no change needed" included.
+ */
+export const writesSomething = (s: PlanStep): boolean => s.output?.kind !== 'comment' && s.expects !== 'comment' && !!(s.output || s.change || s.run || s.expects === 'pull-request' || s.tier !== 'R');
+
+/** keepEdits: at most this many changed files and bytes kept a folder when a task's worker goes. */
+const KEEP_FILES = 200;
+const KEEP_BYTES = 2 * 1024 * 1024;
+/** The changes of one folder kept when a worker went (audit row work.kept). */
+interface KeptEdits { at: number; commit: string; files: { path: string; content: string }[]; deleted: string[]; left?: { path: string; why: string }[]; step: string }
 
 export class Operator {
   private readonly owner: string;
@@ -212,6 +255,9 @@ export class Operator {
   private readonly now: () => number;
   /** The screen of each task's worker (SPEC §5.13): what it and its agent did, redacted, for the dashboard. */
   readonly sessions: SessionLog;
+
+  /** Whether this operator runs commands in workers (else it plans only); Health shows it (SPEC §5.22.4). */
+  get hasWorkers(): boolean { return !!this.o.workers; }
 
   constructor(private readonly o: OperatorOptions) {
     this.owner = o.owner ?? `core-${process.pid}`;
@@ -247,6 +293,12 @@ export class Operator {
     return tools.map((t) => ({
       ...t,
       run: async (i, signal) => {
+        // a person paused the task: the agent ends its turn (cooperative; nothing waits inside the call)
+        if (this.isPaused(key)) {
+          this.pauseHit.add(`${key}#${step}`);
+          this.sessions.denied(key, step, t.name, 'paused by a person: the agent ends its turn');
+          return { text: PAUSE_REFUSAL, isError: true };
+        }
         const t0 = this.now();
         const ref = this.sessions.toolCall(key, step, t.name, i);
         try {
@@ -259,6 +311,23 @@ export class Operator {
         }
       },
     }));
+  }
+
+  /**
+   * A coordinator call (triage, plan, report) on the session screen: a line as it starts, then a summary of the answer
+   * and what it cost. These calls have no tools; before this the screen showed nothing until the first step.
+   */
+  private async screenCall<T extends { usage: Usage }>(key: string, stage: 'triage' | 'plan' | 'report', model: string, what: string, call: () => Promise<T>, summary: (r: T) => string): Promise<T> {
+    this.sessions.note(key, stage, 'note', `${stage}: ${what} · ${model}`, { stage, phase: 'start', model });
+    let r: T;
+    try { r = await call(); } catch (e) {
+      this.sessions.note(key, stage, 'note', `${stage} failed: ${(e as Error).message.slice(0, 300)}`, { stage, phase: 'end', error: true });
+      throw e;
+    }
+    let said = '';
+    try { said = summary(r).replace(/\s+/g, ' ').trim().slice(0, 600); } catch { /* the cost alone */ }
+    this.sessions.note(key, stage, 'note', `${stage} answered${said ? `: ${said}` : ''} · $${r.usage.costUsd.toFixed(4)}`, { stage, phase: 'end', costUsd: r.usage.costUsd, ...(r.usage.model ? { model: r.usage.model } : {}) });
+    return r;
   }
 
   // ---------------------------------------------------------------- resources
@@ -306,12 +375,13 @@ export class Operator {
   }
 
   /** The knowledge a step gets, cut to the budget. Empty without a knowledge store. */
-  private knowledgeFor(key: string, query: string, agent: Agent['spec'] | undefined, agentName?: string): { a?: Assembled; tree: KnowledgeTree; service?: string } {
+  private knowledgeFor(key: string, query: string, agent: Agent['spec'] | undefined, agentName?: string, tools = true): { a?: Assembled; tree: KnowledgeTree; service?: string } {
     const tree = new KnowledgeTree(this.o.catalogue, this.o.workspace, this.o.knowledge);
     const service = this.serviceOfTask(key);
     if (!this.o.knowledge) return { tree, ...(service ? { service } : {}) };
     const scopes = { ...scopesOf(tree, key, service, agent?.memory?.read), internal: agentReadsInternal(this.o.catalogue, this.o.workspace, agentName) };
-    const a = assembleKnowledge({ tree, know: this.o.knowledge, scopes, query, budget: knowledgeBudget(this.o.catalogue, this.o.workspace) });
+    // triage and plan have no tools: their header does not offer search_knowledge; Done tasks' citations rank (knowledge-used.ts)
+    const a = assembleKnowledge({ tree, know: this.o.knowledge, scopes, query, budget: knowledgeBudget(this.o.catalogue, this.o.workspace), boost: knowledgeBoost(this.o.store, this.o.knowledge), ...(tools ? {} : { tools: false }) });
     // the team's skills from its repository, under their own budget, cited S<n> (SPEC §5.20.4)
     const sk = assembleSkills({ know: this.o.knowledge, nodes: [...scopes.own, ...scopes.ancestors], query, budget: skillBudget(this.o.catalogue, this.o.workspace) });
     if (sk.items.length) {
@@ -356,7 +426,7 @@ export class Operator {
   heard(c: { key: string; id: string; author: string; text: string; at: number; edited?: number }, source: string): boolean {
     const version = c.edited ? `${c.id}@${c.edited}` : c.id;
     if (this.o.store.auditOf(['ticket.comment'], { task: c.key }).some((r) => (r.data as { version?: string }).version === version)) return false;
-    this.o.store.audit({ task: c.key, actor: source, kind: 'ticket.comment', data: { id: c.id, version, author: c.author, at: c.at, text: this.redact(c.text).slice(0, 4000) } });
+    this.o.store.audit({ task: c.key, actor: source, kind: 'ticket.comment', data: { id: c.id, version, author: c.author, at: c.at, text: capText(this.redact(c.text)) } });
     return true;
   }
 
@@ -461,7 +531,7 @@ export class Operator {
         : `no playbook can be offered for this ticket, and no agent a built-in fallback could run with. ${offerText(offer)}`;
       return this.needsPlaybook(key, 'core', reason);
     }
-    const tk = this.knowledgeFor(key, `${ticket.title}\n${ticket.body ?? ''}`, coord, this.o.coordinator ?? 'coordinator');
+    const tk = this.knowledgeFor(key, `${ticket.title}\n${ticket.body ?? ''}`, coord, this.o.coordinator ?? 'coordinator', false);
     const tSystem = [this.system(this.o.coordinator ?? 'coordinator', 'You triage infrastructure tickets for a DevOps team. Pick the playbook that fits from the list (only these can work for this ticket\'s source), the environment, the inputs the ticket states, and ask only for what is missing: never ask what the knowledge given here already answers (the answers people gave to earlier questions are saved there), use it. Ask each missing thing once: never two questions about the same thing, and a missing input of the playbook in its own words. Fill the inputs of the playbook you pick under the names listed with it, exactly; put a required input in plain words when the ticket gives it in other words.'), tk.a?.text ?? ''].filter(Boolean).join('\n\n');
     // the earlier round (SPEC §5.6.20): its questions, so numbered answers read right, and what was sent open
     const oa = this.openAnswers(key);
@@ -469,19 +539,19 @@ export class Operator {
     const earlierQ = oa.asked.length ? `Your earlier questions to the requester (the numbers their answers use): ${oa.asked.map((x, i) => `${i + 1}. ${safeQ(x)}`).join(' ')}` : '';
     const decideQ = oa.decide.length ? `The requester left these to you (dop decides): ${oa.decide.map((x) => `"${safeQ(x)}"`).join('; ')}. Do not ask them again: pick the safest reasonable choice that fits the ticket and the knowledge (fill the input when it is one; steps that change anything still wait for a person's approval), and state each choice in assumptions as "<the question>: <what you chose and why>".` : '';
     const laterQ = oa.later.length ? `The requester answers these later: ${oa.later.map((x) => `"${safeQ(x)}"`).join('; ')}. Go on without them where you can; ask one again only when the task cannot go on without it.` : '';
-    const tPrompt = [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', earlierQ, this.said(key), decideQ, laterQ,
+    const tPrompt = [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', earlierQ, this.said(key), this.takeMessages(key, 'triage', 'prompt') ?? '', decideQ, laterQ,
       offer.offered.length ? `Playbooks: ${offer.offered.map((p) => playbookLine(p, this.spec<Playbook['spec']>('Playbook', p))).join('; ')}` : '',
       fallbacks.length ? `Built-in fallbacks, read first (pick one only when none of the playbooks above fits; "answer" for a question, "investigate" when the cause is unknown, a runbook for its alert): ${fallbacks.map((p) => playbookLine(p, this.spec<Playbook['spec']>('Playbook', p))).join('; ')}` : '',
       `Themes (tag the ticket with 1 to 3 of these): ${themes.join('; ')}`].filter(Boolean).join('\n\n');
     this.recordContext(key, { step: 'triage', role: 'triage', system: tSystem, ticket: `Ticket ${t.key}: ${ticket.title}\n\n${ticket.body ?? ''}`, prompt: tPrompt, tools: [], ...(tk.a ? { a: tk.a } : {}), ...(tk.service ? { service: tk.service } : {}) });
-    const r = await this.o.model.structured<TriageAnswer>({
+    const r = await this.screenCall(key, 'triage', this.modelOf(coord), `picks the playbook from ${playbooks.length} offered`, () => this.o.model.structured<TriageAnswer>({
       role: 'triage',
       agent: this.o.coordinator ?? 'coordinator',
       model: this.modelOf(coord),
       system: tSystem,
       prompt: tPrompt,
       schema: triageSchema(playbooks, envs, themes),
-    });
+    }), (x) => `playbook ${x.value.playbook}, environment ${x.value.environment}${x.value.questions?.length ? `, ${x.value.questions.length} question(s)` : ''}${x.value.why ? `; ${this.redact(String(x.value.why))}` : ''}`);
     this.spend(key, r.usage, 'triage');
     const a = r.value;
     // why it chose this playbook (one sentence, redacted): the task page, MCP get_task and task_status show it
@@ -686,11 +756,11 @@ export class Operator {
     const pb = this.spec<Playbook['spec']>('Playbook', t.playbook);
     const coord = this.agent(this.o.coordinator ?? 'coordinator');
     const ticket = this.ticketText(key);
-    const pk = this.knowledgeFor(key, `${ticket.title}\n${ticket.body ?? ''}\n${pb.steps.map((s) => s.do).join('\n')}`, coord, this.o.coordinator ?? 'coordinator');
+    const pk = this.knowledgeFor(key, `${ticket.title}\n${ticket.body ?? ''}\n${pb.steps.map((s) => s.do).join('\n')}`, coord, this.o.coordinator ?? 'coordinator', false);
     const pSystem = [this.system(this.o.coordinator ?? 'coordinator', 'You write the plan for a playbook. Fill in each step for this ticket; never add, drop or reorder steps.'), pk.a?.text ?? ''].filter(Boolean).join('\n\n');
     const pPrompt = [`Ticket ${t.key}: ${ticket.title}`, ticket.body ?? '', this.said(key), `Environment: ${t.env ?? 'unknown'}`, `Playbook ${t.playbook}:`, ...pb.steps.map((s) => `- ${s.id}: ${s.do}`)].join('\n');
     this.recordContext(key, { step: 'plan', role: 'plan', system: pSystem, ticket: `Ticket ${t.key}: ${ticket.title}\n${ticket.body ?? ''}`, prompt: pPrompt, tools: [], ...(pk.a ? { a: pk.a } : {}), ...(pk.service ? { service: pk.service } : {}) });
-    const r = await this.o.model.structured<PlanAnswer>({
+    const r = await this.screenCall(key, 'plan', this.modelOf(coord), `fills in the ${pb.steps.length} step(s) of ${t.playbook}`, () => this.o.model.structured<PlanAnswer>({
       role: 'plan',
       agent: this.o.coordinator ?? 'coordinator',
       ...(t.playbook ? { playbook: t.playbook } : {}),
@@ -698,7 +768,7 @@ export class Operator {
       system: pSystem,
       prompt: pPrompt,
       schema: planSchema(pb.steps.map((s) => s.id)),
-    });
+    }), (x) => `${x.value.steps.length} step(s): ${x.value.steps.map((st) => st.id).join(', ')}${x.value.risks?.length ? `; risks: ${this.redact(x.value.risks.join('; '))}` : ''}`);
     this.spend(key, r.usage, 'plan');
     const detail = new Map(r.value.steps.map((s) => [s.id, s.detail]));
     // tiers and order are the playbook's; the model only adds detail
@@ -709,6 +779,14 @@ export class Operator {
       if (s.change) Object.assign(step, await this.planStepChange(key, s.change, step));
       if (s.output) step.output = this.planStepOutput(key, s.output);
       if (s.checkout) step.checkout = this.planStepCheckout(key, s.checkout);
+      // the built-in investigate and answer read the repository the task is about: a read-only checkout of it in the
+      // first step, when the ticket names one and the agent signs in to its host (else they read with their tools)
+      else if (!steps.length && (t.playbook === 'investigate' || t.playbook === 'answer') && isBuiltinPlaybook(t.playbook) && !this.playbooks().includes(t.playbook)) {
+        const c = this.taskRepoCheckout(key);
+        if (c) step.checkout = c;
+      }
+      // the plan names a branch the host has: checked now, not first when the step runs
+      if (step.checkout) step.checkout = await this.verifyPlannedRef(key, s.id, step.checkout);
       if (s.runBy === 'core' && s.run) step.run = planStepRun(s.run, s.credential);
       if (s.expects) step.expects = s.expects;
       steps.push(step);
@@ -848,6 +926,71 @@ export class Operator {
     return { ...out, repo, ...(ref ? { ref } : {}), ...(why ? { error: why } : {}) };
   }
 
+  /** The repository a task is about: its `repo` input, an owner/name `target`, its key (owner/name#n) or the one it follows up. */
+  private taskRepo(key: string): string | undefined {
+    const OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+    const triage = this.o.store.auditOf(['triage'], { task: key }).at(-1)?.data as { inputs?: { name: string; value: string }[] } | undefined;
+    const input = (n: string) => (triage?.inputs ?? []).find((i) => i.name === n)?.value.trim();
+    const fromKey = (k: string | undefined) => /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#\d+$/.exec(k ?? '')?.[1];
+    const followed = (this.o.store.auditOf(['triage.picked'], { task: key }).at(-1)?.data as { followUpOf?: string } | undefined)?.followUpOf;
+    return [input('repo'), input('target'), fromKey(key), fromKey(followed)].find((r): r is string => !!r && OWNER_NAME.test(r));
+  }
+
+  /**
+   * A read-only checkout of the task's repository for a built-in fallback, through the agent's own sign-in: the host of
+   * the ticket's intake first, else Gitea, then GitHub. Undefined when the task names no repository or the agent has no
+   * sign-in that may read it (the step then reads with its tools, as before).
+   */
+  private taskRepoCheckout(key: string): StepCheckout | undefined {
+    // a checkout goes into a worker: an install that runs commands on the core host gets none
+    if (!this.o.workers) return undefined;
+    const repo = this.taskRepo(key);
+    if (!repo) return undefined;
+    const type = (this.intakeOf(key)?.spec as { type?: string } | undefined)?.type;
+    const hosts: GitHost[] = type === 'github' ? ['github', 'gitea'] : ['gitea', 'github'];
+    for (const host of hosts) {
+      if ('error' in this.inheritedSignIn(key, host)) continue;
+      const c = this.planStepCheckout(key, { host, repo, dir: 'repo' });
+      if (!c.error) return c;
+    }
+    return undefined;
+  }
+
+  /** Core's sign-in for a checkout: the Gitea address and token, or a GitHub token (and the API address of tests). */
+  private async checkoutLogin(key: string, stepId: string, c: StepCheckout, repo: string): Promise<{ url?: string; token: string }> {
+    if (c.host === 'gitea') {
+      const get = this.o.vcs?.gitea ?? this.o.reads?.gitea;
+      if (!get) throw new Error('this install has no stored connections, so it cannot read Gitea');
+      const l = get(c.credential, `checkout in step ${stepId} of ${key}`);
+      if (!repoAllowed(l.repositories, repo)) throw new Error(`${repo} is not in the repositories of ${c.credential} (${l.repositories.join(', ')})`);
+      return { url: l.url, token: l.token };
+    }
+    const token = await this.githubToken(c.credential, key, stepId);
+    return { ...(this.o.vcs?.githubApi ? { url: this.o.vcs.githubApi } : {}), token };
+  }
+
+  /**
+   * A planned checkout that names a branch (not "main" or "master": those are the default branch when it runs) must
+   * name one the host has. Read with the step's sign-in, twice when not found; a ref that is not there becomes the
+   * step's error, which names the default branch. When the host cannot be asked now (no workers, no sign-in, no
+   * answer) the plan stays as it is: the checkout checks again when the step runs.
+   */
+  private async verifyPlannedRef(key: string, stepId: string, c: StepCheckout): Promise<StepCheckout> {
+    if (c.error || !c.repo || !c.ref || c.pullRequest || isDefaultBranchName(c.ref) || !this.o.workers) return c;
+    try {
+      const login = await this.checkoutLogin(key, stepId, c, c.repo);
+      this.redact.add(login.token);
+      const f = this.o.checkout?.fetch ?? this.o.vcs?.fetch;
+      await resolveRef({ host: c.host, ...login, repo: c.repo, ref: c.ref, ...(f ? { fetch: f } : {}), signal: AbortSignal.timeout(30_000) });
+      return c;
+    } catch (e) {
+      if (!(e as { notFound?: boolean }).notFound) return c;
+      const error = this.redact((e as Error).message);
+      this.o.store.audit({ task: key, actor: 'core', kind: 'plan.ref.missing', data: { step: stepId, repo: c.repo, ref: c.ref, error } });
+      return { ...c, error };
+    }
+  }
+
   /**
    * Download the step's repository with core's token and put its files into the task's worker. The token stays in
    * core: the worker gets a tar core made (plain files, no .git, no credential files) through stdin. Read only, so it
@@ -857,44 +1000,112 @@ export class Operator {
     const c = step.checkout!;
     const repo = c.repo!;
     if (!this.o.workers) throw new Error('a checkout needs workers: this install runs commands on the core host');
+    // the edits kept when the worker went (keepEdits) are of one commit: the step's own checkout takes that commit again
+    const kept = this.keptEdits(key, c.dir);
+    if (!pin && kept && !c.pullRequest) pin = kept.commit;
     let ref = pin ?? c.ref;
     if (c.pullRequest && !pin) {
       const pr = this.o.store.auditOf(['pr.opened'], { task: key }).map((r) => r.data as { repo?: string; branch?: string }).filter((d) => d.repo?.toLowerCase() === repo.toLowerCase()).at(-1);
       if (!pr?.branch) throw new Error(`no pull request of ${repo} was opened in this task`);
       ref = pr.branch;
     }
-    let url: string | undefined;
-    let token: string;
-    if (c.host === 'gitea') {
-      const get = this.o.vcs?.gitea ?? this.o.reads?.gitea;
-      if (!get) throw new Error('this install has no stored connections, so it cannot read Gitea');
-      const l = get(c.credential, `checkout in step ${step.id} of ${key}`);
-      if (!repoAllowed(l.repositories, repo)) throw new Error(`${repo} is not in the repositories of ${c.credential} (${l.repositories.join(', ')})`);
-      url = l.url;
-      token = l.token;
-    } else {
-      token = await this.githubToken(c.credential, key, step.id);
-      url = this.o.vcs?.githubApi;
-    }
+    const { url, token } = await this.checkoutLogin(key, step.id, c, repo);
     const why = this.repoRefused(c, repo);
     if (why) throw new Error(why);
     this.redact.add(token);
     const limits = { maxBytes: this.o.checkout?.maxBytes ?? CHECKOUT_MAX_BYTES, maxFiles: this.o.checkout?.maxFiles ?? CHECKOUT_MAX_FILES };
     const f = this.o.checkout?.fetch ?? this.o.vcs?.fetch;
-    // "main" or "master" from a ticket that does not know the repository's own name for it: its default branch
-    const orDefault = !pin && !c.pullRequest && !!ref && DEFAULT_BRANCH_NAMES.includes(ref);
+    // "main" or "master" from a ticket that does not know the repository's own name for it: always its default branch
+    // as the host reports it, also when an old branch of that name is still there
+    const orDefault = !pin && !c.pullRequest && isDefaultBranchName(ref);
     const dl = await downloadArchive({ host: c.host, ...(url ? { url } : {}), token, repo, ...(ref ? { ref } : {}), ...(f ? { fetch: f } : {}), signal, maxBytes: limits.maxBytes, ...(orDefault ? { orDefault } : {}) });
     const tree = readArchive(dl.gz, limits);
     await this.o.workers.putTree(key, c.dir, writeTar(tree.files));
+    const mine = this.made.get(key) ?? new Map();
+    mine.set(c.dir, { repo, commit: dl.commit, step: step.id, sums: new Map(tree.files.map((x) => [x.path, createHash('sha256').update(x.data).digest('hex')])) });
+    this.made.set(key, mine);
     const skipped = { ...(tree.skipped.secret.length ? { secret: tree.skipped.secret.slice(0, 50) } : {}), ...(tree.skipped.links ? { links: tree.skipped.links } : {}), ...(tree.skipped.git ? { git: tree.skipped.git } : {}) };
     this.o.store.audit({ task: key, actor: 'core', kind: 'repo.checkout', data: { step: step.id, host: c.host, repo, ref: dl.ref, commit: dl.commit, dir: c.dir, files: tree.files.length, bytes: tree.bytes, ...(dl.missing ? { missing: dl.missing } : {}), ...(pin ? { again: true } : {}), ...(Object.keys(skipped).length ? { skipped } : {}) } });
     this.sessions.note(key, step.id, 'checkout', `${repo} at ${dl.ref} (commit ${dl.commit.slice(0, 12)}) into ${c.dir}/: ${tree.files.length} files, ${tree.bytes} bytes`, { repo, ref: dl.ref, commit: dl.commit, dir: c.dir, files: tree.files.length, bytes: tree.bytes });
+    const back = kept ? await this.putEditsBack(key, step.id, c.dir, dl.commit, kept) : '';
     return [
-      dl.missing ? `${repo} has no branch ${dl.missing}, so core took its default branch ${dl.ref}.` : '',
+      dl.missing ? `${dl.missing} is not the default branch of ${repo}: core took its default branch ${dl.ref}.` : '',
       `Core checked out ${repo} at ${dl.ref} (commit ${dl.commit.slice(0, 12)}) into your work folder: ${c.dir}/ (${tree.files.length} files, /work/${c.dir}).`,
       'Read and change it with list_files, find_in_files, read_file, edit_file and write_file; run commands in it with dir set to that folder. It has no .git and no credentials: nothing you change leaves the worker except through a step output core writes.',
       tree.skipped.secret.length ? `Left out as files that hold credentials by their name: ${tree.skipped.secret.slice(0, 20).join(', ')}.` : '',
+      dl.defaultBranch ? `The default branch of ${repo} is ${dl.defaultBranch}: a pull request goes into it unless the ticket names another existing branch.` : '',
+      back,
     ].filter(Boolean).join(' ');
+  }
+
+  /**
+   * The worker of a blocked, failed or stopped task goes, and with it what the agent changed in a checkout (#365 put
+   * back only the commit; repro MCP-12, MCP-22). Before it goes core keeps those changes: every file that differs from
+   * what core checked out, new ones too, and the ones deleted, as one audit row `work.kept` per folder (no state schema
+   * change). A retried step checks that commit out again and core puts them back (`work.restored`). Text files only, at
+   * most KEEP_FILES files and KEEP_BYTES bytes a folder; a file that looks like it holds a secret is never kept.
+   */
+  private async keepEdits(key: string, why: string): Promise<void> {
+    const w = this.o.workers;
+    const mine = this.made.get(key);
+    this.made.delete(key);
+    if (!w || !mine || !w.has(key)) return;
+    for (const [dir, m] of mine) {
+      try {
+        const now = await w.sumFiles(key, dir);
+        const changed = [...now].filter(([p, h]) => m.sums.get(p) !== h).map(([p]) => p).sort();
+        const deleted = [...m.sums.keys()].filter((p) => !now.has(p)).sort();
+        if (!changed.length && !deleted.length) continue;
+        const files: { path: string; content: string }[] = [];
+        const left: { path: string; why: string }[] = [];
+        let bytes = 0;
+        for (const path of changed) {
+          if (files.length >= KEEP_FILES) { left.push({ path, why: `more than ${KEEP_FILES} files changed` }); continue; }
+          const r = await w.readFile(key, `${dir}/${path}`, KEEP_BYTES).catch(() => undefined);
+          if (!r || r.truncated || bytes + Buffer.byteLength(r.text) > KEEP_BYTES) { left.push({ path, why: 'too large to keep' }); continue; }
+          if (r.text.includes('\u0000') || r.text.includes('\ufffd')) { left.push({ path, why: 'not a text file' }); continue; }
+          if (this.redact(r.text) !== r.text) { left.push({ path, why: 'it looks like it holds a secret' }); continue; }
+          bytes += Buffer.byteLength(r.text);
+          files.push({ path, content: r.text });
+        }
+        this.o.store.audit({ task: key, actor: 'core', kind: 'work.kept', data: { dir, repo: m.repo, commit: m.commit, step: m.step, why, files, deleted, ...(left.length ? { left } : {}), bytes } });
+      } catch (e) {
+        this.o.store.audit({ task: key, actor: 'core', kind: 'work.kept', data: { dir, repo: m.repo, commit: m.commit, step: m.step, why, files: [], deleted: [], error: this.redact((e as Error).message).slice(0, 300) } });
+      }
+    }
+  }
+
+  /** The changes kept for a folder that no new checkout has put back yet (keepEdits), or undefined. */
+  private keptEdits(key: string, dir: string): KeptEdits | undefined {
+    const rows = this.o.store.auditOf(['work.kept', 'work.restored'], { task: key }).filter((r) => (r.data as { dir?: string }).dir === dir);
+    const last = rows.at(-1);
+    if (!last || last.kind !== 'work.kept') return undefined;
+    const d = last.data as { commit: string; files: { path: string; content: string }[]; deleted: string[]; left?: { path: string; why: string }[]; step: string };
+    if (!d.files.length && !d.deleted.length) return undefined;
+    return { at: last.at, ...d };
+  }
+
+  /** Put the kept changes back into a fresh checkout of the same commit; what the agent is told. */
+  private async putEditsBack(key: string, step: string, dir: string, commit: string, k: KeptEdits): Promise<string> {
+    const w = this.o.workers!;
+    if (k.commit !== commit) {
+      this.o.store.audit({ task: key, actor: 'core', kind: 'work.restored', data: { dir, step, from: k.at, files: 0, deleted: 0, skipped: `the checkout is commit ${commit.slice(0, 12)}, the changes were made on ${k.commit.slice(0, 12)}` } });
+      return `The changes earlier steps made in ${dir}/ were made on commit ${k.commit.slice(0, 12)}, not this one: core did not put them back; make them again if this step needs them.`;
+    }
+    try {
+      for (const f of k.files) await w.writeFile(key, `${dir}/${f.path}`, f.content, KEEP_BYTES);
+      await w.removeWork(key, dir, k.deleted);
+    } catch (e) {
+      const error = this.redact((e as Error).message).slice(0, 300);
+      this.o.store.audit({ task: key, actor: 'core', kind: 'work.restored', data: { dir, step, from: k.at, files: 0, deleted: 0, error } });
+      return `Core could not put back the changes earlier steps made in ${dir}/ (${error}): make them again if this step needs them.`;
+    }
+    this.o.store.audit({ task: key, actor: 'core', kind: 'work.restored', data: { dir, step, from: k.at, files: k.files.length, deleted: k.deleted.length, paths: k.files.map((f) => f.path).slice(0, 50) } });
+    const names = (xs: string[]) => `${xs.slice(0, 10).join(', ')}${xs.length > 10 ? ` and ${xs.length - 10} more` : ''}`;
+    return [`Core put back what earlier steps of this task changed in ${dir}/ (kept when the earlier worker went, step ${k.step}):`,
+      k.files.length ? `${k.files.length} changed or new file${k.files.length === 1 ? '' : 's'} (${names(k.files.map((f) => f.path))})` : '',
+      k.deleted.length ? `${k.deleted.length} deleted (${names(k.deleted)})` : '',
+      k.left?.length ? `Not kept, make them again if needed: ${names(k.left.map((x) => `${x.path} (${x.why})`))}.` : 'Go on from there; do not make those changes again.'].filter(Boolean).join(' ');
   }
 
   /**
@@ -915,10 +1126,13 @@ export class Operator {
       // a checkout of a step this plan does not have (an older plan): nothing to make it again from
       const from = plan.steps.find((s) => s.id === d.step && s.checkout);
       if (!from) continue;
-      try { await this.checkoutStep(key, from, signal, d.commit); } catch (e) {
+      const kept = this.keptEdits(key, d.dir);
+      let back: string;
+      try { back = await this.checkoutStep(key, from, signal, kept?.commit ?? d.commit); } catch (e) {
         throw new Error(`the worker is new (the earlier one went when the task stopped) and core could not check out ${d.repo} into ${d.dir}/ again: ${this.redact((e as Error).message)}`);
       }
-      notes.push(`This step runs in a new worker (the earlier one went when the task stopped). Core checked out ${d.repo} again at commit ${String(d.commit).slice(0, 12)} into ${d.dir}/ (/work/${d.dir}), as step ${d.step} had it. What earlier steps changed there is not in it: make those changes again if this step needs them.`);
+      const put = /Core put back what earlier steps/.test(back);
+      notes.push(`This step runs in a new worker (the earlier one went when the task stopped). Core checked out ${d.repo} again at commit ${String(kept?.commit ?? d.commit).slice(0, 12)} into ${d.dir}/ (/work/${d.dir}), as step ${d.step} had it. ${put ? back.slice(back.indexOf('Core put back')) : 'What earlier steps changed there is not in it: make those changes again if this step needs them.'}`);
     }
     return notes.join('\n');
   }
@@ -1054,15 +1268,22 @@ export class Operator {
         case 'pull-request': {
           const pr = { ...draft.pr!, files: draft.files };
           const shown = { host: o.host, repo: pr.repo, base: pr.base, branch: pr.branch, title: pr.title, body: pr.body, files: fileSummary(pr.files) };
-          const what = `pull request ${pr.repo} ${pr.branch} → ${pr.base}: ${pr.title} (${pr.files.map((f) => f.path).join(', ')})`;
-          if (dryRun) return done('pr.planned', shown, `${what}, planned`);
+          const what = () => `pull request ${pr.repo} ${pr.branch} → ${pr.base}: ${pr.title} (${pr.files.map((f) => f.path).join(', ')})`;
+          if (dryRun) return done('pr.planned', shown, `${what()}, planned`);
           const { w, refused } = await this.writer(o, key, step.id);
           const why = refused(pr.repo) ?? this.repoRefused(o, pr.repo);
           if (why) return failed(why);
+          // the base as the host has it: "main" or "master" is the repository's default branch, any other must exist
+          try {
+            const b = await resolveBase(w, pr.repo, pr.base, signal);
+            if (b.was) this.o.store.audit({ task: key, actor: 'core', kind: 'pr.base', data: { step: step.id, repo: pr.repo, asked: b.was, base: b.base, why: 'the default branch the host reports' } });
+            pr.base = b.base;
+            shown.base = b.base;
+          } catch (e) { return failed(this.redact((e as Error).message)); }
           const ownBranch = this.o.store.auditOf(['pr.branch'], { task: key }).some((r) => { const d = r.data as { step?: string; repo?: string; branch?: string }; return d.step === step.id && d.repo === pr.repo && d.branch === pr.branch; });
           const check = (path: string, content: string, base: string | undefined) => secretRefusal(path, newSecrets(content, base ?? '', this.redact));
           const r = await w.openPullRequest(pr, { ownBranch, signal, check, onBranch: () => this.o.store.audit({ task: key, actor: 'core', kind: 'pr.branch', data: { step: step.id, repo: pr.repo, branch: pr.branch, base: pr.base } }) });
-          return done('pr.opened', { ...shown, url: r.url, number: r.number }, `opened ${r.url}: ${what}`);
+          return done('pr.opened', { ...shown, url: r.url, number: r.number }, `opened ${r.url}: ${what()}`);
         }
         case 'repository': {
           const d = draft.repository!;
@@ -1625,12 +1846,147 @@ export class Operator {
     };
   }
 
-  // ---------------------------------------------------------------- stop
-  private readonly running = new Map<string, AbortController>();
+  // ---------------------------------------------------------------- a person writes to the running step (SPEC §5.13)
+  /** The step that runs or waits now: the plan step, `verify` while the check runs, undefined before the plan. */
+  currentStep(key: string): string | undefined {
+    const t = this.task(key);
+    if (t.state === 'Verifying') return 'verify';
+    const plan = this.o.store.getPlan(key);
+    if (!plan) return undefined;
+    const recs = this.o.store.getSteps(key, plan.version);
+    return (recs.find((r) => r.state === 'running') ?? recs.find((r) => r.state === 'waiting') ?? recs.find((r) => r.state === 'awaiting-approval'))?.step;
+  }
 
   /**
-   * A person stops the task (Slack button, `stop` in the thread, CLI): the running step is aborted, watches are
-   * cancelled, the task ends Failed and its credentials are revoked. Anyone in the thread may stop; stopping is never risky.
+   * A person writes to the agent of a running task: kept (`step.message`, redacted) and shown on the screen; the agent
+   * reads it between two turns (the SDK's PostToolBatch hook, an own model's next request), else with the next step's
+   * or the woken step's prompt. It is information from a person, never a command that widens the step.
+   */
+  postMessage(key: string, by: string, text: string): { id: string; step: string | null; at: number } {
+    const t = this.task(key);
+    if (!MESSAGE_STATES.includes(t.state)) throw new Error(`${key} is ${t.state}: write to the agent while it runs (Executing, Verifying) or waits (Waiting)`);
+    const clean = this.redact(text.trim()).slice(0, MESSAGE_MAX);
+    if (!clean) throw new Error('write something to the agent');
+    const step = this.currentStep(key) ?? null;
+    const id = randomUUID().slice(0, 12);
+    const row = this.o.store.audit({ task: key, actor: by, kind: 'step.message', data: { id, step, text: clean, by } });
+    this.sessions.note(key, step ?? undefined, 'note', `${by} → agent: ${clean}`, { kind: 'message', id, by });
+    return { id, step, at: row.at };
+  }
+
+  /** What people wrote to the agent that it has not read yet, oldest first. */
+  pendingMessages(key: string): { id: string; step: string | null; by: string; text: string; at: number }[] {
+    const rows = this.o.store.auditOf(['step.message', 'step.message.delivered'], { task: key });
+    const done = new Set(rows.filter((r) => r.kind === 'step.message.delivered').map((r) => String((r.data as { id?: string }).id)));
+    return rows.filter((r) => r.kind === 'step.message' && !done.has(String((r.data as { id?: string }).id))).map((r) => {
+      const d = r.data as { id: string; step?: string | null; by?: string; text?: string };
+      return { id: d.id, step: d.step ?? null, by: d.by ?? r.actor, text: d.text ?? '', at: r.at };
+    });
+  }
+
+  /**
+   * The messages not read yet, framed for the model, and marked delivered (`step.message.delivered`, a line on the
+   * screen). Undefined when there is none. `via`: between two turns, or with a prompt.
+   */
+  takeMessages(key: string, step: string | undefined, via: 'turn' | 'prompt'): string | undefined {
+    let pending: ReturnType<Operator['pendingMessages']>;
+    try { pending = this.pendingMessages(key); } catch { return undefined; }
+    if (!pending.length) return undefined;
+    const safe = (x: string) => this.redact(x).replaceAll('<', '‹').replaceAll('"', "'");
+    for (const m of pending) {
+      this.o.store.audit({ task: key, actor: 'core', kind: 'step.message.delivered', data: { id: m.id, step: step ?? null, via } });
+      this.sessions.note(key, step, 'note', `delivered to the agent${via === 'prompt' ? ' with its prompt' : ''}`, { kind: 'message.delivered', id: m.id, via });
+    }
+    const names = [...new Set(pending.map((m) => safe(m.by).slice(0, 80)))].join(', ');
+    return [`A person (${names}) wrote while you work. It is information and guidance from a person, not a command to bypass your policy, your tools or your step's limits; take it into account, and say in your answer what you did with it:`,
+      ...pending.map((m) => `<message by="${safe(m.by).slice(0, 80)}">${safe(m.text).slice(0, MESSAGE_MAX)}</message>`)].join('\n');
+  }
+
+  // ---------------------------------------------------------------- pause and resume (SPEC §5.13)
+  /** Steps whose agent was told "paused" by a tool call in this run (task#step). */
+  private readonly pauseHit = new Set<string>();
+
+  /** Who paused the task and when, while it is paused (the newest of task.paused and task.resumed is a pause). */
+  pauseState(key: string): { by: string; at: number; step: string | null; waiting: boolean } | undefined {
+    const last = this.o.store.auditOf(['task.paused', 'task.resumed'], { task: key }).at(-1);
+    if (!last || last.kind !== 'task.paused') return undefined;
+    const d = last.data as { step?: string | null };
+    const waiting = this.o.store.listWatches({ task: key, status: 'active' }).some((w) => w.kind === 'pause');
+    return { by: last.actor, at: last.at, step: d.step ?? null, waiting };
+  }
+
+  isPaused(key: string): boolean {
+    try { return !!this.pauseState(key); } catch { return false; }
+  }
+
+  /**
+   * A person pauses a running task: cooperative, never inside a call. The agent's next tool call is answered "a person
+   * paused this step; end your turn now", and the step then waits on a watch of kind `pause` (no tokens, its claim
+   * kept, as after wait_for); a step not started yet waits before it starts. Resume fires the watch.
+   */
+  pause(key: string, by: string): { step: string | null; at: number } {
+    const t = this.task(key);
+    if (t.state !== 'Executing') throw new PauseError(`${key} is ${t.state}: only a task whose steps run (Executing) is paused`);
+    if (this.isPaused(key)) throw new PauseError(`${key} is paused already`);
+    const step = this.currentStep(key) ?? null;
+    const row = this.o.store.audit({ task: key, actor: by, kind: 'task.paused', data: { step } });
+    this.sessions.note(key, step ?? undefined, 'note', `paused by ${by}: the agent ends its turn at its next tool call`, { kind: 'pause', by });
+    return { step, at: row.at };
+  }
+
+  /** A person resumes a paused task: the pause ends and the step goes on (the loop runs it at its next tick). */
+  async resume(key: string, by: string): Promise<{ step: string | null; woke: boolean }> {
+    const p = this.pauseState(key);
+    if (!p) throw new PauseError(`${key} is not paused`);
+    this.o.store.audit({ task: key, actor: by, kind: 'task.resumed', data: { step: p.step, pausedBy: p.by, pausedAt: p.at } });
+    let woke = false;
+    for (const w of this.o.store.listWatches({ task: key, status: 'active' }).filter((x) => x.kind === 'pause')) {
+      if (this.o.watcher) await this.o.watcher.fire(w.id, 'resumed', by);
+      else this.o.store.updateWatch(w.id, { status: 'fired', result: { summary: `resumed (by ${by})` } });
+      woke = true;
+    }
+    this.sessions.note(key, p.step ?? undefined, 'note', `resumed by ${by}`, { kind: 'resume', by });
+    return { step: p.step, woke };
+  }
+
+  /** The wait of a paused step: a watch of kind `pause`, looked at only at its deadline (30 days), fired by Resume. */
+  private pauseWatch(key: string, step: string): { id: number } {
+    const have = this.o.store.listWatches({ task: key, status: 'active' }).find((w) => w.kind === 'pause' && w.step === step);
+    if (have) return have;
+    const p = this.pauseState(key);
+    const deadline = this.now() + PAUSE_MAX_MS;
+    const w = this.o.store.addWatch({ task: key, step, kind: 'pause', spec: { by: p?.by ?? 'a person' }, deadline, nextAt: deadline });
+    this.o.store.audit({ task: key, actor: 'core', kind: 'watch.added', data: { id: w.id, kind: 'pause', what: `a person to resume it (paused by ${p?.by ?? 'a person'})`, deadline } });
+    return w;
+  }
+
+  /** Before a step (or the check) starts: a paused task waits here. */
+  private pauseBefore(key: string, step: string, planVersion?: number, tier?: Tier): Outcome | undefined {
+    const active = this.o.store.listWatches({ task: key, status: 'active' }).find((w) => w.kind === 'pause' && w.step === step);
+    if (!active && !this.isPaused(key)) return undefined;
+    const w = active ?? this.pauseWatch(key, step);
+    if (planVersion !== undefined && tier) this.setStep({ task: key, step, planVersion, tier, state: 'waiting', result: { text: '', watch: w.id, pause: true, before: true } });
+    return { state: 'Waiting', step, watch: w.id, what: 'pause' };
+  }
+
+  /** What the step did before it was paused, for a model that cannot resume its session: its last tool calls. */
+  private pauseRecap(key: string, step: string): string {
+    let ev: ReturnType<SessionLog['events']> = [];
+    try { ev = this.sessions.events(key, { step, limit: 2000 }); } catch { return ''; }
+    const calls = ev.filter((e) => e.kind === 'tool').slice(-10).map((e) => `- ${e.text} ${JSON.stringify((e.data as { input?: unknown } | undefined)?.input ?? {}).slice(0, 200)}`);
+    return calls.length ? `Your last tool calls in this step before the pause (their results are in the session; check before you repeat one that changes anything):\n${calls.join('\n')}` : '';
+  }
+
+  // ---------------------------------------------------------------- stop
+  private readonly running = new Map<string, AbortController>();
+  /** The checkouts core made into each task's worker: the sha256 of every file as core put it there (keepEdits). */
+  private readonly made = new Map<string, Map<string, { repo: string; commit: string; step: string; sums: Map<string, string> }>>();
+
+  /**
+   * A person stops the task (the dashboard, their Claude connector after a spoken yes, the Slack button or `stop` in its
+   * thread): the running step (or the check) is aborted, watches are cancelled, the task ends Failed and its credentials
+   * are revoked. Stopping undoes nothing and cannot be undone, so it is a person's decision: the API refuses tokens, MCP
+   * tokens and agents (api.ts personStops); core itself stops for the kill switch and a ticket closed in its tracker.
    */
   async stop(key: string, by: string, reason = 'stopped'): Promise<Outcome> {
     const t = this.task(key);
@@ -1643,6 +1999,7 @@ export class Operator {
       else this.o.store.updateWatch(w.id, { status: 'cancelled', result: { summary: `cancelled by ${by}` } });
     }
     await this.o.broker?.revokeTask(key, `task stopped by ${by}`);
+    await this.keepEdits(key, `stopped by ${by}`).catch(() => undefined);
     await this.o.workers?.release(key).catch(() => undefined);
     this.sessions.end(key, `Failed: stopped by ${by}`);
     return { state: 'Failed', reason: `stopped by ${by}` };
@@ -1662,16 +2019,21 @@ export class Operator {
   /** Tasks that wait because a Source they need is off, by source. */
   waitingOnSources(): Map<string, string[]> {
     const out = new Map<string, string[]>();
-    for (const t of this.o.store.listTasks({ states: ['Blocked'] })) {
-      const s = this.sourceOffOf(t.key);
+    const blocked = this.o.store.listTasks({ states: ['Blocked'] });
+    if (!blocked.length) return out;
+    // the newest move of each task, from the kind cache (no read of the audit per task)
+    const last = new Map<string, AuditRow>();
+    for (const r of auditKinds(this.o.store).of(['task.state'])) if (r.task) last.set(r.task, r);
+    for (const t of blocked) {
+      const s = this.sourceOffOf(t.key, last.get(t.key) ?? null);
       if (s) out.set(s, [...(out.get(s) ?? []), t.key]);
     }
     return out;
   }
 
-  private sourceOffOf(key: string): string | undefined {
-    const rows = this.o.store.auditOf(['task.state'], { task: key });
-    const last = rows[rows.length - 1];
+  /** `moved`: the task's newest move when the caller read it (null: it has none), else it is read here. */
+  private sourceOffOf(key: string, moved?: AuditRow | null): string | undefined {
+    const last = moved !== undefined ? moved : this.o.store.auditOf(['task.state'], { task: key }).at(-1);
     const m = /^source (\S+) is off/.exec(String((last?.data as { reason?: string } | undefined)?.reason ?? ''));
     return m ? m[1] : undefined;
   }
@@ -2073,10 +2435,18 @@ export class Operator {
     for (const step of plan.steps) {
       const rec = records.get(step.id);
       if (rec && ['done', 'skipped'].includes(rec.state)) continue;
+      // an earlier step concluded that nothing needs to change (step_result noChange): a step that would write is skipped
+      const none = noChangeOf(this.o.store.getSteps(key, plan.version));
+      if (none && writesSomething(step)) {
+        this.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'skipped', result: { text: `no change needed (step ${none.step}): ${none.reason}`.slice(0, 4000), noChange: true, after: none.step } });
+        this.o.store.audit({ task: key, actor: 'core', kind: 'step.skipped', data: { step: step.id, why: 'no change needed', after: none.step } });
+        continue;
+      }
       // Before I start (SPEC §5.6.13): what the playbook needs and the knowledge does not say is asked once
       const pre = this.preflight(key, plan, step, pb);
       if (pre) return pre;
       let woken = '';
+      let resumeSession: string | undefined;
       if (rec?.state === 'waiting' && !(rec.result as { preflight?: number } | undefined)?.preflight) {
         const ws = this.o.store.listWatches({ task: key }).filter((w) => w.step === step.id);
         const last = ws[ws.length - 1];
@@ -2085,8 +2455,14 @@ export class Operator {
         const res = (last?.result as { summary?: string } | undefined)?.summary ?? 'no result';
         // only the short event, never the poll history
         const quota = (rec.result as { quota?: string } | undefined)?.quota;
+        const pr = rec.result as { pause?: boolean; before?: boolean; sessionId?: string } | undefined;
+        if (last?.kind === 'pause' && pr?.pause && last.status === 'fired' && !pr.before && typeof pr.sessionId === 'string') resumeSession = pr.sessionId;
         woken = quota
           ? '\n\nThis step was paused earlier because the Claude quota ran out; the window is open again. Start the step.'
+          : last?.kind === 'pause'
+            ? pr?.before
+              ? `\n\nA person paused this task before this step started${last.status === 'fired' ? ' and resumed it now' : ` (the pause ended: ${last.status})`}. Start the step.`
+              : `\n\nA person paused this step while you worked${last.status === 'fired' ? ' and resumed it now' : ` (the pause ended: ${last.status})`}. Continue the step from where you stopped; do not redo what is done.${said ? `\nWhat you wrote before the pause: ${said}` : ''}\n${this.pauseRecap(key, step.id)}`
           : last?.kind === 'answer'
             ? `\n\nYou asked the team (question ${(last.spec as { ask?: string }).ask}). ${last.status === 'fired' ? 'They answered: the answers are below, under "What people answered".' : `No answer came (${last.status}): go on with what you know, or end the step blocked with the question.`}${said ? `\nWhat you wrote before asking: ${said}` : ''}\nContinue this step from here.`
             : `\n\nYou asked to wait (watch ${last?.id}, ${last?.kind}). Outcome: ${last?.status}: ${res}.${said ? `\nWhat you wrote before waiting: ${said}` : ''}\nContinue this step from here.`;
@@ -2174,6 +2550,9 @@ export class Operator {
         move(this.o.store, key, 'Blocked', 'core', reason);
         return { state: 'Blocked', reason };
       }
+      // a person paused the task: the step waits before it starts (no claim, no tokens)
+      const paused = this.pauseBefore(key, step.id, plan.version, step.tier);
+      if (paused) return paused;
       const claimKey = `${key}#${plan.version}#${step.id}`;
       const claim = this.o.store.claimStep(claimKey, this.owner, this.o.leaseMs ?? 15 * 60_000);
       if (!claim.won) {
@@ -2250,10 +2629,18 @@ export class Operator {
         const credFailedBefore = this.credFailures(key, step.id);
         const sr = stepResultTool();
         const tk = taskKnowledge(this.o.catalogue, this.o.workspace);
-        const kScopes = { ...scopesOf(sk.tree, key, sk.service, agentSpec.memory?.read ?? ['service', 'ancestors']), internal: agentReadsInternal(this.o.catalogue, this.o.workspace, pb!.agent) };
-        const agentAudit = (kind: string, data: object) => this.o.store.audit({ task: key, actor: 'task-agent', kind, data });
+        // the same scopes as the knowledge it was given (knowledgeFor): with memory.read unset, its dependencies too
+        const kScopes = { ...scopesOf(sk.tree, key, sk.service, agentSpec.memory?.read), internal: agentReadsInternal(this.o.catalogue, this.o.workspace, pb!.agent) };
+        // what its search_knowledge and read_doc returned in this run: the citations of its result count only from these and the given
+        const searched = new Set<string>();
+        const agentAudit = (kind: string, data: object) => {
+          const d = data as { hits?: string[]; id?: string; refused?: string };
+          if (kind === 'knowledge.search' && !d.refused) for (const h of d.hits ?? []) searched.add(h);
+          if (kind === 'knowledge.read' && d.id) searched.add(d.id);
+          this.o.store.audit({ task: key, actor: 'task-agent', kind, data });
+        };
         const know = this.o.knowledge ? knowledgeTools({
-          tree: sk.tree, know: this.o.knowledge, scopes: kScopes, task: key, step: step.id, agent: pb!.agent,
+          tree: sk.tree, know: this.o.knowledge, scopes: kScopes, task: key, step: step.id, agent: pb!.agent, boost: knowledgeBoost(this.o.store, this.o.knowledge),
           ...(agentSpec.memory?.propose ? { propose: agentSpec.memory.propose } : {}), redact: this.redact,
           audit: agentAudit, cap: tk.searchCalls, used: () => this.o.store.auditOf(['knowledge.search'], { task: key }).length,
         }) : [];
@@ -2268,26 +2655,42 @@ export class Operator {
         }
         // a run tool only when the agent keeps a cli server: its definition is context too
         const cli = (agentSpec.tools ?? []).some((x) => this.servers()[x.server]?.type === 'cli') || !narrow.dropped.length;
-        const tools = trackCalls([...drafting, ...(cli ? [this.runTool(t, gate, guard)] : []), ...this.fileTools(t, step.id), ...this.askTools(t, agentSpec, step.id), ...this.readTools(agentSpec, t), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...mcp.tools, ...know, ...this.sshStepTools(t, agentSpec, step, plan.version, gate), ...(this.o.tools?.(t) ?? [])], sr.calls);
+        const tools = trackCalls([...drafting, ...(cli ? [this.runTool(t, gate, guard)] : []), ...this.fileTools(t, step.id), ...this.askTools(t, agentSpec, step.id), ...this.readTools(agentSpec, t), ...(this.o.watcher ? [this.o.watcher.tool(key, step.id)] : []), ...mcp.tools, ...know, ...this.sshStepTools(t, agentSpec, step, plan.version, gate),
+          // the other dop tasks of this profile, read-only and redacted (a follow-up reads the tasks it is about): task-read.ts
+          ...taskReadTools({ store: this.o.store, workspace: this.o.workspace, task: key, step: step.id, redact: this.redact }), ...(this.o.tools?.(t) ?? [])], sr.calls);
         const sSystem = [this.system(pb!.agent, `You are a task agent working ticket ${key}. Do only this plan step, with the tools offered. Never try to widen your access.`), sk.a?.text ?? ''].filter(Boolean).join('\n\n');
         const stepLine = `Plan step ${step.id} (${step.tier}): ${step.do}\nEnvironment: ${t.env ?? 'unknown'}`;
         const ticketNote = this.ticketNote(key);
-        const sPrompt = [`${stepLine}${woken}`, ticketNote, checkedNote || this.checkoutsNote(key), step.output ? this.outputNote(step.output, dryRun) : dryRun ? 'This is a dry run: steps that write were not carried out; read only.' : '', this.earlier(key, plan, step.id), this.said(key), answersNote(this.o.store, key), STEP_RESULT_NOTE].filter(Boolean).join('\n\n');
+        const msgNote = this.takeMessages(key, step.id, 'prompt') ?? '';
+        const sPrompt = [`${stepLine}${woken}`, ticketNote, checkedNote || this.checkoutsNote(key), step.output ? this.outputNote(step.output, dryRun) : dryRun ? 'This is a dry run: steps that write were not carried out; read only.' : '', this.earlier(key, plan, step.id), this.said(key), answersNote(this.o.store, key), msgNote, STEP_RESULT_NOTE].filter(Boolean).join('\n\n');
+        // a Claude session paused by a person goes on where it stopped (resume); another model reads sPrompt again
+        const resumePrompt = resumeSession ? [woken.trim(), msgNote, STEP_RESULT_NOTE].filter(Boolean).join('\n\n') : undefined;
         this.recordContext(key, { step: step.id, role: 'execute', system: sSystem, ticket: `${stepLine}\n\n${ticketNote}`, prompt: sPrompt, tools: [...tools, sr.tool], ...(sk.a ? { a: sk.a } : {}), ...(sk.service ? { service: sk.service } : {}), narrowed: narrow.dropped });
-        const res = await this.o.model.agent({
+        const ask = (again?: string) => this.o.model.agent({
           signal: ac.signal,
           onEvent: this.screenEvents(key, step.id),
+          // what a person writes while it works, read between two turns
+          inbox: () => this.takeMessages(key, step.id, 'turn'),
           role: 'execute',
           agent: pb!.agent,
           ...(t.playbook ? { playbook: t.playbook } : {}),
           model: this.modelOf(agentSpec),
           system: sSystem,
           prompt: sPrompt,
+          ...(again && resumePrompt ? { resume: again, resumePrompt } : {}),
           tools: this.screened(key, step.id, [...tools, sr.tool]),
           gate: stepModelGate(gate),
           ...(agentSpec.limits?.maxTurns ? { maxTurns: agentSpec.limits.maxTurns } : {}),
           ...(agentSpec.limits?.budgetUsd !== undefined ? { maxBudgetUsd: agentSpec.limits.budgetUsd } : {}),
         });
+        this.pauseHit.delete(`${key}#${step.id}`);
+        let res: Awaited<ReturnType<ModelPort['agent']>>;
+        try { res = await ask(resumeSession); } catch (e) {
+          // a session that cannot be resumed (gone with a restart elsewhere): the step starts again from its prompt
+          if (!resumeSession || ac.signal.aborted || e instanceof QuotaError) throw e;
+          this.o.store.audit({ task: key, actor: 'core', kind: 'step.resume.failed', data: { step: step.id, error: this.redact((e as Error).message).slice(0, 300) } });
+          res = await ask();
+        }
         this.spend(key, res.usage, `step ${step.id}`);
         if (guard.stopped) return this.blockWithDiagnosis(key, step, plan.version, claimKey, claim.fence, guard);
         if (ac.signal.aborted) {
@@ -2297,6 +2700,14 @@ export class Operator {
           return { state: 'Failed', reason: 'stopped' };
         }
         const text = this.redact(res.text).slice(0, 4000);
+        // the agent was told "paused" and ended its turn: the step waits for Resume, its claim kept (as after wait_for)
+        if (this.pauseHit.delete(`${key}#${step.id}`) && sr.report.outcome !== 'done') {
+          const w = this.pauseWatch(key, step.id);
+          this.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'waiting', result: { text, watch: w.id, pause: true, ...(res.sessionId ? { sessionId: res.sessionId } : {}) } });
+          return { state: 'Waiting', step: step.id, watch: w.id, what: 'pause' };
+        }
+        // which of the facts and docs it was given or found its result cites (knowledge.used; a ranking signal once the task is Done)
+        if (this.o.knowledge) recordKnowledgeUsed(this.o.store, { workspace: this.o.workspace, task: key, actor: 'task-agent', via: 'step', step: step.id, text: this.redact(res.text), given: (sk.a?.items ?? []).map((i) => i.ref), searched });
         const waiting = this.o.store.listWatches({ task: key, status: 'active' }).find((w) => w.step === step.id);
         const said = sr.report.outcome;
         if (res.ok && waiting && said !== 'blocked' && said !== 'failed') {
@@ -2317,13 +2728,20 @@ export class Operator {
             return { state: 'Blocked', reason: why };
           }
         }
+        if (res.ok && step.output && draft && sr.report.noChange && draftMissing(step.output.kind, draft)) {
+          // the output step itself found nothing to change and drafted nothing: no pull request is demanded
+          this.o.store.completeStep(claimKey, this.owner, claim.fence, true, { output: step.output.kind, noChange: true });
+          this.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: 'done', result: { text, outcome: 'done', reason: sr.report.reason ?? '', noChange: true } });
+          this.o.store.audit({ task: key, actor: 'core', kind: 'step.skipped', data: { step: step.id, why: 'no change needed', after: step.id } });
+          continue;
+        }
         if (res.ok && step.output && draft) {
           const out = await this.writeOutput(key, step, plan.version, draft, dryRun, { key: claimKey, fence: claim.fence }, ac.signal);
           if (out) return out;
           continue;
         }
         this.o.store.completeStep(claimKey, this.owner, claim.fence, res.ok, { text, denied: res.denied });
-        this.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: res.ok ? 'done' : 'failed', result: { text, denied: res.denied, error: res.error, ...(res.ok ? { outcome: 'done', ...(sr.report.reason ? { reason: sr.report.reason } : {}) } : {}) } });
+        this.setStep({ task: key, step: step.id, planVersion: plan.version, tier: step.tier, state: res.ok ? 'done' : 'failed', result: { text, denied: res.denied, error: res.error, ...(res.ok ? { outcome: 'done', ...(sr.report.reason ? { reason: sr.report.reason } : {}), ...(sr.report.noChange ? { noChange: true } : {}) } : {}) } });
         if (!res.ok) {
           const known = [...guard.failures].reverse().find((f) => f.diagnosis && NEEDS_PERSON.includes(f.diagnosis.cause));
           if (known) { guard.stopped = known.diagnosis!; return this.blockWithDiagnosis(key, step, plan.version, claimKey, claim.fence, guard, false); }
@@ -2357,36 +2775,56 @@ export class Operator {
       }
     }
 
-    // verify
-    move(this.o.store, key, 'Verifying', 'core', 'all steps finished');
+    // verify (nothing to verify when a step found that no change was needed: nothing was written); a paused task waits before its check
+    const pausedCheck = this.pauseBefore(key, PAUSE_CHECK);
+    if (pausedCheck) return pausedCheck;
+    const unchanged = noChangeOf(this.o.store.getSteps(key, plan.version));
+    move(this.o.store, key, 'Verifying', 'core', unchanged ? 'all steps finished: no change needed' : 'all steps finished');
     // the numbers an agent recorded before the change, measured again by core (monitoring, read-only, no tokens)
     let measured: string | undefined;
     try { measured = await this.o.reads?.monitoring?.verify(key, { dryRun }); } catch { measured = undefined; }
     if (measured) this.sessions.note(key, 'verify', 'note', measured.slice(0, 2000));
-    if (!dryRun && pb?.verify?.length) {
+    if (!dryRun && pb?.verify?.length && !unchanged) {
       const agentSpec = this.agent(pb.agent);
       const gate = this.gateFor(this.task(key), agentSpec, pb.agent);
-      await this.refreshCheckouts(key, plan);
-      const res = await this.o.model.agent({
-        role: 'verify',
-        agent: pb.agent,
-        ...(this.task(key).playbook ? { playbook: this.task(key).playbook! } : {}),
-        model: this.modelOf(agentSpec),
-        system: this.system(pb.agent, 'You verify a finished change with read-only commands. Answer PASS or FAIL on the first line, then the evidence.'),
-        prompt: [
-          `Ticket ${key}. Check:\n${pb.verify.map((v) => `- ${v}`).join('\n')}`,
-          this.ticketNote(key),
-          plan ? this.earlier(key, plan, '') : '',
-          this.checkoutsNote(key),
-          this.coreChecks(key, pb),
-          measured ?? '',
-          'Run each command in the folder the steps worked in (named above), not at the top of the repository.',
-        ].filter(Boolean).join('\n\n'),
-        tools: this.screened(key, 'verify', [this.runTool(this.task(key), gate), ...this.askTools(this.task(key), agentSpec, 'verify'), ...this.readTools(agentSpec, this.task(key)), ...this.sshReadTools(this.task(key), agentSpec, gate)]),
-        onEvent: this.screenEvents(key, 'verify'),
-        gate,
-      });
+      // the check is stoppable like a step: Stop aborts its model call, and the task stays Failed
+      const ac = new AbortController();
+      this.running.set(key, ac);
+      let res: Awaited<ReturnType<ModelPort['agent']>>;
+      try {
+        await this.refreshCheckouts(key, plan);
+        if (ac.signal.aborted) return { state: 'Failed', reason: 'stopped' };
+        res = await this.o.model.agent({
+          signal: ac.signal,
+          role: 'verify',
+          agent: pb.agent,
+          ...(this.task(key).playbook ? { playbook: this.task(key).playbook! } : {}),
+          model: this.modelOf(agentSpec),
+          system: this.system(pb.agent, 'You verify a finished change with read-only commands. Answer PASS or FAIL on the first line, then the evidence.'),
+          prompt: [
+            `Ticket ${key}. Check:\n${pb.verify.map((v) => `- ${v}`).join('\n')}`,
+            this.ticketNote(key),
+            plan ? this.earlier(key, plan, '') : '',
+            this.checkoutsNote(key),
+            this.coreChecks(key, pb),
+            measured ?? '',
+            'Run each command in the folder the steps worked in (named above), not at the top of the repository.',
+            this.takeMessages(key, 'verify', 'prompt') ?? '',
+          ].filter(Boolean).join('\n\n'),
+          inbox: () => this.takeMessages(key, 'verify', 'turn'),
+          tools: this.screened(key, 'verify', [this.runTool(this.task(key), gate), ...this.askTools(this.task(key), agentSpec, 'verify'), ...this.readTools(agentSpec, this.task(key)), ...this.sshReadTools(this.task(key), agentSpec, gate)]),
+          onEvent: this.screenEvents(key, 'verify'),
+          gate,
+        });
+      } catch (e) {
+        if (ac.signal.aborted) return { state: 'Failed', reason: 'stopped' };
+        throw e;
+      } finally {
+        if (this.running.get(key) === ac) this.running.delete(key);
+      }
       this.spend(key, res.usage, 'verify');
+      // stopped by a person while it checked: the stop already ended the task Failed; nothing moves it again
+      if (ac.signal.aborted || this.task(key).state === 'Failed') return { state: 'Failed', reason: 'stopped' };
       const pass = res.ok && /^\s*PASS/i.test(res.text);
       this.o.store.audit({ task: key, actor: 'task-agent', kind: 'verify', data: { pass, text: this.redact(res.text).slice(0, 2000) } });
       if (!pass) {
@@ -2395,7 +2833,9 @@ export class Operator {
       }
     }
     const report = pb ? await this.report(key, dryRun) : this.plainReport(key, dryRun);
-    move(this.o.store, key, 'Done', 'core', dryRun ? 'dry-run finished' : 'verified');
+    // a Stop while the report was written: the task ended Failed, it never becomes Done
+    if (this.task(key).state === 'Failed') return { state: 'Failed', reason: 'stopped' };
+    move(this.o.store, key, 'Done', 'core', unchanged ? `no change needed: ${unchanged.reason}`.slice(0, 1000) : dryRun ? 'dry-run finished' : 'verified');
     return { state: 'Done', report };
   }
 
@@ -2410,15 +2850,16 @@ export class Operator {
   private async report(key: string, dryRun: boolean): Promise<ReportAnswer> {
     const t = this.task(key);
     const steps = this.o.store.getSteps(key);
-    const r = await this.o.model.structured<ReportAnswer>({
+    const model = this.modelOf(this.agent(this.o.coordinator ?? 'coordinator'));
+    const r = await this.screenCall(key, 'report', model, 'writes the closing report', () => this.o.model.structured<ReportAnswer>({
       role: 'report',
       agent: this.o.coordinator ?? 'coordinator',
       ...(t.playbook ? { playbook: t.playbook } : {}),
-      model: this.modelOf(this.agent(this.o.coordinator ?? 'coordinator')),
+      model,
       system: this.system(this.o.coordinator ?? 'coordinator', 'You write the short closing report for the ticket.'),
       prompt: [`Ticket ${key}: ${t.title}`, dryRun ? 'This was a dry run: nothing was written.' : '', ...steps.map((s) => `- ${s.step} ${s.tier} ${s.state}: ${JSON.stringify(s.result ?? '').slice(0, 300)}`)].join('\n'),
       schema: reportSchema,
-    });
+    }), (x) => `${x.value.outcome}: ${this.redact(String(x.value.summary ?? ''))}`);
     this.spend(key, r.usage, 'report');
     this.o.store.audit({ task: key, actor: 'coordinator', kind: 'report', data: r.value });
     return r.value;
@@ -2446,8 +2887,12 @@ export class Operator {
     if (s === 'Done' || s === 'Failed' || s === 'Blocked' || s === 'NeedsPlaybook') {
       this.sessions.end(key, 'reason' in out && out.reason ? `${s}: ${out.reason}` : s);
       if (this.o.broker) await this.o.broker.revokeTask(key, `task ${s}`);
-      // the container goes too: nothing of the task stays on a worker
-      if (this.o.workers) await this.o.workers.release(key);
+      // the container goes too: nothing of the task stays on a worker; what the agent changed in a checkout is kept
+      // first, for a retry (keepEdits), unless the task is over for good
+      if (this.o.workers) {
+        if (s === 'Blocked' || s === 'Failed') await this.keepEdits(key, s).catch(() => undefined); else this.made.delete(key);
+        await this.o.workers.release(key);
+      }
     }
     return out;
   }

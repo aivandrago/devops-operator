@@ -204,8 +204,8 @@ describe.runIf(!!PW)('Inbox: secondary sections start folded', () => {
       await page.waitForFunction(() => document.querySelectorAll('[data-question-answered]').length === 2);
       expect(await state(page, 'questions-answered')).toEqual(OPENED);
       expect(await page.isVisible('[data-question-answered]:has-text("billing-api and the ledger worker")')).toBe(true);
-      await page.goto(`${w.url}/#inbox/jobs`);
-      await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+      await page.goto(`${w.url}/#inbox/tasks`);
+      await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
       await page.goto(`${w.url}/#inbox/needs`);
       await page.waitForSelector('main .blk[data-fold=questions-answered]');
       expect(await state(page, 'questions-answered')).toEqual(FOLDED);
@@ -250,8 +250,8 @@ describe.runIf(!!PW)('Inbox: secondary sections start folded', () => {
       expect(await state(page, 'proposals')).toEqual(OPENED);
       // Show all, then another page: folded again when the page is opened next
       await page.click('[data-cloud-clear]');
-      await page.goto(`${w.url}/#inbox/jobs`);
-      await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+      await page.goto(`${w.url}/#inbox/tasks`);
+      await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
       // opened by hand: kept over a reload
       await page.goto(`${w.url}/#inbox/findings`);
       await page.waitForSelector('main .blk[data-fold=proposals][data-open="0"]');

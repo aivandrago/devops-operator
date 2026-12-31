@@ -76,7 +76,13 @@ func main() {
 		_ = os.WriteFile(alive, nil, 0o600)
 		lg.Printf("dop-cluster-agent %s: cluster %s, dop %s, namespaces %s", agent.Version, id.Cluster, id.URL, map[bool]string{true: "all", false: strings.Join(k.Scope(), ",")}[len(k.Scope()) == 0])
 		a := &agent.Agent{Kube: k, Link: agent.NewLink(id), Log: lg, Alive: alive}
-		if err := a.Run(ctx); errors.Is(err, agent.ErrRemoved) {
+		err = a.Run(ctx)
+		var refused *agent.IdentityRefused
+		if errors.As(err, &refused) {
+			// a definite no: end with exit 1, so the pod shows it (CrashLoopBackOff) instead of a quiet retry for ever
+			os.Exit(1)
+		}
+		if errors.Is(err, agent.ErrRemoved) {
 			// removed in dop: stay idle instead of restarting into the same answer
 			t := time.NewTicker(time.Minute)
 			defer t.Stop()

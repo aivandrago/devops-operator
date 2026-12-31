@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadCatalogueFromDocs } from './cli-creds-catalogue.js';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Broker, bitbucketToken, githubToken, gitHttps, makeRedactor } from '../src/index.js';
 import {
   SourceGoneError, SourceUnreachableError, credentialReach, describeSource, parseCredentialFill, parseGhStatus, parseGlabStatus, parseNetrc, pushGuard, remoteHost,
@@ -179,7 +179,7 @@ describe('the broker and the minters', () => {
   });
 
   it('mints from the source at use time; read-only in git unless listed; no host helper is "not reachable here"', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const redact = makeRedactor();
     const got: string[] = [];
     const broker = new Broker({ store, catalogue: catalogue(), workspace: 'acme', redact, minters: [githubToken(), bitbucketToken(), gitHttps()],

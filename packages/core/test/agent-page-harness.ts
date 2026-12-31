@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, Settings, stepAt, totp } from '../src/index.js';
 
 let api: ApiServer | undefined;
@@ -13,8 +13,8 @@ afterEach(async () => { await api?.close(); api = undefined; });
 export async function served(profile: string) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-agent-page-'));
   writeFileSync(join(dir, 'all.yaml'), profile);
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   let op: Operator | undefined;
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: (c) => op?.reload(c) });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);

@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ApiUsers, ChatService, Operator, ScriptedModel, Settings, generateSshKey, stepAt, totp, type SshRunner } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 import { ddPick } from './dd.js';
 
@@ -27,8 +27,11 @@ const HOSTKEY = generateSshKey('db-1').publicKey.split(' ').slice(0, 2).join(' '
 const OPS1 = ['du', '-xh', '--max-depth=1', '/var', '/home', '/opt'];
 const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
 
-/** `solo`: the two-person rule on and lee the solo owner (DOP_SOLO_OWNER); `again`: every question asks for the du card. */
-function world(o: { permissions?: string; solo?: boolean; again?: boolean } = {}) {
+/**
+ * `solo`: the two-person rule on and lee the solo owner (DOP_SOLO_OWNER); `again`: every question asks for the du card;
+ * `slow`: after it asks, the agent goes on looking (uptime on web-1), and that read ends only on `release()`.
+ */
+function world(o: { permissions?: string; solo?: boolean; again?: boolean; slow?: boolean } = {}) {
   const twoPerson = !!o.solo;
   const dir = mkdtempSync(join(tmpdir(), 'dop-ui-perm-'));
   cpSync(EXAMPLES, dir, { recursive: true });
@@ -51,17 +54,19 @@ spec:
 `);
   writeFileSync(join(dir, 'agents/cluster-chat.yaml'), readFileSync(join(dir, 'agents/cluster-chat.yaml'), 'utf8').replace('metadata: { name: cluster-chat }', 'metadata: { name: cluster-chat, workspace: acme }').replace('  limits:', '    - { server: servers, allow: [run] }\n  limits:'));
   writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('spec:\n  environments:\n    dev:', `spec:\n  autonomy: assisted\n${o.permissions ?? ''}  environments:\n    sandbox: { W0: approve, W1: approve }\n    dev:`));
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   let n = 0;
   const model = new ScriptedModel({ structured: {}, agent: () => ((o.again ? n++ % 2 : n++) === 0
-    ? { calls: [{ tool: 'ssh_run', input: { host: 'db-1', argv: JSON.stringify(OPS1), why: 'find the biggest folders on the full disk' } }], text: 'The disk of db-1 is 96% full. I propose `du` to find the biggest folders; it waits for your approval.' }
+    ? { calls: [{ tool: 'ssh_run', input: { host: 'db-1', argv: JSON.stringify(OPS1), why: 'find the biggest folders on the full disk' } }, ...(o.slow ? [{ tool: 'ssh_run', input: { host: 'web-1', argv: '["uptime"]', why: 'is web-1 loaded too' } }] : [])], text: 'The disk of db-1 is 96% full. I propose `du` to find the biggest folders; it waits for your approval.' }
     : { calls: [], text: '/var/lib/docker takes 41G: the images of old builds.' }) });
   const runs: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
   const runner: SshRunner = {
-    async run(r) { runs.push(r.argv.join(' ')); const out = '41G\t/var/lib/docker\n3.1G\t/var/log\n'; r.onOutput?.('stdout', out); return { code: 0, stdout: out, stderr: '', timedOut: false, truncated: false, ms: 3 }; },
+    async run(r) { if (r.argv[0] === 'uptime') await gate; runs.push(r.argv.join(' ')); const out = '41G\t/var/lib/docker\n3.1G\t/var/log\n'; r.onOutput?.('stdout', out); return { code: 0, stdout: out, stderr: '', timedOut: false, truncated: false, ms: 3 }; },
     async keyscan() { return ''; },
   };
   const key = generateSshKey().privateKey;
@@ -73,7 +78,7 @@ spec:
   const token = tokens.add('lee', ['platform-lead']);
   const op = new Operator({ store, catalogue: settings.catalogue, model, workspace: 'acme', owner: 't' });
   const api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, users, chat, twoPerson, ...(o.solo ? { soloOwner: 'lee' } : {}), ui: (p: string) => uiFile(p) } as ConstructorParameters<typeof ApiServer>[0]);
-  return { api, chat, store, settings, runs, token, code: () => totp(seed, stepAt(Date.now())) };
+  return { api, chat, store, settings, runs, token, release, code: () => totp(seed, stepAt(Date.now())) };
 }
 
 async function shot(page: Page, name: string, widths = [1440, 390], focus?: string, theme = 'dusk'): Promise<void> {
@@ -181,6 +186,51 @@ describe.runIf(!!PW)('approve where you are, and permission rules', () => {
       await page.click('[data-chatpanel] [data-open-permissions]');
       await page.waitForSelector('[data-perm-rule=du-xh]');
       expect(await page.evaluate(() => location.hash)).toBe('#settings/access/rules/permissions');
+      expect(errors).toEqual([]);
+    } finally { await b.close(); await w.api.close(); }
+  }, 120_000);
+
+  it('Run on a production host pressed in the chat while the agent still answers: approved at once, out of Needs you, runs when the answer is done; a refusal stays on the card', async () => {
+    const pw = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = world({ slow: true });
+    const { port } = await w.api.listen(0);
+    const url = `http://127.0.0.1:${port}`;
+    const b = await pw.chromium.launch();
+    const errors: string[] = [];
+    try {
+      const page = await open(url, { code: w.code() }, pw, b, errors);
+      await page.goto(`${url}/#inbox`);
+      await ask(page, 'the disk of db-1 is full, what takes the space?');
+      const card = '[data-chatpanel] [data-sshcard]';
+      await page.waitForSelector(`${card} [data-sshapprove]`, { timeout: 15_000 });
+      expect(await page.textContent(`${card} [data-sshapprove]`)).toBe('Run on db-1 (production)');
+      expect(w.chat.sshPending()).toHaveLength(1);
+
+      // a refusal (here: core says no) is on the card, not only in a toast, and stays when the chat draws again
+      await page.route('**/api/chat/ssh/approve', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'lee may not approve it (platform-lead may)' }) }));
+      await page.click(`${card} [data-sshapprove]`);
+      await page.waitForSelector(`${card} [data-ssh-refused]:not([hidden])`);
+      expect(await page.textContent(`${card} [data-ssh-refused]`)).toBe('Not run: lee may not approve it (platform-lead may)');
+      w.store.audit({ actor: 'chat', kind: 'chat.looked', data: { workspace: 'acme', chat: 'another' } });
+      await page.waitForTimeout(600);
+      expect(await page.textContent(`${card} [data-ssh-refused]`)).toBe('Not run: lee may not approve it (platform-lead may)');
+      await shot(page, 'chat-card-refused', [1440, 390], '[data-chatpanel] [data-sshcard]');
+      await page.unroute('**/api/chat/ssh/approve');
+
+      // the agent is still answering (its uptime has not come back): the press counts, the command runs after the answer
+      expect(await page.locator('[data-chatpanel] [data-running]').count()).toBe(1);
+      await page.click(`${card} [data-sshapprove]`);
+      await page.waitForSelector(`${card} [data-sshstate=queued]`, { timeout: 10_000 });
+      expect(await page.textContent(`${card} [data-sshstate=queued]`)).toBe("approved by lee · runs when the agent's answer is done");
+      expect(await page.locator(`${card} [data-ssh-refused]:not([hidden])`).count()).toBe(0);
+      expect(w.chat.sshPending()).toEqual([]); // out of Needs you
+      expect(w.runs).toEqual([]);
+      await shot(page, 'chat-card-queued', [1440, 390], '[data-chatpanel] [data-sshcard]');
+      w.release();
+      await page.waitForSelector(`${card} [data-sshstate=approved]`, { timeout: 10_000 });
+      await w.chat.idle();
+      expect(w.runs).toEqual(['uptime', OPS1.join(' ')]);
+      expect(w.store.auditOf(['ssh.decided']).at(-1)).toMatchObject({ actor: 'lee', data: { confirmed: 'db-1', via: 'click', twoPerson: false } });
       expect(errors).toEqual([]);
     } finally { await b.close(); await w.api.close(); }
   }, 120_000);

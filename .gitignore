@@ -4,3 +4,10 @@ dist/
 data/
 coverage/
 .env
+# the dashboard's scripts built from packages/cli/ui-src/<name>.ts (tsc -b); the source is the .ts
+packages/cli/ui/space.js
+packages/cli/ui/device.js
+packages/cli/ui/qr.js
+packages/cli/ui/help.js
+packages/cli/ui/grouped.js
+packages/cli/ui/schedule.js

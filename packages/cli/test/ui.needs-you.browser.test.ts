@@ -1,7 +1,7 @@
 /**
  * "N need you →" on the Inbox header (SPEC §11.0) in a real browser, for every kind of thing that needs a person:
  * the button always goes somewhere. On Needs you it scrolls to and focuses the first item; from another tab it opens
- * Needs you first; every kind is one compact row (the knowledge quick questions one row) in the Needs you tab, the
+ * Needs you first; every kind is one compact row in the Needs you tab (knowledge is the line under it, not counted), the
  * first tab of the Inbox and the one #inbox opens while anything waits (owner 2026-12-21). The count
  * on the button is the sum of what the sections show. /api/inbox is stubbed with page.route (one kind at a time, in
  * the shape core sends); the rest is a real serve. Sample data only.
@@ -50,8 +50,8 @@ const KINDS: Record<string, Record<string, unknown>> = {
   asks: { asks: [{ id: 'a1', groups: ['platform'], messages: 1, created: at, text: 'Is the runner down?', draft: null }] },
 };
 const SEC: Record<string, string> = { asks: 'outbox' };
-/** Nothing is left out of the Needs you block: everything here waits for a person's decision (owner 2026-12-20). */
-const BELOW: string[] = [];
+/** Left out of the Needs you count: knowledge to check is not a question, it is the line under the list (owner 2026-12-30). */
+const BELOW: string[] = ['knowledge'];
 
 /** Stubs GET /api/inbox: the real answer with nothing waiting, then `extra` over it. */
 async function stub(page: Page, extra: () => Record<string, unknown>) {
@@ -102,8 +102,8 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
         const sec = SEC[kind] || kind;
         // from another tab: Needs you opens, then its first item (another page first: the same hash twice draws nothing new)
         await page.goto(`${w.url}/#settings/infrastructure/servers`);
-        await page.goto(`${w.url}/#inbox/jobs`);
-        await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+        await page.goto(`${w.url}/#inbox/tasks`);
+        await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
         if (BELOW.includes(kind)) {
           // owner 2026-12-20: only what waits for a person's decision counts; these are listed below the block
           await page.waitForSelector('[data-sources-strip][data-need="0"]', { state: 'attached' });
@@ -128,17 +128,17 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
         expect(await page.evaluate(() => location.hash)).toBe('#inbox/needs');
       }
 
-      // all at once: the count is what the block shows; the first is the approval (owner 2026-12-29: Approve above Answer)
+      // all at once: the count is what the block shows (knowledge not counted); the first is the approval (owner 2026-12-29: Approve above Answer)
       cur = Object.assign({}, ...Object.values(KINDS), { outbox: KINDS.outbox!.outbox, asks: KINDS.asks!.asks });
-      await page.goto(`${w.url}/#inbox/jobs`);
-      await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+      await page.goto(`${w.url}/#inbox/tasks`);
+      await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
       await page.goto(`${w.url}/#inbox`);
-      await page.waitForSelector('[data-sources-strip][data-need="11"]', { state: 'attached' });
+      await page.waitForSelector('[data-sources-strip][data-need="10"]', { state: 'attached' });
       // owner 2026-12-24: Needs you is the first tab and #inbox opens it while things wait, amber with its count
       await page.waitForSelector('[data-itab=needs][aria-selected=true]');
-      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
+      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'tasks']);
       expect(await page.evaluate(() => location.hash)).toBe('#inbox');
-      expect(await page.textContent('[data-itab=needs] [data-need-count]')).toBe('11');
+      expect(await page.textContent('[data-itab=needs] [data-need-count]')).toBe('10');
       // previews: every kind at once, dusk, a desktop and a phone; and a row opened
       if (SHOTS) {
         mkdirSync(SHOTS, { recursive: true });
@@ -158,26 +158,27 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       await page.waitForSelector('[data-needs-top] [data-sec=outbox]');
       const shown = await page.$$eval('[data-needs-top] [data-sec]', (xs) => xs.reduce((s, x) => s + Number(x.getAttribute('data-n')), 0));
       expect(await need(page)).toBe(shown);
-      expect(shown).toBe(11);
-      expect(await page.getAttribute('[data-needs-top]', 'data-n')).toBe('11');
+      expect(shown).toBe(10);
+      expect(await page.getAttribute('[data-needs-top]', 'data-n')).toBe('10');
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       await goFirst(page);
       await focusOn(page, 'approvals');
-      // the order: what waits for an Approve, then the decision (an Answer), then the rest, the knowledge last
-      expect(await page.$$eval('[data-needs-top] > [data-sec]', (xs) => xs.map((x) => x.getAttribute('data-sec')))).toEqual(['approvals', 'config', 'ssh', 'issues', 'sql', 'profiles', 'decisions', 'blocked', 'outbox', 'outbox', 'knowledge']);
+      // the order: what waits for an Approve, then the decision (an Answer), then the rest; knowledge is the line under the list (owner 2026-12-30)
+      expect(await page.$$eval('[data-needs-top] > [data-sec]', (xs) => xs.map((x) => x.getAttribute('data-sec')))).toEqual(['approvals', 'config', 'ssh', 'issues', 'sql', 'profiles', 'decisions', 'blocked', 'outbox', 'outbox']);
+      expect(await page.getAttribute('[data-desk-left]', 'data-n')).toBe('0');
       // the start page (an empty hash) is the Inbox: the same count
       await page.goto(`${w.url}/#settings/infrastructure/servers`);
       await page.goto(`${w.url}/`);
       await page.waitForSelector('[data-istrip] [data-need-go]');
-      expect(await need(page)).toBe(11);
+      expect(await need(page)).toBe(10);
       expect(await page.evaluate(() => location.hash)).toMatch(/^(#inbox(\/needs)?)?$/);
       // without the approval the settings change is first (an Approve too, the most urgent and oldest of them)
       cur = { ...Object.assign({}, ...Object.values(KINDS)), approvals: [] };
       await page.goto(`${w.url}/#inbox/decisions`);
       // a hash change: the Inbox of the page before may still be there for a moment; wait for the new count
-      await page.waitForSelector('[data-sources-strip][data-need="10"]', { state: 'attached' });
+      await page.waitForSelector('[data-sources-strip][data-need="9"]', { state: 'attached' });
       await page.waitForSelector('[data-istrip] [data-need-go]');
-      expect(await need(page)).toBe(10);
+      expect(await need(page)).toBe(9);
       await goFirst(page);
       await focusOn(page, 'config');
       // nothing waits: All clear, no button; #inbox shows Jobs, the Needs you tab says so in one line, no count
@@ -185,7 +186,7 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       await page.goto(`${w.url}/#settings/infrastructure/servers`);
       await page.goto(`${w.url}/#inbox`);
       await page.waitForSelector('[data-all-clear]', { state: 'attached' });
-      await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+      await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
       expect(await page.$('[data-need-first], [data-need-go]')).toBeNull();
       expect(await page.$('[data-itab=needs].hot, [data-itab=needs] [data-need-count]')).toBeNull();
       await page.click('[data-itab=needs]');
@@ -211,7 +212,7 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
         { key: 'OPS-121', title: 'Renew the TLS certificate of shop', state: 'Done', playbook: 'p4-cert', env: 'prod-eu', created: now - 9_000_000, updated: now - 1_800_000, spent: 0.2 },
         { key: 'OPS-122', title: 'Clean old CI caches', state: 'Executing', playbook: 'p1-cleanup', env: 'ci', created: now - 3_000_000, updated: now - 60_000, spent: 0.05 },
       ];
-      await page.route('**/api/tasks', safeRoute(async (r) => {
+      await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
         if (r.request().method() !== 'GET') return r.continue();
         const res = await r.fetch();
         await r.fulfill({ response: res, json: [...(await res.json() as unknown[]), ...jobs.map((t) => ({ workspace: 'acme', ...t }))] });
@@ -226,8 +227,8 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       // unfolded over the empty middle; the chat stays on the right
       await page.waitForSelector('[data-jobs-open] [data-job-row="OPS-120"]');
       expect(await page.evaluate(() => location.hash)).toBe('#inbox');
-      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
-      expect(await page.getAttribute('[data-itab=jobs]', 'aria-selected')).toBe('true');
+      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'tasks']);
+      expect(await page.getAttribute('[data-itab=tasks]', 'aria-selected')).toBe('true');
       expect(await page.$('[data-job-detail]')).toBeNull();
       expect(await page.isVisible('[data-chatpanel]')).toBe(true);
       const box = await page.evaluate(() => ({ list: document.querySelector('[data-jobs-list]')!.getBoundingClientRect().width, items: document.querySelector('main .items')!.getBoundingClientRect().width }));
@@ -235,7 +236,7 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, 'inbox-nothing-waits-1440.png') }); }
       // a job opens beside the list, as from the Jobs tab
       await page.click('[data-job-row="OPS-120"] .nti');
-      await hashIs('#inbox/jobs/OPS-120');
+      await hashIs('#inbox/tasks/OPS-120');
       await page.waitForSelector('[data-job-detail="OPS-120"]');
       // Needs you itself: one quiet line
       await page.click('[data-itab=needs]');
@@ -244,24 +245,24 @@ describe.runIf(!!PW)('"N need you →" in the browser', () => {
       await inbox();
       await page.waitForSelector('[data-jobs-open]');
       await page.click('[data-jobs-expand=open]');
-      await hashIs('#inbox/jobs');
+      await hashIs('#inbox/tasks');
       await page.waitForSelector('[data-jobs-expand=split]');
       expect(await page.evaluate(() => localStorage.getItem('dop-jobs-fold'))).toBe('1');
       await inbox();
-      await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+      await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
       await page.waitForSelector('[data-job-detail]');
       expect(await page.$('[data-jobs-open]')).toBeNull();
       expect(await page.evaluate(() => location.hash)).toBe('#inbox');
-      // ⤢ clears the choice; Esc out of the full width is a fold too (owner 2026-12-24: the fold of #inbox/jobs), ⤢ clears it again
+      // ⤢ clears the choice; Esc out of the full width is a fold too (owner 2026-12-24: the fold of #inbox/tasks), ⤢ clears it again
       await page.click('[data-jobs-expand=split]');
-      await hashIs('#inbox/jobs?wide');
+      await hashIs('#inbox/tasks?wide');
       expect(await page.evaluate(() => localStorage.getItem('dop-jobs-fold'))).toBeNull();
       await page.keyboard.press('Escape');
-      await hashIs('#inbox/jobs');
+      await hashIs('#inbox/tasks');
       expect(await page.evaluate(() => localStorage.getItem('dop-jobs-fold'))).toBe('1');
       await page.waitForSelector('[data-jobs-expand=split]');
       await page.click('[data-jobs-expand=split]');
-      await hashIs('#inbox/jobs?wide');
+      await hashIs('#inbox/tasks?wide');
       expect(await page.evaluate(() => localStorage.getItem('dop-jobs-fold'))).toBeNull();
       await inbox();
       await page.waitForSelector('[data-jobs-open]');

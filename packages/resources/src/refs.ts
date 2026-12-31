@@ -28,6 +28,7 @@ const REQUIRED_BY_CREDENTIAL: Record<Credential['spec']['type'], (keyof Credenti
   'jenkins-token': ['source'],
   'gitea-token': ['source', 'repositories'],
   'alertmanager-auth': ['source'],
+  'datadog-auth': ['source'],
   'db-login': ['source'],
   'monitoring-auth': ['source'],
   'model-api': ['source'],
@@ -56,9 +57,9 @@ const MCP_HEADER: Credential['spec']['type'][] = ['github-token', 'linear-token'
 const REFERENCE_TYPES: Record<'cli' | 'git-credential' | 'netrc', Credential['spec']['type'][]> = {
   cli: ['github-token', 'git-https'], 'git-credential': ['github-token', 'git-https', 'bitbucket-token'], netrc: ['github-token', 'git-https', 'bitbucket-token'],
 };
-const CORE_ONLY: Credential['spec']['type'][] = ['atlassian-token', 'slack-bot', 'anthropic-api', 'linear-token', 'gitea-token', 'alertmanager-auth', 'db-login', 'monitoring-auth', 'model-api'];
+const CORE_ONLY: Credential['spec']['type'][] = ['atlassian-token', 'slack-bot', 'anthropic-api', 'linear-token', 'gitea-token', 'alertmanager-auth', 'db-login', 'monitoring-auth', 'model-api', 'datadog-auth'];
 /** Database servers core queries itself (sql_query): their two tools. */
-export const DB_TYPES: ToolServer['spec']['type'][] = ['postgres', 'mysql', 'sqlite'];
+export const DB_TYPES: ToolServer['spec']['type'][] = ['postgres', 'mysql'];
 const DB_TOOLS: Record<string, 'R' | 'W1'> = { read: 'R', write: 'W1' };
 
 /** The tools core runs itself, all read-only, by server type. */
@@ -74,7 +75,7 @@ const WRITE_TOOLS: Partial<Record<ToolServer['spec']['type'], Record<string, 'W0
 const TIER_RANK = { R: 0, W0: 1, W1: 2, X: 3 } as const;
 
 /** The credential an intake signs in with, by its type. */
-const INTAKE_CREDENTIAL: Record<Intake['spec']['type'], Credential['spec']['type']> = { jira: 'atlassian-token', linear: 'linear-token', gitea: 'gitea-token', slack: 'slack-bot' };
+const INTAKE_CREDENTIAL: Record<Intake['spec']['type'], Credential['spec']['type']> = { jira: 'atlassian-token', linear: 'linear-token', gitea: 'gitea-token', slack: 'slack-bot', github: 'github-token' };
 
 /** The one project a JQL selects (as core's jqlProject). */
 function jqlProject(jql: string): string | undefined {
@@ -264,32 +265,25 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         }
         if (t.spec.monitoring && t.spec.type !== 'monitoring') e.errors.push('spec.monitoring: only for a monitoring server');
         if (t.spec.type === 'monitoring' && (t.spec.credential || t.spec.url || t.spec.agentCard || t.spec.image || t.spec.command)) e.errors.push('spec: a monitoring server uses the stored monitoring connections (Connections → All sign-ins); it takes no credential, address or image');
-        if (t.spec.db && !DB_TYPES.includes(t.spec.type)) e.errors.push('spec.db: only for a postgres, mysql or sqlite server');
+        if (t.spec.db && !DB_TYPES.includes(t.spec.type)) e.errors.push('spec.db: only for a postgres or mysql server');
         if (DB_TYPES.includes(t.spec.type)) {
           const db = t.spec.db;
-          if (!db) e.errors.push(`spec.db: a ${t.spec.type} server needs db (${t.spec.type === 'sqlite' ? 'file' : 'host and database'})`);
+          if (!db) e.errors.push(`spec.db: a ${t.spec.type} server needs db (host and database)`);
           if (t.spec.url || t.spec.agentCard || t.spec.command || t.spec.image || t.spec.changes || t.spec.deliver || t.spec.shell || t.spec.workdir) e.errors.push(`spec: a ${t.spec.type} server is queried by core; it takes no url, command, image, changes, deliver, shell or workdir`);
-          if (t.spec.runsIn === 'worker' && t.spec.type !== 'sqlite') e.errors.push(`spec.runsIn: core queries a ${t.spec.type} server itself`);
+          if (t.spec.runsIn === 'worker') e.errors.push(`spec.runsIn: core queries a ${t.spec.type} server itself`);
           for (const x of t.spec.tools) {
             if (!(x.name in DB_TOOLS)) e.errors.push(`spec.tools: a ${t.spec.type} server has read (R) and write (W1), not "${x.name}"`);
             else if (x.tier !== DB_TOOLS[x.name]) e.errors.push(`spec.tools: ${x.name} is tier ${DB_TOOLS[x.name]}`);
           }
           if (!t.spec.tools.some((x) => x.name === 'read')) e.errors.push('spec.tools: a database server needs read');
-          if (t.spec.type === 'sqlite') {
-            if (db && !db.file) e.errors.push('spec.db.file: the database file in the task\'s work folder, e.g. repo/data/app.db');
-            if (db && (db.host || db.port || db.database || db.tls)) e.errors.push('spec.db: a sqlite server has a file, not a host, port, database or tls');
-            if (t.spec.credential) e.errors.push('spec.credential: a sqlite file needs no credential');
-          } else {
-            if (!e.workspace) e.errors.push(`metadata.workspace: a ${t.spec.type} server uses a credential, so it must belong to a workspace`);
-            if (db && !db.host) e.errors.push('spec.db.host: the address of the database server');
-            if (db && !db.database) e.errors.push('spec.db.database: the database to connect to');
-            if (db?.file) e.errors.push(`spec.db.file: only for sqlite`);
-            if (!t.spec.credential) e.errors.push(`spec.credential: a ${t.spec.type} server needs a db-login credential`);
-            const c = t.spec.credential ? credOf(t.spec.credential) : undefined;
-            if (c && c.spec.type !== 'db-login') e.errors.push(`spec.credential: "${t.spec.credential}" is not a db-login credential`);
-            if (db?.host && !(t.spec.egress ?? []).some((p) => p.toLowerCase() === db.host!.toLowerCase() || (p.startsWith('*.') && db.host!.toLowerCase().endsWith(p.slice(1).toLowerCase())))) e.errors.push(`spec.egress: add ${db.host}: core reaches the database only through the egress allow-list`);
-            if (db?.tls === 'disable') e.warnings.push('spec.db.tls: disable sends the password and the data in clear; only on a private network');
-          }
+          if (!e.workspace) e.errors.push(`metadata.workspace: a ${t.spec.type} server uses a credential, so it must belong to a workspace`);
+          if (db && !db.host) e.errors.push('spec.db.host: the address of the database server');
+          if (db && !db.database) e.errors.push('spec.db.database: the database to connect to');
+          if (!t.spec.credential) e.errors.push(`spec.credential: a ${t.spec.type} server needs a db-login credential`);
+          const c = t.spec.credential ? credOf(t.spec.credential) : undefined;
+          if (c && c.spec.type !== 'db-login') e.errors.push(`spec.credential: "${t.spec.credential}" is not a db-login credential`);
+          if (db?.host && !(t.spec.egress ?? []).some((p) => p.toLowerCase() === db.host!.toLowerCase() || (p.startsWith('*.') && db.host!.toLowerCase().endsWith(p.slice(1).toLowerCase())))) e.errors.push(`spec.egress: add ${db.host}: core reaches the database only through the egress allow-list`);
+          if (db?.tls === 'disable') e.warnings.push('spec.db.tls: disable sends the password and the data in clear; only on a private network');
         }
         const reads = READ_TOOLS[t.spec.type];
         if (reads) {
@@ -543,9 +537,25 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
       }
       case 'Intake': {
         const i = e.resource as Intake;
+        if (i.spec.type === 'github' && !i.spec.repositories) { e.errors.push('spec.repositories: a github intake lists the repositories it reads as knowledge bases'); break; }
         if (i.spec.repositories) {
           // the list: each repository is checked as its own intake below; here what is about the list itself
-          if (i.spec.type !== 'gitea') { e.errors.push('spec.repositories: only a gitea intake lists repositories'); break; }
+          if (i.spec.type !== 'gitea' && i.spec.type !== 'github') { e.errors.push('spec.repositories: only a gitea intake lists repositories'); break; }
+          if (i.spec.type === 'github') {
+            // GitHub is read for knowledge bases only, with a token that may read contents (docs/knowledge-repos.md)
+            if (i.spec.repository) e.errors.push('spec.repository: a github intake lists its repositories in repositories');
+            i.spec.repositories.forEach((r, k) => {
+              const roles = r.roles ?? ['tickets'];
+              if (roles.some((x) => x !== 'knowledge-base')) e.errors.push(`spec.repositories[${k}].roles: a github repository is read as a knowledge base only: roles [knowledge-base]`);
+              const cn = r.credential ?? i.spec.credential;
+              if (!cn) { e.errors.push(`spec.repositories[${k}]: a github repository needs a credential (github-token or github-app), on it or on the intake`); return; }
+              const c = need(e, 'Credential', cn, r.credential ? `spec.repositories[${k}].credential` : 'spec.credential');
+              const ct = (c?.resource as Credential | undefined)?.spec;
+              if (ct && ct.type !== 'github-token' && ct.type !== 'github-app') e.errors.push(`spec.credential: "${cn}" is not a github-token or github-app credential`);
+              // a GitHub App token is made for the listed repositories only: the repository must be one of them
+              else if (ct?.type === 'github-app' && ct.repositories?.length && !ct.repositories.some((x) => globRepo(x, r.repository))) e.errors.push(`spec.repositories[${k}]: ${r.repository} is not in the repositories of credential ${cn}`);
+            });
+          }
           if (i.spec.repository) e.errors.push('spec: repository or repositories, not both');
           const seen = new Map<string, number>();
           i.spec.repositories.forEach((r, k) => {
@@ -619,10 +629,31 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
           }
           const every = /^(\d+)(s|m|h)$/.exec(am?.pollEvery ?? '60s');
           if (every && Number(every[1]) * { s: 1, m: 60, h: 3600 }[every[2] as 's' | 'm' | 'h'] < 15) e.errors.push('spec.alertmanager.pollEvery: at least 15s');
+        } else if (src.spec.type === 'datadog') {
+          const dd = src.spec.datadog;
+          if (am) e.errors.push('spec.alertmanager: only for type alertmanager');
+          if (dd?.receive) {
+            // pushed by the Webhooks integration of Datadog: core reads nothing, so it has no sign-in of its own
+            if (src.spec.credential || dd.pollEvery || dd.states || dd.monitorTags) e.errors.push('spec.datadog.receive: a pushed source has no credential, pollEvery, states or monitorTags (Datadog posts its webhook with the token of this source)');
+            const stale = /^(\d+)(m|h)$/.exec(dd.staleAfter ?? '1h');
+            if (stale && Number(stale[1]) * (stale[2] === 'h' ? 60 : 1) < 5) e.errors.push('spec.datadog.staleAfter: at least 5m');
+          } else {
+            if (!src.spec.credential) e.errors.push('spec: a datadog source has either credential (a datadog-auth Credential: its connection holds the site and the keys) or datadog.receive: true (the Webhooks integration pushes)');
+            if (dd?.staleAfter) e.errors.push('spec.datadog.staleAfter: only with receive: true (a polled source shows a failed read instead)');
+            if (dd?.site) e.errors.push('spec.datadog.site: only with receive: true (a polled source takes the site from its connection)');
+          }
+          if (src.spec.clusters?.length || src.spec.endpoint || src.spec.inCluster || src.spec.machines) e.errors.push('spec: a datadog source is read from Datadog only: leave out clusters, endpoint, inCluster and machines');
+          const sets: [string, Record<string, string>][] = [['spec.datadog.match', dd?.match ?? {}], ...(dd?.exclude ?? []).map((x, i): [string, Record<string, string>] => [`spec.datadog.exclude[${i}]`, x])];
+          for (const [field, set] of sets) {
+            for (const [label, re] of Object.entries(set)) { try { new RegExp(`^(?:${re})$`); } catch { e.errors.push(`${field}.${label}: not a regular expression`); } }
+          }
+          const every = /^(\d+)(s|m|h)$/.exec(dd?.pollEvery ?? '60s');
+          if (every && Number(every[1]) * { s: 1, m: 60, h: 3600 }[every[2] as 's' | 'm' | 'h'] < 30) e.errors.push('spec.datadog.pollEvery: at least 30s');
         } else {
           if (am) e.errors.push('spec.alertmanager: only for type alertmanager');
           if (!src.spec.clusters?.length && !src.spec.endpoint && !src.spec.inCluster && !src.spec.machines) e.errors.push('spec: a source is read from clusters, an endpoint, the own cluster (inCluster: true) or reports of machines (machines: true)');
         }
+        if (src.spec.datadog && src.spec.type !== 'datadog') e.errors.push('spec.datadog: only for type datadog');
         if (src.spec.machines && src.spec.type !== 'skt') e.errors.push('spec.machines: only skt-agent sends reports of machines');
         // finops and ward read other clusters through the DOP Cluster Agent: there spec.clusters names joined clusters, not credentials
         const viaAgent = src.spec.type === 'finops' || src.spec.type === 'ward';
@@ -634,6 +665,9 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
         const ctype = cred ? (cred.resource as Credential).spec.type : undefined;
         if (src.spec.type === 'alertmanager') {
           if (cred && ctype !== 'alertmanager-auth') e.errors.push(`spec.credential: "${src.spec.credential}" is not an alertmanager-auth credential`);
+          else if (cred && !(cred.resource as Credential).spec.source?.store) e.errors.push(`spec.credential: "${src.spec.credential}" names no stored connection (source: { store: <name> })`);
+        } else if (src.spec.type === 'datadog') {
+          if (cred && ctype !== 'datadog-auth') e.errors.push(`spec.credential: "${src.spec.credential}" is not a datadog-auth credential`);
           else if (cred && !(cred.resource as Credential).spec.source?.store) e.errors.push(`spec.credential: "${src.spec.credential}" names no stored connection (source: { store: <name> })`);
         } else if (ctype && CORE_ONLY.includes(ctype)) e.errors.push(`spec.credential: "${src.spec.credential}" is not a credential for reading another operator`);
         for (const t of src.spec.toolServers ?? []) need(e, 'ToolServer', t, 'spec.toolServers');
@@ -714,6 +748,13 @@ export function checkReferences(cat: Catalogue, readRelative: (rel: string) => s
     const doc = cat.entries.find((x) => x.kind === 'Intake' && x.name === d.via && x.workspace === d.workspace);
     if (doc?.status === 'Invalid') { d.status = 'Invalid'; if (!d.errors.length) d.errors.push(`Intake ${d.via} needs a fix`); }
   }
+}
+
+/** A GitHub App credential's repository entry (`name`, `owner/name`, a `*` glob) and an `owner/name`. */
+function globRepo(pattern: string, repo: string): boolean {
+  const p = pattern.toLowerCase(), r = repo.toLowerCase();
+  const re = (x: string) => new RegExp(`^${x.split('*').map((y) => y.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  return p.includes('/') ? re(p).test(r) : re(p).test(r.split('/')[1] ?? r);
 }
 
 /** Does a Workspace take this shared intake: by its name, or by the name of the Intake that lists its repository? */

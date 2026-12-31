@@ -34,6 +34,8 @@ export interface FullDop {
 }
 
 export interface NativeSettings {
+  /** Where the state is kept; absent: an install from before there was a choice (its data folder says). */
+  store?: 'kurwa' | 'sqlite';
   version: string;
   /** The command core runs with (the copy in app/<version>, or the full dop in place). */
   self: string[];
@@ -58,7 +60,7 @@ export const STARTER_AGENTS = `# The base install: one profile and its rules, no
 # credential is active until you add one (Settings: "Add from template", or your own folder mounted at /op/agents).
 # The built-in fallback playbooks (answer, investigate, ops-*) ship with dop itself and are not resources here.
 # The examples (examples/agents in the repository and the release kit) are a catalogue to copy from; core never
-# loads them by itself. Imported into config.db on the first start; from then on Settings is the place to change it.
+# loads them by itself. Imported into the store on the first start; from then on Settings is the place to change it.
 apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Workspace
 metadata: { name: main }
@@ -97,11 +99,13 @@ export function nativePaths(localDir: string): NativePaths {
 export interface WorkerEngine { name: EngineName; socket: string; rootless: boolean }
 
 /** core's environment (no secret: CLAUDE_CODE_OAUTH_TOKEN and DOP_TOKEN come from the shell, never from this file). */
-export function nativeEnv(o: { paths: NativePaths; home: string; soloOwner?: string; engine?: WorkerEngine; engineProblem?: string; toolbox: string; dirs: string[]; wholeHome?: boolean; wholeHomeRw?: string[]; outsideHome?: boolean; credsFile?: string }): Record<string, string> {
+export function nativeEnv(o: { paths: NativePaths; home: string; soloOwner?: string; engine?: WorkerEngine; engineProblem?: string; toolbox: string; dirs: string[]; store: { backups: string; module?: string }; wholeHome?: boolean; wholeHomeRw?: string[]; outsideHome?: boolean; credsFile?: string }): Record<string, string> {
   return {
     DOP_NATIVE: '1',
     DOP_INSTALL: 'local-native',
     DOP_STORE_KEY_FILE: o.paths.key,
+    // the whole state in the embedded store, a backup of it every day
+    DOP_STORE: 'kurwa-embedded', DOP_BACKUP_DIR: o.store.backups, ...(o.store.module ? { DOP_KURWA_ADDON: o.store.module } : {}),
     // the host helper inside core: the person's own CLIs and files, as them (docs/cli-credentials.md)
     DOP_HOST_HELPER: 'local',
     DOP_HOST_HOME: o.home,

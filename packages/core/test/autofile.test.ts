@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue, type Override } from '@devops-operator/resources';
-import { SqliteStateStore, type FindingInput } from '@devops-operator/state';
+import { type FindingInput } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, AutoFiler, Daemon, FindingFiler, GiteaIssues, JiraClient, Operator, ScriptedModel,
   autoFileMatches, autoOutbox, findingSeverity, giteaTracker, jiraTracker,
@@ -59,7 +60,7 @@ const finding = (o: Partial<FindingInput> & { key: string }): FindingInput => ({
 /** `drafts`: the workspace's own outbox (tickets wait for a person); otherwise one that lets them go alone, as the older tests expect. */
 function world(o: { autoFile?: Record<string, unknown>; trackers: Tracker[]; writes?: boolean; cat?: Catalogue; drafts?: boolean }) {
   let now = T0;
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   const cat = o.cat ?? catalogue(o.autoFile);
   const filer = new FindingFiler(store);
   const logs: string[] = [];

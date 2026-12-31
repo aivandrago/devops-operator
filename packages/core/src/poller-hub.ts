@@ -1,5 +1,5 @@
 /**
- * Pollers in their own pods (SPEC §11.1.1). Core stays the only writer of state.db and keeps every decision; a poller
+ * Pollers in their own pods (SPEC §11.1.1). Core stays the only writer of the store and keeps every decision; a poller
  * pod only reads a service for core and pushes what it read back over the internal API.
  *
  * - `DOP_POLLERS=inline` (default): core runs every poller itself, as one container always did. Nothing here is used.

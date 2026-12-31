@@ -3,10 +3,9 @@ import { mkdtempSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { memConnections, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ConnectionService, HyperhandsLink, Operator, ScriptedModel, SeatError, kidOf, publicKeyOf, signedString, taskEventId, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -102,12 +101,12 @@ afterEach(async () => { for (const c of cleanup.reverse()) await c(); cleanup = 
 
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-hh-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(EXAMPLES);
   const op = new Operator({ store, catalogue, model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'hh-test' });
   const key = Buffer.alloc(32, 9);
-  const conns = new ConnectionStore(new DatabaseSync(':memory:'), 'acme', () => key);
+  const conns = memConnections('acme', () => key);
   const service = new ConnectionService({ connections: conns, store, workspace: 'acme', catalogue: () => catalogue });
   const hh = new FakeHH();
   await hh.start();

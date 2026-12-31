@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, inQuiet, move, stallMinutesOf, taskWhy, whySay, WhyNotices, type McpActor, type Script, type TaskFailure, type TaskWhy, type WhyInput } from '../src/index.js';
 
 const NOW = Date.UTC(2026, 11, 29, 14, 30);
@@ -40,7 +40,7 @@ describe('why a task is not moving: one answer per cause', () => {
     const w = taskWhy(input({ state: 'Clarifying', question: { task: 'T-1', title: 't', kind: 'clarify', questions: ['Which repository keeps it?'], at: NOW - 3 * 3_600_000, reminders: 2, expires: NOW + 60 * MIN } }))!;
     expect(w).toMatchObject({ waitingOn: 'person', code: 'question', since: NOW - 3 * 3_600_000 });
     expect(w.reason).toBe('dop asked a question: "Which repository keeps it?" and waits for the requester mira (reminded 2 times)');
-    expect(w.nextAction).toMatchObject({ id: 'answer', label: 'Answer', who: ['mira'], whoText: 'the requester mira', href: '#inbox/jobs/T-1' });
+    expect(w.nextAction).toMatchObject({ id: 'answer', label: 'Answer', who: ['mira'], whoText: 'the requester mira', href: '#inbox/tasks/T-1' });
     expect(w.eta).toEqual({ at: NOW + 60 * MIN, what: 'it pauses then, unanswered (not failed)' });
     expect(w.headline).toMatch(/^Stopped: dop asked a question/);
   });
@@ -226,7 +226,7 @@ describe('the words for MCP and messages', () => {
 describe('the notice: once per wait, the quiet hours', () => {
   const why = (o: Partial<TaskWhy> = {}): TaskWhy => ({ task: 'T-1', state: 'Blocked', waitingOn: 'person', code: 'budget-day', reason: 'the daily budget is spent', since: NOW - MIN, nextAction: null, also: [], eta: null, stalled: null, working: null, headline: 'Stopped: x', ...o });
   function notices(settings: { notify?: { slack?: string; quiet?: string; off?: boolean }; tz?: string }, now = { t: NOW }) {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const sent: string[] = [];
     const n = new WhyNotices({ store, settings: () => settings, send: async (_c, to, text) => { sent.push(`${to}: ${text}`); return { ok: true }; }, now: () => now.t });
     return { store, n, sent };
@@ -277,7 +277,7 @@ function world() {
   cpSync(EXAMPLES, dir, { recursive: true });
   expect(readFileSync(join(dir, 'policy.yaml'), 'utf8')).toContain('prod:');
   const cat: Catalogue = loadCatalogue(dir);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const script: Script = {
     structured: {
       triage: () => ({ summary: 'CI is red', environment: 'prod', playbook: 'p0-unknown', why: 'nothing else fits', inputs: [], questions: [], tags: [] }),

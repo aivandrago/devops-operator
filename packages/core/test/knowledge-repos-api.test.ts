@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, DeviceLogins, KbSync, KnowledgeView, Operator, ScriptedModel, stepAt, totp, type DocsFile, type DocsHost } from '../src/index.js';
 
 const M = 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind:';
@@ -61,7 +61,7 @@ async function served() {
   writeFileSync(join(dir, 'c.md'), 'coordinate');
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => e.errors.join())).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const commit = { v: 'c1c1c1c1' };
   const host: DocsHost = {

@@ -121,6 +121,7 @@ export const ChatSettingsSchema = Type.Object(
       },
       { ...closed, description: 'the chat drafts the minimal right it misses (sudo for one command, a folder, a read rule) as a card; only the person\'s click applies it, through the normal W1 approval, and it is taken back when it expires (SPEC §5.10.18)' },
     )),
+    suggestAnswers: Type.Optional(Type.Boolean({ description: 'false: dop does not draft answers by itself on the question cards of tasks in this profile (each person\'s switch "Suggest answers in question cards" is then off); the Suggest answers button stays. Default true' })),
     usdPerReply: Type.Optional(Type.Number({ minimum: 0.05, maximum: 50, description: 'the most one chat reply may cost, in USD; default 2. A reply that reaches it stops with a Continue (+the same amount) button for the person' })),
     shipping: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: 'how code ships in this deployment, told to the chat in its own words; default: pull request, CI and tests, merge, then the release pipeline builds and deploys (never build or test on production hosts)' })),
   },
@@ -137,9 +138,9 @@ export const ContextSettingsSchema = Type.Object(
       {
         enabled: Type.Optional(Type.Boolean({ description: 'learn from finished work (tasks, chats with tool use, the work board); default true' })),
         usdPerDay: Type.Optional(Type.Number({ minimum: 0, maximum: 100, description: 'what the learn step may spend in a day, in USD; default 0.5. 0: it stops' })),
-        usdPerItem: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one learn call may cost, in USD; default 0.02' })),
+        usdPerItem: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one learn call may cost, in USD; default 0.1' })),
         minConfidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1, description: 'learned items at or above this confidence go in at once when nothing contradicts them; the rest wait for review. Default 0.8' })),
-        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the learn step; default a small one' })),
+        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the learn step; default claude-opus-5-6' })),
       },
       { ...closed, description: 'the learn step after finished work (SPEC §5.6.5)' },
     )),
@@ -148,8 +149,8 @@ export const ContextSettingsSchema = Type.Object(
         enabled: Type.Optional(Type.Boolean({ description: 'name the cause of every failed or blocked task from its record (rules, no model); default true' })),
         explain: Type.Optional(Type.Boolean({ description: 'when the rules are not sure, one short model call writes the why and the fix; default true' })),
         usdPerDay: Type.Optional(Type.Number({ minimum: 0, maximum: 10, description: 'what those model calls may spend in a day, in USD; default 0.05. 0: rules only' })),
-        usdPerItem: Type.Optional(Type.Number({ minimum: 0.001, maximum: 0.1, description: 'the most one call may cost, in USD; default 0.005' })),
-        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the explanation; default a small one' })),
+        usdPerItem: Type.Optional(Type.Number({ minimum: 0.001, maximum: 0.1, description: 'the most one call may cost, in USD; default 0.05' })),
+        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the explanation; default claude-opus-5-6' })),
       },
       { ...closed, description: 'why a task failed (SPEC §5.10.21)' },
     )),
@@ -158,8 +159,8 @@ export const ContextSettingsSchema = Type.Object(
         on: Type.Optional(Type.Boolean({ description: 'prepare a fix for every new failure and apply the safe ones (re-plan with the right base ref, one retry after an infrastructure error); default true' })),
         retry: Type.Optional(Type.Boolean({ description: 'run a failed task again by itself when the fix is safe (R/W0, no new rights), once per task and cause; false: drafts and proposals only. Default true' })),
         usdPerDay: Type.Optional(Type.Number({ minimum: 0, maximum: 100, description: 'what its model calls may spend in a day, in USD; default 3. 0: rules only' })),
-        usdPerFix: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one model call may cost, in USD; default 0.05' })),
-        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id; default a small one' })),
+        usdPerFix: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one model call may cost, in USD; default 0.15' })),
+        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id; default claude-opus-5-6' })),
         weekly: Type.Optional(Type.Union((['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'off'] as const).map((d) => Type.Literal(d)), { description: 'the day the daily brief says last week\'s failures, what dop fixed and the top cause; default monday. off: never' })),
       },
       { ...closed, description: 'fixing failures by itself (SPEC §5.10.22)' },
@@ -167,8 +168,8 @@ export const ContextSettingsSchema = Type.Object(
     recheck: Type.Optional(Type.Object(
       {
         on: Type.Optional(Type.Boolean({ description: 'after a task that changed something (and when its pull request is merged) check the facts it used and the facts about what it touched; default true' })),
-        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the check; default a small one' })),
-        usdPerCheck: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one check may cost (both calls), in USD; default 0.02' })),
+        model: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: 'the model id of the check; default claude-opus-5-6' })),
+        usdPerCheck: Type.Optional(Type.Number({ minimum: 0.001, maximum: 1, description: 'the most one check may cost (both calls), in USD; default 0.35' })),
         usdPerDay: Type.Optional(Type.Number({ minimum: 0, maximum: 100, description: 'what the checks may spend in a day, in USD; default 1. 0: they stop' })),
         staleDays: Type.Optional(Type.Integer({ minimum: 7, maximum: 3650, description: 'a fact neither changed nor found still true for this many days is marked "not checked for a while"; default 90' })),
       },
@@ -319,14 +320,13 @@ export const ChangesSchema = Type.Object(
   closed,
 );
 export type Changes = Static<typeof ChangesSchema>;
-/** postgres, mysql, sqlite: where the database is and how core reaches it (SPEC §5.10.13). */
+/** postgres, mysql: where the database is and how core reaches it (SPEC §5.10.13). */
 export const DatabaseSchema = Type.Object(
   {
     host: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^\\[[0-9A-Fa-f:.]+\\]$', description: 'postgres, mysql: the host name or address of the server' })),
     port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535, description: 'default 5432 (postgres), 3306 (mysql)' })),
     database: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_][A-Za-z0-9_$.-]{0,62}$', description: 'postgres, mysql: the database name' })),
     tls: Type.Optional(Type.Union([Type.Literal('verify-full'), Type.Literal('verify-ca'), Type.Literal('require'), Type.Literal('disable')], { description: 'default verify-full: TLS with the certificate and its name checked; disable only for a database on the same private network' })),
-    file: Type.Optional(Type.String({ pattern: '^(?!\\.dop(/|$))(?!.*(^|/)\\.\\.(/|$))[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}$', description: 'sqlite: the database file in the task\'s work folder, e.g. repo/data/app.db (a step checkout)' })),
     environment: Type.Optional(Type.String({ minLength: 1, description: 'the Policy environment whose approvers and four-eyes rule apply to its writes' })),
     production: Type.Optional(Type.Boolean({ description: 'default true: writes need a second person (or the solo owner), DROP DATABASE and DROP SCHEMA … CASCADE are refused' })),
     visible: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Za-z0-9_$.-]{1,64}$' }), { maxItems: 100, description: 'columns shown although their name looks like a secret or personal data (email, phone, token…); others are masked' })),
@@ -384,7 +384,7 @@ export const ToolServerSchema = kind(
   'ToolServer',
   Type.Object(
     {
-      type: Type.Union([Type.Literal('cli'), Type.Literal('mcp-stdio'), Type.Literal('mcp-http'), Type.Literal('a2a'), Type.Literal('kubernetes'), Type.Literal('gitea'), Type.Literal('ssh'), Type.Literal('postgres'), Type.Literal('mysql'), Type.Literal('sqlite'), Type.Literal('monitoring')], { description: 'kubernetes: read the cluster devops-operator itself runs in, or with `cluster` another one through its DOP Cluster Agent; gitea: read repositories, pull requests, issues and CI of a Gitea server; ssh: commands on servers, run by core over SSH; postgres, mysql, sqlite: a database core queries for the agent (sql_query), reads at once, writes after approval; monitoring: PromQL, LogQL and Grafana reads of the stored monitoring connections, core queries, read-only' }),
+      type: Type.Union([Type.Literal('cli'), Type.Literal('mcp-stdio'), Type.Literal('mcp-http'), Type.Literal('a2a'), Type.Literal('kubernetes'), Type.Literal('gitea'), Type.Literal('ssh'), Type.Literal('postgres'), Type.Literal('mysql'), Type.Literal('monitoring')], { description: 'kubernetes: read the cluster devops-operator itself runs in, or with `cluster` another one through its DOP Cluster Agent; gitea: read repositories, pull requests, issues and CI of a Gitea server; ssh: commands on servers, run by core over SSH; postgres, mysql: a database core queries for the agent (sql_query), reads at once, writes after approval; monitoring: PromQL, LogQL and Grafana reads of the stored monitoring connections, core queries, read-only' }),
       image: Type.Optional(Type.String()),
       command: Type.Optional(Strings),
       url: Type.Optional(Type.String({ pattern: '^https?://' })),
@@ -416,7 +416,7 @@ export const ToolServerSchema = kind(
 export const CredentialTypes = [
   'aws-sts', 'gcp-impersonation', 'github-app', 'bitbucket-token', 'atlassian-token', 'slack-bot', 'ssh-key', 'ssh-ca', 'kubeconfig', 'anthropic-api',
   'github-token', 'git-https', 'linear-token', 'azure-sp', 'jenkins-token', 'gitea-token', 'alertmanager-auth', 'db-login', 'monitoring-auth', 'model-api',
-  'host-config',
+  'host-config', 'datadog-auth',
 ] as const;
 /** The CLIs whose own sign-in a host-config Credential uses (docs/discover.md). */
 export const HOST_CONFIG_TOOLS = ['aws', 'gcloud', 'gh', 'kubectl', 'file'] as const;
@@ -672,7 +672,7 @@ export const PlaybookSchema = kind(
 
 // ---------------------------------------------------------------- Policy
 /** What a finding of Improve is (SPEC §5.11): the flow scan's, or a Source's (all of them, or those of one operator type). */
-export const SourceTypes = ['skt', 'subnet', 'alert', 'vpa', 'cost', 'alertmanager', 'finops', 'ward'] as const;
+export const SourceTypes = ['skt', 'subnet', 'alert', 'vpa', 'cost', 'alertmanager', 'finops', 'ward', 'datadog'] as const;
 export const FINDING_KINDS = ['bottleneck', 'theme', 'source', ...SourceTypes.map((t) => `source:${t}` as const)] as const;
 export const SEVERITIES = ['low', 'medium', 'high'] as const;
 /** Improve's findings become tickets by a rule (SPEC §5.11.3). In the Policy, so turning it on is W1: a second person approves. */
@@ -864,6 +864,7 @@ export const KnowledgeBaseSchema = Type.Object(
     internal: Type.Optional(Type.Array(KbGlob, { maxItems: 50, uniqueItems: true, description: 'files labelled internal, e.g. internal/**: only the Policy\'s knowledge.internal readers and agents read them' })),
     maxFiles: Type.Optional(Type.Integer({ minimum: 1, maximum: 5000, description: 'at most this many files; default 2000' })),
     maxFileKb: Type.Optional(Type.Integer({ minimum: 1, maximum: 2048, description: 'a larger file is skipped; default 256 KiB' })),
+    webhookSecret: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'a stored connection (Connections → All sign-ins, kind Webhook secret) whose secret signs the push webhook: dop then takes only a signed one (GitHub X-Hub-Signature-256, Gitea X-Gitea-Signature)' })),
   },
   { ...closed, description: 'role knowledge-base: what is read and where it goes (docs/knowledge-repos.md)' },
 );
@@ -872,7 +873,7 @@ export const IntakeRepositorySchema = Type.Object(
   {
     repository: Type.String({ pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$', description: 'owner/name' }),
     as: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'the name its tickets and its Pollers row go by (an old intake\'s name keeps its tasks); default <intake>-<repository name>' })),
-    credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'only when this repository needs another gitea-token Credential than the intake\'s' })),
+    credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'only when this repository needs another Credential than the intake\'s (gitea-token; github: github-token or github-app)' })),
     labels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'only issues with one of these labels; default the intake\'s' })),
     playbooks: Type.Optional(Type.Array(Name, { minItems: 1, uniqueItems: true })),
     environment: Type.Optional(Type.String({ minLength: 1, maxLength: 63 })),
@@ -889,17 +890,18 @@ export const IntakeSchema = kind(
   'Intake',
   Type.Object(
     {
-      type: Type.Union([Type.Literal('jira'), Type.Literal('linear'), Type.Literal('gitea'), Type.Literal('slack')]),
-      credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'the core-held Credential it signs in with; without it, the one matching connection of this workspace' })),
+      type: Type.Union([Type.Literal('jira'), Type.Literal('linear'), Type.Literal('gitea'), Type.Literal('slack'), Type.Literal('github')], { description: 'github: knowledge bases only (its repositories have the role knowledge-base), read with a github-token or github-app Credential' }),
+      credential: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'the core-held Credential it signs in with; without it, the one matching connection of this workspace (github: a github-token or github-app Credential, needed)' })),
       site: Type.Optional(Type.String({ pattern: '^https://' })),
       jql: Type.Optional(Type.String()),
       repository: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$', description: 'gitea: the repository whose issues are read, owner/name (one repository; or list them in repositories)' })),
-      repositories: Type.Optional(Type.Array(IntakeRepositorySchema, { minItems: 1, maxItems: 100, description: 'gitea: every repository of the server this intake reads, each with its own overrides (SPEC §5.20); read as one intake per repository' })),
+      repositories: Type.Optional(Type.Array(IntakeRepositorySchema, { minItems: 1, maxItems: 100, description: 'gitea: every repository of the server this intake reads, each with its own overrides (SPEC §5.20); read as one intake per repository. github: the knowledge-base repositories it reads' })),
       teams: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'linear: team keys, e.g. OPS' })),
       labels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: 'linear, gitea: only issues with one of these labels' })),
       assignee: Type.Optional(Type.String({ minLength: 1, description: 'linear: "me" (the account of the key) or an e-mail' })),
       project: Type.Optional(Type.String({ pattern: '^[A-Za-z][A-Za-z0-9_]*$', description: 'jira: the project key, linear: the team key, that a Recurring work proposal is filed in ("Create ticket"); default: the one project of jql, the first of teams' })),
       issueType: Type.Optional(Type.String({ minLength: 1, description: 'jira: the issue type a proposal is filed as; default Task' })),
+      webhookSecret: Type.Optional(Type.String({ pattern: Name.pattern!, description: 'jira: a stored connection (Connections → All sign-ins, kind Webhook secret) whose secret the Jira webhook is signed with (POST /api/sources/<intake>/jira, docs/jira.md): a comment or a change is read at once; polling stays the fallback' })),
       doneStatus: Type.Optional(Type.String({ minLength: 1, description: 'jira, linear: the status a finished ticket is moved to; without it the status is left alone. gitea: closed (the default) or open' })),
       pollEvery: Type.Optional(Duration),
       playbooks: Type.Optional(Type.Array(Name, { minItems: 1, uniqueItems: true, description: 'triage of a ticket from this intake picks only from these playbooks (of the workspace or shared); without it, every playbook that fits the intake\'s provider' })),
@@ -921,6 +923,7 @@ export const IntakeSchema = kind(
         description: 'per channel (name with or without #, or id): overrides reply; auto is opt-in per channel',
       })),
       replyModel: Type.Optional(Name),
+      taskThreads: Type.Optional(Type.String({ pattern: '^#?[A-Za-z0-9._-]{1,80}$', description: 'slack: a channel (#name or id) where every task gets its card and thread; unset: only tasks someone names in Slack get a thread (that conversation)' })),
       autoConfidence: Type.Optional(Type.Number({ minimum: 0.5, maximum: 1, description: 'auto replies only at or above this confidence (default 0.85)' })),
       coordinator: Name,
       enabled: Type.Optional(Type.Boolean({ description: 'false: devops-operator stops reading this intake (Settings → Operators); default true' })),
@@ -944,6 +947,21 @@ export const AlertmanagerSchema = Type.Object(
   },
   { ...closed, description: 'type alertmanager: the firing alerts of a Prometheus Alertmanager, read-only: core reads its API v2, or receives its webhook (receive: true)' },
 );
+/** The monitor states a polled Datadog source takes (GET /api/v1/monitor): Alert, Warn and No Data by default. */
+export const DATADOG_STATES = ['Alert', 'Warn', 'No Data'] as const;
+export const DatadogSchema = Type.Object(
+  {
+    match: Type.Optional(Type.Record(LabelName, Type.String({ minLength: 1, maxLength: 500 }), { maxProperties: 20, additionalProperties: false, description: 'only alerts whose labels match all of these, e.g. { env: "prod" } (labels: alertname, severity, state, priority, monitor_id, host, service, env and the tags)' })),
+    exclude: Type.Optional(Type.Array(Matchers, { maxItems: 50, description: 'an alert that matches every label of one entry is left out, e.g. [{ service: "canary" }]' })),
+    pollEvery: Type.Optional(Type.String({ pattern: '^[0-9]+(s|m|h)$', description: 'how often core reads the monitors; default 60s, at least 30s' })),
+    states: Type.Optional(Type.Array(Type.Union(DATADOG_STATES.map((s) => Type.Literal(s))), { minItems: 1, uniqueItems: true, description: 'polled: the monitor states that become alerts; default Alert, Warn and No Data' })),
+    monitorTags: Type.Optional(Type.Array(Type.String({ pattern: '^[A-Za-z0-9_.:/-]{1,200}$' }), { maxItems: 20, uniqueItems: true, description: 'polled: only monitors with all of these monitor tags, e.g. [team:platform]' })),
+    receive: Type.Optional(Type.Boolean({ description: 'push instead of poll: the Datadog Webhooks integration posts to POST /api/sources/<name>/datadog with this source\'s token as a custom header (dop source token <name>); no credential or pollEvery then' })),
+    staleAfter: Type.Optional(Type.String({ pattern: '^[0-9]+(m|h)$', description: 'receive only: no push for this long is shown as stale (findings stay); Datadog posts only when a monitor changes, so by default only "no push yet" is stale; at least 5m' })),
+    site: Type.Optional(Type.String({ pattern: '^(datadoghq\\.com|datadoghq\\.eu|us3\\.datadoghq\\.com|us5\\.datadoghq\\.com|ap1\\.datadoghq\\.com|ap2\\.datadoghq\\.com|ddog-gov\\.com)$', description: 'receive only: the Datadog site the monitor links point to when the webhook has no $LINK; polled sources take it from their connection' })),
+  },
+  { ...closed, description: 'type datadog: the monitors of Datadog in Alert, Warn or No Data, read-only: core reads its monitors API, or receives the Webhooks integration (receive: true)' },
+);
 export const SourceSchema = kind(
   'Source',
   Type.Object(
@@ -955,6 +973,7 @@ export const SourceSchema = kind(
       machines: Type.Optional(Type.Boolean({ description: 'type skt: plain machines send their skt-agent reports here, each with its own token (dop admin api machine add)' })),
       credential: Type.Optional(Name),
       alertmanager: Type.Optional(AlertmanagerSchema),
+      datadog: Type.Optional(DatadogSchema),
       toolServers: Type.Optional(Type.Array(Name, { description: 'tool servers that come with this source; agents lose them while it is off' })),
       enabled: Type.Optional(Type.Boolean({ description: 'false: devops-operator stops reading it (Settings → Operators); default true' })),
     },

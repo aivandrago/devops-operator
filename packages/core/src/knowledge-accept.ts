@@ -21,7 +21,13 @@
  *   too (`S:<batch/n>`, group `correction`). Accepted with the others, in the same batch: the decision is undone and the
  *   suggested answer applied; Undo of the batch puts the items back as the decision had left them and opens the
  *   disagreement again. The standing policy never applies one (no scope offers it).
+ * - **Scored** (SPEC §5.22.8, scope `scored`, off by default): a learned or proposed fact the knowledge worker scored at
+ *   or above the policy's `scoreMin` is added by itself after the delay, with Undo, within the day's cap (`perDay`);
+ *   below it, it waits under To review. With the scope on, nothing is added by this policy without a score. A
+ *   **permission kind** (knowledge-score.ts `permissionRule`: a correction, an always-on fact, a company or team node,
+ *   grant, list, approval or budget words) is never applied by any scope or the auto mode: a person decides, always.
  */
+import { DISCARD_BELOW, type DiscardReason } from './knowledge-discard.js';
 import { randomBytes } from 'node:crypto';
 import type { ItemSnap, KnowledgeStore, StateStore } from '@devops-operator/state';
 import { KnowledgeError } from '@devops-operator/state';
@@ -31,14 +37,15 @@ import type { DupGroup, Reviewer } from './knowledge-review.js';
 import type { Vacuum } from './knowledge-vacuum.js';
 import type { ArbiterVerdict } from './knowledge-arbiter.js';
 import { arbiterSide } from './knowledge-arbiter.js';
+import { SCORE_LINE, liveScore, permissionRule } from './knowledge-score.js';
 
 /** `corrections` is never a scope of the standing policy: a person accepts a second opinion's correction. */
-export type RecScope = 'facts' | 'duplicates' | 'conflicts' | 'archive' | 'corrections';
+export type RecScope = 'facts' | 'duplicates' | 'conflicts' | 'archive' | 'scored' | 'corrections';
 export type RecGroup = 'accept' | 'merge' | 'conflict' | 'reject' | 'archive' | 'correction';
 export const REC_GROUPS: RecGroup[] = ['accept', 'merge', 'conflict', 'reject', 'archive', 'correction'];
 /** The scopes the standing policy may have (never `corrections`). */
 export type PolicyScope = Exclude<RecScope, 'corrections'>;
-export const REC_SCOPES: PolicyScope[] = ['facts', 'duplicates', 'conflicts', 'archive'];
+export const REC_SCOPES: PolicyScope[] = ['facts', 'duplicates', 'conflicts', 'archive', 'scored'];
 /** A batch (and each item of it) can be undone for this long. */
 export const UNDO_MS = 7 * 86_400_000;
 /** At most this many in one batch. */
@@ -81,6 +88,14 @@ export interface RecEntry {
   check?: 'accept' | 'edit' | 'reject';
   /** A fact that replaces another (a correction). */
   replaces?: string;
+  /** A person picked this answer themselves (not dop's recommendation): its decision says so. */
+  picked?: boolean;
+  /** The knowledge worker's score of its items now (the lowest), when every item has one. */
+  score?: number;
+  /** Held below the line by the worker (a passing state no check settled, a possible replacement). */
+  capped?: string;
+  /** A permission or pre-approval kind (decided by code): never applied by a policy, a person decides. */
+  permission?: string;
 }
 
 export interface Opinion {
@@ -125,14 +140,18 @@ export interface Decision {
   at: number;
   undone?: { at: number; by: string };
   opinion?: Opinion;
+  /** Auto-discard: the rule and the reason the list shows ("duplicate of F12", …). */
+  discard?: DiscardReason;
   /** A correction: the decision it corrects (`batch/n`). */
   corrects?: string;
   /** A correction accepted with Accept all: `before` is as the corrected decision had left the items; Undo opens the disagreement again. */
   restores?: boolean;
+  /** Applied by the scored scope: the score it had. */
+  score?: number;
 }
 export interface Batch {
   id: string;
-  mode: 'batch' | 'auto' | 'hand' | 'correction';
+  mode: 'batch' | 'auto' | 'hand' | 'correction' | 'discard';
   by: string;
   at: number;
   decisions: Decision[];
@@ -161,18 +180,27 @@ export interface AutoPolicy {
   arbiterAfter: boolean;
   /** Auto-accept recommended knowledge (owner 2026-12-29): what is recommended (recommendedWhy) is accepted at once. */
   recommended: boolean;
-  /** At most this many a day by the auto mode (1 to 500). */
+  /** At most this many a day by the auto mode (1 to 500), and as many by the scored scope. */
   perDay: number;
+  /** The scored scope adds what the knowledge worker scored at least this (0 to 1). */
+  scoreMin: number;
+  /** Auto-discard (SPEC §5.22.8): drafts that are duplicates, contradicted, low-scored or one-off events are dropped with Bring back. On by default. */
+  discard: boolean;
+  /** Rule 3 of auto-discard: below this score (0 to 0.5), when the review says drop too. */
+  discardBelow: number;
   by: string | null;
   at: number | null;
 }
 export const AUTO_DEFAULTS: AutoPolicy = {
-  on: false, scopes: { facts: true, duplicates: true, conflicts: false, archive: false }, minConfidence: 0.8, delayMinutes: 60,
-  second: false, correct: false, secondModel: '', secondUsdPerDay: 0.2, arbiterAfter: false, recommended: false, perDay: RECOMMENDED_PER_DAY, by: null, at: null,
+  on: false, scopes: { facts: true, duplicates: true, conflicts: false, archive: false, scored: false }, minConfidence: 0.8, delayMinutes: 60,
+  second: false, correct: false, secondModel: '', secondUsdPerDay: 0.2, arbiterAfter: false, recommended: false, perDay: RECOMMENDED_PER_DAY, scoreMin: SCORE_LINE, discard: true, discardBelow: DISCARD_BELOW, by: null, at: null,
 };
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const oneLine = (s: string, n: number) => clip(s.replace(/\s+/g, ' ').trim(), n);
+/** The policy applies this entry because of its score (the scored scope), not by confidence. */
+const factAccept = (e: RecEntry): boolean => e.scope === 'facts' && e.group === 'accept' && e.action === 'accept' && e.refs.length > 0 && e.refs.every((r) => /^F\d+$/.test(r));
+const byScoreOf = (e: RecEntry, p: AutoPolicy): boolean => !!p.scopes.scored && factAccept(e) && e.score !== undefined;
 const choiceOf = (a: QuickAnswer) => a.action !== 'snooze' && a.action !== 'edit' && a.action !== 'split';
 
 /** The entry of one question with one of its answers. Exported for the tests. */
@@ -214,6 +242,13 @@ export function planOf(questions: QuickQuestion[], groups: DupGroup[], archives:
 export function eligible(e: RecEntry, p: AutoPolicy): boolean {
   // a second opinion's correction is never applied by the policy: a person accepts it
   if (e.group === 'correction' || e.scope === 'corrections') return false;
+  // a permission or pre-approval kind: never by any scope (decided by code from the item, never by a setting)
+  if (e.permission) return false;
+  // scored (SPEC §5.22.8): an accept of a fact is decided by the knowledge worker's score, and only with one
+  if (p.scopes.scored && factAccept(e)) {
+    if (e.score === undefined || e.capped || e.person) return false;
+    return e.score >= (p.scoreMin ?? SCORE_LINE);
+  }
   if (!p.scopes[e.scope as PolicyScope]) return false;
   // a fact a person wrote or confirmed is only ever touched with the scope "conflicts" on
   if (e.person && !p.scopes.conflicts) return false;
@@ -234,7 +269,7 @@ export const RECOMMENDED_MIN = 0.8;
 export function recommendedWhy(e: RecEntry, disputed: ReadonlySet<string> = new Set()): string | null {
   if (e.scope !== 'facts' || e.group !== 'accept' || e.action !== 'accept') return null;
   if (e.confidence === null || e.confidence < RECOMMENDED_MIN) return null;
-  if (e.person || e.replaces) return null;
+  if (e.person || e.replaces || e.permission) return null;
   if (e.check === 'edit' || e.check === 'reject') return null;
   if (e.refs.some((r) => disputed.has(r))) return null;
   return [`${Math.round(e.confidence * 100)}% sure (recommended from ${Math.round(RECOMMENDED_MIN * 100)}%)`, e.check === 'accept' ? 'dop\'s review: good as drafted' : '', 'no possible duplicate',
@@ -243,13 +278,18 @@ export function recommendedWhy(e: RecEntry, disputed: ReadonlySet<string> = new 
 
 /** Check a policy a person sends; what is not given stays. Exported for the tests. */
 export function parsePolicy(b: Record<string, unknown>, cur: AutoPolicy): Omit<AutoPolicy, 'by' | 'at'> {
-  const p: Omit<AutoPolicy, 'by' | 'at'> = { on: cur.on, scopes: { ...cur.scopes }, minConfidence: cur.minConfidence, delayMinutes: cur.delayMinutes, second: cur.second, correct: cur.correct, secondModel: cur.secondModel, secondUsdPerDay: cur.secondUsdPerDay, arbiterAfter: cur.arbiterAfter ?? false, recommended: cur.recommended ?? false, perDay: cur.perDay ?? RECOMMENDED_PER_DAY };
+  const p: Omit<AutoPolicy, 'by' | 'at'> = { on: cur.on, scopes: { ...cur.scopes }, minConfidence: cur.minConfidence, delayMinutes: cur.delayMinutes, second: cur.second, correct: cur.correct, secondModel: cur.secondModel, secondUsdPerDay: cur.secondUsdPerDay, arbiterAfter: cur.arbiterAfter ?? false, recommended: cur.recommended ?? false, perDay: cur.perDay ?? RECOMMENDED_PER_DAY, scoreMin: cur.scoreMin ?? SCORE_LINE, discard: cur.discard ?? true, discardBelow: cur.discardBelow ?? DISCARD_BELOW };
   const bool = (k: string) => { if (b[k] === undefined) return undefined; if (typeof b[k] !== 'boolean') throw new KnowledgeError(400, `${k} is true or false`); return b[k] as boolean; };
   p.on = bool('on') ?? p.on;
   p.second = bool('second') ?? p.second;
   p.correct = bool('correct') ?? p.correct;
   p.arbiterAfter = bool('arbiterAfter') ?? p.arbiterAfter;
   p.recommended = bool('recommended') ?? p.recommended;
+  p.discard = bool('discard') ?? p.discard;
+  if (b.discardBelow !== undefined) {
+    if (typeof b.discardBelow !== 'number' || !(b.discardBelow >= 0 && b.discardBelow <= 0.5)) throw new KnowledgeError(400, 'discardBelow is 0 to 0.5');
+    p.discardBelow = b.discardBelow;
+  }
   if (b.perDay !== undefined) {
     if (!Number.isInteger(b.perDay) || (b.perDay as number) < 1 || (b.perDay as number) > BATCH_MAX) throw new KnowledgeError(400, `perDay is 1 to ${BATCH_MAX}`);
     p.perDay = b.perDay as number;
@@ -265,12 +305,16 @@ export function parsePolicy(b: Record<string, unknown>, cur: AutoPolicy): Omit<A
     if (b.minConfidence !== null && (typeof b.minConfidence !== 'number' || !(b.minConfidence >= 0 && b.minConfidence <= 1))) throw new KnowledgeError(400, 'minConfidence is 0 to 1, or null for none');
     p.minConfidence = b.minConfidence as number | null;
   }
+  if (b.scoreMin !== undefined) {
+    if (typeof b.scoreMin !== 'number' || !(b.scoreMin >= 0.3 && b.scoreMin <= 1)) throw new KnowledgeError(400, 'scoreMin is 0.3 to 1');
+    p.scoreMin = b.scoreMin;
+  }
   if (b.delayMinutes !== undefined) {
     if (!Number.isInteger(b.delayMinutes) || (b.delayMinutes as number) < 15 || (b.delayMinutes as number) > 1440) throw new KnowledgeError(400, 'delayMinutes is 15 to 1440');
     p.delayMinutes = b.delayMinutes as number;
   }
   if (b.secondModel !== undefined) {
-    if (typeof b.secondModel !== 'string' || (b.secondModel && !/^[a-z0-9][a-z0-9.-]{2,63}$/.test(b.secondModel))) throw new KnowledgeError(400, 'secondModel is a model name (claude-sonnet-5-5) or empty for the learn model');
+    if (typeof b.secondModel !== 'string' || (b.secondModel && !/^[a-z0-9][a-z0-9.-]{2,63}$/.test(b.secondModel))) throw new KnowledgeError(400, 'secondModel is a model name (claude-opus-5-6) or empty for the learn model');
     p.secondModel = b.secondModel;
   }
   if (b.secondUsdPerDay !== undefined) {
@@ -318,7 +362,7 @@ export class AutoApply {
     this.o.know.setDraft(POLICY_KEY, p);
     // a recommendation waits its delay from now on: switching on never applies at once what waited before
     if (p.on && !cur.on) this.o.know.dropDraft(SEEN_KEY);
-    this.o.store.audit({ actor: by, kind: 'knowledge.autoapply.policy', data: { workspace: this.o.workspace, standing: true, on: p.on, scopes: p.scopes, minConfidence: p.minConfidence, delayMinutes: p.delayMinutes, second: p.second, correct: p.correct, secondModel: p.secondModel || null, secondUsdPerDay: p.secondUsdPerDay, recommended: p.recommended, perDay: p.perDay } });
+    this.o.store.audit({ actor: by, kind: 'knowledge.autoapply.policy', data: { workspace: this.o.workspace, standing: true, on: p.on, scopes: p.scopes, minConfidence: p.minConfidence, scoreMin: p.scoreMin, delayMinutes: p.delayMinutes, second: p.second, correct: p.correct, secondModel: p.secondModel || null, secondUsdPerDay: p.secondUsdPerDay, recommended: p.recommended, perDay: p.perDay, discard: p.discard, discardBelow: p.discardBelow } });
     this.needsCache = undefined;
     // the auto mode switched on: what is recommended now is accepted at once (within the day's cap)
     if (p.recommended && !cur.recommended) { try { this.applyRecommended(); } catch (e) { this.o.log?.(`auto-accept: ${(e as Error).message}`); } }
@@ -344,7 +388,29 @@ export class AutoApply {
   }
   plan(src = this.o.quick.questions()): RecEntry[] {
     const { questions, review } = src;
-    return [...planOf(questions, review.groups, this.archives()), ...this.corrections()];
+    return [...planOf(questions, review.groups, this.archives()).map((e) => this.scored(e)), ...this.corrections()];
+  }
+  /**
+   * An entry with what the knowledge worker found of its facts (the lowest score; held or a permission kind if one of
+   * them is). The permission class is read from the facts by code, scored or not.
+   */
+  private scored(e: RecEntry): RecEntry {
+    const facts = e.refs.map((r) => (/^F\d+$/.test(r) ? this.o.know.getFact(Number(r.slice(1))) : undefined));
+    let permission: string | undefined, capped: string | undefined, score: number | undefined;
+    let all = facts.length > 0;
+    for (const f of facts) {
+      if (!f) { all = false; continue; }
+      // a correction (R1) is what the Conflicts scope a person ticked is for: there it stays the person's standing
+      // decision; every other path (the facts scope, the score, the auto mode) leaves a correction to a person
+      const rule = (r: string | undefined) => (r && !(e.scope === 'conflicts' && r.startsWith('R1')) ? r : undefined);
+      permission ??= rule(permissionRule(f));
+      const s = liveScore(f);
+      if (!s) { all = false; continue; }
+      permission ??= rule(s.person);
+      capped ??= s.capped;
+      score = score === undefined ? s.value : Math.min(score, s.value);
+    }
+    return { ...e, ...(all && score !== undefined ? { score } : {}), ...(capped ? { capped } : {}), ...(permission ? { permission } : {}) };
   }
   /** The second opinion's open disagreements with a suggested answer, as recommendations (`S:<batch/n>`). */
   corrections(): RecEntry[] {
@@ -404,7 +470,7 @@ export class AutoApply {
     return [...new Set(out)];
   }
   /** Apply one entry as `by`'s answer: the quick answer's mapping, with the state before and after kept. */
-  private applyOne(by: string, e: RecEntry, n: number, o: { stamp?: boolean; recommended?: boolean } = {}): Decision {
+  private applyOne(by: string, e: RecEntry, n: number, o: { stamp?: boolean; recommended?: boolean; scored?: boolean } = {}): Decision {
     const refs = this.touched(e.refs);
     const before = this.o.know.snapshots(refs);
     let combine: number | undefined;
@@ -421,15 +487,16 @@ export class AutoApply {
     }
     const after = this.o.know.snapshots(refs);
     return {
-      n, id: e.id, question: e.question, answer: e.answer, label: e.label, action: e.action, scope: e.scope, group: e.group, refs: e.refs, recommended: o.recommended ?? true,
+      n, id: e.id, question: e.question, answer: e.answer, label: e.label, action: e.action, scope: e.scope, group: e.group, refs: e.refs, recommended: o.recommended ?? !e.picked,
       confidence: e.confidence, why: e.why, alternatives: e.alternatives, before, after, ...(combine !== undefined ? { combine } : {}), ...(distinct ? { distinct } : {}), at: this.now,
+      ...(o.scored && e.score !== undefined ? { score: e.score } : {}),
     };
   }
-  private run(by: string, mode: Batch['mode'], entries: RecEntry[], extra: Partial<Batch> = {}, o: { stamp?: boolean; recommended?: boolean; throws?: boolean } = {}): Batch {
+  private run(by: string, mode: Batch['mode'], entries: RecEntry[], extra: Partial<Batch> = {}, o: { stamp?: boolean; recommended?: boolean; throws?: boolean; scored?: (e: RecEntry) => boolean } = {}): Batch {
     const b: Batch = { id: `${mode}-${this.now.toString(36)}-${randomBytes(3).toString('hex')}`, mode, by, at: this.now, decisions: [], skipped: [], ...extra };
     for (const e of entries) {
       try {
-        const d = e.group === 'correction' ? this.correctOne(by, e, b) : this.applyOne(by, e, b.decisions.length + 1, o);
+        const d = e.group === 'correction' ? this.correctOne(by, e, b) : this.applyOne(by, e, b.decisions.length + 1, { ...o, scored: o.scored?.(e) ?? false });
         b.decisions.push(d);
         this.o.store.audit({ actor: by, kind: 'knowledge.autoapply.item', data: { workspace: this.o.workspace, batch: b.id, mode, n: d.n, question: e.id, answer: e.answer, action: e.action, items: e.refs.slice(0, 50), ...(mode === 'auto' ? { standing: b.standing } : {}) } });
       } catch (err) { if (o.throws) throw err; b.skipped.push({ id: e.id, why: (err as Error).message }); }
@@ -494,20 +561,35 @@ export class AutoApply {
 
   /**
    * A person accepts all the recommendations they saw (`items`: id and stamp of each, as the preview listed them). One
-   * that changed since, or is no longer asked, is skipped and said.
+   * that changed since, or is no longer asked, is skipped and said. An item may name its `answer` (one of its choices):
+   * the person picked it for all of them (Knowledge → To review, "Accept all from this task"); that one is recorded as
+   * the person's answer, not as dop's recommendation, in the same batch (one Undo).
    */
   acceptAll(by: string, b: { items?: unknown }): Batch {
     if (!Array.isArray(b.items) || !b.items.length) throw new KnowledgeError(400, 'items: the recommendations you saw ({id, stamp} each)');
     if (b.items.length > BATCH_MAX) throw new KnowledgeError(400, `at most ${BATCH_MAX} at once`);
-    const want = new Map<string, string>();
-    for (const x of b.items as { id?: unknown; stamp?: unknown }[]) if (x && typeof x.id === 'string' && typeof x.stamp === 'string') want.set(x.id, x.stamp);
-    const plan = new Map(this.plan().map((e) => [e.id, e]));
+    const want = new Map<string, { stamp: string; answer: string | null }>();
+    for (const x of b.items as { id?: unknown; stamp?: unknown; answer?: unknown }[]) if (x && typeof x.id === 'string' && typeof x.stamp === 'string') want.set(x.id, { stamp: x.stamp, answer: typeof x.answer === 'string' ? x.answer : null });
+    const src = this.o.quick.questions();
+    const plan = new Map(this.plan(src).map((e) => [e.id, e]));
+    const asked = new Map<string, QuickQuestion>();
+    for (const q of src.questions) for (const p of q.kind === 'batch' ? q.parts ?? [] : [q]) asked.set(p.id, p);
     const entries: RecEntry[] = [];
     const skipped: Batch['skipped'] = [];
-    for (const [id, stamp] of want) {
+    for (const [id, w] of want) {
       const e = plan.get(id);
+      const q = asked.get(id);
+      if (w.answer !== null && (!e || e.answer !== w.answer)) {
+        // the person's own pick: a choice of a question that is asked now, as they saw it
+        const a = q?.answers.find((x) => x.id === w.answer);
+        if (!q) skipped.push({ id, why: 'it was answered or changed' });
+        else if (q.stamp !== w.stamp) skipped.push({ id, why: 'it changed since you saw it: look at it again' });
+        else if (!a || !choiceOf(a)) skipped.push({ id, why: `it has no answer ${w.answer}` });
+        else entries.push({ ...entryOf(q, a, e?.person ?? false), picked: true });
+        continue;
+      }
       if (!e) skipped.push({ id, why: 'it was answered or changed' });
-      else if (e.stamp !== stamp) skipped.push({ id, why: 'it changed since you saw it: look at it again' });
+      else if (e.stamp !== w.stamp) skipped.push({ id, why: 'it changed since you saw it: look at it again' });
       else entries.push(e);
     }
     const out = this.run(by, 'batch', entries);
@@ -599,14 +681,17 @@ export class AutoApply {
     const old = this.o.know.getDraft<Record<string, { stamp: string; first: number }>>(SEEN_KEY)?.draft ?? {};
     const seen: Record<string, { stamp: string; first: number }> = {};
     const due: RecEntry[] = [];
+    // the scored scope adds at most perDay a day (undone ones count too)
+    let scoredRoom = Math.max(0, p.perDay - this.scoredToday());
     for (const e of plan) {
       if (!eligible(e, p)) continue;
       const s = old[e.id] && old[e.id]!.stamp === e.stamp ? old[e.id]! : { stamp: e.stamp, first: this.now };
-      if (s.first + p.delayMinutes * 60_000 <= this.now && due.length < BATCH_MAX) due.push(e); else seen[e.id] = s;
+      const byScore = byScoreOf(e, p);
+      if (s.first + p.delayMinutes * 60_000 <= this.now && due.length < BATCH_MAX && (!byScore || scoredRoom > 0)) { due.push(e); if (byScore) scoredRoom--; } else seen[e.id] = s;
     }
     this.o.know.setDraft(SEEN_KEY, seen);
     if (!due.length) return undefined;
-    const b = this.run(p.by, 'auto', due, { standing: p.at ?? undefined });
+    const b = this.run(p.by, 'auto', due, { standing: p.at ?? undefined }, { scored: (e) => byScoreOf(e, p) });
     this.o.log?.(`knowledge: auto-applied ${b.decisions.length} recommendations (${b.id})`);
     if (b.decisions.length) try { this.onBatch?.(b); } catch (e) { this.o.log?.(`auto-apply: ${(e as Error).message}`); }
     return b;
@@ -628,6 +713,62 @@ export class AutoApply {
     const out: { e: RecEntry; why: string }[] = [];
     for (const e of plan) { const why = recommendedWhy(e, disputed); if (why) out.push({ e, why }); }
     return out;
+  }
+  /** How many the scored scope added in the last 24 hours (its cap counts them, undone ones too). */
+  scoredToday(): number {
+    return this.batches(this.now - 86_400_000).filter((b) => b.mode === 'auto').reduce((s, b) => s + b.decisions.filter((d) => d.score !== undefined).length, 0);
+  }
+  /**
+   * Check all N (SPEC §5.22.8): the facts the worker's fresh look passed (at or above the line, no permission kind,
+   * nothing held) are accepted as the person's answer in one batch, with Undo; the rest stay for the person.
+   */
+  addChecked(by: string, refs: string[]): Batch | undefined {
+    const want = new Set(refs);
+    const p = this.policy();
+    const entries = this.plan().filter((e) => e.scope === 'facts' && e.group === 'accept' && e.action === 'accept' && e.refs.length > 0 && e.refs.every((r) => want.has(r))
+      && !e.permission && !e.capped && !e.person && e.score !== undefined && e.score >= (p.scoreMin ?? SCORE_LINE));
+    if (!entries.length) return undefined;
+    return this.run(by, 'batch', entries.slice(0, BATCH_MAX), {}, { scored: () => true });
+  }
+  /**
+   * Auto-discard (SPEC §5.22.8): drop these drafts in one batch, each with its reason; Bring back (undo) for 7 days.
+   * A draft that changed or was decided since is skipped. Audited per item (`knowledge.auto.discard`).
+   */
+  discard(by: string, items: { fact: number; reason: DiscardReason }[]): Batch | undefined {
+    const b: Batch = { id: `discard-${this.now.toString(36)}-${randomBytes(3).toString('hex')}`, mode: 'discard', by, at: this.now, decisions: [], skipped: [] };
+    for (const { fact, reason } of items.slice(0, BATCH_MAX)) {
+      const ref = `F${fact}`;
+      try {
+        const f = this.o.know.getFact(fact);
+        if (!f || f.status !== 'proposed') { b.skipped.push({ id: ref, why: 'no longer waiting' }); continue; }
+        const before = this.o.know.snapshots([ref]);
+        this.o.know.decideFact(fact, 'retired', by);
+        const after = this.o.know.snapshots([ref]);
+        b.decisions.push({ n: b.decisions.length + 1, id: ref, question: f.text, answer: 'reject', label: 'Discard', action: 'reject', scope: 'facts', group: 'reject', refs: [ref], recommended: true, confidence: f.source.confidence ?? null, why: reason.why, alternatives: [], before, after, at: this.now, discard: reason });
+        this.o.store.audit({ actor: by, kind: 'knowledge.auto.discard', data: { workspace: this.o.workspace, batch: b.id, fact: ref, rule: reason.rule, why: reason.why, ...(reason.link ? { link: reason.link } : {}) } });
+      } catch (e) { b.skipped.push({ id: ref, why: (e as Error).message }); }
+    }
+    if (!b.decisions.length) return undefined;
+    this.save(b);
+    this.needsCache = undefined;
+    return b;
+  }
+  /** What auto-discard dropped in the last 7 days, newest first (with Bring back while it can be undone). */
+  discarded(): { key: string; ref: string; text: string; rule: string; why: string; link: string | null; at: number; undone: { at: number; by: string } | null }[] {
+    const out: ReturnType<AutoApply['discarded']> = [];
+    for (const b of this.batches()) if (b.mode === 'discard') for (const d of b.decisions) if (d.discard) out.push({ key: `${b.id}/${d.n}`, ref: d.refs[0]!, text: d.question, rule: d.discard.rule, why: d.discard.why, link: d.discard.link ?? null, at: d.at, undone: d.undone ?? null });
+    return out.sort((a, b) => b.at - a.at);
+  }
+  /** Bring back one discarded draft (a person): it waits under To review again. */
+  restore(by: string, key: unknown) {
+    const x = typeof key === 'string' ? this.decision(key) : undefined;
+    if (!x || x.batch.mode !== 'discard' || !x.d.discard) throw new KnowledgeError(404, `no discarded draft ${String(key ?? '')}`);
+    if (x.d.undone) throw new KnowledgeError(409, 'brought back already');
+    this.undoOne(by, x.batch, x.d);
+    this.save(x.batch);
+    this.needsCache = undefined;
+    this.o.store.audit({ actor: by, kind: 'knowledge.auto.restore', data: { workspace: this.o.workspace, decision: key, fact: x.d.refs[0], rule: x.d.discard.rule } });
+    return { decision: key, ref: x.d.refs[0], restored: true };
   }
   /** How many the auto mode accepted in the last 24 hours (its cap counts them, undone ones too). */
   private recToday(): number {
@@ -744,7 +885,7 @@ export class AutoApply {
     const counts = Object.fromEntries(REC_GROUPS.map((g) => [g, plan.filter((e) => e.group === g).length])) as Record<RecGroup, number>;
     const wait = p.on ? this.waiting(p, plan).sort((a, b) => a.due - b.due) : [];
     return {
-      entries: plan.map(({ alternatives: _a, ...e }) => e), counts, total: plan.length, policy: p, recommendedMin: RECOMMENDED_MIN,
+      entries: plan.map(({ alternatives: _a, ...e }) => e), counts, total: plan.length, policy: p, recommendedMin: RECOMMENDED_MIN, scoredToday: this.scoredToday(),
       pending: p.on ? { n: wait.length, next: wait[0]?.due ?? null, items: wait.slice(0, 50).map((w) => ({ id: w.e.id, question: w.e.question, label: w.e.label, group: w.e.group, due: w.due })) } : null,
       batches: this.batches().filter((b) => b.mode !== 'hand').slice(0, 20).map((b) => this.batchView(b)),
       killed: !!this.o.store.isDenied([`workspace:${this.o.workspace}`]),

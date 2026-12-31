@@ -1,7 +1,7 @@
 /**
- * Suggest answers on dop's questions (SPEC §5.6.13, §5.6.20): a job in Clarifying shows "✦ Suggest answers" on its
- * "dop asked" card, one field per question; the press fills each field it can answer, marked "suggested" with its
- * sources, and leaves the others empty and highlighted ("open"), with the count on Send ("Send 2 answers · 2 open")
+ * Suggest answers on dop's questions (SPEC §5.6.13, §5.6.20): a job in Clarifying drafts its answers by itself when its
+ * "dop asked" card shows (one field per question; "✦ Suggest answers" drafts again, and is the way when the person's
+ * switch is off); each field it can answer is filled, marked "suggested by dop · why" with its sources, Use and Clear, and leaves the others empty and highlighted ("open"), with the count on Send ("Send 2 answers · 2 open")
  * and the cost; nothing is sent until the person presses Send. Sending with open ones is never refused: dop decides
  * them (the default) or asks them again later. A stored duplicate question ("What is the repo?") shows once. Inbox →
  * Jobs (day, dusk, Haze), the task page, the phone sheet. A real serve with a scripted model, sample data only. Runs
@@ -99,40 +99,59 @@ describe.skipIf(!PW)('Suggest answers on dop\'s questions', () => {
     await page.screenshot({ path: join(SHOTS, name) });
   };
   const field = (panel: string, key: string, i: number) => `${panel} [data-asked="${key}"] [data-asked-answer="${key}"][data-asked-q="${i}"]`;
-  /** Presses Suggest answers in `panel` and checks each field, its mark and sources; nothing is sent by it. */
-  const suggest = async (page: Page, panel: string, where: string, key = 'PLAT-7') => {
+  /**
+   * The draft in `panel`: made by itself when the card shows (or with `press`, the button: the fallback when the
+   * person's switch is off); checks each field, its mark and sources; nothing is sent by it.
+   */
+  const suggest = async (page: Page, panel: string, where: string, key = 'PLAT-7', o: { press?: boolean } = {}) => {
     const card = `${panel} [data-asked="${key}"]`;
     await page.waitForSelector(`${card} [data-asked-suggest="${key}"]`);
     // one field per question; core's own "What is the repo?" is not there: the first question asks it already
     expect(await page.locator(`${card} [data-asked-answer="${key}"]`).count(), where).toBe(QUESTIONS.length);
     const before = w.audit(['ticket.comment'], key).length;
-    await page.click(`${card} [data-asked-suggest="${key}"]`);
+    if (o.press) {
+      await page.click(`${card} [data-asked-suggest="${key}"]`);
+      await page.waitForFunction((c) => { const x = document.querySelector(`${c} [data-asked-suggest]`) as HTMLButtonElement | null; return !!x && !x.disabled && x.textContent === '✦ Suggest answers' && !!document.querySelector(`${c} [data-asked-cost]`); }, card);
+    }
     await page.waitForSelector(`${card} [data-asked-cost]`);
     expect(await page.inputValue(field(panel, key, 1)), where).toBe('Every W1 command needs an approval by platform-lead.');
     expect(await page.inputValue(field(panel, key, 2)), where).toBe('The runbook_url of the disk rule: write the runbook first, the ticket asks for it.');
     expect(await page.inputValue(field(panel, key, 3)), where).toBe('');
     expect(await page.inputValue(field(panel, key, 4)), where).toBe('');
-    // no placeholder to hunt: the open ones are empty and highlighted, the suggested ones marked with their sources
+    // no placeholder to hunt: the open ones are empty and highlighted, the suggested ones marked with why and sources
     expect(await page.locator(`${card} li.asq.open`).count(), where).toBe(2);
     expect(await page.getAttribute(`${card} li[data-asked-qi="3"]`, 'class')).toContain('open');
-    expect(await page.textContent(`${card} [data-asked-item="1"]`)).toContain('suggested');
+    expect(await page.locator(`${card} [data-asked-item="1"]`).innerText()).toContain('suggested by dop · why: the approvers of the Policy');
     expect(await page.textContent(`${card} [data-asked-item="1"]`)).toContain('Policy default approvers');
     expect(await page.textContent(`${card} [data-asked-item="1"] [data-asked-confidence]`)).toBe('high confidence');
     expect(await page.getAttribute(`${card} [data-asked-item="2"] a[data-asked-source="T1"]`, 'href')).toBe(`#task/${key}`);
     expect(await page.textContent(`${card} [data-asked-item="3"]`)).toContain('open · no fact or setting names a window');
-    expect(await page.textContent(`${card} [data-asked-cost]`)).toMatch(/\$0\.0123 · claude-haiku-5-5 · \d+\.\d s/);
+    expect(await page.textContent(`${card} [data-asked-cost]`)).toMatch(/^✦ (\$0\.0123|drafted earlier) · claude-[a-z0-9.-]+ .*Nothing is sent by itself\.$/);
     expect(await page.textContent(`${card} [data-asked-send="${key}"]`)).toBe('Send 2 answers · 2 open');
     expect(await page.isVisible(`${card} [data-asked-open="${key}"]`), where).toBe(true);
-    // nothing was sent by the press
+    // nothing was sent by the draft
     expect(w.audit(['ticket.comment'], key).length, where).toBe(before);
   };
+  /** The person's switch "Suggest answers in question cards", as the Settings checkbox sends it. */
+  const autoSwitch = (page: Page, on: boolean) => page.evaluate(async (v) => { const r = await fetch('/api/questions/suggest/setting', { method: 'POST', credentials: 'same-origin', headers: { 'X-DOP': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ on: v }) }); if (!r.ok) throw new Error(String(r.status)); }, on);
 
-  it('Inbox → Jobs at 1440×900, day: the draft and its sources; a second press asks again', async () => {
+  it('Inbox → Jobs at 1440×900, day: drafted when the card shows, with sources; Clear, Use all; a press asks again', async () => {
     const page = await fresh(1440, 900, 'light');
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-7`);
     await page.waitForSelector('[data-job-detail="PLAT-7"] [data-job-asked]');
     await suggest(page, '[data-chatpanel]', 'inbox day');
+    expect(w.audit(['ask.suggested']).map((r) => (r.data as { auto?: boolean }).auto)).toEqual([true]);
     await shot(page, 'ask-suggest-inbox-1440-day.png', '[data-chatpanel]');
+    // Clear one, edit one: Use all puts the suggestions back
+    const card = '[data-chatpanel] [data-asked="PLAT-7"]';
+    expect(await page.isHidden(`${card} [data-asked-use-all]`)).toBe(true);
+    await page.click(`${card} [data-asked-clear="1"]`);
+    expect(await page.inputValue(field('[data-chatpanel]', 'PLAT-7', 1))).toBe('');
+    await page.fill(field('[data-chatpanel]', 'PLAT-7', 2), 'Somewhere else.');
+    expect(await page.isVisible(`${card} [data-asked-item="2"] [data-asked-edited]`)).toBe(true);
+    await page.click(`${card} [data-asked-use-all]`);
+    expect(await page.inputValue(field('[data-chatpanel]', 'PLAT-7', 1))).toBe('Every W1 command needs an approval by platform-lead.');
+    expect(await page.inputValue(field('[data-chatpanel]', 'PLAT-7', 2))).toBe('The runbook_url of the disk rule: write the runbook first, the ticket asks for it.');
     const n = w.audit(['ask.suggested']).length;
     await page.click('[data-chatpanel] [data-asked-suggest="PLAT-7"]'); // the draft is unchanged: no question asked
     await page.waitForFunction(() => { const x = document.querySelector('[data-chatpanel] [data-asked-suggest="PLAT-7"]') as HTMLButtonElement | null; return !!x && !x.disabled && x.textContent === '✦ Suggest answers' && !!document.querySelector('[data-chatpanel] [data-asked-cost]'); });
@@ -147,7 +166,7 @@ describe.skipIf(!PW)('Suggest answers on dop\'s questions', () => {
     await suggest(page, '[data-chatpanel]', 'task page');
     await page.close();
     const phone = await fresh(390, 844);
-    await phone.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+    await phone.goto(`${w.url}/#inbox/tasks/PLAT-7`);
     await phone.waitForSelector('[data-job-detail="PLAT-7"]');
     await phone.click('[data-chat-sheet]');
     await suggest(phone, '[data-chatpanel].open', 'phone');
@@ -158,7 +177,7 @@ describe.skipIf(!PW)('Suggest answers on dop\'s questions', () => {
 
   it('dusk at 1440×900: sent with the open ones, dop decides them; no toast blocks it; the use is recorded', async () => {
     const page = await fresh(1440, 900, 'dark');
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-7`);
     await page.waitForSelector('[data-job-detail="PLAT-7"] [data-job-asked]');
     const panel = '[data-chatpanel]';
     await suggest(page, panel, 'inbox dusk');
@@ -184,15 +203,18 @@ describe.skipIf(!PW)('Suggest answers on dop\'s questions', () => {
     expect(errors).toEqual([]);
   }, 120_000);
 
-  it('Haze at 1440 and 390: "Ask again later" keeps the open ones: dop asks them again with its next round', async () => {
+  it('Haze at 1440 and 390, the switch off: the button drafts; "Ask again later" keeps the open ones for the next round', async () => {
     const page = await fresh(1440, 900, 'haze');
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-8`);
+    // the person's switch off: the card waits for the button, as before
+    await autoSwitch(page, false);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-8`);
     await page.waitForSelector('[data-job-detail="PLAT-8"] [data-job-asked]');
     const panel = '[data-chatpanel]';
     // nothing written yet: the fields are empty, not "open", and Send waits for an answer (it says so, no toast)
     expect(await page.locator(`${panel} [data-asked="PLAT-8"] li.asq.open`).count()).toBe(0);
     expect(await page.isDisabled(`${panel} [data-asked-send="PLAT-8"]`)).toBe(true);
-    await suggest(page, panel, 'haze 1440', 'PLAT-8');
+    expect(w.audit(['ask.suggested'], 'PLAT-8')).toEqual([]);
+    await suggest(page, panel, 'haze 1440', 'PLAT-8', { press: true });
     await ddPick(page, `${panel} [data-asked-open="PLAT-8"]`, 'later');
     expect(await page.textContent(`${panel} [data-asked="PLAT-8"] [data-open-hint]`)).toContain('asks the open ones again when it needs them');
     if (SHOTS) {
@@ -209,10 +231,11 @@ describe.skipIf(!PW)('Suggest answers on dop\'s questions', () => {
     await page.close();
     // the phone sheet, Haze: dop went on and asks again (the scripted triage still misses them), the open ones with it
     const phone = await fresh(390, 844, 'haze');
-    await phone.goto(`${w.url}/#inbox/jobs/PLAT-8`);
+    await phone.goto(`${w.url}/#inbox/tasks/PLAT-8`);
     await phone.waitForSelector('[data-job-detail="PLAT-8"]');
     await phone.click('[data-chat-sheet]');
-    await suggest(phone, '[data-chatpanel].open', 'phone haze', 'PLAT-8');
+    await suggest(phone, '[data-chatpanel].open', 'phone haze', 'PLAT-8', { press: true });
+    await autoSwitch(phone, true);
     await shot(phone, 'open-answers-phone-390-haze.png', '[data-chatpanel].open');
     await phone.close();
     expect(errors).toEqual([]);

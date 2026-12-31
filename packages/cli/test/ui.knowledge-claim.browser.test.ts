@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, Claims, KnowledgeView, Operator, ScriptedModel } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -23,7 +23,7 @@ function world() {
   const H = (kind: string, name: string) => `apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: ${kind}\nmetadata: { name: ${name}, workspace: acme }\n`;
   writeFileSync(join(dir, 'agents', 'knowledge.yaml'), [`${H('OrgUnit', 'acme-co')}spec: { level: company, title: Acme }`, `${H('Service', 'billing')}spec: { title: Billing API, team: acme-co }`].join('\n---\n'));
   const cat = loadCatalogue(join(dir, 'agents'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const k = store.knowledge('acme');
   const put = (text: string, sha: string) => k.putFile({ service: 'billing', repo: 'gitea:acme/billing', path: 'docs/deploy.md', sha, commit: `${sha}0ffee`, bytes: text.length, chunks: [{ heading: 'Deploys', text, node: 'service:billing' }] });
   put('Deploys go out on Tuesdays only.', 'c1');

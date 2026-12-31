@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ChatService, FailureAnalyzer, Operator, ScriptedModel, classifyFailure, denialCause, failureLine, type FailureRecord, type Script, type StructuredRequest } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -122,7 +122,7 @@ describe('the live-like records (a playbook that failed 12 of 13 runs, names cha
 // ---------------------------------------------------------------- the analyzer, over a store
 function world(o: { script?: (r: StructuredRequest) => unknown; failures?: string } = {}) {
   const clock = { t: Date.UTC(2026, 11, 28, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   let cat = loadCatalogue(EXAMPLES);
   if (o.failures) {
     const dir = mkdtempSync(join(tmpdir(), 'dop-fail-'));
@@ -165,7 +165,7 @@ describe('the analyzer', () => {
     const t = await w.fa.tick();
     expect(t).toMatchObject({ classified: 1, explained: 1 });
     expect(w.requests).toHaveLength(1);
-    expect(w.requests[0]).toMatchObject({ role: 'report', use: 'failure', model: 'claude-haiku-5-5', maxBudgetUsd: 0.005 });
+    expect(w.requests[0]).toMatchObject({ role: 'report', use: 'failure', model: 'claude-opus-5-6', maxBudgetUsd: 0.05 });
     expect(w.requests[0]!.prompt).toContain('step change blocked (agent): Something else odd happened.');
     const f = w.fa.of('acme/infra#3')!;
     expect(f).toMatchObject({ category: 'context', by: 'model', why: 'The agent lacked the ticket text in step change.', fix: { text: 'Put the ticket text in the task.' }, agent: 'terraform-specialist', playbook: 'p6-terraform-change' });
@@ -218,6 +218,52 @@ describe('the analyzer', () => {
   });
 });
 
+describe('the reasons (owner 2026-12-30: the Failures page says why, not only a category)', () => {
+  it('one per cause, counted failed and blocked apart, with the one action and the newest examples; a recipe or an agent narrows it', async () => {
+    const w = world();
+    w.failed('acme/infra#21', 'p6-terraform-change', 'I could not comment on the issue: my Gitea tools only read.');
+    w.clock.t += 1000;
+    w.failed('acme/infra#22', 'p6-terraform-change', 'I could not comment on the issue: my Gitea tools only read.');
+    w.failed('acme/infra#23', 'p6-terraform-change', 'The checkout is incomplete: no packages/ folder.', false);
+    w.failed('acme/ci#24', 'p5-red-ci', 'The tools refuse to read the file ("refused: cannot read").');
+    await w.fa.tick();
+    const s = w.fa.summary(30);
+    expect(s.scope).toBeNull();
+    expect(s.reasons.map((r) => [r.code, r.n, r.failed, r.blocked, r.do])).toEqual([['missing-tool', 2, 2, 0, 'Grant the tool'], ['refused', 1, 1, 0, 'Allow it in Permissions'], ['wrong-checkout', 1, 0, 1, 'Name the right branch']]);
+    const mt = s.reasons[0]!;
+    expect(mt.examples.map((x) => x.task)).toEqual(['acme/infra#22', 'acme/infra#21']);
+    expect(mt.examples[0]).toMatchObject({ title: 'Task acme/infra#22', state: 'Failed', why: expect.stringContaining('could not comment'), ended: { by: 'lee', reason: 'not needed' } });
+    expect(mt.fix).toMatchObject({ href: '#settings/ai/agents/terraform-specialist' });
+    // each row of Fail most carries its own top reasons
+    expect(s.playbooks[0]).toMatchObject({ name: 'p6-terraform-change', reasons: [{ code: 'missing-tool', n: 2 }, { code: 'wrong-checkout', n: 1, blocked: 1 }] });
+    expect(s.playbooks[0]!.builtin).toBeUndefined();
+    const pb = w.fa.summary(30, { playbook: 'p6-terraform-change' });
+    expect(pb).toMatchObject({ scope: { playbook: 'p6-terraform-change', agentOf: 'terraform-specialist' }, failed: 2, blocked: 1, categories: { tool: 2 } });
+    expect(pb.reasons.map((r) => r.code)).toEqual(['missing-tool', 'wrong-checkout']);
+    expect(w.fa.summary(30, { agent: 'ci-fixer' }).reasons.map((r) => r.code)).toEqual(['refused']);
+    expect(w.fa.summary(30, { playbook: '' })).toMatchObject({ failed: 0, reasons: [] });
+  });
+  it('a built-in recipe (investigate): its row says built in, its fixes link the task, never an editor that does not exist; old stored links are made again', async () => {
+    const w = world();
+    w.failed('acme/ops#31', 'investigate', 'I stopped: a tool server I need ("gitea") isn\'t granted to me.');
+    await w.fa.tick();
+    const f = w.fa.of('acme/ops#31')!;
+    expect(f.playbook).toBe('investigate');
+    expect(f.fix.href).not.toMatch(/^#config\/Playbook/);
+    const s = w.fa.summary(30);
+    expect(s.playbooks.find((r) => r.name === 'investigate')).toMatchObject({ builtin: true, failed: 1 });
+    expect(w.fa.summary(30, { playbook: 'investigate' }).scope).toMatchObject({ playbook: 'investigate', builtin: true });
+    // a cause whose fix is the recipe's words: on a built-in one it is the task (its step log, its approvals)
+    w.failed('acme/ops#32', 'investigate', 'Something odd happened and I stopped.');
+    await w.fa.tick();
+    expect(w.fa.of('acme/ops#32')!.fix).toMatchObject({ where: 'The task', href: '#task/acme%2Fops%2332' });
+    // an analysis stored before: its editor link is replaced, its words stay
+    const t = w.store.getTask('acme/ops#32')!;
+    w.store.audit({ task: t.key, actor: 'core', kind: 'task.failure', data: { workspace: 'acme', ...f, task: t.key, code: 'verify-failed', category: 'plan', updated: t.updated, state: t.state, fix: { text: 'old words', where: 'playbook investigate', href: '#config/Playbook/investigate/shared/edit' } } });
+    expect(w.fa.of(t.key)!.fix).toEqual({ text: 'old words', where: 'The task', href: '#task/acme%2Fops%2332' });
+  });
+});
+
 // ---------------------------------------------------------------- API, MCP, chat
 describe('the API, MCP and the chat', () => {
   let api: ApiServer | undefined;
@@ -241,6 +287,10 @@ describe('the API, MCP and the chat', () => {
     const s = (await get('/api/failures')).body;
     expect(s).toMatchObject({ failed: 1, categories: { tool: 1 }, playbooks: [{ name: 'p6-terraform-change', agent: 'terraform-specialist' }] });
     expect((await get('/api/failures?days=12')).status).toBe(400);
+    // one recipe's or one agent's failures with their reasons (the Failures page's filtered view)
+    expect((await get('/api/failures?playbook=p6-terraform-change')).body).toMatchObject({ scope: { playbook: 'p6-terraform-change', agentOf: 'terraform-specialist' }, failed: 1, reasons: [{ code: 'missing-tool', n: 1, do: 'Grant the tool', examples: [{ task: 'MCP-14' }] }] });
+    expect((await get('/api/failures?agent=ci-fixer')).body).toMatchObject({ scope: { agent: 'ci-fixer' }, failed: 0, reasons: [] });
+    expect((await get('/api/failures?playbook=Bad%20Name')).status).toBe(400);
     let id = 0;
     const tool = async (name: string, args: Record<string, unknown>) => {
       const r = await fetch(`http://127.0.0.1:${port}/api/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${reader}` }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }) });

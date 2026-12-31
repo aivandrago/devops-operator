@@ -9,20 +9,19 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 
 # Debian packages pinned to their exact version (as the toolbox image had them): a security update of bookworm
 # replaces the version, and then the build fails until these are moved on. Check with
-#   docker run --rm debian:bookworm-slim bash -c 'apt-get update -qq; apt-cache policy postgresql-client-15 mariadb-client-core sqlite3'
+#   docker run --rm debian:bookworm-slim bash -c 'apt-get update -qq; apt-cache policy postgresql-client-15 mariadb-client-core'
 ARG PSQL_VERSION=15.20-0+deb12u1
 ARG MARIADB_CLIENT_VERSION=1:10.11.19-0+deb12u1
-ARG SQLITE3_VERSION=3.40.1-2+deb12u2
 
-# psql, the MariaDB client (for MySQL too: `mariadb`, core-only package, without the extra tools) and sqlite3; the CA
+# psql and the MariaDB client (for MySQL too: `mariadb`, core-only package, without the extra tools); the CA
 # bundle for verify-full. Perl (about 47 MB) comes only for postgresql-client-common's wrapper scripts: dop-db-run
 # calls the psql binary itself, so perl is removed again (the image never runs apt). Docs, man pages, apt lists too.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
-      "postgresql-client-15=${PSQL_VERSION}" "mariadb-client-core=${MARIADB_CLIENT_VERSION}" "sqlite3=${SQLITE3_VERSION}" \
+      "postgresql-client-15=${PSQL_VERSION}" "mariadb-client-core=${MARIADB_CLIENT_VERSION}" \
  && dpkg --purge --force-depends perl perl-modules-5.36 libperl5.36 \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /usr/share/doc/* /usr/share/man/* /usr/share/locale/* \
- && /usr/lib/postgresql/15/bin/psql --version && mariadb --version && sqlite3 --version \
+ && /usr/lib/postgresql/15/bin/psql --version && mariadb --version \
  && useradd --uid 10002 --user-group --no-create-home --home-dir /tmp --shell /usr/sbin/nologin dop
 
 # no COPY --chmod: the classic builder builds it too
@@ -31,7 +30,7 @@ RUN chmod 0755 /usr/local/bin/dop-db-run
 
 ENV LANG=C.UTF-8 HOME=/tmp
 LABEL org.opencontainers.image.title="dop-db-runner" \
-      org.opencontainers.image.description="Database clients for devops-operator sql_query: psql 15, the MariaDB client (MySQL too), sqlite3; one short-lived container per call" \
+      org.opencontainers.image.description="Database clients for devops-operator sql_query: psql 15, the MariaDB client (MySQL too); one short-lived container per call" \
       org.opencontainers.image.source="https://github.com/aivandrago/devops-operator" \
       org.opencontainers.image.licenses="Apache-2.0"
 USER 10002:10002

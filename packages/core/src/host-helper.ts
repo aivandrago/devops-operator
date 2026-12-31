@@ -20,6 +20,7 @@ import type { Credential, HostConfigRef, SourceRef } from '@devops-operator/reso
 import { SourceGoneError, SourceUnreachableError, cliExec, homeOwnerProblem, scanCliSignIns, sourceSecret, type CliExec, type CliScan } from './cli-creds.js';
 import type { MintContext, Minted, Minter } from './broker.js';
 import { claudeMemory, claudeProjects, scanHost, seen, type Discovery, type HostLayout, type MemoryCandidate, type MemorySkip } from './discover.js';
+import { McpListCache, runMcpList } from './discover-claude.js';
 import type { ExecFn } from './minters.js';
 
 export interface Resolved {
@@ -56,7 +57,20 @@ export class LocalHostHelper implements HostHelper {
     layout: HostLayout; exec: ExecFn; now?: () => number; tmp?: string; /** the CLI calls of cliScan and secret */ cli?: CliExec; /** their PATH (DOP_HOST_PATH) */ path?: string; cliTimeoutMs?: number;
     /** The uid this process runs as (tests simulate another one); `owner`: see homeOwnerProblem (strict in core, root in the helper container). */
     uid?: number; owner?: 'strict' | 'root';
-  }) {}
+    /** Ask `claude mcp list` too (claude.ai connectors, plugin servers), as this user, cached (discover-claude.ts). */
+    claudeList?: boolean; claudeTimeoutMs?: number;
+  }) {
+    if (o.claudeList) {
+      this.mcpList = new McpListCache(async () => {
+        // this user's own home only, like every CLI call here; no answer is no list (the files still count)
+        if (homeOwnerProblem(this.o.layout, { ...(this.o.uid !== undefined ? { uid: this.o.uid } : {}), mode: this.o.owner ?? 'strict' })) return { at: this.now(), entries: [], problem: 'claude mcp list: not this user\'s home folder' };
+        const l = this.o.layout;
+        const pass = Object.fromEntries(['USER', 'LOGNAME', 'CLAUDE_CONFIG_DIR'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])));
+        return runMcpList({ exec: this.o.cli ?? cliExec, home: seen(l, l.home), path: this.cliPath(), timeoutMs: this.o.claudeTimeoutMs ?? 45_000, now: () => this.now(), ...(this.o.tmp ? { tmp: this.o.tmp } : {}), env: l.root ? {} : pass });
+      }, 10 * 60_000, () => this.now());
+    }
+  }
+  private readonly mcpList?: McpListCache;
   private cliPath(): string { return this.o.path ?? process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'; }
   /** Sign-ins are only read from this user's own home folder: never another user's, not even as root. */
   private ownHome(): void {
@@ -89,7 +103,10 @@ export class LocalHostHelper implements HostHelper {
   private now(): number { return (this.o.now ?? Date.now)(); }
   private abs(rel: string): string { return seen(this.o.layout, join(this.o.layout.home, rel)); }
 
-  async scan(): Promise<Discovery> { return scanHost(this.o.layout, this.now()); }
+  async scan(): Promise<Discovery> {
+    const mcpList = this.mcpList ? await this.mcpList.get() : undefined;
+    return scanHost(this.o.layout, this.now(), mcpList ? { mcpList } : {});
+  }
   async memory() { return claudeMemory(this.o.layout); }
 
   /** The environment of a helper call: HOME and the config paths of the person's files, nothing of core's own. */
@@ -288,7 +305,8 @@ export const helperExec: ExecFn = (argv, env) => new Promise((resolve) => {
 export function hostHelperFromEnv(env: NodeJS.ProcessEnv = process.env, exec: ExecFn = helperExec): HostHelper | undefined {
   const v = env.DOP_HOST_HELPER?.trim();
   if (!v || v === 'off') return undefined;
-  if (v === 'local') return new LocalHostHelper({ layout: { root: env.DOP_HOST_ROOT ?? '', home: env.DOP_HOST_HOME ?? env.HOME ?? '/' }, exec, ...(env.DOP_HOST_PATH ? { path: env.DOP_HOST_PATH } : {}) });
+  // core on the person's machine (dop local up --native): Claude Code is asked too, unless DOP_CLAUDE_MCP_LIST=off
+  if (v === 'local') return new LocalHostHelper({ layout: { root: env.DOP_HOST_ROOT ?? '', home: env.DOP_HOST_HOME ?? env.HOME ?? '/' }, exec, ...(env.DOP_HOST_PATH ? { path: env.DOP_HOST_PATH } : {}), claudeList: env.DOP_CLAUDE_MCP_LIST !== 'off' });
   return new SocketHostHelper(v.replace(/^unix:\/\//, ''));
 }
 

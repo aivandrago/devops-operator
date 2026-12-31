@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ApiUsers, ChatAnswers, ChatService, Operator, ScriptedModel, Watcher, getAsk, stepAt, totp, type Runner } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -40,7 +40,7 @@ function world() {
   writeFileSync(join(dir, 'tree.yaml'), TREE);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const asked = new Set<string>();
   const model = new ScriptedModel({

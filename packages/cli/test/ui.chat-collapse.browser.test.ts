@@ -77,7 +77,7 @@ describe.skipIf(!PW)('the chat beside the page folds to a rail', () => {
     const prefs = async () => (await (await ctx.request.get(`${w.url}/api/me/prefs`)).json()) as { global?: Record<string, unknown> };
 
     // the Inbox with the job that waits: the chat open beside it, its Hide chat button in the header
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-7`);
     await page.reload();
     await page.waitForSelector('[data-job-detail="PLAT-7"] [data-job-asked]', { timeout: 20_000 });
     const fold = '.desk [data-chatpanel=side] [data-chatfold]';
@@ -151,7 +151,7 @@ describe.skipIf(!PW)('the chat beside the page folds to a rail', () => {
 
     // dusk, folded on the Inbox
     await setTheme(page, 'dark');
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-7`);
     await page.reload();
     await page.waitForSelector(fold, { state: 'visible', timeout: 20_000 });
     await shot(page, 'chat-open-1440-dusk.png');

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   Operator, ScriptedModel, classifyFailure, generateSshKey, stepModelGate,
   type AgentRequest, type Decision, type Gate, type Script, type SshRunRequest, type SshRunner, type TriageAnswer,
@@ -49,7 +49,7 @@ function world(agent: (req: AgentRequest) => { calls: { tool: string; input: Rec
   // not a dry run: the approved step and the check really run (against the fake runner)
   const pol = join(dir, 'policy.yaml');
   writeFileSync(pol, readFileSync(pol, 'utf8').replace('metadata: { name: default }\nspec:\n', 'metadata: { name: default }\nspec:\n  autonomy: auto\n'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const reqs: AgentRequest[] = [];
   const runs: SshRunRequest[] = [];
   const runner: SshRunner = {

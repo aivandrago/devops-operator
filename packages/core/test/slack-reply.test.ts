@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { SlackGroups, SlackReplier, SlackWeb, handleAction, type ModelPort, type SlackFetch } from '../src/index.js';
 
 const BOT = 'U_BOT';
@@ -26,7 +26,7 @@ function fakeSlack(thread: Msg[]) {
 type Draft = { text: string; recommend: 'reply' | 'ticket' | 'not-ours'; confidence: number; informational: boolean; ticket?: { title: string; body: string } };
 
 function setup(o: { draft?: Partial<Draft>; thread?: Msg[]; reply?: 'manual' | 'suggest' | 'auto'; perChannel?: Record<string, 'manual' | 'suggest' | 'auto'>; mentions?: string[] } = {}) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const root: Msg = { user: 'U_ANNA', text: 'What is the staging VPN hostname? @devops', ts: '1700000000.0001' };
   const s = fakeSlack(o.thread ?? [root]);
   const prompts: string[] = [];

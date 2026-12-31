@@ -3,7 +3,7 @@
  * the shape Jira documents. The service itself is only reached by the scripts in docs/integration-tests.md.
  */
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { JiraClient, JiraError, JiraPoster, type FetchLike } from '../src/index.js';
 
 const SITE = 'https://example.atlassian.net';
@@ -37,7 +37,7 @@ const issue = (key: string, summary: string) => ({
 describe('headers', () => {
   it('basic auth of e-mail:token, Accept JSON; Content-Type and a body only on writes', async () => {
     const j = jira([{ json: { id: '10001', key: 'PLAT-1', fields: { status: { name: 'Done' } } } }]);
-    await new JiraPoster(j.client, new SqliteStateStore(':memory:')).transition('PLAT-1', 'done');
+    await new JiraPoster(j.client, memState()).transition('PLAT-1', 'done');
     expect(j.calls).toEqual([{ method: 'GET', url: `${SITE}/rest/api/3/issue/PLAT-1?fields=status`, headers: READ, hasBody: false }]);
   });
 });
@@ -93,7 +93,7 @@ describe('comments', () => {
     const page = (startAt: number, comments: unknown[], total: number) => ({ json: { startAt, maxResults: 100, total, comments } });
     const other = (id: string) => ({ id, self: `${SITE}/rest/api/3/issue/10001/comment/${id}`, author: { accountId: 'acc-requester', displayName: 'Requester' }, body: adf('hi'), created: '2026-12-04T09:00:00.000+0000', updated: '2026-12-04T09:00:00.000+0000', properties: [] });
     const j = jira([page(0, [other('1'), other('2')], 3), page(2, [other('3')], 3), { status: 201, json: { id: '4', body: adf('Done.') } }]);
-    expect(await new JiraPoster(j.client, new SqliteStateStore(':memory:')).comment('PLAT-1', 'PLAT-1:report:v1', 'Done.')).toBe('posted');
+    expect(await new JiraPoster(j.client, memState()).comment('PLAT-1', 'PLAT-1:report:v1', 'Done.')).toBe('posted');
     expect(j.calls).toEqual([
       { method: 'GET', url: `${SITE}/rest/api/3/issue/PLAT-1/comment?expand=properties&startAt=0&maxResults=100`, headers: READ, hasBody: false },
       { method: 'GET', url: `${SITE}/rest/api/3/issue/PLAT-1/comment?expand=properties&startAt=2&maxResults=100`, headers: READ, hasBody: false },
@@ -138,7 +138,7 @@ describe('transitions and worklog', () => {
       { json: { expand: 'transitions', transitions: [{ id: '21', name: 'Start work', to: { id: '3', name: 'In Progress', statusCategory: { key: 'indeterminate' } }, hasScreen: false }, { id: '31', name: 'Close', to: { id: '10001', name: 'Done' } }] } },
       { status: 204 },
     ]);
-    expect(await new JiraPoster(j.client, new SqliteStateStore(':memory:')).transition('PLAT-1', 'done')).toBe('moved');
+    expect(await new JiraPoster(j.client, memState()).transition('PLAT-1', 'done')).toBe('moved');
     expect(j.calls).toEqual([
       { method: 'GET', url: `${SITE}/rest/api/3/issue/PLAT-1?fields=status`, headers: READ, hasBody: false },
       { method: 'GET', url: `${SITE}/rest/api/3/issue/PLAT-1/transitions`, headers: READ, hasBody: false },
@@ -148,7 +148,7 @@ describe('transitions and worklog', () => {
 
   it('worklog: POST with notifyUsers=false, whole minutes, Jira\'s date format, ADF comment', async () => {
     const j = jira([{ status: 201, json: { id: '100028', timeSpentSeconds: 180 } }]);
-    await new JiraPoster(j.client, new SqliteStateStore(':memory:')).worklog('PLAT-1', 'k', 125, 'plan and PR', new Date(Date.UTC(2026, 11, 4, 9, 30)));
+    await new JiraPoster(j.client, memState()).worklog('PLAT-1', 'k', 125, 'plan and PR', new Date(Date.UTC(2026, 11, 4, 9, 30)));
     expect(j.calls).toEqual([{ method: 'POST', url: `${SITE}/rest/api/3/issue/PLAT-1/worklog?notifyUsers=false`, headers: WRITE, hasBody: true, body: { timeSpentSeconds: 180, started: '2026-12-04T09:30:00.000+0000', comment: adf('plan and PR') } }]);
   });
 });
@@ -181,7 +181,7 @@ describe('errors', () => {
 
   it('5xx: reads and searches are retried, writes are not; after maxRetries the error stands', async () => {
     let j = jira([{ status: 502 }, { json: { id: '1', key: 'PLAT-1', fields: { status: { name: 'Done' } } } }]);
-    expect(await new JiraPoster(j.client, new SqliteStateStore(':memory:')).transition('PLAT-1', 'Done')).toBe('already');
+    expect(await new JiraPoster(j.client, memState()).transition('PLAT-1', 'Done')).toBe('already');
     expect(j.slept).toEqual([1000]);
 
     j = jira([{ status: 503 }, { json: { issues: [], isLast: true } }]);
@@ -199,7 +199,7 @@ describe('errors', () => {
 
   it('a key with characters outside the path is encoded', async () => {
     const j = jira([{ status: 404, json: { errorMessages: ['nope'] } }]);
-    await new JiraPoster(j.client, new SqliteStateStore(':memory:')).transition('PLAT 1/../x', 'Done').catch(() => undefined);
+    await new JiraPoster(j.client, memState()).transition('PLAT 1/../x', 'Done').catch(() => undefined);
     expect(j.calls[0]!.url).toBe(`${SITE}/rest/api/3/issue/PLAT%201%2F..%2Fx?fields=status`);
   });
 });

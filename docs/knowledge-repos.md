@@ -6,7 +6,10 @@ repository into its knowledge tree and keeps it current as the repository change
 
 ## Connect one
 
-A knowledge base is a repository of a gitea Intake's list with the role `knowledge-base`. Its settings are under
+A knowledge base is a repository of a gitea (or github, see below) Intake's list with the role `knowledge-base` (shown as **Knowledge base**:
+the whole repo is your team's knowledge, such as a handbook, runbooks or a wiki). It is not the role `knowledge`, shown
+as **Docs**: that one is for a service's own repository, whose docs/ dop reads into that service's knowledge
+([settings.md](settings.md)). Its settings are under
 `knowledge` (all optional):
 
 ```yaml
@@ -34,19 +37,78 @@ spec:
         maxFileKb: 256            # a larger file is skipped; default 256 KiB
 ```
 
-It is a normal resource change: **Config → check**, **Save**, or a proposal when the Policy wants a second person.
-The repository is then listed in **Connections → Repositories** with the mark **Knowledge base** and a sync card.
-The role can also be ticked under **Edit** on its row there.
+The quickest way is **Knowledge → From git → Connect a repository**: pick one of the repositories dop can already read
+(what each Gitea and GitHub sign-in sees, grouped by host with its icon; for Gitea the same list as **Add
+repositories**; with no GitHub sign-in yet the box links **Connect GitHub**), optionally a folder (the whole
+repository by default; a folder becomes `knowledge.include: ["<folder>/**/*.md", "<folder>/**/*.markdown"]`), and
+**Save**. The repository's entry in that intake gets the role `knowledge-base` (a new entry only that role); with no
+Gitea intake yet, a new one is made, as **Add repositories** does. A GitHub repository goes into the `github` Intake
+of its credential (a new one named `github` when there is none).
+
+It is a normal resource change: **Config → check**, **Save**, or a proposal when the Policy wants a second person
+(the page then says it waits for approval).
+The repository is then listed in **Connections → Code & repositories** with the mark **Knowledge base** and a sync card.
+The role can also be ticked under **Edit** on its row there (the checkbox **Knowledge base**, with its hint under it).
+
+## GitHub
+
+A GitHub repository is read as a knowledge base only (no tickets, docs or skills roles from GitHub here). It is listed
+in an Intake of type `github`:
+
+```yaml
+kind: Intake
+metadata: { name: github }
+spec:
+  type: github
+  credential: github-read        # a github-token or github-app Credential
+  coordinator: coordinator
+  repositories:
+    - repository: example-org/handbook
+      as: handbook
+      roles: [knowledge-base]    # the only role a github repository takes
+      knowledge:
+        webhookSecret: handbook-hook   # optional: only signed push webhooks are taken (see Webhook)
+```
+
+**What to grant: Contents: read, nothing else.** dop never writes to a knowledge base and never asks for a write
+permission.
+
+- **A fine-grained personal access token** (GitHub → Settings → Developer settings → Fine-grained tokens): Repository
+  access *Only select repositories* (the knowledge bases), Repository permissions **Contents: Read-only** (Metadata:
+  Read-only comes with it). Store it in Connections → Add → GitHub as **GitHub (token)** and make a `github-token`
+  Credential that names it. A classic token works too, but its `repo` scope also writes: prefer a fine-grained one.
+- **A GitHub App** (safer: tokens of one hour): permissions **Contents: Read-only** and **Metadata: Read-only**, installed
+  on the repositories. Store its App ID and private key as **GitHub App**, and a `github-app` Credential (its
+  `repositories` must list the knowledge base, by name or `owner/name`). For each read dop makes an installation token
+  for that one repository with `contents: read` and `metadata: read` only, kept until shortly before it expires; a
+  token GitHub gives with any other permission is deleted at once and the read fails.
+
+How it reads GitHub, for the rate limit (5 000 requests an hour for a token, more for an App):
+
+- The branch head with `If-None-Match`: a branch that did not move is answered 304, which GitHub does not count.
+- A moved branch: the compare API from the commit read last (only the files that changed, with renames, also a rename
+  with an edit, and deletes); when the old commit is gone (a force push), the comparison is not a fast-forward, or it
+  lists 300 files or more, the tree of the new commit instead (`git/trees?recursive=1`, folder by folder when GitHub
+  cuts it). After a restart of dop the first read lists the tree.
+- A changed file by its blob id, raw. Then the same steps as for Gitea: placement, links, secret scan, internal
+  labels, chunks and the change event.
+- When GitHub answers with a rate limit (403 or 429 with `x-ratelimit-remaining: 0` or `retry-after`), every read of
+  that sign-in stops until the time GitHub names; the card shows the error with that time.
+
+**Edit** on a GitHub repository (Connections → Code & repositories) offers the role **Knowledge base** (a repository a
+Service lists for its docs too, with that Service's credential).
 
 ## In the dashboard
 
-- **Connections → Repositories**: under the list, one sync card per knowledge base: the last commit and when, files
+- **Connections → Code & repositories**: under the list, one sync card per knowledge base: the last commit and when, files
   taken, chunks, skipped, flagged, errors, links resolved and open, the relations its links make between nodes, its
   internal files, the push webhook's last ring and the polling interval, and **Read now**. Skipped, flagged and errors
   open to the list of files and why.
-- **Knowledge → From git** (`#knowledge/kb`): **Needs a place**, every file nothing placed with dop's suggestion
-  (**Place there**, or pick a node and **Place**), and a **Source** filter; with one source picked, its files with the
-  node each sits on, its chunks and commit. A person who may not read internal files sees neither them nor their
+- **Knowledge → From git** (`#knowledge/kb`): one line on top and **How it works** folded. With no knowledge base,
+  **Connect a repository** (above). Otherwise one small card per knowledge base (last read, files taken and flagged,
+  **Read now**), then **Needs a place (N)** when a file waits: every file nothing placed with dop's suggestion
+  (**Place there**, or pick a node and **Place**), then the **Source** filter; with one source picked, its files with
+  the node each sits on, its chunks and commit. A person who may not read internal files sees neither them nor their
   place in the queue.
 
 ## What is read
@@ -60,7 +122,9 @@ The role can also be ticked under **Edit** on its row there.
   the line, never the value. A placeholder (`password: <your-password>`, `${TOKEN}`, `xxxx`) is not a secret. Remove
   the secret from the file (and rotate it): the next read takes the file.
 - Each file is cut by its headings into chunks of about 1 400 characters; the first chunk names the file's title and
-  its tags. Chunks are found by the knowledge search of tasks, chats and people, like the docs of a Service.
+  its tags. Chunks are found like the docs of a Service: in the knowledge a task's triage, plan and agent steps are given
+  and the steps' `search_knowledge`; in a task's chat (given and searched; a chat without a task only what sits on the company node itself)
+  and in Suggest answers; and by people on the Knowledge page.
 
 ## Where a file goes
 
@@ -154,12 +218,21 @@ Point the repository's push webhook at
 POST https://<dop>/api/hooks/knowledge/<name>
 ```
 
-(`<name>` is the name the repository is read as). Gitea and GitHub push payloads are understood (Content type `application/json`; events: push). A push to another
+(`<name>` is the name the repository is read as). Gitea and GitHub push payloads are understood (Content type `application/json`; events: push; on GitHub: Settings → Webhooks → Add webhook, "Just the push event"). A push to another
 branch than the one read, or of a commit already read, changes nothing; a payload of another repository is refused
 (404), and so is an unknown name. A ping event answers that the webhook reaches dop. The webhook is only a doorbell: dop never
 takes content from it, it reads the repository itself with its read-only token, at most once every 30 seconds per
-repository; a burst of webhooks is refused with 429. The card shows the last ring. No secret is needed: nothing of the
-body is trusted. Without a webhook the polling interval applies.
+repository; a burst of webhooks is refused with 429. The card shows the last ring. Nothing of the body is trusted
+beyond "read now", so no secret is needed; to take only webhooks from the repository itself, give it a **secret**:
+
+1. Make a long random value (`openssl rand -hex 32`) and store it in Connections → Add as a connection of
+   kind **Webhook secret** (for example `handbook-hook`).
+2. Name it in the knowledge base: `knowledge.webhookSecret: handbook-hook`.
+3. Put the same value in the webhook's **Secret** field (GitHub and Gitea both have one).
+
+dop then checks the HMAC-SHA256 of the body: GitHub's `X-Hub-Signature-256: sha256=<hex>`, Gitea's
+`X-Gitea-Signature: <hex>`, in constant time. An unsigned webhook, or one with another signature, is refused with
+401 and the card says so (at most one audit row a minute). Without a webhook the polling interval applies.
 
 ## API
 
@@ -170,4 +243,5 @@ body is trusted. Without a webhook the polling interval applies.
 | `GET /api/knowledge/kb/file?source=&path=` | one file: its chunks (with the commit), links out and in |
 | `POST /api/knowledge/kb/read {source}` | read now; answers counts |
 | `POST /api/knowledge/kb/place {source, path, node}` | a person places a file |
-| `POST /api/hooks/knowledge/<name>` | the push webhook (no sign-in; a doorbell) |
+| `POST /api/hooks/knowledge/<name>` | the push webhook (no sign-in; a doorbell; signed when `knowledge.webhookSecret` is set) |
+| `GET /api/repositories/available?credential=` | what a gitea-token, github-token or github-app sign-in sees (`host`, names only) |

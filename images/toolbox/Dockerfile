@@ -23,18 +23,11 @@ ARG GCLOUD_VERSION=594.0.1
 ARG GCLOUD_SHA256_amd64=8fc798fd0638428551f80277a568112d08afcf9cafd967d1cf39ae0918df2a1d
 ARG GCLOUD_SHA256_arm64=ab9d36381e5e1de6efb4969ffa71d5c9b4765b7d4a534542dcb0360c062fbbe6
 
-# sqlite3 (SPEC §5.10.13): sql_query reads a sqlite file of the task's checkout here, in its worker. psql and the
-# MariaDB client are not here: they run in the db-runner image (images/db-runner). Pinned to the exact Debian version:
-# a security update of bookworm replaces it, and then the build fails until it is moved on. Check with
-#   docker run --rm debian:bookworm-slim bash -c 'apt-get update -qq; apt-cache policy sqlite3'
-ARG SQLITE3_VERSION=3.40.1-2+deb12u2
-
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# distribution packages: git, jq, ssh client, coreutils `timeout` (core wraps every command in it); sqlite3
+# distribution packages: git, jq, ssh client, coreutils `timeout` (core wraps every command in it)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git jq openssh-client unzip less \
-      "sqlite3=${SQLITE3_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 
 # fetch URL FILE SHA256: download and verify, or fail the build
@@ -92,7 +85,7 @@ ENV HOME=/work \
     TF_IN_AUTOMATION=1
 
 LABEL org.opencontainers.image.title="dop-toolbox" \
-      org.opencontainers.image.description="CLIs for devops-operator worker containers: aws, gcloud, kubectl, terraform, gh, git, bb (Bitbucket), jq, yq, sqlite3" \
+      org.opencontainers.image.description="CLIs for devops-operator worker containers: aws, gcloud, kubectl, terraform, gh, git, bb (Bitbucket), jq, yq" \
       org.opencontainers.image.source="https://github.com/aivandrago/devops-operator"
 
 USER 10001:10001

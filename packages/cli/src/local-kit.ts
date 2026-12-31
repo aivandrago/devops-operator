@@ -14,7 +14,7 @@
  * Node's own modules and core's dependency-free discover-paths only: the client binary carries this file.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { mountPlan, type Mount } from '@devops-operator/core/discover-paths';
@@ -62,7 +62,9 @@ export function localDir(env: Env = process.env, home = homedir()): string {
 /** The images of a version by digest, as `dop local update` pulled and checked them. */
 export interface ImagePin { version: string; core?: string; hostHelper?: string }
 /** Settings kept between runs of `local up` (in settings.json of the folder). */
-export interface LocalSettings { soloOwner?: string; noAuth?: boolean; port?: number; engine?: EngineName; pin?: ImagePin; /** dop local up --native: core as a process of this user (native-kit.ts) */ native?: NativeSettings; /** the credentials file of the container way (compose.creds.yaml) */ credsFile?: string }
+/** `sqlite`: only in the settings of an install from before the embedded store. */
+export type StoreKind = 'kurwa' | 'sqlite';
+export interface LocalSettings { /** this install had its data in SQLite before it started again in the embedded store (said once) */ hadSqlite?: boolean; /** the store its volume was filled with; absent: an install from before the embedded store */ store?: StoreKind; soloOwner?: string; noAuth?: boolean; port?: number; engine?: EngineName; pin?: ImagePin; /** dop local up --native: core as a process of this user (native-kit.ts) */ native?: NativeSettings; /** the credentials file of the container way (compose.creds.yaml) */ credsFile?: string }
 
 const q = (s: string) => JSON.stringify(s);
 
@@ -83,6 +85,8 @@ export function releaseCompose(o: { image: string; version: string; settings: Lo
     '      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}',
     '      DOP_MODEL: ${DOP_MODEL:-claude}',
     '      DOP_STORE_KEY_FILE: /op/key/connections.key',
+    '      DOP_STORE: kurwa-embedded   # the whole state in the embedded store (docs/laptop.md, The store)',
+    '      DOP_BACKUP_DIR: /op/backups',
     '      DOP_TOKEN: ${DOP_TOKEN:-}',
     '      DOP_TOKEN_NAME: ${DOP_TOKEN_NAME:-admin}',
     '      DOP_TOKEN_ROLES: ${DOP_TOKEN_ROLES:-}',
@@ -91,7 +95,8 @@ export function releaseCompose(o: { image: string; version: string; settings: Lo
     '    ports:',
     `      - "127.0.0.1:${s.port ?? 8770}:8770"   # this machine only`,
     '    volumes:',
-    '      - data:/op/data   # state.db, config.db, sign-in files',
+    '      - data:/op/data   # the store of each profile',
+    '      - backups:/op/backups   # a backup every day, the last seven',
     '      - key:/op/key     # the key of the stored connections: never in one backup with data',
     '    read_only: true',
     '    tmpfs: [/tmp, /home/node]',
@@ -106,6 +111,10 @@ export function releaseCompose(o: { image: string; version: string; settings: Lo
     'volumes:',
     '  data: {}',
     '  key: {}',
+    '  # not of this project: down -v deletes the data, never its backups (dop local up makes it)',
+    '  backups:',
+    '    name: dop_backups',
+    '    external: true',
     '',
   ].join('\n');
 }
@@ -306,6 +315,7 @@ function upFlags(args: string[], env: Env, home: string): UpFlags | string {
       else if (a === '--engine') f.engine = val();
       else if (a === '--helper-socket') { const v = val(); f.helperSocket = v ? resolve(v) : ''; }
       else if (a === '--creds-file') { const v = val(); f.credsFile = v ? resolve(v) : ''; }
+      else if (a === '--store') return '--store is gone: dop keeps its state in its embedded store only (docs/laptop.md, The store)';
       else if (a === '--native') f.native = true;
       else if (a === '--container') f.container = true;
       else if (a === '--install') f.install = true;
@@ -371,6 +381,32 @@ export interface LocalCtx {
 }
 
 const defaultReady = async (url: string) => { try { return (await fetch(url, { signal: AbortSignal.timeout(3000) })).ok; } catch { return false; } };
+
+/** Which store the profiles of a data folder are in, or undefined: no data yet. */
+export function storeOf(data: string): StoreKind | undefined {
+  let got: StoreKind | undefined;
+  // both: a dop that started again in the embedded store beside its old files
+  let names: string[] = [];
+  try { names = readdirSync(data).filter((n) => !n.startsWith('.')); } catch { return undefined; }
+  for (const n of names) {
+    if (existsSync(join(data, n, 'state.db')) || existsSync(join(data, n, 'config.db'))) got ??= 'sqlite';
+    try { if (readdirSync(join(data, n, 'kurwa')).some((x) => x === 'snapshot' || /^wal-\d+\.log$/.test(x))) got = 'kurwa'; } catch { /* none */ }
+  }
+  return got;
+}
+/**
+ * The store of the container way's data: undefined when there is none yet (no volume dop_data), 'unknown' when the
+ * engine did not say. An install without a kept choice has its backups' volume only with the embedded store.
+ */
+function storeOfVolumes(cli: string, capture: Capture, env: Env, kept: StoreKind | undefined): StoreKind | 'unknown' | undefined {
+  const r = capture([cli, 'volume', 'ls', '--format', '{{.Name}}'], env);
+  if (r.code !== 0) return 'unknown';
+  const names = r.out.split('\n').map((x) => x.trim());
+  if (!names.includes('dop_data')) return undefined;
+  return kept ?? (names.includes('dop_backups') ? 'kurwa' : 'sqlite');
+}
+/** Said once, at the start that leaves the old data behind. */
+const freshNote = (where: string) => `note: dop now keeps its state in its embedded store and STARTS EMPTY: tasks, knowledge, settings, people and connections from before are not carried over. The old data stays untouched in SQLite (${where}); this dop does not read it.`;
 
 /** The engine for this command, or what is missing (container-engine.ts). */
 export function engineFor(c: LocalCtx, flag?: string, saved?: EngineName): Engine | string {
@@ -455,9 +491,11 @@ export async function localUp(args: string[], c: LocalCtx): Promise<number> {
   if (f.noAuth !== undefined) { if (f.noAuth) settings.noAuth = true; else delete settings.noAuth; }
   if (f.port !== undefined) settings.port = f.port;
   const images = releaseImages(env, VERSION, prev.pin);
-  const compose = releaseCompose({ image: images.core, version: VERSION, settings, at });
+  const composeFor = () => releaseCompose({ image: images.core, version: VERSION, settings, at });
   const discoverFor = (engine: EngineShape | undefined) => (f.discover ? discoverOverride({ home: f.home, uid, gid, mounts: plan(), at, platform, image: images.hostHelper, ...(engine ? { engine } : {}) }) : undefined);
   if (f.dry) {
+    settings.store = 'kurwa';
+    const compose = composeFor();
     const d = discoverFor(dryShape(c, f.engine, prev.engine));
     c.io.out(`# ${dryEngine(c, f.engine, prev.engine)}`);
     c.io.out(`# ${join(dir, 'compose.yaml')}\n${compose}`);
@@ -467,6 +505,22 @@ export async function localUp(args: string[], c: LocalCtx): Promise<number> {
   }
   const e = engineFor(c, f.engine, prev.engine);
   if (typeof e === 'string') { c.io.err(`dop local up: ${e}`); return 1; }
+  {
+    // data from before the embedded store stays where it is, and this start is an empty one: said once
+    const probe = c.probe ?? c.run;
+    const capture: Capture = c.capture ?? (probe ? (argv, e2) => ({ code: probe(argv, e2), out: '', err: '' }) : captureRun);
+    const have = storeOfVolumes(e.cli, capture, e.composeEnv, prev.store);
+    if (have === 'unknown') { c.io.err(`dop local up: ${e.cli} volume ls failed, so dop cannot tell whether there is data already, and in which store. Nothing changed.`); return 1; }
+    settings.store = 'kurwa';
+    if (!have) delete settings.hadSqlite;
+    else if (have === 'sqlite') { settings.hadSqlite = true; c.io.err(freshNote('volume dop_data, <profile>/state.db')); }
+    // compose does not make an external volume
+    if (capture([e.cli, 'volume', 'inspect', 'dop_backups'], e.composeEnv).code !== 0) {
+      const made = capture([e.cli, 'volume', 'create', 'dop_backups'], e.composeEnv);
+      if (made.code !== 0) { c.io.err(`dop local up: the volume of the backups cannot be made (${e.cli} volume create dop_backups): ${made.err.trim().slice(0, 200)}. Nothing changed.`); return 1; }
+    }
+  }
+  const compose = composeFor();
   settings.engine = e.name;
   const discover = discoverFor(e);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -519,6 +573,7 @@ export async function localUp(args: string[], c: LocalCtx): Promise<number> {
     await sleep(1000);
   }
   c.io.out(`dop is up: ${url}`);
+  c.io.out(`store: the embedded store, a backup every day in the volume dop_backups. Keep a copy of the key of your stored connections in a password manager, it is in no backup: ${e.cli} exec dop-core-1 cat /op/key/connections.key (there once a connection is stored)`);
   if (settings.noAuth) c.io.out('no sign-in (--no-auth): anyone on this machine who opens it acts as "local"');
   else {
     c.io.out(`first time: dop local admin api user add ${settings.soloOwner ?? '<you>'} --roles platform-lead   (prints an otpauth:// link once, for your authenticator app)`);
@@ -671,7 +726,15 @@ async function nativeUp(f: UpFlags, c: LocalCtx): Promise<number> {
   if (f.soloOwner !== undefined) { if (f.soloOwner) settings.soloOwner = f.soloOwner; else delete settings.soloOwner; }
   if (f.noAuth !== undefined) { if (f.noAuth) settings.noAuth = true; else delete settings.noAuth; }
   if (f.port !== undefined) settings.port = f.port;
+  const module = env.DOP_KURWA_ADDON ? resolve(env.DOP_KURWA_ADDON) : undefined;
+  if (!module && c.full.root && !existsSync(join(c.full.root, 'node_modules', '@kurwa', 'core'))) {
+    c.io.err(`dop local up: this dop came without the store module (a checkout: node hack/fetch-store-module.mjs ${platform}-${process.arch} node_modules; else ${FULL_INSTALL_CMD})`);
+    return 2;
+  }
+  if (storeOf(paths.data) === 'sqlite') c.io.err(freshNote(join(paths.data, '<profile>', 'state.db')));
+  const backups = join(dir, 'backups');
   const ns = nativeSettingsOf(f, prev.native);
+  ns.store = 'kurwa';
   // the folders: each checked now (inside your home, yours, not the home itself); a refused one stops here
   const problems = (ns.dirs ?? []).map((d) => c.full!.dirProblem?.(d.replace(/:rw$/, ''), { home, uid, ...(ns.outsideHome ? { outside: true } : {}) })).filter((x): x is string => !!x);
   if (problems.length) { for (const p of problems) c.io.err(`dop local up --native --workspace-dir: ${p}`); return 2; }
@@ -685,7 +748,7 @@ async function nativeUp(f: UpFlags, c: LocalCtx): Promise<number> {
   let self = c.full.self, app: string | undefined;
   if (c.full.root && !f.dry) { try { app = snapshot(c.full.root, paths.apps, c.full.version); self = selfIn(c.full.self, app); } catch (e) { c.io.err(`note: no copy of the full dop for dop local update to go back to (${(e as Error).message.slice(0, 160)}); it runs in place`); } }
   const toolbox = releaseImages(env, c.full.version).toolbox;
-  const coreEnv = nativeEnv({ paths, home, ...(settings.soloOwner ? { soloOwner: settings.soloOwner } : {}), ...(engine ? { engine } : { engineProblem: 'error' in we ? we.error : undefined }), toolbox, dirs: ns.dirs ?? [], ...(ns.wholeHome ? { wholeHome: true, wholeHomeRw: ns.wholeHomeRw ?? [] } : {}), ...(ns.outsideHome ? { outsideHome: true } : {}), ...(ns.credsFile ? { credsFile: ns.credsFile } : {}) });
+  const coreEnv = nativeEnv({ paths, home, store: { backups, ...(module ? { module } : {}) }, ...(settings.soloOwner ? { soloOwner: settings.soloOwner } : {}), ...(engine ? { engine } : { engineProblem: 'error' in we ? we.error : undefined }), toolbox, dirs: ns.dirs ?? [], ...(ns.wholeHome ? { wholeHome: true, wholeHomeRw: ns.wholeHomeRw ?? [] } : {}), ...(ns.outsideHome ? { outsideHome: true } : {}), ...(ns.credsFile ? { credsFile: ns.credsFile } : {}) });
   const argv = nativeArgv(self, { paths, port, ...(settings.noAuth ? { noAuth: true } : {}), ...(env.DOP_MODEL ? { model: env.DOP_MODEL } : {}) });
   if (f.dry) { c.io.out(`# native core: ${argv.join(' ')}`); for (const [k, v] of Object.entries(coreEnv)) c.io.out(`${k}=${v}`); return 0; }
 
@@ -726,6 +789,7 @@ async function nativeUp(f: UpFlags, c: LocalCtx): Promise<number> {
     await sleep(1000);
   }
   c.io.out(`dop is up (native${st.pid ? `, pid ${st.pid}` : ''}): ${url}`);
+  c.io.out(`  store: the embedded store, a backup every day in ${backups}. Keep a copy of the key ${paths.key} in a password manager, it is in no backup: without it the connections you store cannot be opened`);
   for (const d of ns.dirs ?? []) c.io.out(`  local folder ${d.replace(/:rw$/, '')}: ${d.endsWith(':rw') ? 'read-write' : 'read-only'} in each worker`);
   if (ns.credsFile) c.io.out(`  credentials file ${ns.credsFile}: locked until a person enters its password in the Inbox`);
   if (settings.noAuth) c.io.out('no sign-in (--no-auth): anyone on this machine who opens it acts as "local"');

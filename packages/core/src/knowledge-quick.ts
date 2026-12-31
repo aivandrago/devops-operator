@@ -23,7 +23,7 @@ import { makeRedactor } from './redact.js';
 import { recordUsage } from './usage.js';
 
 /** At most this much for one run that words the questions. */
-export const QUICK_RUN_USD = 0.1;
+export const QUICK_RUN_USD = 0.3;
 /** A snoozed question comes back after this long. */
 export const SNOOZE_MS = 7 * 86_400_000;
 /** Learned facts from one piece of work are asked together from this many on, when dop is this sure of each. */

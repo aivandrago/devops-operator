@@ -343,7 +343,7 @@ export class ChatIssues {
         instruction ? `The person asks for: ${instruction}` : '',
       ].filter(Boolean).join('\n');
       try {
-        const r = await this.o.model.structured<{ title: string; body: string }>({ role: 'chat', use: 'issue', model, system: SYSTEM, prompt, schema: SCHEMA, maxBudgetUsd: 0.1 });
+        const r = await this.o.model.structured<{ title: string; body: string }>({ role: 'chat', use: 'issue', model, system: SYSTEM, prompt, schema: SCHEMA, maxBudgetUsd: 0.2 });
         recordUsage(this.o.store, r.usage, 'chat');
         const t = String(r.value.title ?? '').trim();
         const b = String(r.value.body ?? '').trim();

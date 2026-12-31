@@ -76,7 +76,7 @@ const STALLED = (key: string) => ({
   headline: 'Stalled: no progress for 38 min while step research: find why the checkout holds one commit; last it was searching the knowledge for "old master" (step research)',
   stalled: { minutes: 38, last: 'searching the knowledge for "old master" (step research)', lastAt: now - 38 * 60_000 },
   working: { step: 'research', doing: 'step research: find why the checkout holds one commit', lastAt: now - 38 * 60_000 },
-  nextAction: act('open-session', 'Open the session', `#inbox/jobs/${key}`, 'anyone signed in'),
+  nextAction: act('open-session', 'Open the session', `#inbox/tasks/${key}`, 'anyone signed in'),
   also: [act('stop', 'Stop task', `#task/${key}`, 'anyone signed in', { method: 'POST', path: `/api/tasks/${key}/stop`, body: { reason: 'stopped from the banner' } })],
 });
 
@@ -115,7 +115,7 @@ describe.skipIf(!PW)('why a task is not moving, in the dashboard', () => {
       const j = await (await r.fetch()).json() as Record<string, unknown>;
       await r.fulfill({ json: { ...j, why: sample[key] } });
     }));
-    await page.route('**/api/tasks', safeRoute(async (r) => {
+    await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
       if (r.request().method() !== 'GET') return r.continue();
       const real = await (await r.fetch()).json() as { key: string }[];
       await r.fulfill({ json: real.map((t) => (sample[t.key] ? { ...t, why: sample[t.key] } : t)) });
@@ -178,7 +178,7 @@ describe.skipIf(!PW)('why a task is not moving, in the dashboard', () => {
 
   it('Inbox → Jobs: each task row has its status line; the row unfolds to the banner', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs?wide`);
+    await page.goto(`${w.url}/#inbox/tasks?wide`);
     await page.waitForSelector(`[data-job-row="${w.b}"] [data-why-line]`);
     expect(await page.textContent(`[data-job-row="${w.b}"] [data-why-line]`)).toMatch(/^Stopped: the daily model budget of \$10 is spent; it does not go on by itself, even tomorrow · since \d\d:\d\d · Raise the daily budget$/);
     expect(await page.getAttribute(`[data-job-row="${w.a}"] [data-why-line]`, 'data-why-line')).toBe('approval');

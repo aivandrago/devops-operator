@@ -30,6 +30,15 @@ var b64 = base64.RawURLEncoding
 // ErrRemoved: dop answered 410, the cluster was removed there.
 var ErrRemoved = errors.New("dop removed this cluster (410): the agent stops")
 
+// IdentityRefused: dop refused the identity of this agent for good (403, code "refused"): the cluster id is not
+// known there, or the identity key does not verify. A retry cannot change that answer, so the agent ends (exit 1)
+// instead of retrying for ever. A clock that is off, a nonce twice or a session key dop forgot stay 401: those retry.
+type IdentityRefused struct{ Reason string }
+
+func (e *IdentityRefused) Error() string {
+	return "dop refused the identity of this agent (403): " + e.Reason + "; the agent stops (install it again with a new code)"
+}
+
 // ErrSession: the session key is not known (any more): say hello again.
 var ErrSession = errors.New("dop does not know this session key")
 
@@ -142,12 +151,20 @@ func (l *Link) call(ctx context.Context, call string, key ed25519.PrivateKey, ki
 		return ErrSession
 	case res.StatusCode/100 != 2:
 		msg := strings.TrimSpace(string(ans))
-		var e struct{ Error string }
-		if json.Unmarshal(ans, &e) == nil && e.Error != "" {
+		var e struct {
+			Error string
+			Code  string
+		}
+		_ = json.Unmarshal(ans, &e)
+		if e.Error != "" {
 			msg = e.Error
 		}
 		if len(msg) > 300 {
 			msg = msg[:300]
+		}
+		// only dop's own word ends the agent: a 403 from a proxy in between (no code) is retried like any error
+		if res.StatusCode == http.StatusForbidden && e.Code == "refused" {
+			return &IdentityRefused{Reason: msg}
 		}
 		return fmt.Errorf("dop answered %d to %s: %s", res.StatusCode, call, msg)
 	}

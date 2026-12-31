@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, DopMcpServer, MCP_TOOLS, Operator, ScriptedModel, SeatError, isSeat, refuseSeat, type LicenceState, type McpBackend, type Runner, type Script } from '../src/index.js';
 
 /** The cluster core runs in, for list_pods: none unless a test sets `get`. */
@@ -36,7 +36,7 @@ function examplesListingSeats(): string {
 
 async function world(o: { licence?: () => LicenceState; seatsInPolicy?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-mcp-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(o.seatsInPolicy ? examplesListingSeats() : EXAMPLES);
   expect(catalogue.ok).toBe(true);

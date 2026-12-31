@@ -113,20 +113,24 @@ describe.runIf(!!PW)('Needs you: Approve above Answer, knowledge in one click', 
       await stubNeeds(page);
       await signIn(page, w);
       await page.goto(`${w.url}/#inbox/needs`);
-      await page.waitForSelector('[data-desk-task-row]');
+      await page.waitForSelector('[data-desk-left]');
       expect(await page.getAttribute('html', 'data-theme')).toBe('haze');
-      // Approve (production first, then the oldest), then Answer (the oldest first, though older than the approvals), then the knowledge: the task's row, the dashed row
+      // Approve (production first, then the oldest), then Answer (the oldest first, though older than the approvals); the
+      // finished task with only knowledge left and the rest are the line under the list, not rows (owner 2026-12-30)
       const rows = await page.$$eval('[data-needs-top] > *', (xs) => xs.map((x) => `${x.getAttribute('data-sec')}:${x.getAttribute('data-key')}`));
-      expect(rows).toEqual(['approvals:step:OPS-12/rollback', 'approvals:step:OPS-11/scale', 'questions:q:901', 'clarify:clarify:OPS-14', 'knowledge:kt:globex/billing#25', 'knowledge:knowledge']);
-      expect(await page.$$eval('[data-needs-top] > *', (xs) => [...new Set(xs.map((x) => x.getAttribute('data-need-group')))])).toEqual(['approve', 'answer', 'knowledge']);
-      // each counted once: 4 rows, the task's knowledge one, the rest one
-      expect(await page.getAttribute('[data-needs-top]', 'data-n')).toBe('6');
-      expect(await page.textContent('[data-desk-task-row] [data-desk-task-accept]')).toBe('Accept 3');
-      expect(await page.getAttribute('[data-inbox-knowledge]', 'href')).toBe('#knowledge/review');
+      expect(rows).toEqual(['approvals:step:OPS-12/rollback', 'approvals:step:OPS-11/scale', 'questions:q:901', 'clarify:clarify:OPS-14']);
+      expect(await page.$$eval('[data-needs-top] > *', (xs) => [...new Set(xs.map((x) => x.getAttribute('data-need-group')))])).toEqual(['approve', 'answer']);
+      // each counted once, knowledge not at all
+      expect(await page.getAttribute('[data-needs-top]', 'data-n')).toBe('4');
+      expect(await page.getAttribute('[data-desk-left-open]', 'href')).toBe(`#knowledge/review?tasks=${encodeURIComponent('globex/billing#25')}`);
+      expect(await page.textContent('[data-desk-left] .sp')).toMatch(/^1 finished task left 4 items to check · \d+ more not from a task$/);
       await shot(page, 'needs-order-1440-haze');
 
-      // Accept 3 on the row: the three sure ones at once, the unsure one waits; Undo takes the batch back
-      await page.click('[data-desk-task-row] [data-desk-task-accept]');
+      // the line → To review with that task: Accept 3 (recommended) takes the three sure ones at once, the unsure one waits; Undo takes the batch back
+      await page.click('[data-desk-left-open]');
+      await page.waitForSelector('[data-desk-filter]');
+      expect(await page.textContent('[data-desk-group-accept="task:globex/billing#25"]')).toBe('Accept 3');
+      await page.click('[data-desk-group-accept="task:globex/billing#25"]');
       await expect.poll(() => id.sure.map((x) => statusOf(w.data, x)).join(), { timeout: 5000 }).toBe('confirmed,confirmed,confirmed');
       expect(statusOf(w.data, id.unsure)).toBe('proposed');
       await page.waitForSelector('#toast.on button:has-text("Undo")');
@@ -138,7 +142,7 @@ describe.runIf(!!PW)('Needs you: Approve above Answer, knowledge in one click', 
       await stubNeeds(phone);
       await signIn(phone, w);
       await phone.goto(`${w.url}/#inbox/needs`);
-      await phone.waitForSelector('[data-desk-task-row]');
+      await phone.waitForSelector('[data-desk-left]');
       expect(await fits(phone)).toBe(true);
       await shot(phone, 'needs-order-390-haze');
       await phone.close();

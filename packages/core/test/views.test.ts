@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type TaskState } from '@devops-operator/state';
+import { type TaskState } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { dayView, fleetView, improveView } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -9,7 +10,7 @@ const M = 60_000;
 
 function world() {
   let now = Date.UTC(2026, 11, 5, 8, 0);
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   const cat = loadCatalogue(EXAMPLES);
   const at = (t: number) => { now = t; };
   const move = (key: string, from: TaskState | undefined, to: TaskState, reason?: string) =>

@@ -159,7 +159,7 @@ describe.runIf(!!PW)('Settings → Infrastructure → Operators: the operators a
       expect(await page.locator('[data-op-block]').count()).toBe(1);
       expect(await page.locator('[data-kind=Source]').count()).toBe(0);
       expect(await page.locator('[data-feed^="Source/"]').count()).toBe(0);
-      expect(await page.$$eval('[data-op-tile]', (xs) => xs.map((x) => x.getAttribute('data-op-tile')))).toEqual(['devops', ...SOURCES.map((s) => s.name)]);
+      expect(await page.$$eval('[data-op-tile]', (xs) => xs.map((x) => x.getAttribute('data-op-tile')))).toEqual(['devops', 'kurwadb', ...SOURCES.map((s) => s.name)]);
       // a grid, not full-width rows: several tiles share a row
       const ys = await page.$$eval('[data-op-tile]', (xs) => xs.map((x) => Math.round(x.getBoundingClientRect().y)));
       expect(ys[1]).toBe(ys[0]);
@@ -272,6 +272,7 @@ describe.runIf(!!PW)('Settings → Infrastructure → Operators: the operators a
         const c = x.querySelector('.opt-ft > a[data-op-dashctl]') as HTMLAnchorElement | null;
         return b && [x.getAttribute('data-op-tile'), b.getAttribute('href'), b.getAttribute('aria-label'), b.querySelector('.ob')?.getAttribute('data-op-glyph'), !!b.querySelector('.ob svg'), c && c.getAttribute('href') === b.getAttribute('href') && c.textContent === 'Dashboard', b.tabIndex, b.target]; }));
       expect(dash).toEqual([['devops', '#settings/infrastructure/health', 'Open dop dashboard', 'DO', true, true, 0, ''],
+        ['kurwadb', '#op/kurwadb/acme', 'Open KurwaDB dashboard', 'KW', true, true, 0, ''],
         ...SOURCES.map((x) => [x.name, `#op/${x.type}/${x.name}`, `Open ${x.name} dashboard`, ({ skt: 'SK', subnet: 'SN', alert: 'AL', alertmanager: 'AM', finops: 'FO', ward: 'WD' } as Record<string, string>)[x.type], true, true, 0, ''])]);
       expect(await page.locator('[data-op-dash-add], [data-op-dash-open], [data-op-dash-field], [data-opd=dash], .opt-dash').count()).toBe(0);
       await page.click('[data-op-tile=ward-security] .opt-why');

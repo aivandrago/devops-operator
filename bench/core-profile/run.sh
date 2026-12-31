@@ -1,5 +1,6 @@
 #!/bin/bash
 # One profile run of core on the build host, in containers without a network (only loopback):
+# For images up to 1.8.0, which kept their state in SQLite.
 #   run.sh <name> <x1|x10> <idle-min> <load-min> <image> <src: dir with state.db config.db profiles.json agents/>
 # Out: /root/dop-perf/<name>/prof (CPU profile, heap profile, heap snapshot, samples.jsonl, requests.jsonl, startup.json)
 set -euo pipefail

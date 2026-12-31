@@ -10,6 +10,7 @@ import type { Credential } from '@devops-operator/resources';
 import { appJwt } from './minters.js';
 import { publicLineOf } from './ssh-keys.js';
 import { MonError, limitsProblem, monGet, nodeHttp, parseProm, type MonHttp, type MonLogin } from './monitoring.js';
+import { DATADOG_SITES, DatadogRefused, datadogSite, testDatadog } from './datadog.js';
 
 export type ConnFetch = (url: string, init?: RequestInit) => Promise<Response>;
 type Fields = Record<string, string>;
@@ -309,6 +310,21 @@ export const PROVIDERS: Provider[] = [
     },
   },
   {
+    id: 'datadog', title: 'Datadog', usedBy: 'core', types: ['datadog-auth'],
+    what: 'Datadog: core reads its monitors in Alert, Warn or No Data (GET /api/v1/monitor) and shows them in the Inbox as alerts; it never mutes, edits or resolves a monitor. An API key and an application key of the same organization; give the application key only the scope monitors_read (docs/datadog.md).',
+    fields: [
+      { name: 'site', label: 'Site', placeholder: 'datadoghq.com', help: 'where your Datadog lives: datadoghq.com (US1), us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com, ap2.datadoghq.com or ddog-gov.com; the address of your Datadog page works too' },
+      { name: 'apiKey', label: 'API key', secret: true, help: 'Organization settings → API keys' },
+      { name: 'appKey', label: 'Application key', secret: true, help: 'Organization settings → Application keys: a scoped key with monitors_read only' },
+    ],
+    check: (f) => (!datadogSite(f.site) ? `the site is one of ${Object.keys(DATADOG_SITES).join(', ')}` : !/^[A-Za-z0-9]{16,64}$/.test(f.apiKey ?? '') ? 'the API key is 32 letters and digits' : !/^[A-Za-z0-9_-]{16,128}$/.test(f.appKey ?? '') ? 'the application key is 40 letters and digits' : undefined),
+    facts: (f) => ({ site: datadogSite(f.site) ?? f.site ?? '' }),
+    root: (f) => JSON.stringify({ site: datadogSite(f.site), apiKey: f.apiKey, appKey: f.appKey }),
+    async test(f, fetch) {
+      try { return await testDatadog(fetch, { site: datadogSite(f.site)!, apiKey: f.apiKey!, appKey: f.appKey! }); } catch (e) { throw e instanceof DatadogRefused ? new RefusedError(e.message) : e; }
+    },
+  },
+  {
     id: 'database', title: 'Database login', usedBy: 'core', types: ['db-login'],
     what: 'A PostgreSQL or MySQL login core queries a database with (ToolServer postgres or mysql, tool sql_query). Core holds it, agents never get it. Give a read-only user for reads (PostgreSQL: GRANT pg_read_all_data; MySQL: GRANT SELECT) and, only when approved changes are wanted, a user that may write; without a read user, reads use the main user inside a read-only transaction.',
     fields: [
@@ -368,7 +384,46 @@ export const PROVIDERS: Provider[] = [
       return str(j.fullName) || f.user!;
     },
   },
+  {
+    id: 'webhook-secret', title: 'Webhook secret', usedBy: 'core', types: [],
+    what: 'The secret a push webhook is signed with (GitHub, Gitea). Put the same value in the webhook of the repository; name this connection in the knowledge base\'s knowledge.webhookSecret.',
+    fields: [{ name: 'secret', label: 'Secret', secret: true, placeholder: 'a long random string, e.g. openssl rand -hex 32' }],
+    check: (f) => (String(f.secret ?? '').length >= 16 ? undefined : 'use at least 16 characters'),
+    root: (f) => f.secret!,
+    async test() { return 'stored: it is checked by the next signed webhook'; },
+  },
+  {
+    // My sign-ins (person-signins.ts): the OAuth 2.0 (3LO) app people connect their own Jira with; no Credential reads it
+    id: 'jira-oauth-app', title: 'Jira sign-in app (OAuth 2.0)', usedBy: 'core', types: [],
+    what: 'The OAuth 2.0 (3LO) app of the Atlassian developer console that lets each person connect their own Jira (My sign-ins), so what they send from dop is posted under their name. Scopes write:jira-work, read:jira-user, offline_access; callback <dashboard address>/signin-callback/jira.',
+    fields: [{ name: 'clientId', label: 'Client ID' }, { name: 'clientSecret', label: 'Secret', secret: true }],
+    check: (f) => (/^[A-Za-z0-9_-]{8,128}$/.test(f.clientId!) ? undefined : 'the client ID is letters, digits, - and _'),
+    root: (f) => JSON.stringify(f),
+    // a code no one was given: Atlassian answers invalid_grant to a known app, access_denied or invalid_client to a wrong one
+    async test(f, fetch) { return appTest(fetch, 'https://auth.atlassian.com/oauth/token', asJson({ grant_type: 'authorization_code', client_id: f.clientId, client_secret: f.clientSecret, code: 'dop-test', redirect_uri: 'https://localhost/signin-callback/jira' }, { Accept: 'application/json' }), 'Atlassian', /invalid_grant/); },
+  },
+  {
+    id: 'slack-oauth-app', title: 'Slack sign-in app (user tokens)', usedBy: 'core', types: [],
+    what: 'The client ID and secret of this workspace\'s Slack app (Basic Information → App Credentials), so each person can connect their own Slack (My sign-ins) and replies they send go out under their name. User token scopes chat:write, users:read; redirect URL <dashboard address>/signin-callback/slack.',
+    fields: [{ name: 'clientId', label: 'Client ID', placeholder: '1234567890.1234567890' }, { name: 'clientSecret', label: 'Client secret', secret: true }],
+    check: (f) => (/^\d+\.\d+$/.test(f.clientId!) ? undefined : 'the client ID is two numbers with a dot between them'),
+    root: (f) => JSON.stringify(f),
+    // a code no one was given: Slack answers invalid_code to a known app, invalid_client_id or bad_client_secret to a wrong one
+    async test(f, fetch) { return appTest(fetch, 'https://slack.com/api/oauth.v2.access', form({ client_id: f.clientId!, client_secret: f.clientSecret!, code: 'dop-test' }), 'Slack', /invalid_code|code_already_used/); },
+  },
 ];
+
+/** A sign-in app's client id and secret, tried with a code that does not exist: `good` is the answer of a known app. */
+async function appTest(fetch: ConnFetch, url: string, init: RequestInit, what: string, good: RegExp): Promise<string> {
+  let r: Response;
+  try { r = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(15_000) }); } catch { throw new Error(`${what}: no answer`); }
+  let j: { error?: string } = {};
+  try { j = (await r.json()) as { error?: string }; } catch { /* below */ }
+  const err = String(j.error ?? '');
+  if (good.test(err)) return 'the client ID and secret are accepted; a person connects with My sign-ins';
+  if (/invalid_client|bad_client_secret|access_denied|unauthorized_client/.test(err) || r.status === 401) throw new RefusedError(`${what}: the client ID or secret was refused (${err || `HTTP ${r.status}`})`);
+  throw new Error(`${what}: answered ${err || `HTTP ${r.status}`}`);
+}
 
 const DB_USER = /^[A-Za-z0-9_][A-Za-z0-9_.@$-]{0,62}$/;
 function dbLoginCheck(f: Fields): string | undefined {

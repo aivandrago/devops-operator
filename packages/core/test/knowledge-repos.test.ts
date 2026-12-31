@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   kbChunkRef, type KbChange,
   KbSync, KnowledgeTree, agentReadsInternal, assembleKnowledge, frontMatter, kbEvery, kbSources, knowledgeTools, linksOf, makeRedactor, pathGlob, pathIndex, personReadsInternal,
@@ -159,7 +159,7 @@ describe('knowledge bases in git: parsing', () => {
 describe('knowledge bases in git: the sync', () => {
   it('first read, then a rename, a delete and an edit: only changed files are read; secrets, internal files and limits hold', async () => {
     const w = world();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     const files = { ...HANDBOOK };
     const f = fakeHost(files);
@@ -261,7 +261,7 @@ describe('knowledge bases in git: the sync', () => {
 
   it('a failing host keeps what was read and says why', async () => {
     const w = world();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     const kb = new KbSync({ know: k, store, catalogue: () => w.cat, workspace: 'acme', hostFor: () => ({ head: async () => { throw new Error('Gitea refused the token'); }, list: async () => [], read: async () => Buffer.alloc(0) }) });
     const [r] = await kb.tick();

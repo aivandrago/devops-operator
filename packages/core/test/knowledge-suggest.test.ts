@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, FactSuggester, KnowledgeView, Operator, ScriptedModel, giteaDocs, type StructuredRequest, type SuggestOptions } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -63,7 +63,7 @@ function world(o: { script?: Script; costUsd?: number; opts?: Partial<SuggestOpt
   writeFileSync(join(dir, 'knowledge.yaml'), YAML);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const view = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme' });
   const draft = (node: string, text: string) => view.draft('anna', { node, text }, 'knowledge-small-company');
@@ -93,7 +93,7 @@ describe('Suggest with AI', () => {
     expect(res.model).toBe('claude-test');
 
     const r = w.requests[0]!;
-    expect(r.maxBudgetUsd).toBe(0.05);
+    expect(r.maxBudgetUsd).toBe(0.1);
     expect(r.model).toBe('claude-test');
     // this profile's resources, docs and files
     expect(r.prompt).toMatch(/Policy default approvers[\s\S]*W1: platform-lead/);
@@ -151,24 +151,24 @@ describe('Suggest with AI', () => {
     expect((await w2.suggester.suggest('anna', g.id)).blanks[0]).toMatchObject({ status: 'suggested', value: 'platform-lead', confidence: 'high' });
   });
 
-  it('budgets: $0.05 a fact, $0.50 a run (measured with the fake: 10 facts at $0.01 = $0.10); a spent run asks no more', async () => {
+  it('budgets: $0.10 a fact, $1 a run (measured with the fake: 10 facts at $0.01 = $0.10); a spent run asks no more', async () => {
     const answer = () => ({ blanks: [{ blank: 1, found: false, value: '', confidence: 'low', evidence: [], why: 'not found' }] });
     const w = world({ script: answer });
     const ids = Array.from({ length: 10 }, (_, i) => w.draft('service:billing', `Fact ${i} lives in [to fill: a place].`).id);
     const run = w.suggester.start('anna', ids);
-    expect(run).toMatchObject({ ids, capUsd: 0.5, perFactUsd: 0.05, model: 'claude-test' });
+    expect(run).toMatchObject({ ids, capUsd: 1, perFactUsd: 0.1, model: 'claude-test' });
     let spent = 0;
     for (const id of ids) spent += (await w.suggester.suggest('anna', id, run.run)).costUsd;
     expect(Math.round(spent * 100) / 100).toBe(0.1);
-    expect(w.requests.every((r) => r.maxBudgetUsd === 0.05)).toBe(true);
+    expect(w.requests.every((r) => r.maxBudgetUsd === 0.1)).toBe(true);
 
     // an expensive model: the run stops before it passes its cap
-    const x = world({ script: answer, costUsd: 0.2 });
+    const x = world({ script: answer, costUsd: 0.4 });
     const more = Array.from({ length: 5 }, (_, i) => x.draft('service:billing', `Fact ${i} lives in [to fill: a place].`).id);
     const r2 = x.suggester.start('anna', more);
     const out = [];
     for (const id of more) out.push(await x.suggester.suggest('anna', id, r2.run));
-    expect(out.map((o) => o.stopped ?? 'asked')).toEqual(['asked', 'asked', 'asked', 'the budget of this run ($0.50) is spent', 'the budget of this run ($0.50) is spent']);
+    expect(out.map((o) => o.stopped ?? 'asked')).toEqual(['asked', 'asked', 'asked', 'the budget of this run ($1.00) is spent', 'the budget of this run ($1.00) is spent']);
     expect(x.requests).toHaveLength(3);
     expect(out[3]!.blanks[0]!.status).toBe('not-found');
   });
@@ -191,7 +191,7 @@ describe('Suggest with AI', () => {
     await expect(spent.suggester.suggest('anna', k.id)).rejects.toThrow(/daily budget/);
 
     const none = world({ opts: { modelId: () => undefined } });
-    expect(none.suggester.state()).toMatchObject({ on: true, model: 'claude-sonnet-5-5' }); // the Workspace's ModelConfig
+    expect(none.suggester.state()).toMatchObject({ on: true, model: 'claude-opus-5-6' }); // the Workspace's ModelConfig
     const noModel = new FactSuggester({ store: none.store, know: none.know, workspace: 'acme', catalogue: () => none.cat, writes: () => true });
     expect(noModel.state()).toMatchObject({ on: false, why: expect.stringMatching(/no model/) });
 
@@ -239,12 +239,12 @@ describe('the API', () => {
     };
     const a = w.draft('org:acme-co', 'Production changes need approval from [to fill: who approves them] before they start.');
     const b = w.draft('org:acme-co', 'Incidents go to [to fill: the channel].');
-    expect((await call('GET', '/api/knowledge/suggest')).body).toEqual({ on: true, why: null, model: 'claude-test', perFactUsd: 0.05, perRunUsd: 0.5 });
+    expect((await call('GET', '/api/knowledge/suggest')).body).toEqual({ on: true, why: null, model: 'claude-test', perFactUsd: 0.1, perRunUsd: 1 });
     const one = await call('POST', `/api/knowledge/facts/${a.id}/suggest`, {});
     expect(one.status, JSON.stringify(one.body)).toBe(200);
     expect(one.body.blanks[0]).toMatchObject({ status: 'suggested', value: 'platform-lead' });
     const run = await call('POST', '/api/knowledge/suggest', { ids: [a.id, b.id, 999] });
-    expect(run.body).toMatchObject({ ids: [a.id, b.id], capUsd: 0.5 });
+    expect(run.body).toMatchObject({ ids: [a.id, b.id], capUsd: 1 });
     expect((await call('POST', `/api/knowledge/facts/${b.id}/suggest`, { run: run.body.run }, t2)).status).toBe(404);
     expect((await call('POST', `/api/knowledge/facts/${b.id}/suggest`, { run: run.body.run })).status).toBe(200);
     expect((await call('POST', `/api/knowledge/suggest/${run.body.run}/cancel`, {})).body).toMatchObject({ cancelled: true, done: 1 });

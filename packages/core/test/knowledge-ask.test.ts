@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, AskError, KnowledgeTree, Operator, PERSON_ASKS_PER_HOUR, ScriptedModel, askPerson, askRecipients, listAsks, makeRedactor, type Runner } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -31,7 +31,7 @@ function world() {
   writeFileSync(join(dir, 'tree.yaml'), TREE);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   let calls = 0;
   const model = new ScriptedModel({ structured: { triage: () => { calls++; return {}; } }, agent: () => { calls++; return { calls: [], text: '' }; } });

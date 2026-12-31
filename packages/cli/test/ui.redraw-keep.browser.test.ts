@@ -69,7 +69,7 @@ async function stubInbox(page: Page) {
     const real = await (await r.fetch()).json() as Record<string, unknown>;
     await r.fulfill({ json: { ...real, security: SECURITY, securityMore: 0, securityMuted: MUTED } });
   }));
-  await page.route('**/api/tasks', safeRoute(async (r) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     const real = await (await r.fetch()).json() as unknown[];
     await r.fulfill({ json: [...real, ...JOBS] });

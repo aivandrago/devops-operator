@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, Pollers, ScriptedModel, SourceReader, WEBHOOK_MAX_BYTES, parseWebhook } from '../src/index.js';
 
 const fixture = (n: string) => JSON.parse(readFileSync(join(import.meta.dirname, `fixtures/alertmanager-webhook-${n}.json`), 'utf8')) as Record<string, any>;
@@ -29,7 +29,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 async function world(o: { docs?: string[]; noAuth?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-amw-api-'));
   let now = Date.parse('2026-12-18T10:00:00Z');
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   let catalogue = ok(cat(...(o.docs ?? [PUSHED, source('{ type: alertmanager, alertmanager: { receive: true } }', 'other-alerts')])));
   const op = new Operator({ store, catalogue, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: '' }), costUsd: 0 }), workspace: 'acme', runner: async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 }), owner: 't' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));

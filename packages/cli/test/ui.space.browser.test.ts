@@ -138,8 +138,9 @@ describe('space files', () => {
     for (const f of [css, js]) expect(f.body.toString()).not.toMatch(/https?:\/\/(?!www\.w3\.org\/2000\/svg)/);
     expect(js.body.toString()).not.toMatch(/requestAnimationFrame|setInterval|innerHTML/);
     const html = uiFile('/index.html')!.body.toString();
-    expect(html).toMatch(/<link rel="stylesheet" href="space\.css">/);
-    expect(html).toMatch(/<script src="space\.js"><\/script>/);
+    // served under their content-hashed names (ui-files.ts)
+    expect(html).toMatch(/<link rel="stylesheet" href="space\.[0-9a-f]{10}\.css">/);
+    expect(html).toMatch(/<script src="space\.[0-9a-f]{10}\.js"><\/script>/);
   });
 });
 

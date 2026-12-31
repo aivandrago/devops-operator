@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ChatMemory, ChatService, KnowledgeTree, ScriptedModel, factOfMessage, pickNode, rememberIntent, type AgentRequest } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -26,7 +26,7 @@ function world(agent?: (r: AgentRequest) => { calls: { tool: string; input: Reco
   writeFileSync(join(dir, 'knowledge.yaml'), YAML);
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const at = Date.now();
   for (const h of ['build-1', 'store-2']) know.upsertLearned({ kind: 'node', type: 'host', name: h, title: h, node: `host:${h}`, status: 'accepted', confidence: 0.9, source: { kind: 'task', ref: 'OPS-1', title: 'x', at }, by: 'learn' });

@@ -294,6 +294,10 @@ export class OwnModel implements ModelPort {
         }
         msgs.push({ role: 'tool', content: clip(text, 20_000), callId: c.id, tool: c.name });
       }
+      // what a person wrote while it worked: the next request carries it, after the tool results (SPEC §5.13)
+      let said: string | undefined;
+      try { said = req.inbox?.(); } catch { said = undefined; }
+      if (said) msgs.push({ role: 'user', content: said });
       if (req.maxBudgetUsd !== undefined && usage().costUsd > req.maxBudgetUsd) return { ok: false, text: '', usage: usage(), denied, turns: n, error: 'budget' };
     }
     return { ok: false, text: '', usage: usage(), denied, turns: max, error: 'max-turns' };

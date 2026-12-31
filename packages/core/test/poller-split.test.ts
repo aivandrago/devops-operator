@@ -1,13 +1,12 @@
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { memConnections, memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, ConnectionService, Daemon, Operator, PollerHub, PollerRunner, Pollers, ScriptedModel, SourceReader, WebhookReceiver,
   type GiteaHttp, type Runner, type Script,
@@ -87,9 +86,9 @@ function core(o: { mode?: 'inline' | 'external'; graceMs?: number; extra?: strin
   const cat = catalogue(o.extra, o.policy);
   let clock = Date.now();
   const now = () => clock;
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const key = randomBytes(32);
-  const cs = new ConnectionService({ connections: new ConnectionStore(new DatabaseSync(':memory:'), 'acme', () => key), store, workspace: 'acme', catalogue: () => cat });
+  const cs = new ConnectionService({ connections: memConnections('acme', () => key), store, workspace: 'acme', catalogue: () => cat });
   cs.save({ name: 'gitea-write', provider: 'gitea', fields: { url: 'https://git.example.com', token: TOKEN } }, 'platform-lead');
   cs.save({ name: 'gitea-other', provider: 'gitea', fields: { url: 'https://git.example.com', token: OTHER } }, 'platform-lead');
   const pollers = new Pollers({ store });

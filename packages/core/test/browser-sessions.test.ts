@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, Sessions, Settings, codeSessionDays, stepAt, totp } from '../src/index.js';
 
 const DAY = 86_400_000;
@@ -77,8 +77,8 @@ afterEach(async () => { for (const s of servers.splice(0)) await s.close(); });
 function world(o: { sessions?: Sessions; now: () => number; dir?: string }) {
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), 'dop-bs-api-'));
   if (!o.dir) cpSync(EXAMPLES, dir, { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const settings = new Settings({ config: new ConfigStore(':memory:'), store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
+  const store = memState();
+  const settings = new Settings({ config: memConfig(), store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
   const op = new Operator({ store, catalogue: settings.catalogue, model: new ScriptedModel({ structured: {} }), workspace: 'acme', owner: 't' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
   const users = new ApiUsers(join(dir, 'api-users.json'));

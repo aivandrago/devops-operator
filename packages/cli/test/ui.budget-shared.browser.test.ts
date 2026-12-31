@@ -101,6 +101,7 @@ describe.runIf(!!PW)('budget and shared pages', () => {
       expect(await page.inputValue('[data-budget-set=usdPerTask]')).toBe('2');
       expect(await page.getAttribute('[data-budget-policy]', 'href')).toBe('#config/Policy/sandbox');
       expect(await page.textContent('[data-budget-today]')).toContain('of $10');
+      expect(await page.textContent('[data-budget-card]')).not.toContain('What the model may cost');
       await shot(page, 'spend-budget-form-1440-haze');
       // a wrong number is said, nothing is sent
       await page.fill('[data-budget-set=usdPerDay]', '-3');

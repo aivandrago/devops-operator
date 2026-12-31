@@ -1,8 +1,8 @@
 /**
  * Inbox → Jobs, the expanded list (owner 2026-12-22) in a real browser: ⤢ gives the jobs the full width with the
  * columns that do not fit beside the session (status, step, running for, cost, waiting on, last update); the same
- * button, Esc or a click on a job folds it (the job opens in the split); #inbox/jobs opens it, the chat on the right, until
- * the person folds it (⤡ or Esc keep dop-jobs-fold, ⤢ clears it; owner 2026-12-24); #inbox/jobs?wide[&f=…][&q=…] survives a reload
+ * button, Esc or a click on a job folds it (the job opens in the split); #inbox/tasks opens it, the chat on the right, until
+ * the person folds it (⤡ or Esc keep dop-jobs-fold, ⤢ clears it; owner 2026-12-24); #inbox/tasks?wide[&f=…][&q=…] survives a reload
  * and Back/Forward; its chips count as the list's own chips do (one number everywhere); live redraws keep the mode,
  * the filter, the words and the focus; a phone has no button. A real serve with a scripted model, sample data only.
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes the preview (1440, dusk).
@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { noonZone } from './noon-zone.js';
 import { safeRoute } from './route-safe.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -68,7 +69,7 @@ const WORK = [
 
 /** Sample jobs over the real ones; our own development; an approval of a real job in Needs you; the connection test. */
 async function sample(page: Page) {
-  await page.route('**/api/tasks', safeRoute(async (r) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     const res = await r.fetch();
     await r.fulfill({ response: res, json: [...(await res.json() as unknown[]), ...SAMPLE_TASKS.map((t) => ({ workspace: 'acme', ...t }))] });
@@ -121,7 +122,7 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
   }, 90_000);
   afterAll(async () => { await b?.close(); await w?.stop(); });
   const fresh = async (width = 1440, height = 900, at = '#inbox') => {
-    const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
+    const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce', timezoneId: noonZone() });
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page);
     await page.goto(`${w.url}/`);
@@ -130,7 +131,7 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     return page;
   };
 
-  it('#inbox/jobs opens the expanded list with the chat on the right; ⤡ and Esc fold it and the fold is kept, ⤢ clears it; a click on a job folds it', async () => {
+  it('#inbox/tasks opens the expanded list with the chat on the right; ⤡ and Esc fold it and the fold is kept, ⤢ clears it; a click on a job folds it', async () => {
     const page = await fresh();
     const fold = () => page.evaluate(() => localStorage.getItem('dop-jobs-fold'));
     const chatW = () => page.evaluate(() => document.querySelector('[data-chatpanel]')!.getBoundingClientRect().width);
@@ -140,13 +141,13 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     await page.waitForSelector('[data-chatpanel] #chatbox', { state: 'visible' });
     const needsChat = await chatW();
     expect(needsChat).toBeGreaterThanOrEqual(360);
-    // #inbox/jobs: the expanded list (the address replaced, no history entry), its columns, the chat on the right
+    // #inbox/tasks: the expanded list (the address replaced, no history entry), its columns, the chat on the right
     const len = await page.evaluate(() => history.length);
-    await page.goto(`${w.url}/#inbox/jobs`);
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
+    await page.goto(`${w.url}/#inbox/tasks`);
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide');
     await page.waitForSelector('[data-jobs-wide=all] [data-jgroup]');
     const btn = '[data-jobs-expand]';
-    expect(await page.getAttribute(btn, 'aria-label')).toBe('Collapse jobs');
+    expect(await page.getAttribute(btn, 'aria-label')).toBe('Collapse tasks');
     expect(await page.getAttribute(btn, 'aria-pressed')).toBe('true');
     expect(await page.getAttribute(btn, 'title')).toBeTruthy();
     expect(await page.textContent(btn)).toBe('⤡');
@@ -185,11 +186,11 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(SHOTS, 'jobs-wide-1440-dusk.png') });
     }
-    // the same button (⤡) folds it, and the fold is kept: #inbox/jobs opens the list beside the session from then on
+    // the same button (⤡) folds it, and the fold is kept: #inbox/tasks opens the list beside the session from then on
     await page.click(btn);
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-job-detail]');
-    expect(await page.getAttribute(btn, 'aria-label')).toBe('Expand jobs');
+    expect(await page.getAttribute(btn, 'aria-label')).toBe('Expand tasks');
     expect(await page.textContent(btn)).toBe('⤢');
     expect(await visible(page, '[data-chatpanel]')).toBe(true);
     expect(Math.abs((await chatW()) - needsChat)).toBeLessThanOrEqual(1);
@@ -197,21 +198,21 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     const narrow = await listWidth(page);
     expect(wide).toBeGreaterThan(narrow * 1.8);
     await page.goto(`${w.url}/#settings/infrastructure/servers`);
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-job-detail]');
     await page.waitForTimeout(300);
-    expect(await hash(page)).toBe('#inbox/jobs');
-    // ⤢ clears it: #inbox/jobs opens expanded again
+    expect(await hash(page)).toBe('#inbox/tasks');
+    // ⤢ clears it: #inbox/tasks opens expanded again
     await page.click(btn);
     await page.waitForSelector('[data-jobs-wide]');
     expect(await fold()).toBeNull();
     await page.goto(`${w.url}/#settings/infrastructure/servers`);
-    await page.goto(`${w.url}/#inbox/jobs`);
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
+    await page.goto(`${w.url}/#inbox/tasks`);
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide');
     await page.waitForSelector('[data-jobs-wide]');
     // Esc folds it and keeps the fold too
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-job-detail]');
     expect(await fold()).toBe('1');
     // Esc folds it (not while the search has words: Esc clears those first, as the field does)
@@ -220,16 +221,16 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     await page.fill('[data-jobs-search]', 'zzz');
     await page.press('[data-jobs-search]', 'Escape');
     await page.waitForTimeout(200);
-    expect(await hash(page)).toMatch(/^#inbox\/jobs\?wide/);
+    expect(await hash(page)).toMatch(/^#inbox\/tasks\?wide/);
     await page.fill('[data-jobs-search]', '');
     await page.press('[data-jobs-search]', 'Escape');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-job-detail]');
     // a click on a job: the split again, with its session and its conversation
     await page.click(btn);
     await page.waitForSelector('[data-jobs-wide] [data-job-row="PLAT-7"]');
     await page.click('[data-jobs-wide] [data-job-row="PLAT-7"] .nti');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs/PLAT-7');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks/PLAT-7');
     await page.waitForSelector('[data-job-detail="PLAT-7"]');
     expect(await page.$('[data-jobs-wide]')).toBeNull();
     await page.waitForFunction(() => document.querySelector('[data-chattitle]')?.textContent?.startsWith('PLAT-7'));
@@ -239,7 +240,7 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
   }, 120_000);
 
   it('the address: ?wide with its filter and words survives a reload, Back and Forward step through it', async () => {
-    const page = await fresh(1440, 900, '#inbox/jobs?wide&f=running&q=api');
+    const page = await fresh(1440, 900, '#inbox/tasks?wide&f=running&q=api');
     await page.waitForSelector('[data-jobs-wide=running]');
     expect(await page.getAttribute('[data-jobs-f=running]', 'aria-pressed')).toBe('true');
     expect(await page.inputValue('[data-jobs-search]')).toBe('api');
@@ -251,13 +252,13 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     const len = await page.evaluate(() => history.length);
     await page.fill('[data-jobs-search]', '');
     await page.type('[data-jobs-search]', 'pay');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide&f=running&q=pay');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide&f=running&q=pay');
     expect(await page.evaluate(() => history.length)).toBe(len);
     // a chip is an entry: Back and Forward come through it
     await page.fill('[data-jobs-search]', '');
     await page.click('[data-jobs-f=you]');
     await page.waitForSelector('[data-jobs-wide=you]');
-    expect(await hash(page)).toBe('#inbox/jobs?wide&f=you');
+    expect(await hash(page)).toBe('#inbox/tasks?wide&f=you');
     await page.click('[data-jobs-f=done]');
     await page.waitForSelector('[data-jobs-wide=done]');
     await page.goBack();
@@ -269,11 +270,11 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     await page.waitForSelector('[data-jobs-wide=you]');
     // folded, Back brings the expanded list back
     await page.click('[data-jobs-expand]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.goBack();
     await page.waitForSelector('[data-jobs-wide=you]');
     // an odd filter: All
-    await page.goto(`${w.url}/#inbox/jobs?wide&f=nope`);
+    await page.goto(`${w.url}/#inbox/tasks?wide&f=nope`);
     await page.waitForSelector('[data-jobs-wide=all]');
     expect(errors).toEqual([]);
     await page.close();
@@ -282,7 +283,7 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
   it('the chips count as the list and the summary line do: one number everywhere', async () => {
     const page = await fresh();
     await page.evaluate(() => localStorage.setItem('dop-jobs-fold', '1')); // the list beside the session first
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-jobs-f=running] b');
     const chip = async (sel: string) => Number(await page.textContent(`${sel} b`));
     const run = await chip('[data-jobs-f=running]');
@@ -290,13 +291,13 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
     const you = await chip('[data-jobs-f=you]');
     expect(await page.$$eval('[data-jobs-f]', (xs) => xs.map((x) => x.firstChild!.textContent))).toEqual(['All', 'Waits for you', 'Running', 'Done', 'Ours']);
     // the summary line counts the same jobs: open = waiting for you + running, on both tabs of the Inbox
-    for (const tab of ['jobs', 'needs']) {
+    for (const tab of ['tasks', 'needs']) {
       await page.goto(`${w.url}/#inbox/${tab}`);
       await page.waitForSelector(`[data-itab=${tab}][aria-selected=true]`);
       await page.waitForSelector('[data-ist=jobs]');
-      expect(await page.textContent('[data-ist=jobs]'), tab).toMatch(new RegExp(`^${run + you} open job`));
+      expect(await page.textContent('[data-ist=jobs]'), tab).toMatch(new RegExp(`^${run + you} open task`));
     }
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-jobs-f=running] b');
     const endedToday = await page.$$eval('[data-jobs-list] [data-job-row][data-jstate=ended]', (xs) => xs.length);
     expect(await page.textContent('[data-jgroup=done] > span')).toBe(`Done · ${endedToday}`);
@@ -321,13 +322,13 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
   }, 90_000);
 
   it('live redraws keep the expanded list, its filter, the words being typed and the focus', async () => {
-    const page = await fresh(1440, 900, '#inbox/jobs?wide&f=all');
+    const page = await fresh(1440, 900, '#inbox/tasks?wide&f=all');
     await page.waitForSelector('[data-jobs-wide=all] [data-job-row="OPS-121"]');
     await page.click('[data-jobs-search]');
     await page.keyboard.type('certif');
     await page.waitForFunction(() => document.querySelectorAll('[data-jobs-list] [data-job-row]').length === 1);
     await burst(page);
-    expect(await hash(page)).toBe('#inbox/jobs?wide&q=certif');
+    expect(await hash(page)).toBe('#inbox/tasks?wide&q=certif');
     expect(await page.$('[data-jobs-wide=all]')).not.toBeNull();
     expect(await page.evaluate(() => { const a = document.activeElement as HTMLInputElement; return [a.matches('[data-jobs-search]'), a.value]; })).toEqual([true, 'certif']);
     // typing on after the redraws: no letter lost
@@ -348,11 +349,11 @@ describe.skipIf(!PW)('Inbox → Jobs expanded', () => {
 
   it('a phone has no expand button: its list is full screen already', async () => {
     const page = await fresh(390, 844);
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-job-row="PLAT-7"]');
     expect(await page.$('[data-jobs-expand]')).toBeNull();
     // an expanded address on a phone: the phone's own list
-    await page.goto(`${w.url}/#inbox/jobs?wide`);
+    await page.goto(`${w.url}/#inbox/tasks?wide`);
     await page.waitForSelector('[data-job-row="PLAT-7"]');
     expect(await page.$('[data-jobs-wide]')).toBeNull();
     expect(await page.$('[data-jobs-expand]')).toBeNull();

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, WorkBoard, makeRedactor, type Runner } from '@devops-operator/core';
 import { ClaudeAdapter, REDACT_PATTERNS, redact, workOf, type WatchLine, type WatchSource } from '../src/watch-claude.js';
 import { ClaudeWatch, Shipper, claudeSources, readNew, watch } from '../src/watch.js';
@@ -156,7 +156,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-watch-e2e-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const op = new Operator({ store, catalogue: loadCatalogue(EXAMPLES), model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }), costUsd: 0 }), workspace: 'acme', runner, owner: 'watch-test' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));

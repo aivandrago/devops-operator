@@ -51,40 +51,43 @@ describe.runIf(!!PW)('connections of a profile', () => {
       await page.waitForSelector('[data-profile-card=lab] [data-connections-link]');
       // this profile: a link on its own address; the count is the store's
       const here = '[data-profile-card=acme] [data-connections-link]';
-      expect(await page.getAttribute(here, 'href')).toBe('#connections/sign-ins/stored');
+      expect(await page.getAttribute(here, 'href')).toBe('#connections/audit/stored');
       expect(await page.textContent(here)).toBe('1 set');
       expect(await page.textContent('[data-profile-card=acme] [data-connections]')).toBe('Connections: 1 set · none missing');
       // another profile: its own address; each name to enter again opens where it is entered
-      expect(await page.getAttribute('[data-profile-card=lab] [data-connections-link]', 'href')).toBe('/w/lab/#connections/sign-ins/stored');
+      expect(await page.getAttribute('[data-profile-card=lab] [data-connections-link]', 'href')).toBe('/w/lab/#connections/audit/stored');
       expect(await page.textContent('[data-profile-card=lab] [data-connections]')).toBe('Connections: 0 set · 2 to enter again: gitea-bot, jira-main');
       expect(await page.getAttribute('[data-profile-card=lab] [data-missing]', 'data-missing')).toBe('gitea-bot,jira-main');
-      expect(await page.getAttribute('[data-profile-card=lab] [data-enter-again=jira-main]', 'href')).toBe('/w/lab/#connect/other/jira/jira-main');
+      expect(await page.getAttribute('[data-profile-card=lab] [data-enter-again=jira-main]', 'href')).toBe('/w/lab/#connections/add/other/jira/jira-main');
       expect(await page.getAttribute('[data-profile-card=lab] [data-enter-again=gitea-bot]', 'href')).toBe('/w/lab/#config/Credential/gitea-bot');
       if (SHOTS) await page.locator('[data-profile-card=acme]').screenshot({ path: join(SHOTS, 'profile-card-1440-haze.png') });
 
       // the link: Credentials with only the stored connections, the same count in the heading and the chip
       await page.click(here);
-      await page.waitForFunction(() => location.hash === '#connections/sign-ins/stored');
+      await page.waitForFunction(() => location.hash === '#connections/audit/stored');
       await page.waitForSelector('[data-sign-group=stored] tr[data-conn=jira-main]');
       expect(await page.getAttribute('[data-sign-group=stored]', 'data-stored-count')).toBe('1');
       expect(await page.textContent('[data-sign-group=stored] [data-sign-badge]')).toBe('1 set');
       expect(await page.getAttribute('[data-cred-filter=stored]', 'data-n')).toBe('1');
-      expect(await page.textContent('[data-cred-filter=stored]')).toBe('Stored by dop (1)');
+      expect(await page.textContent('[data-cred-filter=stored]')).toBe('Stored by dop 1');
       expect(await page.getAttribute('[data-cred-filter=stored]', 'aria-pressed')).toBe('true');
       expect(await page.isVisible('[data-sign-group=keys]')).toBe(false);
       expect(await page.isVisible('[data-sign-group=cloud]')).toBe(false);
       expect(await page.getAttribute('[data-sign-group=stored] [data-conn-edit=jira-main]', 'href')).toBe('#connection/jira-main');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'credentials-stored-1440-haze.png'), fullPage: true });
-      // All: every group again; the chip of Tokens & keys counts its rows; Keyless / cloud shows that group alone
+      // All: one list of every sign-in grouped by kind (owner 2026-12-30); the chip of Tokens & keys counts its rows;
+      // Keyless / cloud shows that group alone
       await page.click('[data-cred-filter=all]');
-      await page.waitForFunction(() => location.hash === '#connections/sign-ins');
-      await page.waitForSelector('[data-sign-group=keys]');
-      for (const g of ['stored', 'keys', 'cloud']) expect(await page.isVisible(`[data-sign-group=${g}]`), g).toBe(true);
-      const keys = await page.locator('[data-sign-group=keys] tr[data-res^="Credential/"]').count();
+      await page.waitForFunction(() => location.hash === '#connections/audit');
+      await page.waitForSelector('[data-signin-group=keys]');
+      for (const g of ['stored', 'keys']) expect(await page.isVisible(`[data-signin-group=${g}]`), g).toBe(true);
+      expect(await page.locator('[data-signin-row="connection/jira-main"]').count()).toBe(1);
+      const keys = await page.locator('[data-signin-group=keys] tr[data-signin-row^="Credential/"]').count();
       expect(await page.getAttribute('[data-cred-filter=keys]', 'data-n')).toBe(String(keys));
+      expect(await page.locator('[data-sign-group]').count()).toBe(0);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'credentials-all-1440-haze.png'), fullPage: true });
       await page.click('[data-cred-filter=cloud]');
-      await page.waitForFunction(() => location.hash === '#connections/sign-ins/cloud');
+      await page.waitForFunction(() => location.hash === '#connections/audit/cloud');
       await page.waitForSelector('[data-cred-filter=cloud][aria-pressed=true]');
       expect(await page.isVisible('[data-sign-group=cloud]')).toBe(true);
       expect(await page.isVisible('[data-sign-group=stored]')).toBe(false);

@@ -97,6 +97,12 @@ describe.runIf(!!PW)('learned knowledge in the browser', () => {
       expect(recent).toHaveLength(5);
       expect(recent.join('\n')).toMatch(/certbot renew/);
       expect(await page.$$eval('[data-learned-recent] [data-learned-origin]', (xs) => [...new Set(xs.map((x) => x.getAttribute('href')))])).toEqual(['#task/globex%2Fbilling%2312']);
+      // the learn step's state is chips at the top (owner 2026-12-30), no sentence: model, today's spend, the at-once line
+      if (await page.locator('[data-learn-state]').count()) {
+        expect(await page.locator('[data-learn-state] [data-learn-model]').count()).toBe(1);
+        expect(await page.getAttribute('[data-learn-state] [data-learn-spend]', 'href')).toBe('#settings/finance/spend');
+      }
+      expect(await page.textContent('[data-blk=recently-learned]')).not.toContain('Learns from finished tasks');
       await shot(page, 'knowledge-learned-page');
       // Back: the Overview again; an old anchor of the side panel lands on the page
       await page.goBack();

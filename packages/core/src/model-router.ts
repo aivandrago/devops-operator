@@ -154,7 +154,7 @@ export class RoutedModel implements ModelPort {
     if (!p.try.length) this.refuse(p);
     const fell: { model: string; why: string }[] = [];
     // a Claude session cannot be resumed on another model: an own model starts the step afresh
-    const { resume: _resume, ...rest } = req;
+    const { resume: _resume, resumePrompt: _resumePrompt, ...rest } = req;
     for (const [i, c] of p.try.entries()) {
       try {
         const r = await this.model(c).agent(c.claude ? (c.ref === (req.model ?? '') ? req : { ...req, model: c.ref }) : { ...rest, model: c.ref });

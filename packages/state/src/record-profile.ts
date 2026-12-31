@@ -1,6 +1,6 @@
 /**
  * The record mode of a profile (ADR docs/adr/0001-store-record.md §2.3): DOP_STORE=kurwa (the store cluster) or
- * kurwa-embedded (`<profile>/kurwa`, one machine). The profile's store, its two parts (state.db's tables, config.db's
+ * kurwa-embedded (`<profile>/kurwa`, one machine). The profile's store, its two parts (the state's tables, the config's
  * tables), its files, the writer lease and the backup gate, shared by every store of the profile that this process
  * opens (state, knowledge, config, people, connections, files) and closed with the last of them.
  *
@@ -9,24 +9,31 @@
  *   store as a picture taken at the open (`openReadOnly`); every write is refused with the reason.
  * - Backups are a condition (§2.5): the writer starts only when the cluster reports a successful backup younger than
  *   the bad threshold (`backupThresholds`: 50 h for the daily backup; `clusterStatus().lastBackup`: the cluster's own schedule, or `kurwa-server backup-mark` after a backup
- *   taken outside it), or with DOP_STORE_RECORD_NO_BACKUP=accept. The embedded store has no backup of its own: it
- *   needs the accept (a laptop's backups are its owner's).
+ *   taken outside it), or with DOP_STORE_RECORD_NO_BACKUP=accept. With the embedded store core makes the backups
+ *   itself, once a day into DOP_BACKUP_DIR (cli auto-backup.ts), and starts also when the last one is old (a laptop
+ *   that was off for a week): it makes one then. Without DOP_BACKUP_DIR it needs the accept.
  */
-import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { loadKurwa, type KurwaStore } from './kurwa.js';
 import { ClusterKv, clusterConfig, clusterClientPath, namespaceOf, type ClusterView } from './kurwa-cluster.js';
 import { FILE_COLL, RecordDb, type RecordDbOptions, type TableUse } from './record-db.js';
+import type { RecordUpgrade } from './record-upgrade.js';
 import { dirKey, hashId } from './store-rows.js';
 import { StateError } from './store.js';
 
 export type RecordMode = 'kurwa' | 'kurwa-embedded';
-/** The record mode named by DOP_STORE, or none. */
-export function recordMode(env: NodeJS.ProcessEnv = process.env): RecordMode | undefined {
-  return env.DOP_STORE === 'kurwa' || env.DOP_STORE === 'kurwa-embedded' ? env.DOP_STORE : undefined;
+/**
+ * Where the record is (DOP_STORE): `kurwa-embedded` (the default), a store in the profile's folder, or `kurwa`, the
+ * store cluster. Any other name is refused: it asks for a store this build does not have.
+ */
+export function recordMode(env: NodeJS.ProcessEnv = process.env): RecordMode {
+  const m = env.DOP_STORE || 'kurwa-embedded';
+  if (m === 'kurwa' || m === 'kurwa-embedded') return m;
+  throw new StateError(`DOP_STORE=${m}: this build keeps its data in the store only (kurwa-embedded, the default, or kurwa for the store cluster); SQLite and the double write are gone`, 'invalid');
 }
 
-/** How the large tables of state.db are read (the others are in memory). */
+/** How the large tables of the state are read (the others are in memory). */
 export const ROW_USES: Record<string, TableUse> = {
   audit: { mode: 'index', indexes: { kind: ['kind'], task: ['task'], at: ['at'] } },
   session_events: { mode: 'index', indexes: { task: ['task'], seq: ['seq'] } },
@@ -58,6 +65,23 @@ export function backupThresholds(env: NodeJS.ProcessEnv): { periodMs: number; wa
   const warnMs = warnH !== undefined ? warnH * 3_600_000 : periodMs + BACKUP_SLACK;
   const badMs = Math.max(warnMs, badH !== undefined ? badH * 3_600_000 : 2 * periodMs + BACKUP_SLACK);
   return { periodMs, warnMs, badMs };
+}
+
+/** Where core keeps the daily backups of an embedded store (DOP_BACKUP_DIR), or undefined: it makes none. */
+export const backupDir = (env: NodeJS.ProcessEnv = process.env): string | undefined => env.DOP_BACKUP_DIR?.trim() || undefined;
+/** What the last daily backup said, beside the backups: {ok, at, lastOkAt, target, bytes, error}, times in ms. */
+export const BACKUP_STATUS = 'last.json';
+export interface BackupStatus { ok: boolean; at: number; lastOkAt?: number; target?: string; bytes?: number; error?: string }
+export function readBackupStatus(dir: string): BackupStatus | undefined {
+  try {
+    const s = JSON.parse(readFileSync(join(dir, BACKUP_STATUS), 'utf8')) as BackupStatus;
+    return typeof s?.at === 'number' ? s : undefined;
+  } catch { return undefined; }
+}
+
+/** Is there a store of its own in this directory (its snapshot, or a log)? */
+export function holdsStore(dir: string): boolean {
+  try { return readdirSync(dir).some((n) => n === 'snapshot' || /^wal-\d+\.log$/.test(n)); } catch { return false; }
 }
 
 /** An age in words for the gate's reasons: minutes under two hours, hours under three days, then days. */
@@ -159,7 +183,7 @@ export function recordCluster(v: ClusterView, placement?: RecordCluster['placeme
  * The newest backup the cluster reports, checked against the gate: fresh up to the warning threshold, stale (a warning,
  * still ok to start) up to the bad one, then bad (a writer refuses to start unless DOP_STORE_RECORD_NO_BACKUP=accept).
  */
-export function backupGate(status: unknown, env: NodeJS.ProcessEnv, now: number): RecordBackup {
+export function backupGate(status: unknown, env: NodeJS.ProcessEnv, now: number, store = 'the store cluster'): RecordBackup {
   const lb = (status as { lastBackup?: { ok?: boolean; at?: number; lastOkAt?: number; target?: string; by?: number; error?: string } } | undefined)?.lastBackup;
   const { periodMs, warnMs, badMs } = backupThresholds(env);
   const lastOk = lb ? (lb.ok ? Number(lb.at) : Number(lb.lastOkAt) || 0) : 0;
@@ -168,15 +192,42 @@ export function backupGate(status: unknown, env: NodeJS.ProcessEnv, now: number)
   const age = now - lastOk;
   if (lastOk && age <= warnMs) return { ...base, ok: true };
   const what = `${periodWords(periodMs)} is expected`;
-  if (lastOk && age <= badMs) return { ...base, ok: true, stale: true, why: `the last successful backup of the store cluster is ${backupAge(age)} old (${what}; a warning after ${backupAge(warnMs)})` };
+  if (lastOk && age <= badMs) return { ...base, ok: true, stale: true, why: `the last successful backup of ${store} is ${backupAge(age)} old (${what}; a warning after ${backupAge(warnMs)})` };
   const why = lastOk
-    ? `the last successful backup of the store cluster is ${backupAge(age)} old (${what}; bad after ${backupAge(badMs)})`
-    : 'the store cluster reports no successful backup (clusterStatus().lastBackup)';
+    ? `the last successful backup of ${store} is ${backupAge(age)} old (${what}; bad after ${backupAge(badMs)})`
+    : store === 'the store cluster' ? 'the store cluster reports no successful backup (clusterStatus().lastBackup)' : `${store} has no backup yet`;
   return { ...base, ok: accepted, ...(accepted ? { accepted: true } : {}), why };
+}
+
+/** The backup of an embedded store: the newest of core's daily ones in DOP_BACKUP_DIR against the same thresholds. */
+export function embeddedBackup(env: NodeJS.ProcessEnv, now: number): RecordBackup {
+  const dir = backupDir(env);
+  if (dir) return backupGate({ lastBackup: readBackupStatus(dir) }, { ...env, DOP_STORE_RECORD_NO_BACKUP: '' }, now, 'the embedded store');
+  const accepted = env.DOP_STORE_RECORD_NO_BACKUP === 'accept';
+  return { ok: accepted, ...(accepted ? { accepted: true } : {}), why: 'the embedded store has no backup of its own (the machine\'s backups are its owner\'s; DOP_BACKUP_DIR turns daily ones on)' };
 }
 
 interface Shared { p: RecordProfile; refs: number }
 const open = new Map<string, Shared>();
+
+/**
+ * A copy of the embedded store before its schema is upgraded, with the backups (DOP_BACKUP_DIR) or beside the store.
+ * It is the way back to the build from before; it cannot be made: the upgrade does not start. (The cluster has its own
+ * backups, and the record mode does not start without a recent one.)
+ */
+function copyBeforeUpgrade(store: { backup?(dir: string, into: string): unknown }, sdir: string, env: NodeJS.ProcessEnv, u: RecordUpgrade, now: number, log: (s: string) => void): void {
+  const profile = dirname(sdir);
+  const into = join(env.DOP_BACKUP_DIR?.trim() || profile, `${basename(profile)}-before-schema-${u.to}-${new Date(now).toISOString().replace(/[-:]/g, '').replace(/\..*/, 'Z')}`);
+  try {
+    if (!store.backup) throw new Error('this store module cannot copy a store (0.2.0 or newer can)');
+    mkdirSync(into, { recursive: true, mode: 0o700 });
+    store.backup(sdir, into);
+  } catch (e) {
+    if (env.DOP_STORE_RECORD_NO_BACKUP === 'accept' && !store.backup) { log(`dop: the store's schema is upgraded without a copy of it (DOP_STORE_RECORD_NO_BACKUP=accept): ${(e as Error).message}`); return; }
+    throw new StateError(`the store's schema (${u.from}) is older than this build's (${u.to}), and the copy before the upgrade failed: ${(e as Error).message.split('\n')[0]}. Nothing was changed.`, 'io');
+  }
+  log(`dop: a copy of the store before its upgrade to schema ${u.to}: ${into}`);
+}
 
 /** The record of one profile in this process. */
 export class RecordProfile {
@@ -192,14 +243,17 @@ export class RecordProfile {
   private closed = false;
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
-  private constructor(readonly dir: string, readonly mode: RecordMode, readonly kv: KurwaStore, o: { readOnly?: string; vectors: boolean; backup: RecordBackup; now: () => number; log: (s: string) => void; cluster?: ClusterKv; env?: NodeJS.ProcessEnv }) {
+  private constructor(readonly dir: string, readonly mode: RecordMode, readonly kv: KurwaStore, o: { readOnly?: string; vectors: boolean; backup: RecordBackup; now: () => number; log: (s: string) => void; cluster?: ClusterKv; env?: NodeJS.ProcessEnv; beforeUpgrade?: (u: RecordUpgrade) => void }) {
     this.vectors = o.vectors;
     if (o.readOnly) this.readOnly = o.readOnly;
     this.backup = o.backup;
     this.env = o.env ?? {};
     this.now = o.now;
     this.cluster = o.cluster;
-    const dbo: RecordDbOptions = { now: o.now, log: o.log, ...(o.readOnly ? { readOnly: o.readOnly } : {}) };
+    // one backup for both parts
+    let saved = false;
+    const beforeUpgrade = (u: RecordUpgrade) => { if (!saved) o.beforeUpgrade?.(u); saved = true; };
+    const dbo: RecordDbOptions = { now: o.now, log: o.log, beforeUpgrade, ...(o.readOnly ? { readOnly: o.readOnly } : {}) };
     const t0 = Date.now();
     this.rows = new RecordDb(kv, 'rows', { ...dbo, uses: ROW_USES, beforeWrite: () => this.writable(), probe: () => this.probe() });
     this.config = new RecordDb(kv, 'config', { ...dbo, beforeWrite: () => this.writable(), probe: () => this.probe() });
@@ -208,6 +262,9 @@ export class RecordProfile {
     this.opened = { at: o.now(), ms: Date.now() - t0, rows: a.rows + b.rows, fresh: a.fresh };
   }
   private readonly cluster?: ClusterKv;
+
+  /** Holds this process the lease of the profile's record now (always, without a cluster)? A lapse is noticed here at once, not only at the next write. */
+  leaseHeld(): boolean { return !this.cluster || this.cluster.leaseHeld(); }
 
   /** The cluster there again? (Its client refuses every call, fast, once it found it away, until asked.) */
   private probe(): boolean { return !this.cluster || this.cluster.available() || this.cluster.probe(); }
@@ -228,21 +285,22 @@ export class RecordProfile {
   }
 
   /**
-   * Open the record of the profile in `dir` (its state.db's directory), or share the one this process has open.
+   * Open the record of the profile in `dir` (its folder), or share the one this process has open.
    * Throws when it cannot (the cluster away, no backup, a newer record).
    */
   static open(dir: string, env: NodeJS.ProcessEnv = process.env, o: { now?: () => number; log?: (s: string) => void; readOnly?: boolean; waitLeaseMs?: number; cluster?: () => ClusterKv } = {}): RecordProfile {
-    const key = dirKey(join(dir, 'state.db'));
+    const key = dirKey(dir);
     const got = open.get(key);
     if (got) { got.refs++; return got.p; }
     const mode = recordMode(env);
-    if (!mode) throw new StateError('DOP_STORE names no record mode', 'invalid');
     const now = o.now ?? Date.now;
     const log = o.log ?? ((s: string) => { process.stderr.write(`${s}\n`); });
     let p: RecordProfile;
     if (mode === 'kurwa-embedded') {
-      const mod = loadKurwa(env) as unknown as { Store: { open(d: string, x?: object): KurwaStore; openReadOnly?(d: string): KurwaStore } };
+      const mod = loadKurwa(env) as unknown as { Store: { open(d: string, x?: object): KurwaStore; openReadOnly?(d: string): KurwaStore; backup?(dir: string, into: string): unknown } };
       const sdir = join(dir, 'kurwa');
+      // nothing is moved from SQLite (owner, 2026-12-30): a fresh start, said once, the old files left as they are
+      if (!o.readOnly && !holdsStore(sdir) && existsSync(join(dir, 'state.db'))) log(`dop: profile ${basename(dir)} starts empty in the embedded store; its data from before stays in ${join(dir, 'state.db')} and is not read`);
       mkdirSync(sdir, { recursive: true });
       let kv: KurwaStore;
       let readOnly: string | undefined;
@@ -259,12 +317,12 @@ export class RecordProfile {
       let vectors = false;
       if (env.DOP_EMBED_MODEL) { kv.loadEmbedder(env.DOP_EMBED_MODEL); vectors = true; }
       const accepted = env.DOP_STORE_RECORD_NO_BACKUP === 'accept';
-      const backup: RecordBackup = { ok: accepted, ...(accepted ? { accepted: true } : {}), why: 'the embedded store has no backup of its own (the machine\'s backups are its owner\'s)' };
-      if (!readOnly && !backup.ok) { kv.close(); throw new StateError('DOP_STORE=kurwa-embedded: the embedded store is the only copy of this profile and has no backup of its own; set DOP_STORE_RECORD_NO_BACKUP=accept to start on purpose (and back the profile directory up)', 'invalid'); }
-      try { p = new RecordProfile(dir, mode, kv, { ...(readOnly ? { readOnly } : {}), vectors, backup, now, log }); } catch (e) { kv.close(); throw e; }
+      const backup: RecordBackup = embeddedBackup(env, now());
+      if (env.DOP_STORE && !readOnly && !backupDir(env) && !accepted) { kv.close(); throw new StateError('DOP_STORE=kurwa-embedded: the embedded store is the only copy of this profile: set DOP_BACKUP_DIR to a folder for core\'s daily backups, or DOP_STORE_RECORD_NO_BACKUP=accept to start without any on purpose', 'invalid'); }
+      try { p = new RecordProfile(dir, mode, kv, { ...(readOnly ? { readOnly } : {}), vectors, backup, now, log, env, beforeUpgrade: (u) => copyBeforeUpgrade(mod.Store, sdir, env, u, now(), log) }); } catch (e) { kv.close(); throw e; }
     } else {
       const cfg = clusterConfig(env);
-      const kv = o.cluster ? o.cluster() : new ClusterKv(cfg, { namespace: namespaceOf(join(dir, 'state.db'), cfg), clientJs: clusterClientPath(env), ...(env.DOP_EMBED_MODEL ? { embedModel: env.DOP_EMBED_MODEL } : {}), env });
+      const kv = o.cluster ? o.cluster() : new ClusterKv(cfg, { namespace: namespaceOf(dir, cfg), clientJs: clusterClientPath(env), ...(env.DOP_EMBED_MODEL ? { embedModel: env.DOP_EMBED_MODEL } : {}), env });
       let readOnly: string | undefined;
       try {
         if (o.readOnly) readOnly = 'opened read only';
@@ -295,7 +353,7 @@ export class RecordProfile {
   }
 
   /** The record of a profile directory this process has open, if any (the files of the profile go there). */
-  static openAt(dir: string): RecordProfile | undefined { return open.get(dirKey(join(dir, 'state.db')))?.p; }
+  static openAt(dir: string): RecordProfile | undefined { return open.get(dirKey(dir))?.p; }
 
   /** A file of the profile kept in the record (ADR §2.3 Files): its text and when it was written, or none. */
   /** The files read or written by this writer (one writer: nobody else changes them; a reader asks the store each time). */
@@ -324,7 +382,7 @@ export class RecordProfile {
     if (!r.ok) throw new StateError(`the file ${name} was not written to the store`, 'io');
     this.fileCache.set(name, text === undefined ? null : { text, at });
   }
-  /** Every file of the profile in the record (for export-sqlite --files). */
+  /** Every file of the profile in the record . */
   files(): { name: string; text: string; at: number }[] {
     const ids = this.kv.ids(FILE_COLL);
     if (!ids.length) return [];
@@ -333,7 +391,7 @@ export class RecordProfile {
 
   /** One user of the profile is done; the last one closes the store (and releases the lease). */
   release(): void {
-    const key = dirKey(join(this.dir, 'state.db'));
+    const key = dirKey(this.dir);
     const s = open.get(key);
     if (!s || s.p !== this) { this.close(); return; }
     if (--s.refs > 0) return;
@@ -364,7 +422,7 @@ export class RecordProfile {
     const lease = this.cluster ? (() => { try { const l = this.cluster!.lease(); return { held: l.held, ...(l.owner ? { owner: l.owner } : {}), ...(l.fence !== undefined ? { fence: l.fence } : {}) }; } catch { return { held: false }; } })() : undefined;
     // the cluster as the client's worker last saw it (no round trip); a reader keeps the backup it started with
     const view = this.cluster ? (() => { try { return this.cluster!.status(); } catch { return undefined; } })() : undefined;
-    const backup = this.cluster && !this.readOnly ? liveBackup(this.backup, view, this.env, this.now()) : this.backup;
+    const backup = this.cluster ? (this.readOnly ? this.backup : liveBackup(this.backup, view, this.env, this.now())) : embeddedBackup(this.env, this.now());
     const health: RecordHealth = {
       mode: 'record', backend: this.mode, open: !this.closed, ...(this.readOnly ? { readOnly: this.readOnly } : {}), ...(lease ? { lease } : {}),
       backup, opened: this.opened,

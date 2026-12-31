@@ -1,6 +1,10 @@
 # ADR 0001: the store cluster as the record, SQLite off
 
-Status: accepted (owner, 2026-12-26; backups to an
+Status: done. SQLite is removed (owner, 2026-12-30: the embedded store is the default, no migration, old installs start
+empty). §2.2's double write, §2.4, §3 and the SQLite rows of §2.1 are history: none of their switches and commands exist
+any more. What holds now: the record on the embedded store or the cluster (§2.3), backups (§2.5), schema upgrades (§2.6).
+
+Accepted (owner, 2026-12-26; backups to an
 S3-compatible object storage are a condition). Phases P1 (rows parts) built; P2 (record mode) designed here and built
 area by area; P3 (backups) in the deployment kit.
 
@@ -123,9 +127,33 @@ default; it was an hour before the backup became daily):
 schedule (`--backup-every`, to S3 or a directory), or one taken outside it — an operator's job that runs
 `kurwa-server backup` on a replica and copies the result elsewhere — and records it with
 `kurwa-server backup-mark --ok --at <unix s> --target <where> [--bytes N]` (command version 3). A failed attempt
-(`--failed`) does not hide the last good one: the gate reads `lastOkAt`. The embedded store (`kurwa-embedded`) has
-no backup of its own and starts only with `accept` (back the profile directory up). The kit's README, "Backups",
+(`--failed`) does not hide the last good one: the gate reads `lastOkAt`. The kit's README, "Backups",
 has the encrypted schedule and the restore drill.
+
+**The embedded store** (`kurwa-embedded`) is backed up by core itself: with `DOP_BACKUP_DIR` it makes
+`dop admin backup` in a process of its own when the last good one is a day old (looked at every ten minutes: a laptop
+sleeps), keeps the newest seven (`DOP_BACKUP_KEEP`) and writes how it went to `last.json` there. Health and the bell use
+the thresholds above, but a writer always starts: after a week off, a dop that refused to start could not make the
+backup it is missing. Without `DOP_BACKUP_DIR` a dop with `DOP_STORE` unset starts and Health says there is no backup;
+with `kurwa-embedded` written out it starts only with `accept`. The copy is made by the store module
+(`Store.backup`): one moment of the store beside its writer, opened and every chain verified.
+
+Beside an old `state.db` and no store, `kurwa-embedded` starts empty, says so once and leaves the file (nothing is
+moved: owner, 2026-12-30).
+
+### 2.6 Schema upgrades inside the store
+
+A build with a newer schema upgrades the record at its start, with no SQLite (`record-upgrade.ts`). Added tables and
+columns leave the rows as they are: a column a row does not have reads as its default. Everything else, and every
+row to fill, is the work of a step in `RECORD_STEPS`. **Each new version of `record-schema.ts` needs its step there**, also
+one with nothing to do: a test fails without it, and a build without it refuses the record and changes nothing.
+
+- The schema record is written last: a process stopped on the way does the upgrade again, so a step run twice gives
+  the same.
+- The embedded store is copied before (`<profile>-before-schema-<N>-<time>` in `DOP_BACKUP_DIR`, else in the profile's
+  folder); a failed copy stops the upgrade. The cluster has its own backups: take one before an update with a new schema.
+- **There is no way back by starting the older build**: it refuses a newer record.
+  The way back is the copy, or the cluster's backup. An update that rolls itself back must know this.
 
 ## 3. Switch, verify, rollback
 

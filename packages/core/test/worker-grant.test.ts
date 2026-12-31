@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   Broker, Operator, ScriptedModel, WorkerPool, makeRedactor,
   type ContainerSpec, type DockerPort, type ExecRequest, type KeyringPort, type Minter, type Script,
@@ -29,7 +29,7 @@ class FakeDocker implements DockerPort {
 }
 
 function setup() {
-  const store = new SqliteStateStore(':memory:', { now: () => T0 });
+  const store = memState({ now: () => T0 });
   const keyring: KeyringPort = { async get() { return 'root-secret-never-in-a-worker'; } };
   const minted: string[] = [];
   const aws: Minter = { type: 'aws-sts', async mint(ctx) { minted.push(ctx.name); return { env: { AWS_ACCESS_KEY_ID: 'ASI\x41TASK000000000001', AWS_SECRET_ACCESS_KEY: AWS_SECRET }, secrets: [AWS_SECRET], expiresAt: ctx.now() + 3_600_000 }; } };

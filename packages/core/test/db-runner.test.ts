@@ -198,7 +198,7 @@ describe('db runner: Kubernetes', () => {
 
 describe('db service without a runner', () => {
   it('refuses PostgreSQL and MySQL: core runs no database client itself', async () => {
-    const { SqliteStateStore } = await import('@devops-operator/state');
+    const { memState } = await import('../../state/test/stores.js');
     const { loadCatalogue } = await import('@devops-operator/resources');
     const { mkdtempSync, writeFileSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
@@ -237,7 +237,7 @@ spec: { role: task, model: m, instructions: dba.md, tools: [{ server: db, allow:
     writeFileSync(join(dir, 'dba.md'), 'x\n');
     const cat = loadCatalogue(dir);
     expect(cat.invalid.map((e) => e.errors)).toEqual([]);
-    const db = new DbService({ store: new SqliteStateStore(':memory:'), workspace: 'acme', catalogue: () => cat, login: () => LOGIN, resolve: async () => ['192.0.2.10'] });
+    const db = new DbService({ store: memState(), workspace: 'acme', catalogue: () => cat, login: () => LOGIN, resolve: async () => ['192.0.2.10'] });
     const agent = (cat.find('Agent', 'dba', 'acme')!.resource as { spec: never }).spec;
     const r = await db.tools(agent, { by: 'anna', task: 'T-1' })[0]!.run({ server: 'db', sql: 'SELECT 1', why: 't' }, new AbortController().signal);
     expect(r).toEqual({ text: expect.stringContaining('no database runner here: the operator sets DOP_DB_RUNNER'), isError: true });

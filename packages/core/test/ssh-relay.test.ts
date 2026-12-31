@@ -75,9 +75,9 @@ describe.skipIf(!haveTools)('ssh agent relay (local perl, real ssh-agent)', () =
 describe('the grant moves the agent socket out of the env', () => {
   it('mintGrant passes SSH_AUTH_SOCK as agentSocket, refuses a second ssh credential', async () => {
     const { loadCatalogue } = await import('@devops-operator/resources');
-    const { SqliteStateStore } = await import('@devops-operator/state');
+    const { memState } = await import('../../state/test/stores.js');
     const { ScriptedModel } = await import('../src/index.js');
-    const op = new Operator({ store: new SqliteStateStore(':memory:'), catalogue: loadCatalogue(join(import.meta.dirname, '../../../examples/agents')), model: new ScriptedModel({}), workspace: 'acme' }) as unknown as { o: { broker: unknown }; mintGrant(t: string, s: string, n: string[], tools: string[]): Promise<{ env: Record<string, string>; agentSocket?: string; files: Record<string, string> }> };
+    const op = new Operator({ store: memState(), catalogue: loadCatalogue(join(import.meta.dirname, '../../../examples/agents')), model: new ScriptedModel({}), workspace: 'acme' }) as unknown as { o: { broker: unknown }; mintGrant(t: string, s: string, n: string[], tools: string[]): Promise<{ env: Record<string, string>; agentSocket?: string; files: Record<string, string> }> };
     op.o.broker = { mint: async (_t: string, name: string) => ({ env: { SSH_AUTH_SOCK: `/run/${name}.sock`, X: '1' }, files: { 'ssh/config': 'c' }, secrets: [], expiresAt: 0 }) };
     const g = await op.mintGrant('T', 'plan', ['ssh-bastion'], []);
     expect(g.agentSocket).toBe('/run/ssh-bastion.sock');

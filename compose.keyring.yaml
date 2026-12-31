@@ -22,10 +22,11 @@ services:
   # runs once as root with only CAP_CHOWN (and reading folders, for -R), no network, then exits
   own-volumes:
     image: registry.example.com/dop/dop:latest
-    entrypoint: ["chown", "-R", "${DOP_UID:-1000}", "/op/data", "/op/key", "/run/dop-docker"]
+    entrypoint: ["chown", "-R", "${DOP_UID:-1000}", "/op/data", "/op/backups", "/op/key", "/run/dop-docker"]
     user: "0"
     volumes:
       - data:/op/data
+      - backups:/op/backups
       - key:/op/key
       - dop-docker:/run/dop-docker
     network_mode: none

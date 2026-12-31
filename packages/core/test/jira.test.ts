@@ -2,8 +2,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
 import { JiraClient, JiraError, adfText, pollJira, type FetchLike, type IntakeSink } from '../src/index.js';
+import { stateIn } from '../../state/test/stores.js';
 
 const AUTH = 'bot@acme.example:ATATTsecretjiratoken0001';
 const adf = (s: string) => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: s }] }] });
@@ -36,10 +37,10 @@ describe('Jira intake', () => {
     const slept: number[] = [];
     const client = new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => AUTH, fetch: f, sleep: async (ms) => { slept.push(ms); } });
 
-    const sinkOf = (store: SqliteStateStore): IntakeSink => ({
+    const sinkOf = (store: RecordStateStore): IntakeSink => ({
       intake: (t, source) => (store.markSeen(source ?? 'jira', t.key) ? store.upsertTask({ key: t.key, workspace: 'acme', title: t.title, state: 'New' }) : undefined),
     });
-    let store = new SqliteStateStore(join(dir, 'state.db'));
+    let store = stateIn(dir);
     const first = await pollJira(client, 'project = PLAT AND labels = devops-operator', sinkOf(store), 'jira:platform-jira');
     expect(first).toEqual({ found: 3, picked: ['PLAT-1', 'PLAT-2', 'PLAT-3'] });
     expect(slept).toEqual([7000]);
@@ -50,7 +51,7 @@ describe('Jira intake', () => {
     expect((await pollJira(client, 'x', sinkOf(store), 'jira:platform-jira')).picked).toEqual([]);
 
     store.close(); // restart
-    store = new SqliteStateStore(join(dir, 'state.db'));
+    store = stateIn(dir);
     expect((await pollJira(client, 'x', sinkOf(store), 'jira:platform-jira')).picked).toEqual([]);
     store.close();
   });

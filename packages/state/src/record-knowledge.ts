@@ -1,17 +1,17 @@
 /**
  * The knowledge store of a profile in the record mode (ADR docs/adr/0001-store-record.md §2.3): the same tables as
- * state.db's (knowledge.ts), kept in the store (record-db.ts), with the same answers.
+ * the ones of knowledge.ts, kept in the store (record-db.ts), with the same answers.
  *
  * - Facts, their history, learned items, drafts, distinct pairs, combines, files and repositories are in memory
  *   (small tables); document chunks are read through their ordered indexes.
  * - Text search is the store's text index over the very records of the tables: each fact and chunk record carries the
  *   terms SQLite FTS5's tokenizer makes of it (fts-terms.ts), and a query is scored as FTS5 scores an OR of its terms
- *   (BM25), so the ranking is the one state.db's FTS5 tables gave. A chunk's heading weighs 2, its text 1, as there.
+ *   (BM25), so the ranking is FTS5's. A chunk's heading weighs 2, its text 1, as there.
  *   With the embedding model loaded, every fact and chunk carries its vector too and a search fuses both.
- * - Records copied from SQLite (the double write) get their terms at the first open of a writer (`layout`).
+ * - Records written without terms get them at the first open of a writer (`layout`).
  */
 import { sha256 } from './hash.js';
-import { KnowledgeError, KnowledgeStore, NODE, isInternalKey, type DocLink, factHash, factOf, ftsQuery, learnedOf, tokensOf, type Combine, type DocChunk, type Fact, type FactHistory, type FactSource, type FactStatus, type ItemSnap, type KnowledgeHit, type KnowledgeQuery, type LearnedHistory, type LearnedInput, type LearnedItem, type LearnedStatus, type RepoSync } from './knowledge.js';
+import { KnowledgeError, KnowledgeStore, NODE, isInternalKey, type DocLink, factHash, factOf, ftsQuery, learnedOf, tokensOf, type Combine, type DocChunk, type Fact, type FactHistory, type FactScore, type FactSource, type FactStatus, type ItemSnap, type KnowledgeHit, type KnowledgeQuery, type LearnedHistory, type LearnedInput, type LearnedItem, type LearnedStatus, type RepoSync } from './knowledge.js';
 import { endedBy, trueOn, type Claim } from './claim.js';
 import { ftsQueryTerms, ftsTerms } from './fts-terms.js';
 import { cmp, type RecExtra, type RecTable, type RecordDb, type Row, type Tx } from './record-db.js';
@@ -22,7 +22,7 @@ import { hashId } from './store-rows.js';
 
 /**
  * The links of knowledge-base files (docs/knowledge-repos.md): records of a collection of their own (not a table of
- * state.db's schema: derived data, read again from the repository), keyed (workspace, service, repo, from, ord), with
+ * the schema: derived data, read again from the repository), keyed (workspace, service, repo, from, ord), with
  * ordered indexes by the file they are in and the file they point to. Written in the transaction of their file.
  */
 const LINKS = 'row.x.knowledge_kb_links';
@@ -59,12 +59,14 @@ export class RecordKnowledgeStore extends KnowledgeStore {
   private readonly learnedT: RecTable;
   private readonly learnedHist: RecTable;
   private readonly draftsT: RecTable;
+  /** The drafts as parsed, by item, with the text they were parsed from. */
+  private readonly parsed = new Map<string, { raw: string; draft: unknown }>();
   private readonly distinctT: RecTable;
   private readonly combinesT: RecTable;
 
   constructor(readonly profile: RecordProfile, workspace: string, opts: { now?: () => number } = {}) {
     // the SQL helpers of the base class are never called here: every method is the record's own
-    super(null as never, workspace, opts);
+    super(workspace);
     this.clock = opts.now ?? Date.now;
     this.rdb = profile.rows;
     this.vectors = profile.vectors;
@@ -132,7 +134,7 @@ export class RecordKnowledgeStore extends KnowledgeStore {
       ...(this.vectors ? { vector: Array.from(this.profile.kv.embed(`${heading}\n${text}`)) } : {}),
     };
   }
-  /** Records without terms (copied from SQLite, or indexed without the model): put again with them, once per layout. */
+  /** Records without terms (written by another build, or indexed without the model): put again with them, once per layout. */
   private layout(): void {
     const kv = this.profile.kv;
     const want = `${LAYOUT}${this.vectors ? '+vectors' : ''}`;
@@ -275,6 +277,16 @@ export class RecordKnowledgeStore extends KnowledgeStore {
       if (!f) throw new KnowledgeError(404, `no fact #${id}`);
       this.rSetFact(w, id, { source: JSON.stringify({ ...f.source, claim: change(f.source.claim ?? {}) }) });
       if (action) this.rHist(w, id, by, action, f);
+      return this.getFact(id)!;
+    });
+  }
+
+  override setScore(id: number, score: FactScore | undefined): Fact {
+    return this.rdb.tx((w) => {
+      const f = this.getFact(id);
+      if (!f) throw new KnowledgeError(404, `no fact #${id}`);
+      const { score: _s, ...rest } = f.source;
+      this.rSetFact(w, id, { source: JSON.stringify(score ? { ...rest, score } : rest) });
       return this.getFact(id)!;
     });
   }
@@ -553,7 +565,19 @@ export class RecordKnowledgeStore extends KnowledgeStore {
     return r ? { draft: JSON.parse(String(r.draft)) as T, at: Number(r.at) } : undefined;
   }
   override drafts<T = unknown>(): Map<string, { draft: T; at: number }> {
-    return new Map(this.draftsT.where((r) => r.workspace === this.workspace).map((r) => [String(r.item), { draft: JSON.parse(String(r.draft)) as T, at: Number(r.at) }]));
+    // each draft parsed once while its text stays the same (the review, the quick questions, Accept all and the Inbox
+    // read all ~800 of them several times per request): the parsed drafts are shared, callers must not change them
+    const out = new Map<string, { draft: T; at: number }>();
+    const seen = new Set<string>();
+    for (const r of this.draftsT.where((x) => x.workspace === this.workspace)) {
+      const item = String(r.item), raw = String(r.draft);
+      let p = this.parsed.get(item);
+      if (!p || p.raw !== raw) { p = { raw, draft: sealed(JSON.parse(raw)) }; this.parsed.set(item, p); }
+      seen.add(item);
+      out.set(item, { draft: p.draft as T, at: Number(r.at) });
+    }
+    if (this.parsed.size > seen.size) for (const k of this.parsed.keys()) if (!seen.has(k)) this.parsed.delete(k);
+    return out;
   }
   override setDraft(item: string, draft: unknown): void {
     this.rdb.tx((w) => {
@@ -860,3 +884,11 @@ export class RecordKnowledgeStore extends KnowledgeStore {
 }
 
 registerRecordKnowledge((p, ws, o) => new RecordKnowledgeStore(p, ws, o));
+
+/** In the tests a shared draft is frozen, so a caller that changes one fails there instead of changing the others' copy. */
+const SEAL = !!process.env.VITEST;
+function sealed<T>(v: T): T {
+  if (!SEAL || v === null || typeof v !== 'object') return v;
+  for (const x of Object.values(v as object)) sealed(x);
+  return Object.freeze(v);
+}

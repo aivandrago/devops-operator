@@ -26,7 +26,7 @@ afterAll(() => { guard.restore(); expect(guard.hits).toEqual([]); });
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const ALL = [...CLI_SECRET_VALUES, ...SECRET_VALUES];
 const noSecret = (what: string, t: string) => { for (const s of ALL) expect(t.includes(s), `${what}: a secret leaked (${s.slice(0, 8)}…)`).toBe(false); };
-const filesUnder = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? filesUnder(p) : [p]; });
+const filesUnder = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); const s = statSync(p); return s.isDirectory() ? filesUnder(p) : s.isFile() ? [p] : []; });
 /** The person: another uid than this process when it runs as root (CI containers), their own home folder. */
 const PERSON_UID = process.getuid?.() === 0 ? 4242 : process.getuid?.() ?? 1000;
 

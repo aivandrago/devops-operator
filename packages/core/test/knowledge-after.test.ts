@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
-import { AFTER_MAX_FACTS, AfterTask, Recheck, ScriptedModel, LEARN_DEFAULTS, type StructuredRequest } from '../src/index.js';
+import { ageFacts, memState } from '../../state/test/stores.js';
+import { AFTER_MAX_FACTS, AfterTask, Recheck, ScriptedModel, LEARN_DEFAULTS, taskNode, type StructuredRequest } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const H = (kind: string, name: string) => `apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: ${kind}\nmetadata: { name: ${name}, workspace: acme }\n`;
@@ -20,7 +20,7 @@ const SECRET = 'ghp\x5fabcdefghijklmnopqrstuvwxyz0123456789';
 type Answer = (r: StructuredRequest, n: number) => unknown;
 function world(o: { autonomy?: string | null; recheck?: string; answer?: Answer; blocked?: string } = {}) {
   const clock = { t: Date.UTC(2026, 11, 28, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const dir = mkdtempSync(join(tmpdir(), 'dop-after-'));
   cpSync(EXAMPLES, dir, { recursive: true });
   writeFileSync(join(dir, 'knowledge.yaml'), [
@@ -246,6 +246,20 @@ describe('knowledge after a task: what it does', () => {
   });
 });
 
+describe('knowledge after a task: where a new fact goes', () => {
+  it('a task that touched no node of the tree keeps what it taught on its own node, never the company\'s', async () => {
+    const w = world({ answer: () => ({ facts: [], new: [{ text: 'The nightly export of this run took 40 minutes.', confidence: 0.8, evidence: ['C1'] }] }) });
+    w.task('acme/billing#9', { write: true });
+    // no service any more: the task touched nothing of the tree
+    w.store.audit({ task: 'acme/billing#9', actor: 'anna', kind: 'task.service', data: { service: null, by: 'anna', why: 'not billing' } });
+    const r = await w.after.run('acme/billing#9');
+    const added = r.items.find((i) => i.verdict === 'new');
+    expect(added).toBeDefined();
+    expect(added!.node).not.toBe('org:acme-co');
+    expect(added!.node).toBe(taskNode('acme/billing#9'));
+  });
+});
+
 describe('knowledge after a task: what stops it', () => {
   it('the day budget, the kill switch, off: no model call, the trigger waits', async () => {
     const w = world({ recheck: '{ usdPerDay: 0.01, usdPerCheck: 0.007 }', answer: () => ({ facts: [], new: [] }) });
@@ -306,7 +320,7 @@ describe('knowledge after a task: not checked for a while', () => {
     const w = world({ recheck: '{ staleDays: 30 }', answer: () => ({ facts: [{ fact: `F${ids.old}`, verdict: 'still-true', evidence: ['C1'] }], new: [] }) });
     ids.old = w.fact('Billing is deployed by Argo CD.').id;
     ids.other = w.fact('Billing logs go to Loki.').id;
-    w.store.db.prepare('UPDATE knowledge_facts SET updated = ? WHERE id IN (?, ?)').run(w.clock.t - 40 * DAY, ids.old, ids.other);
+    ageFacts(w.store, [ids.old!, ids.other!], { updated: w.clock.t - 40 * DAY });
     expect(w.after.staleMs()).toBe(30 * DAY);
     w.task('acme/billing#12', { write: true, cite: [ids.old] });
     await w.after.run('acme/billing#12');

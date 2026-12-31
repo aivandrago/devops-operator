@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { SlackJudge, SlackService, sift, usageView, type ModelPort, type SlackFetch, type SlackLogin, type StructuredRequest, type Verdict, type WsLike } from '../src/index.js';
 
 const open = [{ key: 'PLAT-1', title: 'Resize the staging node group' }, { key: 'PLAT-2', title: 'Обновить сертификат на шлюзе' }];
@@ -65,7 +65,7 @@ class Ws implements WsLike {
 
 describe('SlackService', () => {
   it('starts with its connection, makes cards, counts tokens, posts nothing in dry-run, stops when switched off', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const asked: { method: string; auth: string }[] = [];
     const fetch: SlackFetch = async (url, init) => {
       const method = url.split('/').pop()!;
@@ -109,7 +109,7 @@ describe('SlackService', () => {
     const logs: string[] = [];
     let n = 0;
     const login: SlackLogin = { name: 'ops', version: '1', enabled: () => true, spec: { type: 'slack', coordinator: 'c' }, tokens: async () => ({ botToken: 'xoxb-1', appToken: 'xapp-1' }) };
-    const s = new SlackService({ store: new SqliteStateStore(':memory:'), workspace: 'acme', logins: () => [login], model: model(() => ({})).m, modelId: () => 'h', openTasks: () => [], writes: () => false, log: (x) => logs.push(x), fetch: async () => { n++; return { status: 200, headers: { get: () => null }, json: async () => ({ ok: false, error: 'invalid_auth' }) }; } });
+    const s = new SlackService({ store: memState(), workspace: 'acme', logins: () => [login], model: model(() => ({})).m, modelId: () => 'h', openTasks: () => [], writes: () => false, log: (x) => logs.push(x), fetch: async () => { n++; return { status: 200, headers: { get: () => null }, json: async () => ({ ok: false, error: 'invalid_auth' }) }; } });
     await s.tick(); await s.tick();
     expect(n).toBe(1);
     expect(logs).toHaveLength(1);

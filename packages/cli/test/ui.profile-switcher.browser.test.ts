@@ -104,7 +104,7 @@ describe.runIf(!!PW)('profile switcher', () => {
     const b = await chromium.launch();
     try {
       const page = await b.newPage({ viewport: { width: 1440, height: 860 } });
-      await open(page, w.url, w.token, FOUR, '#connections/reads');
+      await open(page, w.url, w.token, FOUR, '#connections?f=reads');
       const btn = page.locator('[data-profile-switcher] .psw-btn');
       await btn.focus();
       await page.keyboard.press('Enter');
@@ -125,7 +125,7 @@ describe.runIf(!!PW)('profile switcher', () => {
       await page.keyboard.press('ArrowDown');
       expect(await active()).toBe('acme-x');
       await page.keyboard.press('Enter');
-      await page.waitForURL(/\/w\/acme-x\/#connections\/reads$/);
+      await page.waitForURL(/\/w\/acme-x\/#connections\?f=reads$/);
     } finally { await b.close(); await w.stop(); }
   }, 90_000);
 
@@ -210,7 +210,7 @@ describe.runIf(!!PW)('profile switcher', () => {
       expect(await btn.getAttribute('aria-expanded')).toBe('true');
       expect(await page.textContent('[data-user-name]')).toBe('ann');
       await expect.poll(() => page.textContent('[data-user-mode]')).toBe('Anyone approves');
-      // it opens on the theme in force (haze, the default); Left/Right move in the switch, Down leaves it: Appearance…, Devices, Help, Sign out
+      // it opens on the theme in force (haze, the default); Left/Right move in the switch, Down leaves it: Appearance…, My sign-ins, Devices, Help, Sign out
       await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-um-theme'))).toBe('haze');
       expect(await page.$$eval('[data-user-panel] [data-um-theme]', (xs) => xs.map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`))).toEqual(['Haze:true', 'Dusk:false', 'Day:false', 'System:false']);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'user-menu.png') });
@@ -218,6 +218,8 @@ describe.runIf(!!PW)('profile switcher', () => {
       await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-um-theme'))).toBe('dark');
       await page.keyboard.press('ArrowDown');
       await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-user-appearance'))).toBe(true);
+      await page.keyboard.press('ArrowDown');
+      await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-user-signins'))).toBe(true);
       await page.keyboard.press('ArrowDown');
       await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-user-devices'))).toBe(true);
       await page.keyboard.press('ArrowDown');

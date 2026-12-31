@@ -7,18 +7,18 @@ import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, PeopleStore, SqliteStateStore, profileFile } from '@devops-operator/state';
+import { peopleStoreFor, profileFile, type ConfigStoreApi } from '@devops-operator/state';
+import { memConfig, memPeople, memState, rowsOf } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, INVITE_TTL, Operator, People, ScriptedModel, Settings, stepAt, totp, unbase32, type Runner } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const KEY = randomBytes(32);
 
-function people(o: { db?: DatabaseSync; legacy?: string; key?: Buffer; now?: () => number } = {}) {
-  const db = o.db ?? new DatabaseSync(':memory:');
-  const store = new PeopleStore(db, 'acme', () => o.key ?? KEY, o.now ? { now: o.now } : {});
+function people(o: { db?: ConfigStoreApi; legacy?: string; key?: Buffer; now?: () => number } = {}) {
+  const db = o.db ?? memConfig();
+  const store = peopleStoreFor(db, 'acme', () => o.key ?? KEY, o.now ? { now: o.now } : {});
   return { db, store, p: new People({ store, ...(o.legacy ? { legacyPath: o.legacy } : {}), ...(o.now ? { now: o.now } : {}) }) };
 }
 const code = (secret: string, at = Date.now()) => totp(secret, stepAt(at));
@@ -29,7 +29,7 @@ describe('People: the store', () => {
     const { secret, uri } = p.add('anna', ['platform-lead'], 'devops-operator acme', 'anna@example.com');
     expect(unbase32(secret).length).toBe(20);
     expect(uri).toContain(`secret=${secret}`);
-    const raw = JSON.stringify(db.prepare('SELECT * FROM people').all(), (_k, v) => (v instanceof Uint8Array ? Buffer.from(v).toString('latin1') : v));
+    const raw = JSON.stringify(rowsOf(db, 'people'), (_k, v) => (v instanceof Uint8Array ? Buffer.from(v).toString('latin1') : v));
     expect(raw).not.toContain(secret);
     expect(p.list()).toEqual([{ name: 'anna', roles: ['platform-lead'], email: 'anna@example.com', created: expect.any(Number), seeded: expect.any(Number) }]);
     const c = code(secret);
@@ -37,7 +37,7 @@ describe('People: the store', () => {
     expect(p.verify('anna', c)).toEqual({ ok: false, why: 'reused' });
     expect(p.get('anna')!.lastSignIn).toBeGreaterThan(0);
     // another key opens nothing
-    const other = new People({ store: new PeopleStore(db, 'acme', () => randomBytes(32)) });
+    const other = new People({ store: peopleStoreFor(db, 'acme', () => randomBytes(32)) });
     expect(() => other.verify('anna', code(secret))).toThrow('another key');
     // five misses lock the name
     for (let i = 0; i < 5; i++) expect(p.verify('anna', '000000').ok).toBe(false);
@@ -48,7 +48,7 @@ describe('People: the store', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-people-'));
     const legacy = join(dir, 'api-users.json');
     writeFileSync(legacy, JSON.stringify([{ name: 'anna', secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', roles: ['platform-lead'], created: 1 }, { name: 'boris', secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXQ', created: 2 }]), { mode: 0o600 });
-    const db = new DatabaseSync(':memory:');
+    const db = memConfig();
     const { p } = people({ db, legacy });
     expect(p.list().map((x) => [x.name, x.roles])).toEqual([['anna', ['platform-lead']], ['boris', []]]);
     expect(p.verify('anna', code('JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP')).ok).toBe(true);
@@ -94,15 +94,15 @@ afterEach(async () => { await api?.close(); api = undefined; });
 async function served() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-people-api-'));
   cpSync(EXAMPLES, dir, { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 });
   let op: Operator | undefined;
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: (c) => op?.reload(c),
     operator: { resumeSource: (n, by) => op!.resumeSource(n, by), waitingOnSources: () => op!.waitingOnSources() } });
   op = new Operator({ store, catalogue: settings.catalogue, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }) }), workspace: 'acme', runner, owner: 'test' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
-  const users = new People({ store: new PeopleStore(new DatabaseSync(':memory:'), 'acme', () => KEY) });
+  const users = new People({ store: memPeople('acme', () => KEY) });
   const seeds = new Map<string, string>([['anna', users.add('anna', ['platform-lead']).secret], ['vera', users.add('vera', ['developer']).secret]]);
   const lead = tokens.add('lead-token', ['platform-lead']);
   const mcpTokens = new ApiTokens(join(dir, 'mcp-tokens.json'));

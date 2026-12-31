@@ -50,10 +50,10 @@ const TILES = `(() => {
       dashWord: ratio(cs(d.querySelector('.opt-bl')).color, cs(d).backgroundColor), words: cs(d.querySelector('.opt-bl')).color + ' on ' + cs(d).backgroundColor, tipWord: ratio(cs(tip).color, cs(tip).backgroundColor), dot: cs(i, '::after').content, filter: cs(o).filter };
   });
 })()`;
-const NAME: Record<string, string> = { devops: 'dop' };
+const NAME: Record<string, string> = { devops: 'dop', kurwadb: 'KurwaDB' };
 
 describe.runIf(!!PW)('Operator icons: glass, one height, Dashboard and Settings buttons at the bottom', () => {
-  it('six kinds, six colours; equal heights; both buttons and their addresses; 3:1 and AA both themes; state; hover; focus; 390', async () => {
+  it('seven kinds, seven colours; equal heights; both buttons and their addresses; 3:1 and AA both themes; state; hover; focus; 390', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -73,9 +73,9 @@ describe.runIf(!!PW)('Operator icons: glass, one height, Dashboard and Settings 
         await page.waitForSelector('[data-op-tile] [data-op-dashbtn] .ob svg');
         await page.mouse.move(0, 0);
         const tiles = await page.evaluate(TILES) as Tile[];
-        // the fixture: dop core and the five example operators, healthy, failing and off
-        expect(tiles.map((x) => x.type).sort(), theme).toEqual(['alert', 'devops', 'finops', 'skt', 'subnet', 'ward']);
-        expect(new Set(tiles.map((x) => x.health)), theme).toEqual(new Set(['ok', 'bad', 'off']));
+        // the fixture: dop core, its store and the five example operators, healthy, failing and off
+        expect(tiles.map((x) => x.type).sort(), theme).toEqual(['alert', 'devops', 'finops', 'kurwadb', 'skt', 'subnet', 'ward']);
+        expect(new Set(tiles.filter((x) => x.type !== 'kurwadb').map((x) => x.health)), theme).toEqual(new Set(['ok', 'bad', 'off']));
         // one height for every tile, the buttons at the same place at the bottom of each
         expect(new Set(tiles.map((x) => x.height)).size, `${theme} heights ${tiles.map((x) => x.height)}`).toBe(1);
         expect(new Set(tiles.map((x) => x.ftBottom)).size, `${theme} buttons line up`).toBe(1);
@@ -83,18 +83,18 @@ describe.runIf(!!PW)('Operator icons: glass, one height, Dashboard and Settings 
           const at = `${theme} ${x.key}`;
           const name = NAME[x.key] || x.key;
           expect(x.svg, `${at} pictogram`).toBe(true);
-          expect(x.letters, `${at} letters kept as data`).toBe(({ devops: 'DO', skt: 'SK', subnet: 'SN', alert: 'AL', finops: 'FO', ward: 'WD' } as Record<string, string>)[x.type]);
-          const dash = x.type === 'devops' ? '#settings/infrastructure/health' : `#op/${x.type}/${x.key}`;
+          expect(x.letters, `${at} letters kept as data`).toBe(({ devops: 'DO', skt: 'SK', subnet: 'SN', alert: 'AL', finops: 'FO', ward: 'WD', kurwadb: 'KW' } as Record<string, string>)[x.type]);
+          const dash = x.type === 'devops' ? '#settings/infrastructure/health' : x.type === 'kurwadb' ? '#op/kurwadb/acme' : `#op/${x.type}/${x.key}`;
           expect([x.href, x.label], `${at} icon link`).toEqual([dash, `Open ${name} dashboard`]);
           expect([x.dashHref, x.dashText, x.dashLabel], `${at} Dashboard button`).toEqual([dash, 'Dashboard', `Open ${name} dashboard`]);
-          // settings: dop core → Settings; on → its page's Settings tab; off → its details with the switch
-          const set = x.type === 'devops' ? '#settings' : x.health === 'off' ? `#settings/infrastructure/operators/${x.key}` : `#op/${x.type}/${x.key}/settings`;
+          // settings: dop core → Settings; the store → its block on Health; on → its page's Settings tab; off → its details with the switch
+          const set = x.type === 'devops' ? '#settings' : x.type === 'kurwadb' ? '#settings/infrastructure/health/store' : x.health === 'off' ? `#settings/infrastructure/operators/${x.key}` : `#op/${x.type}/${x.key}/settings`;
           expect([x.setHref, x.setLabel, x.setTip], `${at} Settings button`).toEqual([set, `Settings of ${name}`, 'Settings']);
           expect(x.ftInside, `${at} buttons inside the tile`).toBe(true);
           for (const k of ['glyphOnIcon', 'iconEdge', 'dashEdge', 'setEdge', 'dashGlyph', 'setGlyph'] as const) expect(x[k], `${at} ${k}`).toBeGreaterThanOrEqual(3);
           expect(x.dashWord, `${at} Dashboard word ${x.words}`).toBeGreaterThanOrEqual(4.5);
           expect(x.tipWord, `${at} tooltip word`).toBeGreaterThanOrEqual(4.5);
-          if (x.health === 'bad') expect(x.dot, `${at} dot`).not.toBe('none');
+          if (x.health === 'bad' || x.health === 'warn') expect(x.dot, `${at} dot`).not.toBe('none');
           else expect(x.dot, `${at} no dot`).toBe('none');
           if (x.health === 'off') expect(x.filter, `${at} off`).toMatch(/saturate/);
           else expect(x.filter, at).toBe('none');

@@ -9,6 +9,7 @@
  * key on the tracker comment or Slack message).
  */
 import type { AuditRow, StateStore, TaskState } from '@devops-operator/state';
+import type { TaskThreadPort } from './slack-service.js';
 import type { JiraClient, JiraPoster } from './jira.js';
 import { jiraTracker, pollTracker, takeTickets, type PolledTicket, type RemoteIntake, type TicketComment, type Tracker } from './tracker.js';
 import type { Operator, Outcome } from './operator.js';
@@ -26,6 +27,8 @@ import { Outbox, commentSender, humanName, type QueueInput } from './outbox.js';
 import type { OutboxKind } from '@devops-operator/state';
 import { storeAway } from '@devops-operator/state';
 import { sameWorkspace } from './profile-rename.js';
+import { capText } from './jira.js';
+import type { TicketMedia } from './ticket-media.js';
 
 export interface DaemonOptions {
   operator: Operator;
@@ -47,7 +50,11 @@ export interface DaemonOptions {
   trackers?: Tracker[] | (() => Tracker[]);
   /** May core write to the trackers? False in dry-run: the plan is in the dashboard only (SPEC §12). */
   trackersWrite?: () => boolean;
-  slack?: { threads: SlackThreads };
+  /**
+   * The tasks' Slack threads. A function is asked each time (the Slack connection comes and goes with the dashboard);
+   * `covers` says which tasks have a thread, `blocked` why it cannot be posted to now (both optional: every task).
+   */
+  slack?: SlackPort | (() => SlackPort | undefined);
   watcher?: Watcher;
   /** Credential health probes (SPEC §9.1.3): every credential is test-minted every `everyMs` (default 30 min). */
   probes?: { broker: Pick<Broker, 'probeAll'>; everyMs?: number };
@@ -88,6 +95,25 @@ export interface DaemonOptions {
    * keeps its own: nothing goes out alone, every message waits for a person.
    */
   outbox?: Outbox;
+  /** The files of tickets (Jira attachments) kept for the task page; without it only their list is read. */
+  media?: TicketMedia;
+}
+
+/** A verified webhook of an intake within this long: its comments are polled only every RELAXED_MS (the fallback). */
+export const HOOK_HEALTHY_MS = 24 * 3_600_000;
+export const RELAXED_MS = 15 * 60_000;
+
+/** What one sync of a whole ticket did. */
+export interface TicketSync { heard: number; comments: number; deleted: number; stored: number; skipped: number; errors: string[] }
+
+export interface SlackPort { threads: Pick<SlackThreads, 'reply' | 'askApproval'> & { covers?(task: string): boolean; blocked?(task: string): string | undefined; replyAs?: TaskThreadPort['replyAs'] } }
+
+/**
+ * The ids of what was sent on a task from the outbox (a comment id, a Slack ts): a comment a person sent with their own
+ * sign-in carries their name, so the read of the ticket knows it as dop's own by its id (and by its property).
+ */
+export function sentRefs(store: Pick<StateStore, 'auditOf'>, task: string): Set<string> {
+  return new Set(store.auditOf(['outbox.sent'], { task }).map((r) => (r.data as { ref?: unknown }).ref).filter((x): x is string => typeof x === 'string' && !!x));
 }
 
 const OUTBOX = new Set(['question', 'question.reminder', 'question.escalated', 'question.expired', 'approval.requested', 'report', 'task.stopped', 'step.diagnosis', 'step.blocked', 'ticket.note']);
@@ -119,6 +145,14 @@ export class Daemon {
   readonly runs: TaskRuns;
   readonly outbox: Outbox;
   private readonly origin = new Map<string, string>();
+  /** When a verified webhook of each intake came last, and when its comments were last read by a poll. */
+  private readonly hookAt = new Map<string, number>();
+  private readonly commentsAt = new Map<string, number>();
+  /** The whole-ticket syncs running, and those asked for again while one ran. */
+  private readonly syncing = new Map<string, Promise<TicketSync | undefined>>();
+  private readonly syncAgain = new Set<string>();
+  private syncSlots = 2;
+  private readonly syncWait: (() => void)[] = [];
   /** The loop's interval once `serve` runs: what "every tick" means on the Pollers page. */
   private loopMs: number | null = null;
   constructor(private readonly o: DaemonOptions) {
@@ -126,13 +160,22 @@ export class Daemon {
     this.outbox = o.outbox ?? new Outbox({ store: o.store });
     this.outbox.handle('comment', commentSender(() => this.trackers(), o.trackersWrite));
     this.outbox.handle('slack-thread', {
-      blocked: () => (this.o.slack ? undefined : 'Slack is not connected'),
-      send: async (d, text) => {
-        if (!this.o.slack || !d.task) throw new Error('Slack is not connected');
+      blocked: (d) => { const s = this.slack(); return s ? (d.task ? s.threads.blocked?.(d.task) : undefined) : 'Slack is not connected'; },
+      send: async (d, text, _by, as) => {
+        const s = this.slack();
+        if (!s || !d.task) throw new Error('Slack is not connected');
         const t = this.o.store.getTask(d.task);
         const once = d.once.replace(/^slack:/, '');
+        const card = { key: d.task, title: t?.title ?? d.task, state: t?.state ?? '' };
+        // a person's own sign-in: their reply under their name (never with the bot instead)
+        if (as) {
+          if (!s.threads.replyAs) throw new Error('this Slack connection cannot post as a person');
+          const r = await s.threads.replyAs(card, once, text, as);
+          return r.ts ? { ref: r.ts } : undefined;
+        }
         const step = typeof d.facts.retry === 'string' ? d.facts.retry : undefined;
-        await this.o.slack.threads.reply({ key: d.task, title: t?.title ?? d.task, state: t?.state ?? '' }, once, text, step ? retryBlocks(text, d.task, step) : undefined);
+        await s.threads.reply(card, once, text, step ? retryBlocks(text, d.task, step) : undefined);
+        return undefined;
       },
     });
     // Run now (SPEC §11.1.2): the loop wakes from its sleep; the poller asked is due already
@@ -203,6 +246,9 @@ export class Daemon {
   private async listen(t: Tracker, now: number, res: TickResult): Promise<{ read: number; heard: number } | undefined> {
     const plan = this.commentPlan(t);
     if (!plan || !t.comments) return undefined;
+    // the tracker's webhook says what changed: the poll is the fallback, at a slower pace (new tickets still look now)
+    if (!plan.firstLook.length && !this.commentsDue(t.source, now)) return undefined;
+    this.commentsAt.set(t.source, now);
     const got = [
       ...(plan.firstLook.length ? await t.comments(plan.firstLook, 0) : []),
       ...(plan.known.length ? await t.comments(plan.known, plan.since) : []),
@@ -214,18 +260,25 @@ export class Daemon {
   private heardFrom(source: string, plan: Pick<CommentPlan, 'firstLook' | 'at'>, got: TicketComment[], res?: TickResult): { read: number; heard: number } {
     const t = this.trackers().find((x) => x.source === source);
     const own = new Map<string, Set<string>>();
+    const refs = new Map<string, Set<string>>();
+    const fresh = new Set<string>();
     let heard = 0;
     for (const c of got) {
       if (t?.ownCommentId) {
         if (!own.has(c.key)) own.set(c.key, new Set(this.o.store.auditOf([...OUTBOX], { task: c.key }).map((r) => t.ownCommentId!(c.key, `${c.key}:${r.kind}:${r.seq}`))));
         if (own.get(c.key)!.has(c.id)) continue;
       }
+      // a comment a person sent from dop with their own sign-in: dop's own too (its id was kept when it was posted)
+      if (!refs.has(c.key)) refs.set(c.key, sentRefs(this.o.store, c.key));
+      if (refs.get(c.key)!.has(c.id)) continue;
       // a pod may only speak for tickets of its own source
       if (this.originOf(c.key) !== source) continue;
-      if (this.o.operator.heard(c, source)) { if (res) (res.heard ??= []).push(c.key); heard++; }
+      if (this.o.operator.heard(c, source)) { if (res) (res.heard ??= []).push(c.key); heard++; fresh.add(c.key); }
     }
     this.heardUntil.set(source, Math.max(this.heardUntil.get(source) ?? 0, plan.at));
-    for (const k of plan.firstLook) this.heardAll.add(k);
+    for (const k of plan.firstLook) { this.heardAll.add(k); fresh.add(k); }
+    // a ticket with something new, or seen for the first time: the whole of it (rich text, every page, its files)
+    for (const k of fresh) this.syncSoon(source, k);
     return { read: got.length, heard };
   }
 
@@ -235,9 +288,109 @@ export class Daemon {
     for (const t of this.trackers()) {
       if (!t.remote || !(t.enabled?.() ?? true)) continue;
       const r = await t.remote();
-      const plan = this.commentPlan(t);
+      const now = (this.o.now ?? Date.now)();
+      let plan = this.commentPlan(t);
+      if (plan && !plan.firstLook.length && !this.commentsDue(t.source, now)) plan = undefined;
+      if (plan) this.commentsAt.set(t.source, now);
       out.push({ id: `intake:${t.source}`, source: t.source, ...r, everyMs: t.everyMs ?? this.loopMs ?? 30_000, ...(plan ? { comments: plan } : {}) });
     }
+    return out;
+  }
+
+  /** Are this intake's comments due for a poll? Always, unless its webhook is healthy: then every RELAXED_MS. */
+  private commentsDue(source: string, now: number): boolean {
+    return !this.webhookHealthy(source, now) || now - (this.commentsAt.get(source) ?? 0) >= RELAXED_MS;
+  }
+
+  /** A verified webhook of this intake came within HOOK_HEALTHY_MS. */
+  webhookHealthy(source: string, now = (this.o.now ?? Date.now)()): boolean {
+    const at = this.hookAt.get(source);
+    return at !== undefined && now - at < HOOK_HEALTHY_MS;
+  }
+
+  /**
+   * A verified webhook of the tracker (Jira: comment_created, comment_updated, comment_deleted, issue_updated): the
+   * ticket is read whole now. A ticket that is not an open task of this intake is left alone. Polling stays the
+   * fallback; while webhooks come, at a slower pace.
+   */
+  webhook(source: string, key: string): { sync: boolean; why?: string } {
+    this.hookAt.set(source, (this.o.now ?? Date.now)());
+    const task = this.o.store.getTask(key);
+    if (!task) return { sync: false, why: 'no task for this ticket' };
+    if (this.originOf(key) !== source) return { sync: false, why: 'the ticket is not of this intake' };
+    if (task.state === 'Done' || task.state === 'Failed') return { sync: false, why: 'its task has ended' };
+    this.syncSoon(source, key);
+    return { sync: true };
+  }
+
+  /** Sync a ticket in the background; one at a time per ticket, asked again while running: once more after it. */
+  syncSoon(source: string, key: string): void {
+    const t = this.trackers().find((x) => x.source === source);
+    if (!t?.full) return;
+    void this.syncTicket(source, key).catch((e) => this.log(`${source}: ${key}: ${(e as Error).message}`));
+  }
+
+  /** Every sync running now has ended (tests, a clean stop). */
+  async syncsIdle(): Promise<void> {
+    while (this.syncing.size) await Promise.allSettled([...this.syncing.values()]);
+  }
+
+  /**
+   * Read the whole ticket and keep it for the task: the comments a person wrote are heard (as a poll would hear them,
+   * so a poll later finds them known), each version's Markdown is kept for the page, a comment gone from the ticket is
+   * marked deleted, the description is kept when it changed, the files are kept within their limits.
+   */
+  syncTicket(source: string, key: string): Promise<TicketSync | undefined> {
+    const id = `${source}\0${key}`;
+    const running = this.syncing.get(id);
+    if (running) { this.syncAgain.add(id); return running; }
+    const p = (async () => {
+      let r: TicketSync | undefined;
+      do {
+        this.syncAgain.delete(id);
+        // at most SYNC_SLOTS tickets are read at once: a restart with many open tickets is no burst on the tracker
+        while (this.syncSlots <= 0) await new Promise<void>((ok) => this.syncWait.push(ok));
+        this.syncSlots--;
+        try { r = await this.syncOnce(source, key); } finally { this.syncSlots++; this.syncWait.shift()?.(); }
+      } while (this.syncAgain.has(id));
+      return r;
+    })().finally(() => this.syncing.delete(id));
+    this.syncing.set(id, p);
+    return p;
+  }
+
+  private async syncOnce(source: string, key: string): Promise<TicketSync | undefined> {
+    const t = this.trackers().find((x) => x.source === source);
+    const task = this.o.store.getTask(key);
+    if (!t?.full || !task || task.state === 'Done' || task.state === 'Failed' || this.originOf(key) !== source) return undefined;
+    const store = this.o.store;
+    const full = await t.full(key);
+    const out: TicketSync = { heard: 0, comments: full.comments.length, deleted: 0, stored: 0, skipped: 0, errors: [] };
+    const own = t.ownCommentId ? new Set(store.auditOf([...OUTBOX], { task: key }).map((r) => t.ownCommentId!(key, `${key}:${r.kind}:${r.seq}`))) : new Set<string>();
+    for (const id of sentRefs(store, key)) own.add(id);
+    const rows = store.auditOf(['ticket.comment', 'ticket.comment.full', 'ticket.comment.deleted'], { task: key }).filter((r) => r.actor === source);
+    const rich = new Set(rows.filter((r) => r.kind === 'ticket.comment.full').map((r) => (r.data as { version?: string }).version));
+    const gone = new Set(rows.filter((r) => r.kind === 'ticket.comment.deleted').map((r) => (r.data as { id?: string }).id));
+    const had = new Set(rows.filter((r) => r.kind !== 'ticket.comment.deleted').map((r) => (r.data as { id?: string }).id));
+    const now = new Set<string>();
+    for (const c of full.comments) {
+      now.add(c.id);
+      if (c.own || own.has(c.id)) continue;
+      if (this.o.operator.heard({ key, id: c.id, author: c.author, text: c.text, at: c.at, ...(c.edited ? { edited: c.edited } : {}) }, source)) out.heard++;
+      const version = c.edited ? `${c.id}@${c.edited}` : c.id;
+      if (!rich.has(version)) store.audit({ task: key, actor: source, kind: 'ticket.comment.full', data: { id: c.id, version, author: c.author, at: c.at, ...(c.edited ? { edited: c.edited } : {}), markdown: capText(c.markdown) } });
+    }
+    // a comment of the ticket that is gone now (a cut read cannot tell)
+    if (!full.truncated) for (const cid of had) if (cid && !now.has(cid) && !gone.has(cid)) { store.audit({ task: key, actor: source, kind: 'ticket.comment.deleted', data: { id: cid } }); out.deleted++; }
+    const desc = { summary: full.summary, description: full.description, url: full.url, ...(full.status ? { status: full.status } : {}), ...(full.updated ? { updated: full.updated } : {}), ...(full.truncated ? { truncated: true } : {}) };
+    const last = store.auditOf(['ticket.full'], { task: key }).at(-1)?.data as typeof desc | undefined;
+    if (!last || last.description !== desc.description || last.summary !== desc.summary || last.status !== desc.status) store.audit({ task: key, actor: source, kind: 'ticket.full', data: desc });
+    if (this.o.media) {
+      const files = await this.o.media.take(key, source, full.attachments, t.attachment ? (fid, max) => t.attachment!(fid, max) : async () => { throw new Error('this tracker gives no files'); });
+      out.stored = files.stored.length; out.skipped = files.skipped.length; out.errors = files.errors;
+      for (const e of files.errors) this.log(`${source}: ${key}: attachment ${e}`);
+    }
+    if (out.heard) this.wake();
     return out;
   }
 
@@ -305,7 +458,7 @@ export class Daemon {
       id: 'scan:flow', name: 'Flow scan', service: 'state store', kind: 'scan', unit: 'ticket', everyMs: this.o.flowScan.everyMs ?? 86_400_000, link: { href: '#inbox/findings', label: 'Patterns' }, perRun: 'look', perItem: 'task',
       does: 'Once a day (and on a click of Scan now in Inbox → Findings) goes through the history of every ticket of this profile: where work waited, what came back, which work repeats. What it finds becomes a finding in Inbox → Findings.',
       saves: 'The scan is arithmetic over the state: no ticket history is sent to a model to look for bottlenecks.',
-      calls: [{ method: 'SQL', path: 'tasks, steps, approvals and audit of this profile in state.db', note: 'no network call' }],
+      calls: [{ method: 'SQL', path: 'tasks, steps, approvals and audit of this profile in its store', note: 'no network call' }],
       runNow: () => { this.nextScan = 1; },
     });
     if (this.o.probes) p.register({
@@ -509,13 +662,15 @@ export class Daemon {
       const d = r.data as { outcome?: string };
       if (r.kind === 'report' && d.outcome === 'done' && tracker.doneStatus) await tracker.transition(task, tracker.doneStatus);
     }
-    if (this.o.slack) {
+    const slack = this.slack();
+    // only a task with a Slack thread (named in Slack, or every task with Intake spec.taskThreads): no draft for the rest
+    if (slack && (slack.threads.covers?.(task) ?? true)) {
       const card = { key: task, title: t?.title ?? task, state: t?.state ?? '' };
       const d = r.data as { step?: string; tier?: string; approvers?: string[]; fourEyes?: boolean };
       const plan = this.o.store.getPlan(task);
       if (r.kind === 'approval.requested') {
         // the approval card is the team's own control (Approve, Reject, Stop buttons), not a message to anyone: it goes as before
-        if (d.step && plan) did = (await this.o.slack.threads.askApproval(card, { step: d.step, planVersion: plan.version, tier: d.tier ?? '', what: plan.steps.find((s) => s.id === d.step)?.do ?? d.step, approvers: d.approvers ?? [], fourEyes: d.fourEyes ?? false })) === 'posted' || did;
+        if (d.step && plan) did = (await slack.threads.askApproval(card, { step: d.step, planVersion: plan.version, tier: d.tier ?? '', what: plan.steps.find((s) => s.id === d.step)?.do ?? d.step, approvers: d.approvers ?? [], fourEyes: d.fourEyes ?? false })) === 'posted' || did;
       } else {
         const retry = (r.kind === 'step.diagnosis' || r.kind === 'step.blocked') && d.step ? { retry: d.step } : {};
         const q: QueueInput = { ...base, once: `slack:${onceKey}`, target: 'slack', where: { via: 'slack-thread', label: `the Slack thread of ${task}` }, facts: { ...facts, ...retry } };
@@ -525,6 +680,10 @@ export class Daemon {
     this.o.store.markSeen('answer', onceKey);
     if (did) this.log(`posted ${onceKey}`);
     return did ? onceKey : undefined;
+  }
+
+  private slack(): SlackPort | undefined {
+    return typeof this.o.slack === 'function' ? this.o.slack() : this.o.slack;
   }
 
   /** Asked to run again at once (Run now) while it ticked or slept: the next sleep is skipped or ended. */

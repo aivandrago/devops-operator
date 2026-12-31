@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   KnowledgeTree, Operator, ScriptedModel, Watcher, checkDocUrl, clearDocCache, cleanHtml, docTool, fetchDoc, getAsk, knowledgeGaps, knowledgeTools, makeRedactor,
   needsOf, privateAddress, resolveNeeds, scopesOf, siteCovers, type AgentTool, type DocGet, type Runner,
@@ -58,7 +58,7 @@ const run = (tools: AgentTool[], name: string, input: Record<string, string>) =>
 
 function setup(o: { playbook?: string; agent?: (req: { prompt: string; tools: { name: string }[] }) => { calls: { tool: string; input: Record<string, string> }[]; text: string }; docSites?: string[]; docGet?: DocGet } = {}) {
   const cat = catalogue(o.docSites);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const prompts: string[] = [];
   const offered: string[][] = [];
@@ -78,7 +78,7 @@ function setup(o: { playbook?: string; agent?: (req: { prompt: string; tools: { 
 describe('search_knowledge for a task agent', () => {
   it('its service first, then the company; nothing of another service; capped per task; $0 in the Activity', async () => {
     const cat = catalogue();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     const tree = new KnowledgeTree(cat, 'acme', k);
     k.addFact({ node: 'org:acme-co', text: 'Restarts at Acme are announced in #ops first.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
@@ -179,7 +179,7 @@ describe('fetch_doc: through core, only the allowed doc sites', () => {
 describe('Before I start: needs resolved from the knowledge, the rest asked once', () => {
   it('resolveNeeds: an input, a fact the search finds, the rest missing with the node its answer goes to', () => {
     const cat = catalogue();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     k.addFact({ node: 'service:billing', text: 'Billing is deployed by the Argo CD app billing-prod.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
     k.addFact({ node: 'service:shop', text: 'The owner of shop is Ben.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });

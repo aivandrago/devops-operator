@@ -8,16 +8,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
-import { Operator, ScriptedModel, classifyFailure, fixOf, isQuestion, pickFallback, runbookFor, type Script, type TriageAnswer } from '../src/index.js';
+import { memState } from '../../state/test/stores.js';
+import { ShellDocker } from './shell-docker.js';
+import { Operator, ScriptedModel, WorkerPool, classifyFailure, fixOf, isQuestion, pickFallback, runbookFor, type Script, type TriageAnswer } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
 const none = (over: Partial<TriageAnswer> = {}): TriageAnswer => ({ summary: 'no idea', playbook: 'none', environment: 'unknown', inputs: [], questions: [], tags: [], ...over });
 const planned = (req: { schema: object }) => ({ steps: (req.schema as { properties: { steps: { items: { properties: { id: { enum: string[] } } } } } }).properties.steps.items.properties.id.enum.map((id) => ({ id, detail: id })), risks: [], rollback: 'nothing' });
 
-function world(o: { cat?: Catalogue; triage?: (req: { schema: object; prompt: string }) => TriageAnswer } = {}) {
-  const store = new SqliteStateStore(':memory:');
+function world(o: { cat?: Catalogue; triage?: (req: { schema: object; prompt: string }) => TriageAnswer; workers?: boolean } = {}) {
+  const store = memState();
   const offered: string[][] = [];
   const prompts: string[] = [];
   const script: Script = {
@@ -28,7 +29,7 @@ function world(o: { cat?: Catalogue; triage?: (req: { schema: object; prompt: st
     },
     agent: () => ({ calls: [], text: 'Findings: the checkout is shallow (depth 1). Outcome: done' }),
   };
-  const op = new Operator({ store, catalogue: o.cat ?? loadCatalogue(EXAMPLES), model: new ScriptedModel(script), workspace: 'acme', owner: 't', runner: async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 }) });
+  const op = new Operator({ store, catalogue: o.cat ?? loadCatalogue(EXAMPLES), model: new ScriptedModel(script), workspace: 'acme', owner: 't', runner: async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 }), ...(o.workers ? { workers: new WorkerPool({ docker: new ShellDocker(), workspace: 'acme', image: 'x' }) } : {}) });
   return { store, op, offered, prompts };
 }
 
@@ -100,6 +101,30 @@ describe('triage takes a built-in fallback instead of "no playbook fits"', () =>
     expect(w.store.getPlan('OPS-1')!.steps.map((s) => s.tier)).toEqual(['R', 'R', 'R']);
     const moved = w.store.auditOf(['task.state'], { task: 'OPS-1' }).map((r) => (r.data as { reason: string }).reason);
     expect(moved[0]).toMatch(/^playbook investigate \(fallback: /);
+  });
+
+  it('investigate checks out the repository the task is about, read-only, through its agent\'s sign-in (no assumed branch)', async () => {
+    // a ticket of a repository (owner/name#n) and a named repository: the first step gets the checkout at the default branch
+    const w = world({ workers: true });
+    w.op.intake({ key: 'acme/platform-api#7', title: 'the deploy job hangs after the cache step' });
+    await w.op.run('acme/platform-api#7');
+    expect(w.store.getTask('acme/platform-api#7')).toMatchObject({ playbook: 'investigate' });
+    const [look, ...rest] = w.store.getPlan('acme/platform-api#7')!.steps;
+    expect(look).toMatchObject({ id: 'look', checkout: { host: 'github', credential: 'gh-app', repo: 'acme/platform-api', dir: 'repo' } });
+    expect(look!.checkout).not.toHaveProperty('ref');
+    expect(look!.checkout).not.toHaveProperty('error');
+    expect(rest.every((s) => !s.checkout)).toBe(true);
+    const named = world({ workers: true, triage: () => none({ inputs: [{ name: 'repo', value: 'acme/infra-live' }] }) });
+    named.op.intake({ key: 'OPS-9', title: 'something is weird with the plan output' });
+    await named.op.run('OPS-9');
+    expect(named.store.getPlan('OPS-9')!.steps[0]).toMatchObject({ checkout: { repo: 'acme/infra-live' } });
+    // no repository named, a repository the sign-in may not read, or no workers: no checkout, the tools read
+    for (const [key, ws, title] of [['OPS-10', true, 'the VPN is slow'], ['other/thing#3', true, 'a bug'], ['acme/platform-api#8', false, 'a bug']] as const) {
+      const x = world({ workers: ws });
+      x.op.intake({ key, title });
+      await x.op.run(key);
+      expect(x.store.getPlan(key)!.steps[0]!.checkout).toBeUndefined();
+    }
   });
 
   it('MCP-4, a read-only question, gets answer', async () => {

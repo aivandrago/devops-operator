@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type Finding } from '@devops-operator/state';
+import { type Finding, type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, FindingMutes, KnowledgeTree, Operator, ScriptedModel, costsOf, findingFingerprint, findingService, finopsPlacement, isOpsPlaybook, offerFor, repoOptions,
   type Runner, type Tracker,
@@ -32,24 +33,24 @@ function catalogue(extra: string[] = []) {
   return cat;
 }
 
-const wardFinding = (store: SqliteStateStore, name: string, o: { sig?: string; level?: string; ns?: string } = {}) => store.upsertFinding({
+const wardFinding = (store: RecordStateStore, name: string, o: { sig?: string; level?: string; ns?: string } = {}) => store.upsertFinding({
   workspace: 'acme', kind: 'source', key: `source:sec:sec:${name}`, title: `High: Privileged container · Deployment ${o.ns ?? 'billing'}/api`, figure: 70, hours: null,
   data: { source: 'sec', ward: name, sig: o.sig ?? 'WL-001|high|node|runs privileged', level: o.level ?? 'high', severity: 'high', checkID: 'WL-001', subject: `Deployment ${o.ns ?? 'billing'}/api`,
     message: 'container api runs privileged', evidence: [{ path: 'spec.template.spec.containers[0].securityContext.privileged', value: 'true' }], changedAt: Date.now() },
   proposal: 'Drop privileged.',
 }).finding;
-const diskAlert = (store: SqliteStateStore, fp = '0d9e01f7') => store.upsertFinding({
+const diskAlert = (store: RecordStateStore, fp = '0d9e01f7') => store.upsertFinding({
   workspace: 'acme', kind: 'alert', key: `alert:infra-alerts:${fp}`, title: 'DiskSpaceHigh on web-1: web-1: disk 91% full', figure: 5, hours: null,
   data: { source: 'infra-alerts', alert: 'DiskSpaceHigh', severity: 'warning', host: 'web-1', state: 'firing', fingerprint: fp,
     labels: { alertgroup: 'nodes', device: '/dev/vda2', host: 'web-1', instance: 'web-1', mountpoint: '/' }, annotations: { summary: 'web-1: disk 91% full' } },
   proposal: 'web-1: disk 91% full.',
 }).finding;
-const theme = (store: SqliteStateStore, key = 'theme:certs') => store.upsertFinding({ workspace: 'acme', kind: 'theme', key, title: 'Certificates keep expiring', figure: 6, hours: 4, data: { tag: 'certs' }, proposal: 'Automate the renewal.' }).finding;
+const theme = (store: RecordStateStore, key = 'theme:certs') => store.upsertFinding({ workspace: 'acme', kind: 'theme', key, title: 'Certificates keep expiring', figure: 6, hours: 4, data: { tag: 'certs' }, proposal: 'Automate the renewal.' }).finding;
 
 describe('mutes', () => {
   it('end when their time is up, or when the finding changes (until it changes); each end is audited', () => {
     let now = 1_000_000;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const m = new FindingMutes({ store, workspace: 'acme', now: () => now });
     const f = wardFinding(store, 'a');
     m.mute(f, 'accepted for the agent', '1d', 'ann');
@@ -71,7 +72,7 @@ describe('mutes', () => {
   });
 
   it('survive their finding closing and coming back (kept by key)', () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const m = new FindingMutes({ store, workspace: 'acme', now: Date.now });
     const f = wardFinding(store, 'b');
     m.mute(f, 'fine here', '30d', 'ann');
@@ -83,7 +84,7 @@ describe('mutes', () => {
 
   it('a view over many findings reads the mutes once, and sees the same as one by one (ends included)', () => {
     let now = 1_000_000;
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const m = new FindingMutes({ store, workspace: 'acme', now: () => now });
     const fs = ['a', 'b', 'c', 'd'].map((n) => wardFinding(store, n));
     m.mute(fs[0]!, 'one day', '1d', 'ann');
@@ -115,7 +116,7 @@ describe('findingService, made once per tree', () => {
 describe('where a ticket goes', () => {
   it('the service the finding names, its repositories first among the Gitea intakes', () => {
     const tree = new KnowledgeTree(catalogue(), 'acme');
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const s = findingService(tree, wardFinding(store, 'c'));
     expect(s).toMatchObject({ service: 'billing', repos: ['acme/billing'] });
     expect(findingService(tree, wardFinding(store, 'd', { ns: 'tuning' }))).toMatchObject({ repos: [] });
@@ -142,7 +143,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function world(o: { trackers?: boolean; writes?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-fa-api-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const cat = catalogue();
   const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }), costUsd: 0 }), workspace: 'acme', runner, owner: 'fa-test' });

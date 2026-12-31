@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { WorkerPool, downloadArchive, readArchive, writeTar } from '../src/index.js';
+import { WorkerPool, downloadArchive, readArchive, resolveBase, resolveRef, writeTar } from '../src/index.js';
 import { ShellDocker, repoArchive } from './shell-docker.js';
 
 const SHA = 'a'.repeat(40);
@@ -96,12 +96,11 @@ describe('downloadArchive', () => {
       [`${at}/archive/${SHA}.tar.gz`]: () => new Response(new Uint8Array(gz)),
     });
     const o = { host: 'gitea' as const, url: 'https://git.example.com', token: 't', repo: 'acme/dop-sandbox', fetch: h.fetch };
-    await expect(downloadArchive({ ...o, ref: 'master' })).rejects.toThrow('master of acme/dop-sandbox: not found');
+    await expect(downloadArchive({ ...o, ref: 'master' })).rejects.toThrow('master is not a branch, tag or commit of acme/dop-sandbox (read twice); its default branch is main');
     const d = await downloadArchive({ ...o, ref: 'master', orDefault: true });
-    expect(d).toMatchObject({ ref: 'main', commit: SHA, missing: 'master' });
+    expect(d).toMatchObject({ ref: 'main', commit: SHA, missing: 'master', defaultBranch: 'main' });
     expect((await downloadArchive({ ...o, ref: 'main', orDefault: true })).missing).toBeUndefined();
   });
-
   it('an API redirect is refused; an archive redirect is followed once, without the token', async () => {
     const moved = host({ 'https://git.example.com/api/v1/repos/acme/old': () => new Response(null, { status: 301, headers: { location: 'https://git.example.com/api/v1/repos/evil/x' } }) });
     await expect(downloadArchive({ host: 'gitea', url: 'https://git.example.com', token: 't', repo: 'acme/old', fetch: moved.fetch })).rejects.toThrow('redirect');
@@ -118,6 +117,93 @@ describe('downloadArchive', () => {
       [`https://api.github.com/repos/acme/infra/tarball/${SHA}`]: () => new Response(null, { status: 302, headers: { location: 'http://elsewhere.example/x.tgz' } }),
     });
     await expect(downloadArchive({ host: 'github', token: 'ghs_x', repo: 'acme/infra', ref: 'main', fetch: http.fetch })).rejects.toThrow('not https');
+  });
+});
+
+describe('the default branch is the one the host reports, never an assumed master (resolveRef)', () => {
+  const at = 'https://git.example.com/api/v1/repos/acme/app';
+  const q = (ref: string) => `${at}/commits?sha=${ref}&limit=1&stat=false&files=false&verification=false`;
+  const OLD = 'b'.repeat(40);
+  const NEW = 'c'.repeat(40);
+  const o = (fetch: (u: string, i?: RequestInit) => Promise<Response>) => ({ host: 'gitea' as const, url: 'https://git.example.com', token: 't', repo: 'acme/app', fetch });
+
+  it('a repository whose default branch is main: no ref and "master" both give main', async () => {
+    const h = host({ [at]: json({ default_branch: 'main' }), [q('main')]: json([{ sha: SHA }]) });
+    expect(await resolveRef(o(h.fetch))).toEqual({ ref: 'main', commit: SHA, defaultBranch: 'main' });
+    expect(await resolveRef({ ...o(h.fetch), ref: 'master', orDefault: true })).toEqual({ ref: 'main', commit: SHA, missing: 'master', defaultBranch: 'main' });
+  });
+
+  it('a repository whose default branch is master: no ref and "main" both give master', async () => {
+    const h = host({ [at]: json({ default_branch: 'master' }), [q('master')]: json([{ sha: SHA }]) });
+    expect(await resolveRef(o(h.fetch))).toMatchObject({ ref: 'master', commit: SHA });
+    expect(await resolveRef({ ...o(h.fetch), ref: 'main', orDefault: true })).toMatchObject({ ref: 'master', commit: SHA, missing: 'main' });
+    expect(await resolveRef({ ...o(h.fetch), ref: 'master', orDefault: true })).toEqual({ ref: 'master', commit: SHA, defaultBranch: 'master' });
+  });
+
+  it('an old master that still exists beside the default main is not taken: main is', async () => {
+    const h = host({ [at]: json({ default_branch: 'main' }), [q('main')]: json([{ sha: NEW }]), [q('master')]: json([{ sha: OLD }]) });
+    expect(await resolveRef({ ...o(h.fetch), ref: 'master', orDefault: true })).toMatchObject({ ref: 'main', commit: NEW, missing: 'master' });
+    // named without orDefault (a pinned checkout of the same task) it is what was asked for
+    expect(await resolveRef({ ...o(h.fetch), ref: 'master' })).toMatchObject({ ref: 'master', commit: OLD });
+  });
+
+  it('a default branch renamed since the first read: read once more, the new name is taken', async () => {
+    let reads = 0;
+    const h = host({ [at]: () => new Response(JSON.stringify({ default_branch: ++reads === 1 ? 'main' : 'trunk' })), [q('trunk')]: json([{ sha: NEW }]) });
+    expect(await resolveRef(o(h.fetch))).toEqual({ ref: 'trunk', commit: NEW, defaultBranch: 'trunk' });
+    expect(reads).toBe(2);
+  });
+
+  it('a branch that does not exist: read twice, then an error that names the default branch', async () => {
+    const h = host({ [at]: json({ default_branch: 'main' }), [q('main')]: json([{ sha: SHA }]) });
+    const e = await resolveRef({ ...o(h.fetch), ref: 'release-9' }).catch((x: Error & { notFound?: boolean }) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect((e as Error).message).toBe('release-9 is not a branch, tag or commit of acme/app (read twice); its default branch is main: name an existing branch, or leave the ref out for the default branch');
+    expect((e as { notFound?: boolean }).notFound).toBe(true);
+    expect(h.calls.filter((c) => c.url === q('release-9'))).toHaveLength(2);
+    // a branch pushed between the two reads is found on the second
+    let n = 0;
+    const late = host({ [at]: json({ default_branch: 'main' }), [q('fix-1')]: () => (++n === 1 ? new Response('{"message":"Not Found"}', { status: 404 }) : new Response(JSON.stringify([{ sha: NEW }]))) });
+    expect(await resolveRef({ ...o(late.fetch), ref: 'fix-1' })).toEqual({ ref: 'fix-1', commit: NEW });
+  });
+
+  it('GitHub too: the default branch from the repository, not a name', async () => {
+    const h = host({ 'https://api.github.com/repos/acme/app': json({ default_branch: 'develop' }), 'https://api.github.com/repos/acme/app/commits/develop': json({ sha: SHA }) });
+    expect(await resolveRef({ host: 'github', token: 'x', repo: 'acme/app', ref: 'master', orDefault: true, fetch: h.fetch })).toMatchObject({ ref: 'develop', missing: 'master', commit: SHA });
+  });
+
+});
+
+describe('the base of a pull request (resolveBase): the default branch the host reports, or a branch it has', () => {
+  /** A writer that knows a default branch (which may change between reads) and the branches there are. */
+  const writer = (defaults: string[], branches: string[][]) => {
+    let d = 0;
+    let b = 0;
+    const asked: string[] = [];
+    return {
+      asked,
+      async defaultBranch() { asked.push('default'); return defaults[Math.min(d++, defaults.length - 1)]!; },
+      async hasBranch(_repo: string, name: string) { asked.push(name); return branches[Math.min(b++, branches.length - 1)]!.includes(name); },
+    };
+  };
+  it('main default: "master", "main" and none are main; master default: "main" is master', async () => {
+    expect(await resolveBase(writer(['main'], [['main']]), 'acme/app', 'master')).toEqual({ base: 'main', was: 'master' });
+    expect(await resolveBase(writer(['main'], [['main']]), 'acme/app', 'main')).toEqual({ base: 'main' });
+    expect(await resolveBase(writer(['main'], [['main']]), 'acme/app', '')).toEqual({ base: 'main' });
+    expect(await resolveBase(writer(['master'], [['master']]), 'acme/app', 'main')).toEqual({ base: 'master', was: 'main' });
+  });
+  it('an old master beside the default main is not the base; a renamed default branch is read as it is now', async () => {
+    expect(await resolveBase(writer(['main'], [['main', 'master']]), 'acme/app', 'master')).toEqual({ base: 'main', was: 'master' });
+    expect(await resolveBase(writer(['trunk'], [['trunk']]), 'acme/app', 'main')).toEqual({ base: 'trunk', was: 'main' });
+  });
+  it('a named branch must exist: asked twice, then refused with the default branch named; a writer that cannot ask keeps it', async () => {
+    expect(await resolveBase(writer(['main'], [['main', 'release-2']]), 'acme/app', 'release-2')).toEqual({ base: 'release-2' });
+    const late = writer(['main'], [['main'], ['main', 'release-3']]);
+    expect(await resolveBase(late, 'acme/app', 'release-3')).toEqual({ base: 'release-3' });
+    const gone = writer(['main'], [['main']]);
+    await expect(resolveBase(gone, 'acme/app', 'release-9')).rejects.toThrow('acme/app has no branch release-9 (read twice); its default branch is main: the pull request needs an existing base branch');
+    expect(gone.asked).toEqual(['release-9', 'release-9', 'default']);
+    expect(await resolveBase({}, 'acme/app', 'master')).toEqual({ base: 'master' });
   });
 });
 

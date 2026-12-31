@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Daemon, autoOutbox } from '../src/index.js';
 
 describe('a diagnosis in the Slack thread carries the Retry button', () => {
   it('posts the fix with a dop.retry button for the step', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     store.upsertTask({ key: 'PLAT-21', workspace: 'acme', title: 'Resize', state: 'Blocked' });
     store.audit({ task: 'PLAT-21', actor: 'core', kind: 'step.diagnosis', data: { step: 'plan', cause: 'expired-session', system: 'aws-sso', fix: 'Run aws sso login.', signature: 's', evidence: [] } });
     const sent: { text: string; blocks?: unknown[] }[] = [];

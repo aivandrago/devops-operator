@@ -4,6 +4,8 @@
  * their REST APIs. Nothing here merges, force-pushes, deletes or writes to an existing branch other than the one it made.
  */
 
+import { isDefaultBranchName } from './checkout.js';
+
 export type VcsFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface PullRequestDraft {
@@ -27,6 +29,10 @@ export interface VcsWriter {
   openPullRequest(d: PullRequestDraft, o: { ownBranch: boolean; onBranch?: () => void; signal?: AbortSignal; check?: FileCheck }): Promise<{ url: string; number: number; branchCreated: boolean }>;
   /** A text file of `repo` at `ref` as the host has it; undefined when there is no such file. */
   readFile(repo: string, ref: string, path: string, signal?: AbortSignal): Promise<string | undefined>;
+  /** The default branch of `repo` as the host reports it (never a name core assumes). */
+  defaultBranch?(repo: string, signal?: AbortSignal): Promise<string>;
+  /** Whether `repo` has the branch `branch` now. */
+  hasBranch?(repo: string, branch: string, signal?: AbortSignal): Promise<boolean>;
   createRepository(d: RepositoryDraft, signal?: AbortSignal): Promise<{ url: string }>;
   protectBranch(d: ProtectionDraft, signal?: AbortSignal): Promise<{ url: string }>;
 }
@@ -63,6 +69,23 @@ function client(base: string, headers: Record<string, string>, f: VcsFetch, host
   };
 }
 
+/**
+ * The branch a pull request goes into, as the host has it now: "main" or "master" (or none) is the repository's default
+ * branch as the host reports it at this moment (renamed or not), also when an old branch of that name is still there;
+ * any other branch must exist. One that is not found is asked for once more (pushed a moment ago), then refused with
+ * the default branch named. A writer that cannot ask keeps the draft's base.
+ */
+export async function resolveBase(w: Pick<VcsWriter, 'defaultBranch' | 'hasBranch'>, repo: string, base: string, signal?: AbortSignal): Promise<{ base: string; was?: string }> {
+  if (!w.defaultBranch || !w.hasBranch) return { base };
+  if (!base || isDefaultBranchName(base)) {
+    const d = await w.defaultBranch(repo, signal);
+    return d === base ? { base: d } : { base: d, ...(base ? { was: base } : {}) };
+  }
+  for (let n = 0; n < 2; n++) if (await w.hasBranch(repo, base, signal)) return { base };
+  const d = await w.defaultBranch(repo, signal).catch(() => '');
+  throw new VcsError(`${repo} has no branch ${base} (read twice)${d && d !== base ? `; its default branch is ${d}` : ''}: the pull request needs an existing base branch`, 404);
+}
+
 /** Every file checked against its text on base before the first write: a refusal leaves the host untouched. */
 async function checkFiles(d: PullRequestDraft, check: FileCheck | undefined, read: (path: string) => Promise<string | undefined>): Promise<void> {
   if (!check) return;
@@ -92,6 +115,19 @@ export function githubWriter(o: { token: string; api?: string; fetch?: VcsFetch 
       if (r.status === 404) return undefined;
       if (r.status !== 200) fail('GitHub', `file ${path} on ${ref}`, r.status, r.json);
       return r.text;
+    },
+    async defaultBranch(repo, signal) {
+      const r = await req('GET', `/repos/${repo}`, undefined, signal);
+      if (r.status !== 200) fail('GitHub', `repository ${repo}`, r.status, r.json);
+      const d = String((r.json as J | undefined)?.default_branch ?? '');
+      if (!d) throw new VcsError(`${repo} has no default branch (an empty repository?)`);
+      return d;
+    },
+    async hasBranch(repo, branch, signal) {
+      const r = await req('GET', `/repos/${repo}/branches/${enc(branch)}`, undefined, signal);
+      if (r.status === 404) return false;
+      if (r.status !== 200) fail('GitHub', `branch ${branch} of ${repo}`, r.status, r.json);
+      return true;
     },
     async openPullRequest(d, { ownBranch, onBranch, signal, check }) {
       const at = `/repos/${d.repo}`;
@@ -159,6 +195,19 @@ export function giteaWriter(o: { url: string; token: string; fetch?: VcsFetch })
       if (r.status === 404) return undefined;
       if (r.status !== 200) fail('Gitea', `file ${path} on ${ref}`, r.status, r.json);
       return r.text;
+    },
+    async defaultBranch(repo, signal) {
+      const r = await req('GET', `/repos/${repo}`, undefined, signal);
+      if (r.status !== 200) fail('Gitea', `repository ${repo}`, r.status, r.json);
+      const d = String((r.json as J | undefined)?.default_branch ?? '');
+      if (!d) throw new VcsError(`${repo} has no default branch (an empty repository?)`);
+      return d;
+    },
+    async hasBranch(repo, branch, signal) {
+      const r = await req('GET', `/repos/${repo}/branches/${enc(branch)}`, undefined, signal);
+      if (r.status === 404) return false;
+      if (r.status !== 200) fail('Gitea', `branch ${branch} of ${repo}`, r.status, r.json);
+      return true;
     },
     async openPullRequest(d, { ownBranch, onBranch, signal, check }) {
       const at = `/repos/${d.repo}`;

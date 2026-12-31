@@ -4,7 +4,7 @@
  * examples). The service itself is only reached by the scripts in docs/integration-tests.md.
  */
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   SlackError, SlackIntake, SlackReplier, SlackService, SlackThreads, SlackWeb, SocketMode,
   type ModelPort, type SlackFetch, type WsLike,
@@ -84,7 +84,7 @@ describe('task threads: conversations.history / replies and chat.postMessage', (
       'chat.postMessage': (b) => ({ json: { ok: true, channel: 'C_OPS', ts: b.thread_ts ? '1700000003.000400' : '1700000002.000300', message: { type: 'message', bot_id: 'B0001', text: b.text, ts: '1700000002.000300' } } }),
       'conversations.replies': [{ json: { ok: true, messages: [{ type: 'message', bot_id: 'B0001', text: 'PLAT-1: t (Planned)', ts: '1700000002.000300', thread_ts: '1700000002.000300', reply_count: 0 }], has_more: false } }],
     });
-    const t = new SlackThreads(new SlackWeb(async () => BOT, { fetch: s.f }), 'C_OPS', new SqliteStateStore(':memory:'));
+    const t = new SlackThreads(new SlackWeb(async () => BOT, { fetch: s.f }), 'C_OPS', memState());
     const card = { key: 'PLAT-1', title: 't', state: 'Planned' };
     expect(await t.reply(card, 'PLAT-1:plan:v1', 'Plan v1')).toBe('posted');
 
@@ -113,7 +113,7 @@ describe('task threads: conversations.history / replies and chat.postMessage', (
     const s = slack({
       'conversations.history': [{ json: { ok: true, has_more: false, messages: [{ type: 'message', subtype: 'bot_message', bot_id: 'B0001', text: 'PLAT-2: t (Planned)', ts: '1700000005.000100', metadata: { event_type: 'devops_operator', event_payload: { task: 'PLAT-2', once: 'PLAT-2:card' } } }] } }],
     });
-    const t = new SlackThreads(new SlackWeb(async () => BOT, { fetch: s.f }), 'C_OPS', new SqliteStateStore(':memory:'));
+    const t = new SlackThreads(new SlackWeb(async () => BOT, { fetch: s.f }), 'C_OPS', memState());
     expect(await t.thread({ key: 'PLAT-2', title: 't', state: 'Planned' })).toBe('1700000005.000100');
     expect(s.calls).toHaveLength(1); // nothing posted
   });
@@ -129,7 +129,7 @@ describe('intake: users.conversations, usergroups.list, chat.getPermalink', () =
       'usergroups.list': [{ json: { ok: true, usergroups: [{ id: 'S0SRE', team_id: 'T0001', is_usergroup: true, name: 'SRE', handle: 'sre', date_delete: 0, user_count: 2 }] } }],
       'chat.getPermalink': [{ json: { ok: true, channel: 'C_OPS', permalink: 'https://example.slack.com/archives/C_OPS/p1700000010000100' } }],
     });
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const intake = new SlackIntake({
       web: new SlackWeb(async () => BOT, { fetch: s.f }), store, workspace: 'acme', botUserId: 'U0BOT', openTasks: () => [],
       spec: { type: 'slack', mode: 'socket', channels: 'auto', mentions: ['@sre', '@devops'], coordinator: 'coordinator' },
@@ -151,7 +151,7 @@ describe('intake: users.conversations, usergroups.list, chat.getPermalink', () =
       'chat.getPermalink': [{ json: { ok: false, error: 'missing_scope', needed: 'channels:history' } }],
     });
     const intake = new SlackIntake({
-      web: new SlackWeb(async () => BOT, { fetch: s.f }), store: new SqliteStateStore(':memory:'), workspace: 'acme', botUserId: 'U0BOT', openTasks: () => [],
+      web: new SlackWeb(async () => BOT, { fetch: s.f }), store: memState(), workspace: 'acme', botUserId: 'U0BOT', openTasks: () => [],
       spec: { type: 'slack', mode: 'socket', channels: 'auto', coordinator: 'coordinator' },
     });
     await intake.refresh();
@@ -168,7 +168,7 @@ describe('replies: chat.postMessage in the thread, chat.update, chat.delete', ()
       'chat.update': [{ json: { ok: true, channel: 'C_HELP', ts: '1700000022.000100', text: 'fixed' } }],
       'chat.delete': [{ json: { ok: true, channel: 'C_HELP', ts: '1700000022.000100' } }],
     });
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const r = new SlackReplier({ web: new SlackWeb(async () => BOT, { fetch: s.f }), store, workspace: 'acme', model: {} as ModelPort, modelId: 'm', botUserId: 'U0BOT', spec: { type: 'slack', coordinator: 'coordinator' } });
     const a = store.addAsk({ workspace: 'acme', channel: 'C_HELP', thread: '1700000020.000100', ts: '1700000020.000100', user: 'U_USER', groups: [], text: 'q' }).ask;
     await r.send(a.id, 'tester', 'the answer');
@@ -230,7 +230,7 @@ describe('SlackService: which token goes where', () => {
       'usergroups.list': [{ json: { ok: true, usergroups: [{ id: 'S0SRE', handle: 'sre' }] } }],
       'apps.connections.open': [{ json: { ok: true, url: 'wss://wss-primary.slack.com/link/?ticket=t' } }],
     });
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const logs: string[] = [];
     const svc = new SlackService({
       store, workspace: 'acme', model: {} as ModelPort, modelId: () => 'm', openTasks: () => [], writes: () => false, fetch: s.f, ws: (u) => new Ws(u), log: (l) => logs.push(l),
@@ -252,7 +252,7 @@ describe('SlackService: which token goes where', () => {
     const s = slack({ 'auth.test': [{ json: { ok: false, error: 'invalid_auth' } }] });
     const logs: string[] = [];
     const svc = new SlackService({
-      store: new SqliteStateStore(':memory:'), workspace: 'acme', model: {} as ModelPort, modelId: () => 'm', openTasks: () => [], writes: () => false, fetch: s.f, ws: (u) => new Ws(u), log: (l) => logs.push(l),
+      store: memState(), workspace: 'acme', model: {} as ModelPort, modelId: () => 'm', openTasks: () => [], writes: () => false, fetch: s.f, ws: (u) => new Ws(u), log: (l) => logs.push(l),
       logins: () => [{ name: 'devops-slack', version: '1', enabled: () => true, spec: { type: 'slack', coordinator: 'coordinator' }, tokens: async () => ({ botToken: BOT, appToken: APP }) }],
     });
     await svc.tick();

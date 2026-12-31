@@ -1,5 +1,5 @@
 /**
- * Help (owner 2026-12-26): the person's menu has Help, it opens #help; every section of the dop-help data block is
+ * Help (owner 2026-12-26): the person's menu has Help, it opens #help; every section of help.json is
  * drawn; every address a section links to opens a page of the dashboard (it is not sent elsewhere); the search on the
  * left and in Settings; a deep link #help/<section>; "?" from another page; 1440 and 390 px (one column, nothing
  * sideways); text contrast in Haze, Dusk and Day.
@@ -22,8 +22,9 @@ type Page = import('playwright-core').Page;
 const shot = async (page: Page, name: string, full = false) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: full }); };
 
 interface Section { id: string; title: string; group?: string; links: [string, string][]; body: string[] }
-const HTML = readFileSync(join(import.meta.dirname, '../ui/index.html'), 'utf8');
-const HELP = (JSON.parse(/<script type="application\/json" id="dop-help">([\s\S]*?)<\/script>/.exec(HTML)![1]!) as { sections: Section[] }).sections;
+// the page's script (the Settings groups) and Help's text (help.json, read by the page at start)
+const HTML = readFileSync(join(import.meta.dirname, '../ui/shell.js'), 'utf8');
+const HELP = (JSON.parse(readFileSync(join(import.meta.dirname, '../ui/help.json'), 'utf8')) as { sections: Section[] }).sections;
 /** Every address of the help: the links of each section and the ones in its text. */
 const ADDRESSES = [...new Set(HELP.flatMap((x) => [...x.links.map((l) => l[1]), ...x.body.flatMap((b) => [...b.matchAll(/\]\((#[^)\s]+)\)/g)].map((m) => m[1]!))]))];
 const pathOf = (hash: string) => hash.replace(/^#\/?/, '').split('?')[0]!;
@@ -137,7 +138,7 @@ describe.runIf(!!PW)('Help in a browser', () => {
 
       // the person's menu: Help, with its icon, before Sign out; a click opens #help
       await page.click('[data-user-menu] .um-btn');
-      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices & sessions', 'Help', 'Sign out']);
+      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'My sign-ins', 'Devices & sessions', 'Help', 'Sign out']);
       expect(await page.locator('[data-user-help] svg').count()).toBe(1);
       await page.hover('[data-user-help]');
       await shot(page, 'help-menu-1440-haze');

@@ -7,10 +7,10 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'nod
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { ClusterError, STATE_SCHEMA, SqliteStateStore } from '@devops-operator/state';
+import { ClusterError, type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, Broker, Daemon, Operator, ScriptedModel, SessionLog, WorkerPool, makeRedactor, plainText,
   type ContainerSpec, type DockerPort, type ExecRequest, type KeyringPort, type Minter, type Script, type Broker as BrokerT,
@@ -27,12 +27,12 @@ const KEY_BLOCK = '-----BEGIN RSA PRIVATE\x20KEY-----\nMIIEowIBAAKCAQEAsecretkey
 function log(o: { maxTaskBytes?: number; keepDays?: number; now?: () => number } = {}) {
   const clock = { t: T0 };
   const now = o.now ?? (() => clock.t);
-  const store = new SqliteStateStore(':memory:', { now });
+  const store = memState({ now });
   const redact = makeRedactor([MINTED]);
   const s = new SessionLog({ store, workspace: 'acme', redact, now, flushMs: 5, ...(o.maxTaskBytes ? { maxTaskBytes: o.maxTaskBytes } : {}), ...(o.keepDays ? { keepDays: () => o.keepDays } : {}) });
   return { store, s, clock, redact };
 }
-const all = (store: SqliteStateStore, task = 'PLAT-1') => store.sessionEvents(task, { limit: 10_000 });
+const all = (store: RecordStateStore, task = 'PLAT-1') => store.sessionEvents(task, { limit: 10_000 });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('session log: redacted before it is stored', () => {
@@ -101,7 +101,7 @@ describe('session log: caps, order, resume, retention', () => {
   });
 
   it('a command\'s stream is cut at its cap with a marker; a chunk at most maxChunk', () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const s = new SessionLog({ store, workspace: 'acme', redact: makeRedactor(), maxCommandBytes: 1000, maxChunk: 300, flushMs: 1 });
     const c = s.command('PLAT-1', 'run', { argv: ['yes'], by: 'agent' });
     c.out('stdout', 'y\n'.repeat(2000));
@@ -174,21 +174,6 @@ describe('session log: caps, order, resume, retention', () => {
   });
 });
 
-describe('state migration 17 (sessions)', () => {
-  it('a file of the version before gets the tables, nothing else changes', () => {
-    const file = join(mkdtempSync(join(tmpdir(), 'dop-state-')), 'state.db');
-    new SqliteStateStore(file).close();
-    const raw = new DatabaseSync(file);
-    raw.exec('DROP TABLE session_events; DROP TABLE sessions; PRAGMA user_version = 18;');
-    raw.close();
-    const s = new SqliteStateStore(file);
-    expect(Number((s.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)).toBe(STATE_SCHEMA);
-    s.appendSession({ task: 'A-1', workspace: 'w', kind: 'text', text: 'hello' });
-    expect(s.getSession('A-1')).toMatchObject({ task: 'A-1', workspace: 'w', events: 1, bytes: 5 });
-    s.close();
-  });
-});
-
 // ------------------------------------------------------------------ through the operator: the agent's tools, core's commands
 
 /** A Docker whose commands stream their output in small pieces: the session gets them as they come. */
@@ -209,7 +194,7 @@ class StreamingDocker implements DockerPort {
 }
 
 function agentWorld() {
-  const store = new SqliteStateStore(':memory:', { now: () => T0 });
+  const store = memState({ now: () => T0 });
   const keyring: KeyringPort = { async get() { return 'root-secret-never-in-a-worker'; } };
   const aws: Minter = { type: 'aws-sts', async mint(ctx) { return { env: { AWS_ACCESS_KEY_ID: 'ASI\x41TASK000000000001', AWS_SECRET_ACCESS_KEY: AWS_SECRET }, secrets: [AWS_SECRET], expiresAt: ctx.now() + 3_600_000 }; } };
   const gh: Minter = { type: 'github-app', async mint(ctx) { return { env: { GH_TOKEN }, secrets: [GH_TOKEN], expiresAt: ctx.now() + 3_600_000 }; } };
@@ -245,7 +230,9 @@ describe('the agent\'s turns and commands on the screen', () => {
     const worker = ev.find((e) => e.kind === 'worker')!;
     expect(worker.text).toBe('dop-acme-plat-8');
     expect(worker.seq).toBeLessThan(ev.find((e) => e.kind === 'out')!.seq);
-    expect(ev.find((e) => e.kind === 'step')).toMatchObject({ step: 'plan', data: { phase: 'start', by: 'agent', agent: 'terraform-specialist' } });
+    expect(ev.find((e) => e.kind === 'step' && e.data?.phase === 'start')).toMatchObject({ step: 'plan', data: { phase: 'start', by: 'agent', agent: 'terraform-specialist' } });
+    // the session opens with triage, so the dry-run step before it shows as skipped
+    expect(ev.find((e) => e.kind === 'step')).toMatchObject({ step: 'branch', data: { phase: 'end', state: 'skipped' } });
     expect(ev.find((e) => e.kind === 'text')!.text).toContain('Planning the change');
     const tools = ev.filter((e) => e.kind === 'tool');
     expect(tools[0]).toMatchObject({ text: 'run', data: { input: { server: 'terraform-cli', command: 'terraform plan -out=tf.plan' } } });
@@ -296,14 +283,14 @@ spec:
       run: { server: tf-core, commands: ["terraform plan -input=false -out=tfplan", "terraform validate"], planFile: repo/tfplan }
 `;
 
-function coreRunWorld(): { store: SqliteStateStore; op: Operator; cat: Catalogue } {
+function coreRunWorld(): { store: RecordStateStore; op: Operator; cat: Catalogue } {
   const dir = mkdtempSync(join(tmpdir(), 'dop-sessions-'));
   cpSync(EXAMPLES, dir, { recursive: true });
   const p = join(dir, 'policy.yaml');
   writeFileSync(p, readFileSync(p, 'utf8').replace('spec:\n  environments:', 'spec:\n  autonomy: auto\n  environments:'));
   writeFileSync(join(dir, 'agents/zz-core-run.yaml'), CORE_RUN);
   const cat = loadCatalogue(dir);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const docker: ShellDocker = new ShellDocker((argv) => {
     if (argv.includes('-out=tfplan')) {
       mkdirSync(join(docker.dir(), 'repo'), { recursive: true });
@@ -354,7 +341,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function apiWorld() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-sessions-api-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const catalogue = loadCatalogue(EXAMPLES);
   const op = new Operator({ store, catalogue, model: new ScriptedModel({ agent: () => ({ calls: [], text: 'ok' }) }), workspace: 'acme', owner: 'api' });
   const tokens = new ApiTokens(join(dir, 'tokens.json'));

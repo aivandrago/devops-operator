@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, KnowledgeView, Operator, ScriptedModel, envsOf, groupOf, type StepContext } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -30,7 +30,7 @@ function world() {
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   let now = Date.parse('2026-12-21T10:00:00Z');
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   const k = store.knowledge('acme');
   const anna = { kind: 'person' as const, by: 'anna' };
   const at = <T>(t: number, fn: () => T): T => { const keep = now; now = t; try { return fn(); } finally { now = keep; } };

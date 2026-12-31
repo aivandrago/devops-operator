@@ -54,7 +54,7 @@ describe.runIf(!!PW)('inbox live', () => {
     b = await chromium.launch();
     page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.fill('input[aria-label="API token"]', w.token);
     await page.click('button:has-text("Sign in")');
     await page.waitForSelector('[data-jobs-search]');

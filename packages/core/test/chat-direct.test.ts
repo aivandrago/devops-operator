@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, openProfileState, type StateStore } from '@devops-operator/state';
+import { openProfileState, type StateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, ChatDirect, ChatIssues, ChatService, GiteaIssues, Operator, Outbox, ScriptedModel, createIntent, stepAt, totp, type AgentRequest, type GiteaHttp } from '../src/index.js';
 
 const LOGIN = JSON.stringify({ url: 'https://git.example.com', token: 'c'.repeat(40) });
@@ -93,7 +94,7 @@ function world(o: { solo?: boolean; policy?: string; tier?: 'W1'; store?: () => 
   if (extra) writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('  wip: 3\n', `  wip: 3\n${extra}`));
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = o.store?.() ?? new SqliteStateStore(':memory:');
+  const store = o.store?.() ?? memState();
   const model = new ScriptedModel({ agent: AGENT, structured: {} });
   const { g, f } = fakeGitea();
   let issues: ChatIssues | undefined;
@@ -319,7 +320,7 @@ describe('the chat creates when you ask: the API', () => {
 // ---------------------------------------------------------------- the record store (the embedded store): the same rows
 const ADDON = process.env.DOP_KURWA_ADDON;
 describe.runIf(!!ADDON)('the chat creates when you ask, on the record store', () => {
-  it('a direct create, a card, the switch and Undo read the same as on SQLite', async () => {
+  it('a direct create, a card, the switch and Undo in the embedded store of a profile', async () => {
     const w = world({ store: () => openProfileState(mkdtempSync(join(tmpdir(), 'dop-direct-rec-')), 'acme', { env: { DOP_STORE: 'kurwa-embedded', DOP_STORE_RECORD_NO_BACKUP: 'accept', DOP_KURWA_ADDON: ADDON! }, log: () => undefined }) });
     const id = await w.talk('create an issue in acme/infra');
     const row = w.store.auditOf(['chat.direct.created'])[0]!;

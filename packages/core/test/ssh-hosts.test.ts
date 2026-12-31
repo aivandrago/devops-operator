@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadCatalogue, type ToolServer } from '@devops-operator/resources';
-import { ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { connectionStoreFor } from '@devops-operator/state';
+import { memConfig, memState, rowsOf } from '../../state/test/stores.js';
 import { decide, sshHostKey } from '@devops-operator/policy';
 import {
   ApiServer, ApiTokens, ChatService, ConnectionService, ScriptedModel, authorizedKeysLine, fingerprintCommand, generateSshKey, knownHostsOf, makeRedactor, parseArgv, parseKeyscan,
@@ -107,9 +107,9 @@ describe('ssh key storage', () => {
     ].join('\n---\n'));
     const cat = loadCatalogue(dir);
     expect(cat.invalid).toEqual([]);
-    const db = new DatabaseSync(':memory:');
-    const store = new SqliteStateStore(':memory:');
-    const s = new ConnectionService({ connections: new ConnectionStore(db, 'acme', () => randomBytes(32).fill(7)), store, workspace: 'acme', catalogue: () => cat });
+    const db = memConfig();
+    const store = memState();
+    const s = new ConnectionService({ connections: connectionStoreFor(db, 'acme', () => randomBytes(32).fill(7)), store, workspace: 'acme', catalogue: () => cat });
     expect(() => s.sshKeygen('ssh-ops', 'mallory', [])).toThrow(/may not change/);
     const r = s.sshKeygen('ssh-ops', 'lead', ['lead'], '192.0.2.10');
     expect(r.authorizedKeys).toMatch(/^from="192\.0\.2\.10",no-agent-forwarding,no-X11-forwarding,no-port-forwarding ssh-ed25519 /);
@@ -120,7 +120,7 @@ describe('ssh key storage', () => {
     const key = s.forAgent('ssh-ops', 'test').value;
     expect(key).toContain('BEGIN OPENSSH PRIVATE KEY');
     const body = key.split('\n')[1]!;
-    const raw = JSON.stringify(db.prepare('SELECT * FROM connections').all());
+    const raw = JSON.stringify(rowsOf(db, 'connections'));
     expect(raw).not.toContain(body.slice(0, 40));
     expect(JSON.stringify(store.auditRows(1, 100))).not.toContain(body.slice(0, 40));
     expect(s.sshPublic('ssh-ops', '192.0.2.10')).toMatchObject({ fingerprint: r.fingerprint, authorizedKeys: expect.stringContaining('from="192.0.2.10"') });
@@ -159,7 +159,7 @@ function world(agent: (r: AgentRequest) => { calls: { tool: string; input: Recor
   writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('spec:\n  environments:\n    dev:', 'spec:\n  autonomy: assisted\n  environments:\n    dev:'));
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const model = new ScriptedModel({ structured: {}, agent });
   const fake = fakeRunner(o);
   const key = generateSshKey().privateKey;
@@ -209,6 +209,52 @@ describe('ssh in the chat', () => {
     expect(after.at(-1)!.text).toContain('nginx is active again.');
     expect(w.store.auditOf(['ssh.decided', 'ssh.ran']).filter((r) => r.actor === 'platform-lead').map((r) => r.kind)).toEqual(['ssh.decided', 'ssh.ran']);
     expect(w.chat.sshPending()).toEqual([]);
+  });
+
+  it('approved while the agent still answers there: it counts at once (out of the Inbox, queued on the card) and runs when the answer is done', async () => {
+    let turn = 0;
+    const w = world(() => (turn++ === 0
+      ? { calls: [runCall('web-1', ['systemctl', 'restart', 'nginx'], 'nginx answers 502'), runCall('web-1', ['uptime'])], text: 'I propose a restart.' }
+      : { calls: [], text: 'nginx is active again.' }));
+    // the agent goes on looking after it asked (the live chat of 2026-12-30): its read waits until the test lets it end
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const run0 = w.runner.run.bind(w.runner);
+    w.runner.run = async (r) => { if (r.argv[0] === 'uptime') await gate; return run0(r); };
+    const { id } = w.chat.ask('anna', 'why does the site answer 502?');
+    await vi.waitFor(() => expect(w.chat.cards(id)).toHaveLength(1));
+    const cid = w.chat.cards(id)[0]!.card.id;
+    // before: 409 "the agent is still answering", shown only as a toast; the card stayed waiting as if nobody pressed it
+    expect(w.chat.decideCard(id, cid, 'platform-lead', ['platform-lead'], 'approved')).toMatchObject({ decision: 'queued' });
+    expect(w.chat.cards(id)[0]).toMatchObject({ state: 'queued', by: 'platform-lead' });
+    expect(w.chat.get(id, 'anna').messages.find((m) => m.data?.ssh)!.data).toMatchObject({ sshState: 'queued', sshBy: 'platform-lead' });
+    expect(w.chat.sshPending()).toEqual([]);
+    expect(() => w.chat.decideCard(id, cid, 'platform-lead', ['platform-lead'], 'approved')).toThrow(/queued already/);
+    expect(() => w.chat.ask('anna', 'and now?')).toThrow(/still being answered/);
+    expect(w.runs).toEqual([]);
+    release();
+    await w.chat.idle();
+    expect(w.runs.map((r) => r.argv.join(' '))).toEqual(['uptime', 'systemctl restart nginx']);
+    const after = w.chat.get(id, 'anna').messages;
+    expect(after.find((m) => m.data?.ssh)!.data).toMatchObject({ sshState: 'approved', sshBy: 'platform-lead' });
+    expect(after.some((m) => m.text.startsWith('platform-lead approved. $ ssh dop@web-1 systemctl restart nginx\nexit 0'))).toBe(true);
+    expect(after.at(-1)!.text).toContain('nginx is active again.');
+    expect(w.store.auditOf(['chat.command.queued', 'ssh.decided', 'chat.command.ran']).map((r) => r.kind)).toEqual(['ssh.decided', 'chat.command.queued', 'chat.command.ran']);
+
+    // a rejection while it answers is taken at once too
+    turn = 0;
+    const v = world(() => (turn++ === 0 ? { calls: [runCall('web-1', ['systemctl', 'restart', 'nginx'], 'restart'), runCall('web-1', ['uptime'])], text: 'proposed' } : { calls: [], text: 'ok' }));
+    let open!: () => void;
+    const g2 = new Promise<void>((r) => { open = r; });
+    const r0 = v.runner.run.bind(v.runner);
+    v.runner.run = async (r) => { if (r.argv[0] === 'uptime') await g2; return r0(r); };
+    const c2 = v.chat.ask('anna', 'restart nginx?');
+    await vi.waitFor(() => expect(v.chat.cards(c2.id)).toHaveLength(1));
+    expect(v.chat.decideCard(c2.id, v.chat.cards(c2.id)[0]!.card.id, 'platform-lead', ['platform-lead'], 'rejected', 'not now')).toMatchObject({ decision: 'rejected' });
+    open();
+    await v.chat.idle();
+    expect(v.chat.cards(c2.id)[0]!.state).toBe('rejected');
+    expect(v.runs.map((r) => r.argv.join(' '))).toEqual(['uptime']);
   });
 
   it('production: four eyes — the requester cannot approve, the solo owner can by typing the host; a rejection tells the agent', async () => {
@@ -280,7 +326,7 @@ describe('ssh in the chat', () => {
     await w.chat.idle();
     expect(w.runs.length).toBe(6);
     expect(w.chat.get(id, 'anna').messages.at(-1)!.text).toContain('6 commands is the limit');
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     expect(sshTools({ agent: { role: 'chat', model: 'm', instructions: 'x', tools: [] }, servers: {}, gate: () => ({ verdict: 'deny', reason: '', server: '' }), runner: fakeRunner().runner, key: () => '', redact: makeRedactor(), store, workspace: 'acme', actor: 'x', usedFor: 'x' })).toEqual([]);
   });
 });
@@ -293,7 +339,7 @@ describe('ssh_run with several ssh servers granted', () => {
   const agentOf = (...names: string[]) => ({ role: 'chat' as const, model: 'm', instructions: 'x', tools: names.map((server) => ({ server, allow: ['run'] })) });
   const toolOf = (agent: ReturnType<typeof agentOf>) => {
     const gate = (call: Parameters<typeof decide>[0]['call']) => decide({ policy, agent, servers, call, agentName: 'ops-chat' });
-    const t = sshTools({ agent, servers, gate, runner: fakeRunner().runner, key: () => '', redact: makeRedactor(), store: new SqliteStateStore(':memory:'), workspace: 'acme', actor: 'x', usedFor: 'x' })[0]!;
+    const t = sshTools({ agent, servers, gate, runner: fakeRunner().runner, key: () => '', redact: makeRedactor(), store: memState(), workspace: 'acme', actor: 'x', usedFor: 'x' })[0]!;
     return { t, check: (i: Record<string, string>) => { const c = t.toCall!(i)!; return { call: c, d: gate(c) }; } };
   };
   const argv = '["uptime"]';
@@ -333,8 +379,8 @@ describe('ssh over the API', () => {
     const tokens = new ApiTokens(join(dir, 't.json'));
     const lead = tokens.add('platform-lead');
     const anna = tokens.add('anna');
-    const db = new DatabaseSync(':memory:');
-    const connections = new ConnectionService({ connections: new ConnectionStore(db, 'acme', () => Buffer.alloc(32, 3)), store: w.store, workspace: 'acme', catalogue: () => w.cat });
+    const db = memConfig();
+    const connections = new ConnectionService({ connections: connectionStoreFor(db, 'acme', () => Buffer.alloc(32, 3)), store: w.store, workspace: 'acme', catalogue: () => w.cat });
     const { Operator } = await import('../src/index.js');
     const op = new Operator({ store: w.store, catalogue: w.cat, model: w.model, workspace: 'acme' });
     const api = new ApiServer({ store: w.store, operator: op, catalogue: w.cat, workspace: 'acme', tokens, chat: w.chat, connections, sshRunner: w.runner, sshEgress: '192.0.2.10' });

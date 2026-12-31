@@ -65,7 +65,7 @@ Check: `dop local admin doctor`. Every line is `ok` or says what to do; `solo` s
 ## 5. Sign in and connect your access
 
 1. Open http://127.0.0.1:8770 and sign in: your name and the 6 digits from the authenticator.
-2. **Connections → Found on this machine**: what dop found, by group (clouds, Kubernetes, code hosting, trackers,
+2. **Connections → Add → Suggested from this machine**: what dop found, by group (clouds, Kubernetes, code hosting, trackers,
    SSH, registries, Claude Code MCP servers).
 3. Tick what you want → **Propose**. Safe items are ticked already. Admin-looking items are not: dop suggests a
    read-only one instead.
@@ -152,6 +152,24 @@ says it plainly: *native: dop core can read your home folder; only signed-in sou
 as another user or in Podman, an [encrypted credentials file](cli-credentials.md#an-encrypted-credentials-file) or
 your own [helper](cli-credentials.md#a-keep-as-a-reference-your-own-helper).
 
+### The store
+
+A dop of `dop local up`, with containers or `--native`, keeps its whole state (tasks, audit, knowledge, resources,
+people, stored connections) in its embedded store and makes a [backup every
+day](backup.md#the-embedded-store-a-backup-every-day).
+
+- **A dop from before this kept its state in SQLite. It starts empty**: nothing is moved, `dop local up` says so once, and
+  the old files stay as they are.
+- The key of the stored connections is a file of its own, outside the store and its backups: keep a copy of it.
+- Commands work while core runs: core does them itself, over a socket only you can open (`.core.sock` in the data
+  folder). That is `dop local admin api …`, `… doctor` and `… config …`, and `dop source token …`, `connection …`,
+  `operators …`, `findings …` and `task new`. What they save is in force at once. The other `dop task` commands that
+  change a task (`approve`, `retry`, `run`…) need core stopped with this store; the dashboard does the same things.
+- Renaming a profile: the new name in the Workspace, the old one in `spec.aliases`, start core again.
+  A copy of the store from before is kept in the backup folder, or in the profile's folder without one:
+  `<old>-before-rename-<new>-<time>`. Delete it once the renamed profile is checked.
+- A dop older than this feature cannot open it: `dop local update` keeps a backup, but do not go back to 1.8.0.
+
 ### Local folders
 
 ```sh
@@ -159,7 +177,7 @@ dop local up --native --workspace-dir ~/src/infra --workspace-dir ~/notes:rw
 ```
 
 Each folder is in every worker at `/work/local/<name>`, **read-only** unless you give `:rw` or tick **read-write** on
-Connections → Repositories (only for the folders the command line gave, the same rule as git repositories). In the
+Connections → Code & repositories (only for the folders the command line gave, the same rule as git repositories). In the
 worker the files are yours: Podman runs it with `--userns=keep-id` and relabels for SELinux (`:z`), Docker with
 `--user <your uid>:<your gid>`. dop refuses the home folder itself (see `--whole-home` below), a folder above it, a
 folder of another user, and anything outside your home folder unless you give `--outside-home`. A startup file inside

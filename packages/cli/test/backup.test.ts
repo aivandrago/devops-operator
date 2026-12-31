@@ -1,10 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CONFIG_SCHEMA, ConfigStore, STATE_SCHEMA, SqliteStateStore } from '@devops-operator/state';
+import { loadKurwa, openProfileConfig, ROW_PREFIX, STATE_SCHEMA } from '@devops-operator/state';
 import { run } from '../src/main.js';
+import { stateIn } from '../../state/test/stores.js';
 
 async function cli(...argv: string[]) {
   const out: string[] = [];
@@ -14,47 +15,48 @@ async function cli(...argv: string[]) {
 }
 
 function seed(data: string) {
-  const s = new SqliteStateStore(join(data, 'acme/state.db'));
+  const s = stateIn(data);
   s.audit({ actor: 'dana', kind: 'backup-test' });
   s.close();
-  const c = new ConfigStore(join(data, 'acme/config.db'));
+  const c = openProfileConfig(data, 'acme');
   c.setMeta('imported', 'yes');
   c.close();
-  writeFileSync(join(data, 'acme/api-users.json'), '{"users":[{"name":"dana"}]}\n', { mode: 0o600 });
+  writeFileSync(join(data, 'acme/notes.json'), '{"by":"dana"}\n', { mode: 0o600 });
   writeFileSync(join(data, 'profiles.json'), '{"profiles":[]}\n', { mode: 0o600 });
 }
 
 describe('backup and restore', () => {
-  it('round-trips the data folder without the store key', async () => {
+  it('round-trips the data folder without the store key; old SQLite files are left out and named', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-bk-'));
     const data = join(dir, 'data');
     seed(data);
+    writeFileSync(join(data, 'acme/state.db'), 'old'); writeFileSync(join(data, 'acme/config.before-rename-a-b.db'), 'old');
     const file = join(dir, 'b.tar.gz');
     const b = await cli('backup', '--data', data, '--out', file);
     expect(b).toMatchObject({ code: 0 });
-    expect(b.out).toContain('2 database(s), 2 other file(s), without the store key');
+    expect(b.out).toMatch(/1 store\(s\) \(\d+ records, every chain verified\), 2 other file\(s\), without the store key/);
+    expect(b.out).toMatch(/left out: acme\/config\.before-rename-a-b\.db, acme\/state\.db/);
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    // core still running: a -wal file in use
-    writeFileSync(join(data, 'acme/state.db-wal'), 'x');
-    expect((await cli('restore', file, '--data', data)).err).toContain('stop it first');
-    rmSync(join(data, 'acme/state.db-wal'));
     // lost data, then the restore
     rmSync(join(data, 'acme'), { recursive: true });
     writeFileSync(join(data, 'junk.txt'), 'x');
     const r = await cli('restore', file, '--data', data);
     expect(r).toMatchObject({ code: 0 });
-    expect(r.out).toContain('restored 2 database(s) and 2 other file(s)');
-    const s = new SqliteStateStore(join(data, 'acme/state.db'));
-    expect(s.verifyAudit().ok).toBe(true);
+    expect(r.out).toContain('restored 1 store(s) and 2 other file(s)');
+    expect(existsSync(join(data, 'acme/state.db'))).toBe(false);
+    const s = stateIn(data);
+    expect(s.verifyAudit()).toMatchObject({ ok: true, rows: 1 });
     s.close();
-    expect(new ConfigStore(join(data, 'acme/config.db')).meta('imported')).toBe('yes');
-    expect(readFileSync(join(data, 'acme/api-users.json'), 'utf8')).toContain('dana');
+    const c = openProfileConfig(data, 'acme');
+    expect(c.meta('imported')).toBe('yes');
+    c.close();
+    expect(readFileSync(join(data, 'acme/notes.json'), 'utf8')).toContain('dana');
     // what was there before is kept aside, not deleted
     const aside = readdirSync(data).find((n) => n.startsWith('.before-restore-'))!;
     expect(existsSync(join(data, aside, 'junk.txt'))).toBe(true);
     expect(existsSync(join(data, 'junk.txt'))).toBe(false);
     // a second backup leaves the set-aside folder out
-    expect((await cli('backup', '--data', data, '--out', join(dir, 'c.tar.gz'))).out).toContain('2 database(s), 2 other file(s)');
+    expect((await cli('backup', '--data', data, '--out', join(dir, 'c.tar.gz'))).out).toMatch(/1 store\(s\) .* 2 other file\(s\)/);
   });
 
   it('carries the store key only when asked, and writes it only where none exists', async () => {
@@ -75,13 +77,14 @@ describe('backup and restore', () => {
     expect(readFileSync(key, 'utf8').trim()).toBe(Buffer.alloc(32, 7).toString('base64'));
   });
 
-  it('refuses a backup of a newer version, and refuses to write the backup into the data folder', async () => {
+  it('refuses, replacing nothing, a backup of a newer version and one whose data is only in SQLite; never writes into the data folder', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-bk-'));
     const data = join(dir, 'data');
     seed(data);
-    const raw = new DatabaseSync(join(data, 'acme/state.db'));
-    raw.exec(`PRAGMA user_version = ${STATE_SCHEMA + 1}`);
-    raw.close();
+    const kurwa = loadKurwa().Store.open(join(data, 'acme/kurwa'), { durability: 'always' });
+    const meta = JSON.parse(kurwa.get(`${ROW_PREFIX.rows}.m`, 1)!.body) as Record<string, unknown>;
+    kurwa.put(`${ROW_PREFIX.rows}.m`, [{ id: 1, body: JSON.stringify({ ...meta, userVersion: STATE_SCHEMA + 1 }) }]);
+    kurwa.close();
     expect((await cli('backup', '--data', data, '--out', join(data, 'x.tar.gz'))).code).toBe(2);
     expect((await cli('backup', '--data', data, '--out', join(dir, 'n.tar.gz'))).code).toBe(0);
     const other = join(dir, 'other');
@@ -89,36 +92,14 @@ describe('backup and restore', () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain('newer version');
     expect(readdirSync(other).filter((n) => !n.startsWith('.'))).toEqual([]);
-  });
-});
-
-describe('a newer database', () => {
-  it('is refused by an older build, state and config alike, with both versions named', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dop-down-'));
-    const s = new SqliteStateStore(join(dir, 'state.db'));
-    s.close();
-    const raw = new DatabaseSync(join(dir, 'state.db'));
-    raw.exec(`PRAGMA user_version = ${STATE_SCHEMA + 3}`);
-    raw.close();
-    expect(() => new SqliteStateStore(join(dir, 'state.db'))).toThrow(new RegExp(`state schema ${STATE_SCHEMA + 3}; this build knows up to ${STATE_SCHEMA}`));
-    const c = new ConfigStore(join(dir, 'config.db'));
-    expect(c.meta('schema')).toBe(String(CONFIG_SCHEMA));
-    c.setMeta('schema', String(CONFIG_SCHEMA + 1));
-    c.close();
-    expect(() => new ConfigStore(join(dir, 'config.db'))).toThrow(/newer version of devops-operator \(config schema 2/);
-  });
-
-  it('is not written to when refused: a copy in rollback-journal mode keeps every byte', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dop-down-'));
-    const s = new SqliteStateStore(join(dir, 'live.db'));
-    s.db.exec(`VACUUM INTO '${join(dir, 'state.db')}'`);
-    s.close();
-    const raw = new DatabaseSync(join(dir, 'state.db'));
-    raw.exec(`PRAGMA user_version = ${STATE_SCHEMA + 1}`);
-    raw.close();
-    const before = readFileSync(join(dir, 'state.db'));
-    expect(() => new SqliteStateStore(join(dir, 'state.db'))).toThrow(/newer version/);
-    expect(readFileSync(join(dir, 'state.db')).equals(before)).toBe(true);
+    // made by a version that kept its data in SQLite
+    const old = join(dir, 'old'); mkdirSync(join(old, 'data/acme'), { recursive: true });
+    writeFileSync(join(old, 'data/acme/state.db'), 'x');
+    writeFileSync(join(old, 'manifest.json'), JSON.stringify({ format: 1, createdAt: 'then', build: { version: '1.8.0', commit: '', date: '' }, databases: [{ file: 'acme/state.db', kind: 'state', schema: 28 }], files: [], includesKey: false }));
+    execFileSync('tar', ['-czf', join(dir, 'old.tar.gz'), '-C', old, 'manifest.json', 'data']);
+    const o = await cli('restore', join(dir, 'old.tar.gz'), '--data', other);
+    expect(o).toMatchObject({ code: 2, err: expect.stringMatching(/kept its data in SQLite \(1\.8\.0\)/) });
+    expect(readdirSync(other).filter((n) => !n.startsWith('.'))).toEqual([]);
   });
 });
 

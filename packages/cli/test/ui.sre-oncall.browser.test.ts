@@ -48,6 +48,8 @@ async function sreWorld() {
   const out: string[] = [];
   await run(['api', 'user', 'add', 'anna', '--roles', 'platform-lead', ...common], { out: (s) => out.push(s), err: () => undefined });
   const secret = /secret=([A-Z2-7]+)/.exec(out.join('\n'))![1]!;
+  // a second person: the escalation editor suggests both (GET /api/oncall people)
+  await run(['api', 'user', 'add', 'bob', '--roles', 'dev', ...common], { out: () => undefined, err: () => undefined });
   const ac = new AbortController();
   let done!: Promise<number>;
   const said: string[] = [];
@@ -142,6 +144,9 @@ describe.runIf(!!PW)('SRE on call: the template and agent schedules', () => {
       expect(await page.getAttribute('[data-sc-now]', 'data-sc-now')).toBe('on');
       expect(await page.textContent('[data-sc-summary]')).toBe('Mon–Sun all day');
       expect(await page.isDisabled('[data-sc-save]')).toBe(true);
+      // who it pages: the people of the profile are suggested (the datalist fills from GET /api/oncall)
+      await page.waitForFunction(() => document.querySelectorAll('#sc-people option').length >= 2);
+      expect(await page.$$eval('#sc-people option', (xs) => xs.map((x) => (x as HTMLOptionElement).value))).toEqual(['anna', 'bob']);
       await page.click('[data-sc-cell="mon-8"]');
       expect(await page.getAttribute('[data-sc-cell="mon-8"]', 'aria-pressed')).toBe('false');
       expect(await page.textContent('[data-sc-summary]')).toContain('Mon 00:00–08:00');

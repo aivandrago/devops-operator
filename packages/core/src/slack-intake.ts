@@ -13,7 +13,8 @@ import type { Ask, StateStore } from '@devops-operator/state';
 import type { Intake } from '@devops-operator/resources';
 import type { SlackWeb } from './slack.js';
 import { sift, type Verdict } from './slack-filter.js';
-import { isStopReply } from './slack.js';
+import { EVENT, isStopReply } from './slack.js';
+import type { SlackFile } from './slack-files.js';
 
 export interface SlackMessage {
   channel: string;
@@ -24,6 +25,10 @@ export interface SlackMessage {
   text?: string;
   ts: string;
   thread_ts?: string;
+  /** Files posted with the message (subtype file_share): kept for its task by slack-files.ts. */
+  files?: SlackFile[];
+  /** Message metadata: dop's own messages carry its event type (also those a person sent from dop as themselves). */
+  metadata?: { event_type?: string };
 }
 
 export interface SlackClassifier {
@@ -47,8 +52,10 @@ export interface SlackIntakeOptions {
   workspace: string;
   spec: Intake['spec'];
   botUserId: string;
-  /** Threads of tasks this core posted (SlackThreads.taskOfThread). */
-  taskOfThread?: (ts: string) => string | undefined;
+  /** Threads of tasks: carded by this core, or where someone named the task (SlackThreads.taskOfThread). */
+  taskOfThread?: (ts: string, channel: string) => string | undefined;
+  /** A message names an open task outside any task's thread: its thread becomes the task's, unless the task has one. */
+  bindThread?: (task: string, channel: string, thread: string, by: string) => void;
   /** Open tasks, for ticket keys in text and the classifier. */
   openTasks: () => { key: string; title: string }[];
   /** Without it only mentions, DMs and ticket keys count. */
@@ -56,6 +63,8 @@ export interface SlackIntakeOptions {
   threshold?: number;
   /** Settings → Operators: while this returns false nothing is read (the Intake is off). */
   enabled?: () => boolean;
+  /** A message a person sent from dop with their own Slack sign-in, pushed back by Slack: dop's own, not new input. */
+  ownPost?: (m: SlackMessage) => boolean;
 }
 
 export interface WatchedChannel { id: string; name: string }
@@ -110,9 +119,15 @@ export class SlackIntake {
 
   async route(m: SlackMessage): Promise<Route> {
     if (this.o.enabled && !this.o.enabled()) return { kind: 'ignored', why: 'the Slack intake is off' };
-    if (m.subtype && m.subtype !== 'thread_broadcast') return { kind: 'ignored', why: `subtype ${m.subtype}` };
+    if (m.subtype && m.subtype !== 'thread_broadcast' && m.subtype !== 'file_share') return { kind: 'ignored', why: `subtype ${m.subtype}` };
     if (m.bot_id || !m.user || m.user === this.o.botUserId) return { kind: 'ignored', why: 'from a bot' };
-    const text = m.text ?? '';
+    // sent from dop under a person's own name (My sign-ins): its metadata, or the post dop is making right now
+    // (the expected post is taken either way: it is this message)
+    const expected = this.o.ownPost?.(m) ?? false;
+    if (m.metadata?.event_type === EVENT || expected) { this.o.store.markSeen('slack', `${m.channel}:${m.ts}`); return { kind: 'ignored', why: 'sent from dop' }; }
+    // a file posted with the message is named in its text (the task's model reads it): the file itself is slack-files.ts's
+    const names = (m.files ?? []).filter((f) => f?.id && f.mode !== 'tombstone').map((f) => f.name || f.title || f.id);
+    const text = [m.text ?? '', names.length ? `[files: ${names.join(', ')}]` : ''].filter(Boolean).join('\n');
     const dm = m.channel_type === 'im';
     if (!dm && !this.channels.has(m.channel)) return { kind: 'ignored', why: 'not a watched channel' };
     if (!this.o.store.markSeen('slack', `${m.channel}:${m.ts}`)) return { kind: 'duplicate' };
@@ -120,13 +135,15 @@ export class SlackIntake {
 
     // 1. an open task: its thread, or its key in the text
     const thread = m.thread_ts ?? m.ts;
-    const viaThread = m.thread_ts ? this.o.taskOfThread?.(m.thread_ts) : undefined;
+    const viaThread = m.thread_ts ? this.o.taskOfThread?.(m.thread_ts, m.channel) : undefined;
     const open = this.o.openTasks();
     const viaKey = viaThread ? undefined : open.find((t) => new RegExp(`(^|[^A-Z0-9-])${t.key}(?![0-9])`).test(text))?.key;
     const task = viaThread ?? viaKey;
     if (task) {
       if (viaThread && isStopReply(text)) return { kind: 'stop', task, by: `slack:${m.user}` };
       this.o.store.audit({ task, actor: `slack:${m.user}`, kind: 'slack.context', data: { channel: m.channel, ts: m.ts, thread, text: text.slice(0, 2000) } });
+      // the conversation the task came up in is its thread from now on: later replies there need no key
+      if (viaKey && !this.o.taskOfThread?.(thread, m.channel)) this.o.bindThread?.(viaKey, m.channel, thread, `slack:${m.user}`);
       return { kind: 'context', task, by: viaThread ? 'thread' : 'key' };
     }
 

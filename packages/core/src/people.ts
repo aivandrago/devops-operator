@@ -1,5 +1,5 @@
 /**
- * People who sign in with a one-time code (SPEC §11), kept in the profile's store (PeopleStore: config.db, seeds
+ * People who sign in with a one-time code (SPEC §11), kept in the profile's store (PeopleStore: seeds
  * encrypted with the key of the credential store). It answers like the older file (ApiUsers) for the sign-in check,
  * and adds what the People page does: roles, an e-mail, and one-time invite links.
  *

@@ -70,7 +70,7 @@ const WORK = [
 
 /** Sample jobs over the real ones; our own development; an approval of a real job in Needs you; the connection test. */
 async function sample(page: Page) {
-  await page.route('**/api/tasks', safeRoute(async (r) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     const res = await r.fetch();
     await r.fulfill({ response: res, json: [...(await res.json() as unknown[]), ...SAMPLE_TASKS.map((t) => ({ workspace: 'acme', ...t }))] });
@@ -179,7 +179,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page);
     await page.goto(`${w.url}/`);
-    // the list beside the session (#inbox/jobs opens the expanded list until the person folds it: ui.jobs-wide)
+    // the list beside the session (#inbox/tasks opens the expanded list until the person folds it: ui.jobs-wide)
     await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.removeItem('dop-jobs-f'); localStorage.setItem('dop-jobs-fold', '1'); });
     await signIn(page, w.url, w.token);
     return page;
@@ -188,13 +188,13 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
   it('three tabs, Needs you first and default while something waits; the old tabs land where their content is now', async () => {
     const page = await fresh();
     await page.waitForSelector('[data-itab=needs][aria-selected=true]');
-    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
+    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'tasks']);
     // Needs you is amber with its count (the approval of OPS-120)
     expect(await page.getAttribute('[data-itab=needs]', 'class')).toContain('hot');
     expect(Number(await page.textContent('[data-itab=needs] [data-need-count]'))).toBeGreaterThanOrEqual(1);
     // not folded: an old address with a filter lands on the list beside the session with that filter, one without on the expanded list
     await page.evaluate(() => localStorage.removeItem('dop-jobs-fold'));
-    for (const [old, to, f] of [['#inbox/overview', '#inbox/jobs?wide', null], ['#inbox/work', '#inbox/jobs', 'ours'], ['#inbox/today', '#inbox/jobs', 'all'], ['#inbox/tasks', '#inbox/jobs', 'all'], ['#inbox/decisions', '#inbox/needs', null], ['#tasks', '#inbox/jobs', 'all'], ['#day', '#inbox/jobs', 'all'], ['#sources/jobs', '#inbox/jobs?wide', null]] as const) {
+    for (const [old, to, f] of [['#inbox/overview', '#inbox/tasks?wide', null], ['#inbox/work', '#inbox/tasks', 'ours'], ['#inbox/today', '#inbox/tasks', 'all'], ['#inbox/jobs', '#inbox/tasks?wide', null], ['#inbox/decisions', '#inbox/needs', null], ['#tasks', '#inbox/tasks', 'all'], ['#day', '#inbox/tasks', 'all'], ['#sources/jobs', '#inbox/tasks?wide', null]] as const) {
       await page.goto(`${w.url}/#settings/infrastructure/servers`);
       await page.goto(`${w.url}/${old}`);
       await page.waitForFunction((x) => location.hash === x, to, { timeout: 10_000 }).catch(async () => { throw new Error(`${old} landed on ${await page.evaluate(() => location.hash)}, not ${to}`); });
@@ -207,9 +207,34 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     await page.close();
   }, 120_000);
 
+  it('Jobs is Tasks: the tab and its crumbs say Tasks; every old #inbox/jobs address lands on #inbox/tasks, its parts and query kept', async () => {
+    const page = await fresh();
+    await page.waitForSelector('[data-itab=tasks]');
+    expect((await page.textContent('[data-itab=tasks]'))!.trim()).toMatch(/^Tasks/);
+    expect(await page.getAttribute('[data-itab=tasks]', 'href')).toMatch(/^#inbox\/tasks/);
+    for (const [old, to, ready] of [
+      ['#inbox/jobs/PLAT-7', '#inbox/tasks/PLAT-7', '[data-job-detail="PLAT-7"]'],
+      ['#inbox/jobs/PLAT-7/context', '#inbox/tasks/PLAT-7/context', '[data-job-view=context][aria-current=page]'],
+      ['#inbox/jobs?wide&f=running&q=api', '#inbox/tasks?wide&f=running&q=api', '[data-jobs-wide]'],
+      ['#/inbox/jobs?view=timeline&period=7d', '#inbox/tasks?view=timeline&period=7d', '[data-jobs-view=timeline][aria-pressed=true]'],
+    ] as const) {
+      await page.goto(`${w.url}/#settings/infrastructure/servers`);
+      await page.goto(`${w.url}/${old}`);
+      await page.waitForFunction((x) => location.hash === x, to, { timeout: 10_000 }).catch(async () => { throw new Error(`${old} landed on ${await page.evaluate(() => location.hash)}, not ${to}`); });
+      await page.waitForSelector(ready);
+      expect(await page.getAttribute('[data-itab=tasks]', 'aria-selected'), old).toBe('true');
+    }
+    // the session's way up and the task page's crumb say Tasks
+    await page.goto(`${w.url}/#task/PLAT-7`);
+    await page.waitForSelector('[data-task-back]');
+    expect((await page.textContent('[data-task-back]'))!.trim()).toBe('Tasks');
+    expect(await page.getAttribute('[data-task-back]', 'href')).toBe('#inbox/tasks/PLAT-7');
+    await page.close();
+  }, 120_000);
+
   it('Jobs: waits for you, then running, then done today; filters, the Done period, search, j/k; a pick opens its session and its chat', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-jobs-list] [data-job-row="acme/api#41"]');
     // Today (the default): no job that ended before today
     const order = await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => [x.getAttribute('data-job-row'), x.getAttribute('data-jg')]));
@@ -250,11 +275,11 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     await page.keyboard.press('k');
     expect(await page.evaluate(() => document.activeElement?.getAttribute('data-job-row'))).toBe(first);
     await page.keyboard.press('Enter');
-    await page.waitForFunction((x) => decodeURIComponent(location.hash) === `#inbox/jobs/${x}`, first);
+    await page.waitForFunction((x) => decodeURIComponent(location.hash) === `#inbox/tasks/${x}`, first);
     await page.waitForSelector(`[data-job-detail="${first}"]`);
     // PLAT-7: the session says what it waits for; the chat column is the job's chat with the question to answer
     await page.click('[data-job-row="PLAT-7"] .nti');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs/PLAT-7');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks/PLAT-7');
     await page.waitForSelector('[data-job-detail="PLAT-7"] [data-job-asked]');
     expect(await page.getAttribute('[data-job-row="PLAT-7"]', 'aria-current')).toBe('true');
     // one line in the session (the questions themselves only in the answer card of the chat); a timeline, no empty screen
@@ -287,7 +312,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
   it('chat: /access gives a card (level, how, status, Test connection) whose Propose makes a proposal approved right there; words never grant', async () => {
     const page = await fresh();
     // in a job's chat (PLAT-7, a real task here)
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-7`);
     await page.waitForSelector('[data-job-detail="PLAT-7"]');
     await page.waitForFunction(() => document.querySelector('[data-chattitle]')?.textContent?.startsWith('PLAT-7'));
     await say(page, '/access github.com/acme/api');
@@ -346,7 +371,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
 
   it('a job that had no access shows the access card in its chat instead of failing', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-8`);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-8`);
     await page.waitForSelector('[data-job-detail="PLAT-8"] [data-job-access]');
     expect(await page.textContent('[data-job-access]')).toContain('ssh-bastion');
     const card = '[data-chatpanel] [data-chat-notes] [data-access-card="server:bastion.acme.internal"]';
@@ -360,7 +385,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     await page.goto(`${w.url}/#inbox/needs`);
     await page.waitForSelector('[data-needs-top] [data-job-link="OPS-120"]');
     await page.click('[data-needs-top] [data-job-link="OPS-120"]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs/OPS-120');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks/OPS-120');
     await page.waitForSelector('[data-job-detail="OPS-120"] [data-job-needs] [data-approve="OPS-120/restart"]');
     // the decided ones: a fold at the bottom of Needs you with the filters and search of the old Decisions tab
     await page.goto(`${w.url}/#inbox/needs`);
@@ -376,9 +401,9 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     // the old History lands on Done in Jobs: ended jobs and our ended work, each opens its job
     await page.goto(`${w.url}/#inbox/history`);
     await page.waitForSelector('[data-job-row="OPS-121"]');
-    expect(await page.getAttribute('[data-job-row="work-32"] .nti', 'href')).toBe('#inbox/jobs/work-32');
+    expect(await page.getAttribute('[data-job-row="work-32"] .nti', 'href')).toBe('#inbox/tasks/work-32');
     await page.click('[data-job-row="OPS-121"] .nti');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs/OPS-121');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks/OPS-121');
     // the summary line: one slim line, the tiles fold under Numbers; the jobs tile opens Jobs
     await page.waitForSelector('[data-istrip=folded] [data-ist=jobs]');
     expect(await page.isVisible('.ctl [data-kpi=jobs]')).toBe(false);
@@ -393,14 +418,14 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
     // the task page goes back to its job
     await page.goto(`${w.url}/#task/PLAT-7`);
     await page.waitForSelector('[data-task-back]');
-    expect(await page.getAttribute('[data-task-back]', 'href')).toBe('#inbox/jobs/PLAT-7');
+    expect(await page.getAttribute('[data-task-back]', 'href')).toBe('#inbox/tasks/PLAT-7');
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);
 
   it('on a phone: the list, then the session full-screen with Back', async () => {
     const page = await fresh(390, 844);
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-job-row="PLAT-7"]');
     expect(await page.isVisible('[data-jobs-list]')).toBe(true);
     expect(await page.isVisible('[data-job-detail]')).toBe(false);
@@ -422,12 +447,12 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
       await page.waitForSelector('[data-chatpanel].open', { state: 'detached' });
     }
     await page.click('[data-job-back]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-jobs-list] [data-job-row]');
     expect(await page.isVisible('[data-job-detail]')).toBe(false);
     // an access card in the chat on a phone
     if (SHOTS) {
-      await page.goto(`${w.url}/#inbox/jobs/PLAT-8`);
+      await page.goto(`${w.url}/#inbox/tasks/PLAT-8`);
       await page.waitForSelector('[data-job-detail="PLAT-8"]');
       if (await sheet.isVisible().catch(() => false)) await sheet.click();
       await page.waitForSelector('[data-chatpanel] [data-access-card] [data-access-status]');
@@ -435,7 +460,7 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
       await page.waitForTimeout(250);
       await page.screenshot({ path: join(SHOTS, 'chat-access-card-390-dusk.png') });
     }
-    expect(await hash(page)).toMatch(/^#inbox\/jobs/);
+    expect(await hash(page)).toMatch(/^#inbox\/tasks/);
     await page.close();
   }, 120_000);
 
@@ -445,8 +470,8 @@ describe.skipIf(!PW)('Inbox → Jobs', () => {
       const page = await fresh(width, height);
       for (const theme of ['light', 'dark']) {
         await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
-        for (const [hsh, ready] of [['#inbox/jobs/PLAT-7', '[data-job-detail="PLAT-7"] [data-job-timeline], [data-job-detail="PLAT-7"] [data-job-asked]'], ['#inbox/jobs/PLAT-8', '[data-chat-notes] [data-access-card] [data-access-status]'], ['#inbox/jobs', '[data-jobs-list] [data-job-row]'],
-          ['#inbox/needs', '[data-needs-top]'], ['#inbox/jobs?wide&f=done&p=14d', '[data-job-row="OPS-99"], [data-jgroup=done]']] as const) {
+        for (const [hsh, ready] of [['#inbox/tasks/PLAT-7', '[data-job-detail="PLAT-7"] [data-job-timeline], [data-job-detail="PLAT-7"] [data-job-asked]'], ['#inbox/tasks/PLAT-8', '[data-chat-notes] [data-access-card] [data-access-status]'], ['#inbox/tasks', '[data-jobs-list] [data-job-row]'],
+          ['#inbox/needs', '[data-needs-top]'], ['#inbox/tasks?wide&f=done&p=14d', '[data-job-row="OPS-99"], [data-jgroup=done]']] as const) {
           await page.goto(`${w.url}/#settings/infrastructure/servers`);
           await page.goto(`${w.url}/${hsh}`);
           await page.waitForSelector(ready, { state: 'attached', timeout: 15_000 });

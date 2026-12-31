@@ -123,7 +123,7 @@ export class SlackJudge {
     const tasks = [...new Map(b.flatMap((w) => w.related).map((t) => [t.key, t])).values()];
     try {
       const r = await this.o.model.structured<{ answers: { n: number; kind: 'ask' | 'task' | 'none'; task?: string; score: number }[] }>({
-        role: 'triage', use: 'slack-sort', model: this.o.modelId(), system: SYSTEM, schema: SCHEMA, maxBudgetUsd: 0.05,
+        role: 'triage', use: 'slack-sort', model: this.o.modelId(), system: SYSTEM, schema: SCHEMA, maxBudgetUsd: 0.1,
         prompt: [
           tasks.length ? `Open tickets:\n${tasks.map((t) => `- ${t.key}: ${t.title.slice(0, 120)}`).join('\n')}` : 'No open ticket shares words with these messages.',
           ...b.map((w, i) => `<message n="${i + 1}">\n${plain(w.text).slice(0, 500).replaceAll('<', '‹')}\n</message>`),

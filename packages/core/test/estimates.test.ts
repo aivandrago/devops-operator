@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, TASK_TIMES_FROM, type TaskState, type TaskTimes } from '@devops-operator/state';
+import { type TaskState, type TaskTimes } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, Estimates, Operator, ScriptedModel, biasOf, confidenceOf, durText, estimate, estimateAccuracy, etaText, etaView, move, quantile, remainingOf, withoutOutliers, sampleOf,
 } from '../src/index.js';
@@ -161,7 +162,7 @@ describe('the estimator', () => {
 describe('time per state in the store', () => {
   it('adds up the time of each state as the task moves; Done ends it; the estimate is kept beside it', () => {
     let now = 1_000_000;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     store.upsertTask({ key: 'A-1', workspace: 'acme', title: 'x', state: 'New' });
     now += 2 * MIN; move(store, 'A-1', 'Triaged', 'core', 't');
     now += 3 * MIN; move(store, 'A-1', 'Planned', 'core', 'p');
@@ -178,23 +179,6 @@ describe('time per state in the store', () => {
     expect(store.getTaskTimes('A-1')!.outcome).toBe('Done');
     expect(store.taskTimes({ workspace: 'acme', ended: true }).map((x) => x.task)).toEqual(['A-1']);
     expect(store.taskTimes({ workspace: 'other' })).toEqual([]);
-  });
-
-  it('fills the times of the tasks there are from the audit once, when the table comes', () => {
-    let now = 1_000_000;
-    const dir = mkdtempSync(join(tmpdir(), 'dop-eta-mig-'));
-    const s1 = new SqliteStateStore(join(dir, 'state.db'), { now: () => now });
-    s1.upsertTask({ key: 'A-1', workspace: 'acme', title: 'x', state: 'New' });
-    now += 2 * MIN; move(s1, 'A-1', 'Triaged', 'core', 't');
-    now += 4 * MIN; move(s1, 'A-1', 'Failed', 'core', 'stopped by lee: no');
-    s1.db.exec('DROP TABLE task_times');
-    s1.db.exec(`PRAGMA user_version = ${TASK_TIMES_FROM}`);
-    s1.db.close();
-    const s2 = new SqliteStateStore(join(dir, 'state.db'), { now: () => now });
-    const t = s2.getTaskTimes('A-1')!;
-    expect(t.ms).toEqual({ New: 2 * MIN, Triaged: 4 * MIN });
-    expect(t.outcome).toBe('Failed');
-    s2.db.close();
   });
 });
 
@@ -218,7 +202,7 @@ describe('estimates on tasks and in the API', () => {
   it('records the estimate when a task starts (the playbook\'s own until it has runs) and serves it on /api/tasks, /api/tasks/:id and the accuracy', async () => {
     let now = Date.parse('2026-12-22T10:00:00Z');
     const c = cat(25);
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const op = new Operator({ store, catalogue: c, model: new ScriptedModel({ structured: {} }), workspace: 'acme', owner: 't', now: () => now } as ConstructorParameters<typeof Operator>[0]);
     // three finished tasks of another playbook: the profile's own history
     for (let i = 0; i < 3; i++) {
@@ -267,7 +251,7 @@ describe('estimates on tasks and in the API', () => {
 
   it('a ticket at intake gets an estimate from every task, replaced by its playbook\'s once triage chose one', () => {
     let now = 1_000_000;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     for (let i = 0; i < 4; i++) {
       store.upsertTask({ key: `D-${i}`, workspace: 'acme', title: 'd', state: 'New', playbook: 'p6' });
       now += 10 * MIN; move(store, `D-${i}`, 'Triaged', 'core', 't'); move(store, `D-${i}`, 'Planned', 'core', 'p'); move(store, `D-${i}`, 'Executing', 'core', 'e'); move(store, `D-${i}`, 'Verifying', 'core', 'v'); move(store, `D-${i}`, 'Done', 'core', 'd');

@@ -5,7 +5,7 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   EgressProxy, Operator, ScriptedModel, WorkerPool, alwaysBlocked, diagnose, hostMatches, makeRedactor, patternCovered, taskEgress,
   type ContainerSpec, type DockerPort, type EgressDenial, type ExecRequest,
@@ -116,7 +116,7 @@ describe('egress proxy (local)', () => {
 
 describe('a refused host is in the task\'s audit', () => {
   it('records egress.denied for its own workspace only', () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const op = new Operator({ store, catalogue: loadCatalogue(EXAMPLES), model: new ScriptedModel({}), workspace: 'acme' });
     op.recordEgressDenial({ task: 'PLAT-1', workspace: 'acme', host: 'pypi.org', port: 443, why: "pypi.org is not in the task's egress allow-list" });
     op.recordEgressDenial({ task: 'G-1', workspace: 'globex', host: 'x.org', port: 443, why: 'no' });

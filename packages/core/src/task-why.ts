@@ -24,7 +24,7 @@ export type WaitingOn = 'person' | 'dop' | 'external' | 'nothing';
 /** A button of the banner: a dashboard address, or the API call it makes (POST), and who may press it. */
 export interface WhyAction {
   id: 'answer' | 'approve' | 'retry' | 'check-again' | 'raise-budget' | 'raise-task-budget' | 'pick-playbook' | 'investigate' | 'grant' | 'approve-fix' | 'rerun-fix'
-    | 'fix' | 'send' | 'source-on' | 'kill-switch' | 'open-session' | 'stop';
+    | 'fix' | 'send' | 'source-on' | 'kill-switch' | 'open-session' | 'stop' | 'resume';
   label: string;
   href: string;
   api?: { method: 'POST'; path: string; body?: Record<string, unknown> };
@@ -157,7 +157,7 @@ export function taskWhy(x: WhyInput): TaskWhy | null {
   if (ENDED.includes(t.state)) return null;
   const k = enc(t.key);
   const taskHref = `#task/${k}`;
-  const sessionHref = `#inbox/jobs/${k}`;
+  const sessionHref = `#inbox/tasks/${k}`;
   const moved = lastOf(x.rows, ['task.state']);
   const movedAt = moved?.at ?? t.updated;
   const movedWhy = String(dataOf<{ reason?: string }>(moved).reason ?? '');
@@ -249,6 +249,15 @@ export function taskWhy(x: WhyInput): TaskWhy | null {
       return out({ waitingOn: 'dop', code: quota ? 'quota' : 'timer', since: waitingStep?.updated ?? movedAt,
         reason: quota ? `step ${step} sleeps until the model's quota window opens (${clip(quota, 100)}); no tokens meanwhile` : `step ${step} sleeps until ${new Date(watch.nextAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`,
         nextAction: null, eta: { at: watch.nextAt, what: 'it resumes by itself' } });
+    }
+    if (watch.kind === 'pause') {
+      // a person paused it (SPEC §5.13): it waits for a person's Resume, never counts as stalled or failed
+      const pausedRow = lastOf(x.rows, ['task.paused']);
+      const by = pausedRow?.actor;
+      return out({ waitingOn: 'person', code: 'paused', since: pausedRow?.at ?? waitingStep?.updated ?? movedAt,
+        reason: `${step === '(the check)' ? 'the check is' : `step ${step} is`} paused${by ? ` by ${by}` : ''}; it goes on when a person resumes it`,
+        nextAction: act({ id: 'resume', label: 'Resume', href: taskHref, api: { method: 'POST', path: `/api/tasks/${k}/resume` }, who: [] }),
+        also: [stop()], eta: { at: watch.deadline, what: 'it goes on by itself then' } });
     }
     if (watch.kind === 'answer') {
       return out({ waitingOn: 'person', code: 'ask', since: waitingStep?.updated ?? movedAt, reason: `step ${step} waits for a person's answer${watch.what ? ` (${clip(watch.what, 120)})` : ''}`,

@@ -213,7 +213,7 @@ describe.runIf(!!PW)('accept all recommended in the browser', () => {
       await page.waitForSelector('[data-second-opinion]');
       // one line, folded: the question card comes first
       expect(await page.textContent('[data-so-summary]')).toBe('Second opinion: 1 disagrees — see ▸Ask the arbiter for all 1');
-      expect(await page.getAttribute('[data-arb-all]', 'title')).toMatch(/^A third opinion on each disagreement that waits\. About \$0\.\d{3} \(at most \$0\.20 a run\)\. It never applies anything itself\.$/);
+      expect(await page.getAttribute('[data-arb-all]', 'title')).toMatch(/^A third opinion on each disagreement that waits\. About \$0\.\d{3} \(at most \$0\.60 a run\)\. It never applies anything itself\.$/);
       expect(await page.textContent('[data-so-see]')).toBe('1 disagrees — see ▸'); // one link
       expect(await page.isHidden('[data-so-card]')).toBe(true);
       await page.click('[data-so-summary] > span');

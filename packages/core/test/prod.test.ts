@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { profileFile } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type Finding } from '@devops-operator/state';
+import { type Finding } from '@devops-operator/state';
 import {
   ApiServer, ApiTokens, Operator, ProdWatch, ScriptedModel, envOfLabels, normEnv, prodSeverity, prodSignals, resolveEnvs,
   type ProdInputs, type Runner,
@@ -123,41 +124,37 @@ describe("dop's own embedded store", () => {
   it('the record mode on the store cluster: a late daily backup warns, a bad one is high; a fresh one clears it; an error says the error alone', () => {
     const own = { clusters: [{ name: 'dop', nodes: [] }], inventories: [{ cluster: 'dop', clusterEnv: 'production' }] };
     const why = 'the last successful backup of the store cluster is 30 h old (a daily backup is expected; a warning after 26 h)';
-    const old = prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop', backup: { why, level: 'late', lastOkAt: T0 - 30 * 3_600_000 } } }), resolveEnvs(inputs(own)), T0);
+    const old = prodSignals(inputs({ ...own, store: { cluster: 'dop', backup: { why, level: 'late', lastOkAt: T0 - 30 * 3_600_000 } } }), resolveEnvs(inputs(own)), T0);
     expect(old).toMatchObject([{ id: 'store:backup', kind: 'store', env: 'production', severity: 'warning', where: 'dop itself', link: '#settings/health', since: T0 - 30 * 3_600_000, fp: String(T0 - 30 * 3_600_000) }]);
     expect(old[0]!.title).toBe(`dop's store cluster: ${why}`);
     expect(old[0]!.title).not.toMatch(/kurwa/i);
     // past the bad threshold: high, a new fingerprint (the bell tells again)
-    expect(prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop', backup: { why: '52 h old', level: 'bad', lastOkAt: T0 - 52 * 3_600_000 } } }), resolveEnvs(inputs(own)), T0))
+    expect(prodSignals(inputs({ ...own, store: { cluster: 'dop', backup: { why: '52 h old', level: 'bad', lastOkAt: T0 - 52 * 3_600_000 } } }), resolveEnvs(inputs(own)), T0))
       .toMatchObject([{ id: 'store:backup', severity: 'high', fp: `${T0 - 52 * 3_600_000}:bad` }]);
     // none at all
-    expect(prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop', backup: { why: 'no backup' } } }), resolveEnvs(inputs(own)), T0)).toMatchObject([{ id: 'store:backup', severity: 'high', fp: 'none:bad' }]);
+    expect(prodSignals(inputs({ ...own, store: { cluster: 'dop', backup: { why: 'no backup' } } }), resolveEnvs(inputs(own)), T0)).toMatchObject([{ id: 'store:backup', severity: 'high', fp: 'none:bad' }]);
     // fresh: no backup field, nothing
-    expect(prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop' } }), resolveEnvs(inputs(own)), T0)).toEqual([]);
+    expect(prodSignals(inputs({ ...own, store: { cluster: 'dop' } }), resolveEnvs(inputs(own)), T0)).toEqual([]);
     // the store failing: the error is the one signal
-    expect(prodSignals(inputs({ ...own, store: { error: 'x', diffs: 0, cluster: 'dop', backup: { why } } }), resolveEnvs(inputs(own)), T0).map((x) => x.id)).toEqual(['store:error']);
+    expect(prodSignals(inputs({ ...own, store: { error: 'x', cluster: 'dop', backup: { why } } }), resolveEnvs(inputs(own)), T0).map((x) => x.id)).toEqual(['store:error']);
   });
 
-  it('a failure of the store, or a side-by-side read that differed in the last day, is a signal at the environment of its cluster', () => {
+  it('a failure of the store is a signal at the environment of its cluster', () => {
     const own = { clusters: [{ name: 'dop', nodes: [] }], inventories: [{ cluster: 'dop', clusterEnv: 'production' }] };
-    const err = prodSignals(inputs({ ...own, store: { error: 'the embedded store failed: disk full', diffs: 0, cluster: 'dop' } }), resolveEnvs(inputs(own)), T0);
+    const err = prodSignals(inputs({ ...own, store: { error: 'the embedded store failed: disk full', cluster: 'dop' } }), resolveEnvs(inputs(own)), T0);
     expect(err).toMatchObject([{ id: 'store:error', kind: 'store', env: 'production', severity: 'high', link: '#settings/health' }]);
-    const diff = prodSignals(inputs({ ...own, store: { diffs: 2, lastDiffAt: T0 - 60_000, cluster: 'dop' } }), resolveEnvs(inputs(own)), T0);
-    expect(diff).toMatchObject([{ id: 'store:diffs', kind: 'store', severity: 'warning', fp: '2', title: expect.stringMatching(/2 side-by-side reads differently/) }]);
-    // a difference older than a day, or none: quiet
-    expect(prodSignals(inputs({ ...own, store: { diffs: 2, lastDiffAt: T0 - 25 * 3_600_000, cluster: 'dop' } }), resolveEnvs(inputs(own)), T0)).toEqual([]);
-    expect(prodSignals(inputs({ ...own, store: { diffs: 0, cluster: 'dop' } }), resolveEnvs(inputs(own)), T0)).toEqual([]);
+    expect(prodSignals(inputs({ ...own, store: { cluster: 'dop' } }), resolveEnvs(inputs(own)), T0)).toEqual([]);
     // a dev cluster is not watched; no cluster at all counts as production
     const dev = { clusters: [{ name: 'dop', nodes: [] }], inventories: [{ cluster: 'dop', clusterEnv: 'dev' }] };
-    expect(prodSignals(inputs({ ...dev, store: { error: 'x', diffs: 0, cluster: 'dop' } }), resolveEnvs(inputs(dev)), T0)).toEqual([]);
-    expect(prodSignals(inputs({ store: { error: 'x', diffs: 0 } }), resolveEnvs(inputs()), T0)).toHaveLength(1);
+    expect(prodSignals(inputs({ ...dev, store: { error: 'x', cluster: 'dop' } }), resolveEnvs(inputs(dev)), T0)).toEqual([]);
+    expect(prodSignals(inputs({ store: { error: 'x' } }), resolveEnvs(inputs()), T0)).toHaveLength(1);
   });
 });
 
 describe('the watch', () => {
   let now = T0;
   const world = (findings: Finding[] = [], path?: string) => {
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const sources: ProdInputs['sources'] = [{ name: 'am', type: 'alertmanager', kind: 'Source', enabled: true, ok: true }];
     let inp = inputs({ findings, sources });
     const w = new ProdWatch({ store, workspace: 'acme', now: () => now, inputs: () => inp, ...(path ? { path } : {}) });
@@ -277,7 +274,7 @@ describe('the API: /api/prod', () => {
     writeFileSync(join(dir, 'prod.yaml'), 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: am, workspace: acme }\nspec: { type: alertmanager, alertmanager: { receive: true } }\n');
     const cat = loadCatalogue(dir);
     let now = T0;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     store.upsertFinding({ workspace: 'acme', kind: 'alert', key: 'alert:am:fp1', title: 'ApiDown', figure: 4, hours: null, proposal: '',
       data: { source: 'am', alert: 'ApiDown', severity: 'critical', state: 'firing', labels: { alertname: 'ApiDown', env: 'production', instance: 'api-1:9100' }, annotations: { summary: 'api is down' }, host: 'api-1', since: '2026-12-21T09:58:00Z', fingerprint: 'fp1' } });
     const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 });
@@ -320,7 +317,7 @@ describe('the API: the bell in the record mode', () => {
     cpSync(EXAMPLES, dir, { recursive: true });
     const cat = loadCatalogue(dir);
     let now = T0;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     let backup: Record<string, unknown> = { ok: true, stale: true, lastOkAt: T0 - 30 * 3_600_000, why: 'the last successful backup of the store cluster is 30 h old (a daily backup is expected; a warning after 26 h)' };
     (store as unknown as { storeHealth: () => unknown }).storeHealth = () => ({ mode: 'record', backend: 'kurwa', open: true, backup });
     const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 });

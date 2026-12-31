@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { noonZone } from './noon-zone.js';
 import { safeRoute } from './route-safe.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -67,7 +68,7 @@ const ACCURACY = { last: 30, recent: [], playbooks: [
 ], all: { playbook: 'all', runs: 40, estimated: 35, medianRatio: 1.05, withinP80: 80, p50: 18 * MIN } };
 
 async function sample(page: Page, o: { accuracy?: boolean | object } = {}) {
-  await page.route('**/api/tasks', safeRoute(async (r) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     await r.fulfill({ json: SAMPLE_TASKS.map((t) => ({ workspace: 'acme', ...t })) });
   }));
@@ -111,7 +112,7 @@ describe.skipIf(!PW)('Estimates', () => {
   }, 90_000);
   afterAll(async () => { await b?.close(); await w?.stop(); });
   const fresh = async (width = 1440, height = 900, o: { accuracy?: boolean | object } = {}) => {
-    const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
+    const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce', timezoneId: noonZone() });
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page, o);
     await page.goto(`${w.url}/`);
@@ -123,7 +124,7 @@ describe.skipIf(!PW)('Estimates', () => {
 
   it('a job row says how long: left, about, running long (amber), took; the tooltip has p80 and the runs it comes from', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-job-row="acme/infra#41"] [data-eta]');
     expect(await chip(page, 'acme/infra#41').textContent()).toBe('~12 min left');
     expect(await chip(page, 'acme/infra#41').getAttribute('title')).toBe('p50 23 min, p80 35 min of machine time · from 14 runs of p6-terraform-change · medium confidence · waiting for people adds about 25 min');
@@ -142,7 +143,7 @@ describe.skipIf(!PW)('Estimates', () => {
 
   it('the session: elapsed against the estimate with the per-stage estimates, done-around in local time, amber past p80, the actual once ended', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs/${encodeURIComponent('acme/infra#41')}`);
+    await page.goto(`${w.url}/#inbox/tasks/${encodeURIComponent('acme/infra#41')}`);
     await page.waitForSelector('[data-job-detail="acme/infra#41"] [data-eta-progress]');
     const p = page.locator('[data-job-detail="acme/infra#41"] [data-eta-progress]');
     expect(await p.getAttribute('data-eta-progress')).toBe('running');
@@ -156,15 +157,15 @@ describe.skipIf(!PW)('Estimates', () => {
     expect(text).toContain('from 14 runs of p6-terraform-change · medium confidence');
     expect(await page.$$eval('[data-job-detail="acme/infra#41"] [data-stage-eta]', (xs) => xs.map((x) => `${x.getAttribute('data-stage-eta')} ${x.textContent}`))).toEqual(['triage ~1 min', 'plan ~4 min', 'approval ~25 min', 'executing ~15 min', 'verifying ~3 min']);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'job-session-1440-dusk.png') });
-    await page.goto(`${w.url}/#inbox/jobs/OPS-122`);
+    await page.goto(`${w.url}/#inbox/tasks/OPS-122`);
     await page.waitForSelector('[data-job-detail="OPS-122"] [data-eta-progress=long]');
     expect(await page.textContent('[data-job-detail="OPS-122"] [data-eta-long]')).toBe('Running long');
     expect(await page.getAttribute('[data-job-detail="OPS-122"] [data-eta-progress]', 'class')).toContain('long');
     if (SHOTS) await page.screenshot({ path: join(SHOTS, 'job-running-long-1440-dusk.png') });
-    await page.goto(`${w.url}/#inbox/jobs/OPS-120`);
+    await page.goto(`${w.url}/#inbox/tasks/OPS-120`);
     await page.waitForSelector('[data-job-detail="OPS-120"] [data-eta-progress=waiting]');
     expect(await page.textContent('[data-job-detail="OPS-120"] [data-eta-progress]')).toMatch(/^Waiting for a person 40 min · the rest takes ~8 min after the answer/);
-    await page.goto(`${w.url}/#inbox/jobs/OPS-121`);
+    await page.goto(`${w.url}/#inbox/tasks/OPS-121`);
     await page.waitForSelector('[data-job-detail="OPS-121"] [data-eta-progress=ended]');
     expect(await page.textContent('[data-job-detail="OPS-121"] [data-eta-progress]')).toBe('Took 31 min of machine time · estimated 25 min (p80 38 min) · ×1.24 of the estimate · waited for people 29 min');
     expect(errors).toEqual([]);
@@ -265,7 +266,7 @@ describe.skipIf(!PW)('Estimates', () => {
 
   it('on a phone (390): the chips, the session progress, Needs you and the Estimates page fit without sideways scrolling', async () => {
     const page = await fresh(390, 844);
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-job-row="acme/infra#41"] [data-eta]');
     expect(await page.isVisible('[data-job-row="acme/infra#41"] [data-eta]')).toBe(true);
     expect(await overflow(page)).toBeLessThanOrEqual(0);

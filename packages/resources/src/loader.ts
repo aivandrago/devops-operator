@@ -34,7 +34,7 @@ export interface Entry {
   instructions?: string;
   /** Set when the file is invalid and the last good version is served instead (hot reload). */
   stale?: boolean;
-  /** Set when the version comes from config.db rather than the folder, e.g. "config.db (v3)". */
+  /** Set when the version comes from the store rather than the folder, e.g. "store (v3)". */
   source?: string;
   /** Fields the person left out that were filled in by default (defaults.ts); the resource holds the filled values. */
   defaults?: Filled[];
@@ -155,13 +155,13 @@ export interface Override {
   workspace?: string;
   name: string;
   doc: Record<string, unknown>;
-  /** Shown as the entry's source, e.g. "config.db (v3)". */
+  /** Shown as the entry's source, e.g. "store (v3)". */
   label: string;
   /** The folder file it came from, the base for relative paths when the folder's own document is not loaded. */
   file?: string;
 }
 
-/** A config.db version that deletes the resource: `{ kind, metadata, deleted: true }`. */
+/** A stored version that deletes the resource: `{ kind, metadata, deleted: true }`. */
 export function isTombstone(doc: Record<string, unknown>): boolean {
   return doc.deleted === true;
 }
@@ -169,10 +169,10 @@ export function isTombstone(doc: Record<string, unknown>): boolean {
 export interface LoadOptions {
   /** Read a file relative to the resource folder (instructions). Defaults to the file system. */
   readText?: (path: string) => string | undefined;
-  /** Versions from config.db (SPEC §5.10.6) laid over the folder. */
+  /** Versions from the store (SPEC §5.10.6) laid over the folder. */
   overrides?: Override[];
   /**
-   * false: the folder's YAML is not read, only the overrides (config.db is the source of truth once the folder was
+   * false: the folder's YAML is not read, only the overrides (the store is the source of truth once the folder was
    * imported). The folder still holds the files resources point at, such as agent instructions.
    */
   folder?: boolean;
@@ -199,7 +199,8 @@ export class Catalogue {
 
   /** What runs: the documents, with each gitea Intake that lists repositories replaced by its one-repository intakes. */
   get running(): Entry[] {
-    if (!this.derived.length) return this.entries;
+    // an Intake that lists repositories none of which is read for tickets (knowledge bases only) runs as nothing
+    if (!this.derived.length && !this.entries.some((e) => e.expanded)) return this.entries;
     return this.entries.flatMap((e) => (e.expanded ? this.derived.filter((d) => d.via === e.name && d.workspace === e.workspace) : [e]));
   }
 

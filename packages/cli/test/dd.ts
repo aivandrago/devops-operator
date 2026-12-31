@@ -1,5 +1,5 @@
 /**
- * The page's dropdown (dd(), packages/cli/ui/index.html) in browser tests: every list is drawn by the page, not a
+ * The page's dropdown (dd(), packages/cli/ui/shell.js) in browser tests: every list is drawn by the page, not a
  * native <select>, so page.selectOption and inputValue do not reach it. `sel` names the host (its data-* hook).
  */
 type Page = import('playwright-core').Page;

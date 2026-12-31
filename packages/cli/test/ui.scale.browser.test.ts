@@ -247,9 +247,9 @@ describe.runIf(!!PW)('500 servers, 5,000 findings, 3,000 workloads (a generated 
       await page.evaluate("keepFold('sec:proposals', true)");
       await measure('Patterns', '#inbox/findings', '[data-findings] [data-finding]', null, '', { ms: 8000, dom: 20_000, redraw: 0 });
       if (BUDGET) {
-        // 5,000 open findings: 50 cards, then Show more; the tile still counts all of them
+        // 5,000 open findings: 50 cards, then Show more; the Proposals sub-tab still counts all of them
         expect(await page.$$eval('[data-findings] > [data-finding]', (xs) => xs.length)).toBe(50);
-        expect(await page.textContent('[data-pattern-tiles] [data-kpi="p-open"] .kv')).toBe('5000');
+        expect(await page.textContent('[data-fd-view="proposals"] [data-fd-view-n]')).toBe('5000');
         await page.click('[data-pat-more=open]');
         expect(await page.$$eval('[data-findings] > [data-finding]', (xs) => xs.length)).toBe(100);
         // a link to one far down the list draws it

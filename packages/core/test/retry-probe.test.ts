@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Broker, Daemon, Operator, ScriptedModel, credentialHealth, makeRedactor, type Minter, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -9,7 +9,7 @@ const SSO = 'Error when retrieving token from sso: Token has expired and refresh
 
 /** A terraform task whose plan step fails with an expired SSO session until `fixed` is set. */
 function world() {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const state = { fixed: false, calls: 0 };
   const runner: Runner = async () => {
     state.calls++;
@@ -67,7 +67,7 @@ describe('retry a blocked step', () => {
 
 describe('credential health probes', () => {
   function brokerWorld(expired: { aws: boolean }) {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const revoked: string[] = [];
     const aws: Minter = {
       type: 'aws-sts',
@@ -119,7 +119,7 @@ describe('credential health probes', () => {
   it('the daemon probes on its own schedule, not every tick', async () => {
     const clock = { t: 0 };
     let n = 0;
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const d = new Daemon({ operator: {} as never, store, now: () => clock.t, probes: { everyMs: 60_000, broker: { probeAll: async () => { n++; return [{ credential: 'x', ok: false, checked: 'mint', at: 0, ms: 1, error: 'expired' }]; } } } });
     expect((await d.tick()).probes).toHaveLength(1);
     clock.t = 30_000;

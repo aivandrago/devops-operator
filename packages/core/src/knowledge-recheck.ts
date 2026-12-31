@@ -33,7 +33,7 @@ export const RECHECK_STALE_MS = 90 * DAY;
 export const RECHECK_AGAIN_MS = 7 * DAY;
 export const RECHECK_PER_CALL = 6;
 export const RECHECK_PER_DAY = 30;
-export const RECHECK_RUN_USD = 0.05;
+export const RECHECK_RUN_USD = 0.3;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const flat = (s: string) => s.toLowerCase().replace(/[`*_>#|"']/g, '').replace(/\s+/g, ' ').trim();
 const money = (n: number) => Math.round(n * 1e6) / 1e6;

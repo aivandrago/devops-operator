@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Decisions, Operator, ScriptedModel, WorkBoard, WorkError, type Runner } from '../src/index.js';
 import { namedIn } from '../src/work.js';
 
@@ -12,7 +12,7 @@ const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 describe('the work board (SPEC §5.16): rules', () => {
   const make = () => {
     let t = 1_000_000;
-    const store = new SqliteStateStore(':memory:', { now: () => t });
+    const store = memState({ now: () => t });
     return { store, now: () => t, tick: (ms: number) => { t += ms; }, w: new WorkBoard({ store, workspace: 'acme', now: () => t }) };
   };
 
@@ -80,7 +80,7 @@ describe('the work board (SPEC §5.16): rules', () => {
 
 describe('waiting-owner is actionable or stale (owner 2026-12-22)', () => {
   const make = () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const proposals = new Map<number, string>([[67, 'proposed'], [68, 'proposed']]);
     const w = new WorkBoard({ store, workspace: 'acme', proposal: (id) => proposals.get(id) });
     return { store, proposals, w };
@@ -134,9 +134,38 @@ describe('waiting-owner is actionable or stale (owner 2026-12-22)', () => {
     expect(closed.needsOwner).toBeUndefined();
     expect(w.get(a.id).history!.at(-1)).toMatchObject({ by: 'ann', status: 'done', progress: 'Not needed by ann: done by hand' });
     expect(store.auditOf(['work.closed'])[0]).toMatchObject({ actor: 'ann', data: { id: a.id, outcome: 'not-needed', comment: 'done by hand', reporter: 'mcp:dev' } });
-    expect(() => w.close('ann', a.id, {})).toThrow(/is done, not waiting for a person/);
+    expect(() => w.close('ann', a.id, {})).toThrow(/is done already/);
     const b = w.start('mcp:dev', { title: 'B', status: 'waiting-owner', progress: 'issue #3' }).item;
     expect(w.close('ann', b.id, {}).progress).toBe('Marked done by ann');
+  });
+
+  it('a person closes an item at any open status and undoes it: back to the status (and decision) it had; audited; never a seat', () => {
+    const { w, store } = make();
+    const run = w.start('mcp:dev', { title: 'Run', key: 'r' }).item;
+    const ci = w.start('mcp:dev', { title: 'CI', key: 'c', status: 'waiting-ci' }).item;
+    const bl = w.start('mcp:dev', { title: 'Blocked', key: 'b', status: 'blocked', progress: 'no runner' }).item;
+    const d = new Decisions({ store, workspace: 'acme', defaults: () => [] }).ask('mcp:dev', { title: 'Fee', question: 'Who pays?', allowText: true });
+    const wo = w.start('mcp:dev', { title: 'Fee', key: 'f', status: 'waiting-owner', decision: d.decision.id }).item;
+    expect(w.close('ann', run.id, {})).toMatchObject({ status: 'done', progress: 'Marked done by ann' });
+    expect(w.close('ann', ci.id, { outcome: 'not-needed' })).toMatchObject({ status: 'done', progress: 'Not needed by ann' });
+    expect(w.close('ann', bl.id, { outcome: 'not-needed', comment: 'runner gone for good' }).progress).toBe('Not needed by ann: runner gone for good');
+    expect(w.close('ann', wo.id, {}).status).toBe('done');
+    expect(store.auditOf(['work.closed']).map((r) => [r.actor, (r.data as { from: string }).from, (r.data as { outcome: string }).outcome])).toEqual([
+      ['ann', 'running', 'done'], ['ann', 'waiting-ci', 'not-needed'], ['ann', 'blocked', 'not-needed'], ['ann', 'waiting-owner', 'done']]);
+    // Undo: each goes back as it was, the waiting-owner one with its decision
+    expect(() => w.reopen('mcp:dev', run.id)).toThrow(/may not reopen work/);
+    expect(w.reopen('bob', run.id)).toMatchObject({ status: 'running', progress: 'Reopened by bob' });
+    expect(w.reopen('ann', ci.id).status).toBe('waiting-ci');
+    expect(w.reopen('ann', bl.id).status).toBe('blocked');
+    expect(w.reopen('ann', wo.id)).toMatchObject({ status: 'waiting-owner', decision: d.decision.id, needsOwner: 'actionable' });
+    expect(store.auditOf(['work.reopened']).map((r) => [r.actor, (r.data as { status: string }).status])).toEqual([['bob', 'running'], ['ann', 'waiting-ci'], ['ann', 'blocked'], ['ann', 'waiting-owner']]);
+    expect(w.get(run.id).history!.map((e) => e.status ?? '-')).toEqual(['running', 'done', 'running']);
+    // only a person's close is undone: not an open item, not one its reporter ended
+    expect(() => w.reopen('ann', run.id)).toThrow(/was not closed from the board/);
+    w.done('mcp:dev', ci.id, { progress: 'merged' });
+    expect(() => w.reopen('ann', ci.id)).toThrow(/was not closed from the board/);
+    // the reporter still ends its own item as before
+    expect(w.done('mcp:dev', run.id, {}).status).toBe('done');
   });
 });
 
@@ -145,7 +174,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-work-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(EXAMPLES);
   expect(catalogue.ok).toBe(true);
@@ -241,6 +270,27 @@ describe('the work board over MCP and the API', () => {
     expect((await w.call('POST', `/api/work/${id}/close`, { cookie: ann, body: {} })).status).toBe(409);
     expect((await w.call('POST', '/api/work/999/close', { cookie: ann, body: {} })).status).toBe(404);
     expect((await w.tool(w.reporter, 'list_work', { status: 'done' })).data.items).toMatchObject([{ id, status: 'done', progress: 'Not needed by ann: published by hand' }]);
+  }, 30_000);
+
+  it('close and Undo from the board at any open status: a person signed in only (API and MCP tokens 403/401); the reporter still ends its own', async () => {
+    const w = await world();
+    const run = (await w.tool(w.reporter, 'work_start', { title: 'Nav', key: 'n' })).data.item.id;
+    const ci = (await w.tool(w.reporter, 'work_start', { title: 'Docs', key: 'd', status: 'waiting-ci' })).data.item.id;
+    const ann = await w.session(w.lead);
+    // an API token (the coordinator's, a script's) and an MCP token never close or reopen from here
+    expect((await w.call('POST', `/api/work/${run}/close`, { token: w.lead, body: {} })).status).toBe(403);
+    expect((await w.call('POST', `/api/work/${run}/close`, { token: w.reporter, body: {} })).status).toBe(401);
+    const closed = await w.call('POST', `/api/work/${run}/close`, { cookie: ann, body: { outcome: 'not-needed', comment: 'merged into #12' } });
+    expect(closed).toMatchObject({ status: 200, json: { id: run, status: 'done', progress: 'Not needed by ann: merged into #12' } });
+    expect(((await w.call('GET', '/api/inbox', { cookie: ann })).json as { work: { ended: { id: number }[] } }).work.ended.map((x) => x.id)).toEqual([run]);
+    expect((await w.call('POST', `/api/work/${run}/reopen`, { token: w.lead, body: {} })).status).toBe(403);
+    expect((await w.call('POST', `/api/work/${run}/reopen`, { cookie: ann, body: {} })).json).toMatchObject({ id: run, status: 'running' });
+    expect((await w.call('POST', `/api/work/${run}/reopen`, { cookie: ann, body: {} })).status).toBe(409);
+    expect(w.store.auditOf(['work.closed', 'work.reopened']).map((r) => `${r.kind} ${r.actor}`)).toEqual(['work.closed ann', 'work.reopened ann']);
+    expect(w.store.auditOf(['work.closed'])[0]).toMatchObject({ data: { id: run, from: 'running', outcome: 'not-needed', comment: 'merged into #12', reporter: 'mcp:dev-board' } });
+    // agents close their own items through MCP as now
+    expect((await w.tool(w.reporter, 'work_done', { id: ci, progress: 'merged' })).data).toMatchObject({ id: ci, status: 'done' });
+    expect((await w.tool(w.reporter, 'work_update', { id: run, status: 'waiting-ci', progress: 'PR merged' })).data).toMatchObject({ id: run, status: 'waiting-ci' });
   }, 30_000);
 
   it('the kill switch does not stop a report (it runs nothing)', async () => {

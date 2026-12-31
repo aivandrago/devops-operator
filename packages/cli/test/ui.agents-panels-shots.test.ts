@@ -39,7 +39,7 @@ describe.runIf(!!PW && !!SHOTS)('agents panels screenshots', () => {
     try {
       const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
       page.on('pageerror', (e) => errors.push(e.message));
-      await page.route('**/api/tasks', async (route) => { const res = await route.fetch(); const j = await res.json(); await route.fulfill({ response: res, json: Array.isArray(j) ? [...j, ...runs(Date.now())] : j }); });
+      await page.route(/\/api\/tasks(\?view=list)?$/, async (route) => { const res = await route.fetch(); const j = await res.json(); await route.fulfill({ response: res, json: Array.isArray(j) ? [...j, ...runs(Date.now())] : j }); });
       await page.goto(`http://127.0.0.1:${port}/#settings/ai/agents`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');

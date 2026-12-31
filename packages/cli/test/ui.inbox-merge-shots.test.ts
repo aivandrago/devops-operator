@@ -1,7 +1,8 @@
 /**
  * Screenshots of the Inbox with a full day of made-up work (owner 2026-12-25: History folds into Jobs, Jobs gets the
  * rows of Needs you): Needs you, Jobs expanded, Done over 14 days, a job open, a phone. Sample data only (example
- * names and hosts). Runs only with DOP_PLAYWRIGHT and DOP_SHOTS=<dir>; DOP_SHOT_PREFIX names the files (before-, after-).
+ * names and hosts). Runs only with DOP_PLAYWRIGHT and DOP_SHOTS=<dir>; DOP_SHOT_PREFIX names the files (before-, after-),
+ * DOP_SHOT_THEME picks the theme (light by default).
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -65,13 +66,13 @@ const DAY = { from: now - 24 * H, to: now, since: null, bucketMs: H, buckets: Ar
   log: TASKS.slice(0, 10).map((t, i) => ({ at: now - i * 37 * M, task: t.key, actor: i % 2 ? 'coordinator' : 'lee', text: i % 2 ? 'step done' : 'step approved' })) };
 const DETAIL = (key: string) => {
   const t = TASKS.find((x) => x.key === key) ?? TASKS[2]!;
-  return { task: t, spent: t.spent, eta: t.eta, plan: { version: 1, steps: [{ id: 'check', tier: 'R', do: 'read the pod state' }, { id: 'restart', tier: 'W1', do: 'restart the deployment' }, { id: 'verify', tier: 'R', do: 'watch the error rate for 10 minutes' }] },
+  return { task: t, spent: t.spent, eta: t.eta, approvals: [], plan: { version: 1, steps: [{ id: 'check', tier: 'R', do: 'read the pod state' }, { id: 'restart', tier: 'W1', do: 'restart the deployment' }, { id: 'verify', tier: 'R', do: 'watch the error rate for 10 minutes' }] },
     steps: [{ step: 'check', state: 'done' }, { step: 'restart', state: 'awaiting-approval' }],
     audit: [{ at: t.created, kind: 'task.created', actor: 'intake' }, { at: t.created + 2 * M, kind: 'triage', actor: 'coordinator' }, { at: t.created + 5 * M, kind: 'plan.created', actor: 'coordinator' }, { at: t.created + 9 * M, kind: 'step.done', actor: 'worker', data: { step: 'check' } }, { at: t.updated, kind: 'approval.requested', actor: 'coordinator', data: { step: 'restart' } }] };
 };
 
 async function sample(page: Page) {
-  await page.route('**/api/tasks', safeRoute(async (r) => (r.request().method() === 'GET' ? r.fulfill({ json: TASKS }) : r.continue())));
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => (r.request().method() === 'GET' ? r.fulfill({ json: TASKS }) : r.continue())));
   await page.route(/\/api\/tasks\/[^/?]+$/, safeRoute(async (r) => (r.request().method() === 'GET' ? r.fulfill({ json: DETAIL(decodeURIComponent(r.request().url().split('/').pop()!)) }) : r.continue())));
   await page.route('**/api/work?status=all', safeRoute((r) => r.fulfill({ json: { items: WORK, products: ['site', 'app', 'shop'], counts: { active: 2, running: 1, waiting: 1, done: 2, all: 4 } } })));
   await page.route(/\/api\/work\/\d+$/, safeRoute((r) => { const id = Number(r.request().url().split('/').pop()); const x = WORK.find((y) => y.id === id) ?? WORK[0]!; return r.fulfill({ json: { ...x, history: [{ at: x.created, status: 'running', progress: 'started' }, { at: x.updated, status: x.status, progress: x.progress }] } }); }));
@@ -108,7 +109,7 @@ describe.runIf(!!PW && !!SHOTS)('Inbox screenshots: Needs you, Jobs, the history
         const page = await b.newPage({ viewport: { width: w, height: hgt }, reducedMotion: 'reduce' });
         await sample(page);
         await page.goto(`${url}/`);
-        await page.evaluate(() => { localStorage.clear(); localStorage.setItem('dop-theme', 'light'); });
+        await page.evaluate((t) => { localStorage.clear(); localStorage.setItem('dop-theme', t); }, process.env.DOP_SHOT_THEME || 'light');
         await page.goto(`${url}/#inbox/needs`);
         await page.fill('input[aria-label="API token"]', token);
         await page.click('button:has-text("Sign in")');
@@ -125,22 +126,24 @@ describe.runIf(!!PW && !!SHOTS)('Inbox screenshots: Needs you, Jobs, the history
       };
       const page = await open(1440, 900);
       await shot(page, 'needs', '#inbox/needs', '[data-needs-top]');
-      await shot(page, 'jobs-wide', '#inbox/jobs', '[data-jobs-list] [data-job-row]');
+      await shot(page, 'jobs-wide', '#inbox/tasks', '[data-jobs-list] [data-job-row]');
       if (pre.startsWith('before')) await shot(page, 'history', '#inbox/history', '[data-blk=today]');
       else {
         await shot(page, 'jobs-done-14d', '#inbox/history', '[data-jobs-p="14d"][aria-pressed=true]');
-        await shot(page, 'jobs-timeline', '#inbox/jobs?wide&view=timeline&period=7d', '[data-jobs-timeline] [data-day-bars]');
-        await page.goto(`${url}/#inbox/jobs?wide`);
+        await shot(page, 'jobs-timeline', '#inbox/tasks?wide&view=timeline&period=7d', '[data-jobs-timeline] [data-day-bars]');
+        await page.goto(`${url}/#inbox/tasks?wide`);
         await page.waitForSelector('[data-job-row="OPS-120"] .ntog');
         await page.click('[data-job-row="OPS-120"] .ntog');
         await page.waitForTimeout(400);
         await page.screenshot({ path: join(SHOTS!, `${pre}jobs-row-open.png`) });
       }
-      await shot(page, 'job-open', '#inbox/jobs/OPS-120', '[data-job-detail="OPS-120"]');
+      await shot(page, 'job-open', '#inbox/tasks/OPS-120', '[data-job-detail="OPS-120"]');
+      await shot(page, 'task-page', '#task/OPS-120', '[data-task-back]');
       await page.close();
       const phone = await open(390, 844);
-      await shot(phone, 'phone-jobs', '#inbox/jobs', '[data-jobs-list] [data-job-row]');
-      await shot(phone, 'phone-job', '#inbox/jobs/OPS-120', '[data-job-detail="OPS-120"]');
+      await shot(phone, 'phone-jobs', '#inbox/tasks', '[data-jobs-list] [data-job-row]');
+      await shot(phone, 'phone-job', '#inbox/tasks/OPS-120', '[data-job-detail="OPS-120"]');
+      await shot(phone, 'phone-task-page', '#task/OPS-120', '[data-task-back]');
       await phone.close();
     } finally { await b.close(); ac.abort(); }
   }, 300_000);

@@ -51,20 +51,20 @@ describe.runIf(!!PW)('Connect a system', () => {
       };
       if (SHOTS) { await page.goto(`${w.url}/#settings`); await page.evaluate(() => localStorage.setItem('dop-theme', 'haze')); }
 
-      // existing resources are grouped into one card per system (Connections), each sign-in with Edit
+      // existing resources are grouped into one row per system (Connections → Connected), each sign-in with Edit
       await page.goto(`${w.url}/#connections`);
-      await page.waitForSelector('[data-cn-card="github"]');
-      expect(await page.textContent('[data-cn-card="github"] [data-cn-line]')).toContain('tools for 1 agent');
-      await page.goto(`${w.url}/#connections/github`);
+      await page.waitForSelector('[data-cn-row="github"]');
+      expect(await page.locator('[data-cn-row="github"] [data-cn-tag="Tools"]').count()).toBe(1);
+      await page.goto(`${w.url}/#connections?open=github`);
       await page.waitForSelector('[data-connection="gh-app"]');
-      expect(await page.getAttribute('[data-connection="gh-app"] [data-connection-edit]', 'href')).toBe('#connect/github?credential=gh-app');
+      expect(await page.getAttribute('[data-connection="gh-app"] [data-connection-edit]', 'href')).toBe('#connections/add/github?credential=gh-app');
       await page.goto(`${w.url}/#connections/github/advanced`);
       await page.waitForSelector('[data-connection-raw]');
       expect(await page.$$eval('[data-connection-raw]', (xs) => xs.map((x) => x.getAttribute('data-connection-raw')))).toEqual(['Credential/gh-app', 'ToolServer/gh-tools', 'ToolServer/gh-extra', 'ToolServer/gh-mcp']);
       await shot('connect-cards-1440-haze');
 
       // the flow: pick the system, its sign-in, what dop does with it; the plan says what one save makes
-      await page.goto(`${w.url}/#connect`);
+      await page.goto(`${w.url}/#connections/add`);
       await page.waitForSelector('[data-connect-system="github"]');
       for (const id of ['github', 'gitlab', 'gitea', 'kubernetes', 'ssh', 'aws', 'jira', 'slack', 'alertmanager', 'prometheus']) expect(await page.locator(`[data-connect-system="${id}"]`).count()).toBe(1);
       await shot('connect-pick-1440-haze');
@@ -99,7 +99,7 @@ describe.runIf(!!PW)('Connect a system', () => {
       expect(await level('fixer', 'prometheus')).toBe('read');
 
       // Edit a card: the same form, filled from what is there; the plan only changes what differs
-      await page.goto(`${w.url}/#connect/github?credential=gh-app`);
+      await page.goto(`${w.url}/#connections/add/github?credential=gh-app`);
       await page.waitForSelector('[data-connect-signin="cred:gh-app"]:checked');
       expect(await page.isChecked('[data-connect-agent="reviewer"]')).toBe(true);
       await page.waitForSelector('[data-connect-nothing]');
@@ -111,7 +111,7 @@ describe.runIf(!!PW)('Connect a system', () => {
       // Remove asks what: the server and the credential, but the credential is kept while the other server uses it
       await page.goto(`${w.url}/#settings/ai/connections/gh-app`);
       await page.waitForSelector('[data-connection="gh-app"][data-open]');
-      expect(new URL(page.url()).hash).toBe('#connections/github?credential=gh-app');
+      expect(new URL(page.url()).hash).toBe('#connections?credential=gh-app');
       await page.click('[data-connection="gh-app"] [data-connection-remove]');
       await page.uncheck('[data-connection="gh-app"] [data-remove-part="ToolServer/gh-extra"]');
       await page.click('[data-connection="gh-app"] [data-remove-go]');
@@ -124,7 +124,7 @@ describe.runIf(!!PW)('Connect a system', () => {
       await page.goto(`${w.url}/#settings/infrastructure/tools`);
       await page.waitForSelector('[data-cn-systems]');
       expect(page.url()).toMatch(/#connections$/);
-      await page.goto(`${w.url}/#settings/access/credentials`);
+      await page.goto(`${w.url}/#connections/audit/keys`);
       await page.waitForSelector('[data-cred-connection="gh-app"]');
       expect(await page.getAttribute('[data-cred-connection="gh-app"]', 'href')).toBe('#connections?credential=gh-app');
 
@@ -140,7 +140,7 @@ describe.runIf(!!PW)('Connect a system', () => {
 
       // a 390 px phone
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${w.url}/#connect/prometheus`);
+      await page.goto(`${w.url}/#connections/add/prometheus`);
       await page.waitForSelector('[data-connect-plan]');
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await shot('connect-form-390-haze');

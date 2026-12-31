@@ -34,7 +34,7 @@ describe.runIf(!!PW && !!SHOTS)('Connect a system: previews', () => {
         const skin = theme === 'dark' ? 'dusk' : 'haze';
         for (const [width, height] of [[1440, 900], [390, 844]] as const) {
           await page.setViewportSize({ width, height });
-          for (const [name, hash] of [['connect', '#connect'], ['connect-other', '#connect/other']] as const) {
+          for (const [name, hash] of [['connect', '#connections/add'], ['connect-other', '#connections/add/other']] as const) {
             await page.goto(`${w.url}/#inbox`);
             await page.goto(`${w.url}/${hash}`);
             await page.waitForSelector('[data-connect-systems], [data-connect-other-page]');
@@ -43,7 +43,7 @@ describe.runIf(!!PW && !!SHOTS)('Connect a system: previews', () => {
             await page.screenshot({ path: join(SHOTS!, `${PREFIX}${name}-${width}-${skin}.png`), fullPage: true });
           }
           // a search typed: only what matches, by name or by what it is
-          await page.goto(`${w.url}/#connect`);
+          await page.goto(`${w.url}/#connections/add`);
           await page.waitForSelector('[data-connect-systems]');
           if (await page.locator('[data-connect-search]').count()) {
             await page.fill('[data-connect-search]', 'postgres');

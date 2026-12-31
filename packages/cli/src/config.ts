@@ -1,13 +1,14 @@
 /**
- * `dop admin config`: the resource editor on the command line (SPEC §5.10.6). Versions go to config.db with
+ * `dop admin config`: the resource editor on the command line (SPEC §5.10.6). Versions go to the store with
  * who and why; W1 changes (Policy, Credential, widening an Agent or a ToolServer, a new Source connection) wait for a
  * second person.
  */
 import { readFileSync, statSync } from 'node:fs';
 import type { Io } from './commands.js';
+import { askCore, type InCore } from './core-door.js';
 import { open, parse } from './task.js';
 
-export const CONFIG_HELP = `dop admin config: edit resources; every save is a version in config.db
+export const CONFIG_HELP = `dop admin config: edit resources; every save is a version in the store
 
 usage:
   config ls                                         every resource of the workspace and where its version comes from
@@ -17,7 +18,7 @@ usage:
   config history <Kind/name> [--shared]             also of a deleted resource
   config revert <Kind/name> <version> --by <you> [--shared]   also restores a deleted one
   config delete <Kind/name> --by <you> [--why t] [--shared]   refused while other resources use it
-  config import                                     make config.db the source of truth (new stores do this on start)
+  config import                                     make the store the source of truth (new stores do this on start)
   config approve <id> --by <you> [--roles a,b]      approve a proposal (never your own); reject with operators reject
 
 --shared addresses a shared resource (no metadata.workspace). A new resource from a file belongs to this
@@ -27,11 +28,30 @@ common flags: --agents <dir> --data <dir> --ws <name>`;
 
 const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
-export async function config(args: string[], io: Io): Promise<number> {
+type Doc = { doc?: Record<string, unknown>; error?: string; shared: boolean; /** The profile a folder's resource names. */ ws?: string };
+
+/** The documents of `config apply -f`: a folder's resources (the same files validate reads), or those of a file. */
+async function docsOf(file: string, shared: boolean): Promise<Doc[]> {
+  const { parseMany, loadCatalogue } = await import('@devops-operator/resources');
+  return statSync(file).isDirectory()
+    // a folder keeps its own meaning: no metadata.workspace is shared
+    ? loadCatalogue(file).entries.map((e) => ({ ...(e.workspace ? { ws: e.workspace } : {}), ...(e.resource ? { doc: e.resource as unknown as Record<string, unknown> } : { error: `${e.kind}/${e.name}: ${e.errors.join('; ')}` }), shared: true }))
+    : parseMany(readFileSync(file, 'utf8')).map((d) => ({ ...d, shared }));
+}
+
+export async function config(args: string[], io: Io, o: { core?: InCore } = {}): Promise<number> {
   const [sub, ...rest] = args;
   if (!['ls', 'show', 'apply', 'history', 'revert', 'approve', 'delete', 'import'].includes(sub ?? '')) { io.err(CONFIG_HELP); return sub === undefined || sub === 'help' ? 0 : 2; }
   const fl = parse(rest);
-  const w = await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
+  let docs: Doc[] = [];
+  if (sub === 'apply') {
+    if (!fl.f.f) { io.err('config apply -f <file.yaml>'); return 2; }
+    if (fl.f['dry-run'] === undefined && !fl.f.by) { io.err('--by <you> is needed: every save is recorded with who did it'); return 2; }
+    // the files are read here: core may run in another folder, or in a container that does not have them
+    try { docs = o.core ? JSON.parse(o.core.input ?? '[]') as Doc[] : await docsOf(fl.f.f, fl.f.shared !== undefined); } catch (e) { io.err((e as Error).message); return 1; }
+  }
+  if (!o.core) { const code = await askCore(fl.f.data ?? 'data', 'config', args, io, process.env, sub === 'apply' ? JSON.stringify(docs) : undefined); if (code !== undefined) return code; }
+  const w = o.core?.w ?? await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
   if (!w) return 2;
   const s = w.settings;
   const ws = fl.f.shared !== undefined ? undefined : w.ws;
@@ -42,12 +62,12 @@ export async function config(args: string[], io: Io): Promise<number> {
   try {
     if (sub === 'import') {
       const n = s.importFolder(fl.f.agents ?? 'agents');
-      io.out(`imported ${n} resource(s); config.db is now the source of truth for workspace ${w.ws}`);
+      io.out(`imported ${n} resource(s); the store is now the source of truth for workspace ${w.ws}`);
       return 0;
     }
     if (sub === 'ls') {
       const d = s.drift();
-      io.out(s.storeMode ? `# config.db is the source of truth${d.differs.length || d.newInFolder.length ? `; the folder differs: ${[...d.differs, ...d.newInFolder.map((x) => `${x} (new)`)].join(', ')} (config apply -f <folder> brings them in)` : ''}` : '# the folder is the base layer, config.db versions on top');
+      io.out(s.storeMode ? `# the store is the source of truth${d.differs.length || d.newInFolder.length ? `; the folder differs: ${[...d.differs, ...d.newInFolder.map((x) => `${x} (new)`)].join(', ')} (config apply -f <folder> brings them in)` : ''}` : '# the folder is the base layer, config.db versions on top');
       for (const x of s.deleted()) io.out(`deleted ${x.kind}/${x.name}${x.workspace ? '' : ' (shared)'}  v${x.version} by ${x.by}: ${x.why}`);
       for (const r of s.resources()) {
         io.out(`${r.status === 'Invalid' ? 'INVALID' : 'ok     '} ${r.kind}/${r.name}${r.workspace ? '' : ' (shared)'}  ${r.origin}${r.pending ? `  proposal #${r.pending} waits` : ''}${r.secret ? `  secret ${r.secret.item}: ${r.secret.set === null ? 'unknown' : r.secret.set ? 'set' : `missing (${r.secret.command})`}` : ''}`);
@@ -64,18 +84,10 @@ export async function config(args: string[], io: Io): Promise<number> {
       return 0;
     }
     if (sub === 'apply') {
-      const file = fl.f.f;
-      if (!file) { io.err('config apply -f <file.yaml>'); return 2; }
-      const { parseMany, loadCatalogue } = await import('@devops-operator/resources');
-      // a folder: every resource in it (the same files validate reads); a file: its documents
-      const docs = statSync(file).isDirectory()
-        // a folder keeps its own meaning: no metadata.workspace is shared
-        ? loadCatalogue(file).entries.filter((e) => !e.workspace || e.workspace === w.ws).map((e) => (e.resource ? { doc: e.resource as unknown as Record<string, unknown>, shared: true } : { error: `${e.kind}/${e.name}: ${e.errors.join('; ')}`, shared: true }))
-        : parseMany(readFileSync(file, 'utf8')).map((d) => ({ ...d, shared: fl.f.shared !== undefined }));
       const dry = fl.f['dry-run'] !== undefined;
-      if (!dry && !fl.f.by) { io.err('--by <you> is needed: every save is recorded with who did it'); return 2; }
       let bad = 0;
       for (const d of docs) {
+        if (d.ws && d.ws !== w.ws) continue;
         if (d.error) { io.out(`error: ${d.error}`); bad++; continue; }
         const c = s.check({ doc: d.doc!, shared: d.shared });
         const id = `${c.kind ?? '?'}/${c.name ?? '?'}`;
@@ -130,7 +142,6 @@ export async function config(args: string[], io: Io): Promise<number> {
     io.err((e as Error).message);
     return 1;
   } finally {
-    w.store.close();
-    w.config.close();
+    if (!o.core) { w.store.close(); w.config.close(); }
   }
 }

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, KnowledgeSources, KnowledgeView, LEARN_DEFAULTS, Operator, ScriptedModel, clearDocCache, type DocGet } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -30,7 +30,7 @@ function world() {
   ].join('\n---\n'));
   const cat = loadCatalogue(join(dir, 'agents'));
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const k = store.knowledge('acme');
   const w = { page: 'Billing deploys go through Argo CD from the main branch.\n\nRollback: run argocd app rollback billing.', facts: [
     { text: 'Billing deploys go through Argo CD from the main branch.', quote: 'Billing deploys go through Argo CD from the main branch.' },

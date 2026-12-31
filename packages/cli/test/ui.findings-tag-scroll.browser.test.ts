@@ -155,8 +155,8 @@ describe.runIf(!!PW)('Inbox → Findings: a tag picked', () => {
       expect(await page.locator('[data-improve] tr.sel').count()).toBe(0);
 
       // ---- an old Proposals ?tag= link (pasted): still filters, its note and card at the top
-      await page.goto(`${w.url}/#inbox/jobs`);
-      await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+      await page.goto(`${w.url}/#inbox/tasks`);
+      await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
       await page.goto(`${w.url}/#inbox/findings?tag=theme%3Akubernetes+workloads`);
       await page.waitForSelector('[data-blk=proposals] [data-cloud-filter]:not([hidden])');
       expect(await page.getAttribute('[data-fd-view=proposals]', 'aria-selected')).toBe('true');

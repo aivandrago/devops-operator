@@ -46,6 +46,7 @@ dop                                      the terminal app (client build: same as
 │   ├── serve [--listen 127.0.0.1:8770] …    the core loop, the API and the dashboard
 │   ├── poller --core <url> --token-file <f> --group <g>
 │   ├── receiver --core <url> --token-file <f> --listen <h:p>
+│   ├── knowledge-worker --core <url> --token-file <f>
 │   ├── toolbox pin [--image <ref>]
 │   ├── docker-proxy --listen <socket> …
 │   ├── egress-relay --listen <h:p> --to <h:p>
@@ -55,10 +56,9 @@ dop                                      the terminal app (client build: same as
 │   ├── doctor [--online] …
 │   ├── backup [--out <file.tar.gz>]
 │   ├── restore <file.tar.gz>
-│   ├── migrate-store <state.db> [--dry-run] [--part p] [--force] [--json]
-│   ├── store cluster-seed <state.db> [--dry-run | --verify] [--part p] [--from <dir>] [--json] · store cluster-status
+│   ├── store cluster-status [--json]
 │   ├── migrate-resources [--data <dir>] [--ws <profile>] [--dry-run] [--back] [--json]
-│   ├── audit verify|export <state.db>
+│   ├── audit verify|export <data>/<profile>
 │   ├── secret set|rm|ls …
 │   ├── validate <dir> [--json]
 │   ├── schema [kind]
@@ -96,8 +96,8 @@ and one-off commands run the same way: `docker compose run -T --rm core admin do
 | Before | Now |
 |---|---|
 | `devops-operator <command>` | `dop <command>` |
-| `devops-operator serve`, `dop serve` | `dop server serve` (also `poller`, `receiver`, `toolbox`, `docker-proxy`, `egress-relay`, `host-helper`) |
-| `devops-operator doctor`, `dop doctor` | `dop admin doctor` (also `backup`, `restore`, `migrate-store`, `audit`, `secret`, `validate`, `schema`, `config`, `licence`, `mcp`, `api`) |
+| `devops-operator serve`, `dop serve` | `dop server serve` (also `poller`, `receiver`, `knowledge-worker`, `toolbox`, `docker-proxy`, `egress-relay`, `host-helper`) |
+| `devops-operator doctor`, `dop doctor` | `dop admin doctor` (also `backup`, `restore`, `audit`, `secret`, `validate`, `schema`, `config`, `licence`, `mcp`, `api`) |
 | `devops-operator up` | `dop local up` |
 | `devops-operator login`, `get`, `task`, … | `dop login`, `dop get`, `dop task`, … (unchanged words) |
 
@@ -128,8 +128,8 @@ them `app.kubernetes.io/name: dop` as well.
 
 dop reads both apiVersions, as the new one, until v1: files and stored versions with the old one keep working, hash
 and compare the same, and are written back (export, the editor, a save) with the new one. `dop admin
-migrate-resources` rewrites what each profile's config.db holds (every version, with its hash); it keeps a copy of
-each file it changes, `--dry-run` only counts, a second run finds nothing, and `--back` writes the old apiVersion
+migrate-resources` rewrites what each profile's store holds (every version, with its hash; core stopped, a
+backup first), `--dry-run` only counts, a second run finds nothing, and `--back` writes the old apiVersion
 again before a rollback to a build from before the rename (which reads only the old one).
 
 ## Not renamed (yet)

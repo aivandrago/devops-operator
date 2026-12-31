@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, triageSchema, type McpActor, type Script, type TriageAnswer } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -74,7 +74,7 @@ function catalogue(): Catalogue {
 
 const SECRET = 'ghp\x5fabcdefghijklmnopqrstuvwxyz0123456789';
 function world(answer: Partial<TriageAnswer> & { playbook: string }) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const cat = catalogue();
   const script: Script = {
     structured: {

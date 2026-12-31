@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { LocalOnlyError, Learner, QuickReview, Reviewer, RoutedModel, usageView, type ModelPort } from '../src/index.js';
 
 const URL_ = process.env.DOP_OWN_MODEL_URL;
@@ -25,7 +25,7 @@ describe.runIf(!!URL_)('a real own model (Ollama)', () => {
   const pol = join(dir, 'policy.yaml');
   writeFileSync(pol, readFileSync(pol, 'utf8').replace('spec:\n', `spec:\n  models:\n    localOnly: true\n    routes: { learn: ["local/${MODEL}"], wording: ["local/${MODEL}"] }\n`));
   const cat = loadCatalogue(dir);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const asked: string[] = [];
   const claude: ModelPort = {

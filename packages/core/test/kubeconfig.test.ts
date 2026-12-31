@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Broker, awsSts, kubeconfig, makeRedactor, parseCluster, type ExecFn } from '../src/index.js';
 
 const T0 = Date.UTC(2026, 11, 4, 9);
@@ -23,7 +23,7 @@ function setup(grant: string) {
     if (argv[1] === 'eks') return { code: 0, stderr: '', stdout: JSON.stringify({ cluster: { endpoint: 'https://ABC.gr7.eu-west-1.eks.amazonaws.com', certificateAuthority: { data: 'LS0tCA==' } } }) };
     return { code: 0, stdout: '', stderr: '' };
   };
-  const store = new SqliteStateStore(':memory:', { now: () => T0 });
+  const store = memState({ now: () => T0 });
   const broker = new Broker({ store, catalogue: cat, workspace: 'acme', keyring: { get: async () => ROOT }, minters: [awsSts(exec), kubeconfig(exec)], redact: makeRedactor(), now: () => T0 });
   store.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 't', state: 'Executing', playbook: 'p6-terraform-change' });
   return { store, broker, calls };

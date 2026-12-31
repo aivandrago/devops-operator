@@ -1,7 +1,7 @@
 # The DOP Cluster Agent (SPEC §5.10.16): one static Go binary, read-only, outbound only.
-#   docker build -f images/cluster-agent/Dockerfile --build-arg VERSION=0.1.1 .
+#   docker build -f images/cluster-agent/Dockerfile --build-arg VERSION=0.1.2 .
 FROM golang:1.26 AS build
-ARG VERSION=0.1.1-dev
+ARG VERSION=0.1.2-dev
 ARG TARGETARCH=amd64
 WORKDIR /src
 COPY cluster-agent/ ./
@@ -10,7 +10,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath \
       -o /out/dop-cluster-agent ./cmd/dop-cluster-agent
 
 FROM gcr.io/distroless/static:nonroot
-ARG VERSION=0.1.1-dev
+ARG VERSION=0.1.2-dev
 LABEL org.opencontainers.image.title="DOP Cluster Agent" \
       org.opencontainers.image.description="Read-only agent that lets dop read another Kubernetes cluster; outbound HTTPS only" \
       org.opencontainers.image.version="$VERSION" \

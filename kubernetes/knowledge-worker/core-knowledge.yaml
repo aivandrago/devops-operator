@@ -1,0 +1,20 @@
+# core with DOP_KNOWLEDGE_WORKER=external: the internal API on 8771 for the worker pod, and the one token it accepts
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-core, namespace: hypersurgery }
+spec:
+  template:
+    spec:
+      containers:
+        - name: core
+          env:
+            - { name: DOP_KNOWLEDGE_WORKER, value: external }
+            - { name: DOP_INTERNAL_LISTEN, value: "0.0.0.0:8771" }
+            - { name: DOP_KNOWLEDGE_TOKEN_FILE, value: /op/knowledge/token }
+          ports:
+            - { containerPort: 8771, name: internal }
+          volumeMounts:
+            - { name: knowledge-token, mountPath: /op/knowledge, readOnly: true }
+      volumes:
+        - name: knowledge-token
+          secret: { secretName: dop-knowledge-worker, defaultMode: 0440 }

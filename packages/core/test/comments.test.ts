@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Daemon, JiraClient, LinearClient, Operator, ScriptedModel, commentId, linearTracker, type Script, type TicketComment, type Tracker, autoOutbox } from '../src/index.js';
 
 const answer = (body: unknown, status = 200) => ({ status, headers: { get: () => null }, text: async () => JSON.stringify(body) });
@@ -63,7 +63,7 @@ describe('a ticket that waits for an answer', () => {
       agent: () => ({ calls: [], text: 'PASS' }),
     };
     const model = new ScriptedModel(script);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const said: TicketComment[] = [{ key: 'ENG-1', id: 'old', author: 'Bob', text: 'it is the billing cluster', at: 1 }];
     const since: number[] = [];
     let now = 10_000_000;

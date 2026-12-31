@@ -31,7 +31,7 @@ dop task list
 ## 2. From Jira
 
 1. Give the operator a Jira account of its own (an "agent" user), with an API token.
-2. Store it: Connections → All sign-ins → Jira, or
+2. Store it: Connections → Every sign-in → Jira, or
 
    ```sh
    dop connection set jira --provider jira --by anna
@@ -72,5 +72,5 @@ The walk-through with a sandbox repository, a GitHub App and workers is in [run-
 
 - When the plans look right, move the workspace from dry-run to `assisted` ([settings.md](settings.md#from-dry-run-to-assisted)).
 - The kill switch in the Inbox stops every running task and revokes its credentials.
-- `dop admin audit verify data/<workspace>/state.db` checks the audit's hash chain; every command of every
+- `dop admin audit verify data/<workspace>` checks the audit's hash chain; every command of every
   ticket is in it, under the ticket key.

@@ -37,7 +37,7 @@ export const WRITE_TOOL_TIERS: Record<string, Record<string, 'W0' | 'W1'>> = {
 /** Credential types whose secret comes from a stored connection or a keychain item (refs.ts REQUIRED_BY_CREDENTIAL). */
 const NEEDS_SOURCE = new Set(['aws-sts', 'gcp-impersonation', 'github-app', 'bitbucket-token', 'atlassian-token', 'slack-bot', 'ssh-key', 'ssh-ca', 'anthropic-api', 'github-token', 'git-https', 'linear-token', 'azure-sp', 'jenkins-token', 'gitea-token', 'db-login', 'model-api']);
 
-export const DEFAULT_MODEL = 'claude-sonnet-5-5';
+export const DEFAULT_MODEL = 'claude-opus-5-6';
 
 /** The rules of examples/sandbox: plan only until autonomy is raised, W1 always with a person. */
 export const SANDBOX_POLICY = {
@@ -104,7 +104,7 @@ export const OPTIONAL_DEFAULTS: Record<Kind, { path: string; default: string }[]
   Credential: [{ path: 'spec.heldBy', default: 'core for tokens only core uses; the worker otherwise' }, { path: 'spec.mintTier', default: 'none: minting needs no approval' }],
   Agent: [{ path: 'spec.limits.maxTurns', default: '20 (chat)' }, { path: 'spec.limits.budgetUsd', default: 'none (a chat reply has its own cap: the Policy\'s chat.usdPerReply)' }, { path: 'spec.tools', default: 'none: the agent has no tools' }],
   Playbook: [{ path: 'spec.manualMinutes', default: 'unknown: Improve counts no hours for it' }, { path: 'spec.estimateMinutes', default: 'none: the estimate comes from its runs (all tasks until it has 3)' }, { path: 'spec.steps[].runBy', default: 'agent' }, { path: 'spec.steps[].run.timeout', default: "the worker's command timeout (10m)" }, { path: 'spec.steps[].run.dir', default: "the ToolServer's workdir" }],
-  Policy: [{ path: 'spec.autonomy', default: 'dry-run: plans only, nothing is written' }, { path: 'spec.approvers', default: 'no list: any signed-in person may approve' }, { path: 'spec.approvals.twoPerson', default: 'DOP_TWO_PERSON of serve, else true: a second person approves W1' }, { path: 'spec.approvals.toolGrants', default: 'direct while the two-person rule is off: a tool switch applies at once for a person who may approve it' }, { path: 'spec.questions', default: 'remind after 1h, 8h and 24h; nobody else is asked; pause the task (Waiting) after 72h' }, { path: 'spec.chat.usdPerReply', default: '2: the most one chat reply may cost' }, { path: 'spec.chat.shipping', default: 'pull request, CI and tests, merge, then the release pipeline builds and deploys' }, { path: 'spec.wholeHome.confirm', default: 'false: with --whole-home nothing waits, the Inbox and Health show what agents get' }],
+  Policy: [{ path: 'spec.autonomy', default: 'dry-run: plans only, nothing is written' }, { path: 'spec.approvers', default: 'no list: any signed-in person may approve' }, { path: 'spec.approvals.twoPerson', default: 'DOP_TWO_PERSON of serve, else true: a second person approves W1' }, { path: 'spec.approvals.toolGrants', default: 'direct while the two-person rule is off: a tool switch applies at once for a person who may approve it' }, { path: 'spec.questions', default: 'remind after 1h, 8h and 24h; nobody else is asked; pause the task (Waiting) after 72h' }, { path: 'spec.chat.usdPerReply', default: '2: the most one chat reply may cost' }, { path: 'spec.chat.suggestAnswers', default: 'true: dop drafts answers on question cards by itself (each person may switch it off for themselves)' }, { path: 'spec.chat.shipping', default: 'pull request, CI and tests, merge, then the release pipeline builds and deploys' }, { path: 'spec.wholeHome.confirm', default: 'false: with --whole-home nothing waits, the Inbox and Health show what agents get' }],
   Intake: [{ path: 'spec.environment', default: 'none: a ticket that names no environment gets the strictest rule' }, { path: 'spec.pollEvery', default: 'every round of the daemon (serve --every)' }, { path: 'spec.enabled', default: 'true' }, { path: 'spec.reply', default: 'suggest (slack)' }, { path: 'spec.autoConfidence', default: '0.85' }, { path: 'spec.issueType', default: 'Task (jira)' }],
   Source: [{ path: 'spec.enabled', default: 'true' }],
   OrgUnit: [{ path: 'spec.parent', default: 'none: a company is the top of the tree' }],
@@ -164,7 +164,7 @@ export function applyDefaults(doc: Doc, ctx: DefaultsContext = {}): Filled[] {
           }
         });
       }
-      if (s.type === 'postgres' || s.type === 'mysql' || s.type === 'sqlite') {
+      if (s.type === 'postgres' || s.type === 'mysql') {
         set('tools', [{ name: 'read', tier: 'R' }], 'a database server reads; add write (W1) for approved changes');
         if (Array.isArray(s.tools)) {
           s.tools.forEach((t, i) => {

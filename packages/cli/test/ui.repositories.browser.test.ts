@@ -91,53 +91,48 @@ describe.runIf(!!PW)('Connections → Repositories', () => {
       expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
       // the API: one row per repository, the intake's repositories read as intakes of their own
       const api = await (await ctx.request.get(`${w.url}/api/repositories`)).json() as { repos: { repo: string; roles: string[]; access: string; intake?: { as: string } }[]; connections: { name: string; repos: number }[] };
-      expect(api.connections).toEqual([{ name: 'gitea', shared: false, credential: 'gitea', repos: 3, single: false }]);
+      expect(api.connections).toEqual([{ name: 'gitea', host: 'gitea', shared: false, credential: 'gitea', repos: 3, single: false }]);
       expect(api.repos.map((r) => [r.repo, r.roles.join('+'), r.access, r.intake?.as])).toEqual([
         ['acme/handbook', 'knowledge+skills', 'read/write', 'gitea-handbook'], ['acme/ops', 'tickets', 'read/write', 'gitea-ops'], ['acme/sandbox', 'tickets', 'read/write', 'gitea-sandbox'],
       ]);
 
       // the old Settings address lands on Connections → Repositories, its query kept
       await page.goto(`${w.url}/#settings/infrastructure/repositories?host=gitea`);
-      await page.waitForFunction(() => location.hash === '#connections/repositories?host=gitea');
-      await page.goto(`${w.url}/#connections/repositories`);
+      await page.waitForFunction(() => location.hash === '#connections?f=code&open=gitea&part=repositories');
+      await page.goto(`${w.url}/#connections?f=code`);
       await page.waitForSelector('[data-repos="3"]');
-      expect(await page.getAttribute('[data-cn-view=repositories]', 'aria-pressed')).toBe('true');
+      expect(await page.getAttribute('[data-cn-filter=code]', 'aria-pressed')).toBe('true');
       expect(await page.getAttribute('nav a.on', 'href')).toBe('#connections');
       expect(await page.textContent('main h1')).toBe('Connections');
       // each row links to the connection that gives the access: its sign-in on the Gitea page
       expect(await page.getAttribute('tr[data-repo="acme/ops"] [data-repo-conn]', 'href')).toBe('#connections?credential=gitea');
       expect(await page.textContent('tr[data-repo="acme/ops"] [data-repo-conn]')).toBe('via gitea →');
       expect(await page.getAttribute('tr[data-repo="acme/handbook"] [data-roles]', 'data-roles')).toBe('knowledge,skills');
-      expect(await page.$$eval('tr[data-repo="acme/handbook"] [data-role]', (xs) => xs.map((x) => x.textContent))).toEqual(['Knowledge', 'Skills']);
+      expect(await page.$$eval('tr[data-repo="acme/handbook"] [data-role]', (xs) => xs.map((x) => x.textContent))).toEqual(['Docs', 'Skills']);
+      // the role id stays `knowledge`; the chip says Docs and what it means
+      expect(await page.getAttribute('tr[data-repo="acme/handbook"] [data-role=skills]', 'title')).toMatch(/^Skills: dop reads its \.dop\/skills\/ into its team's skills/);
       expect(await page.textContent('tr[data-repo="acme/ops"] [data-access]')).toBe('read/write');
       expect(await page.textContent('tr[data-repo="acme/ops"] td:first-child')).toContain('Intake gitea (as gitea-ops)');
       expect(await page.getAttribute('tr[data-repo="acme/ops"] a.key', 'href')).toBe('#config/Intake/gitea');
       await shot(page, 'repositories-1440-haze');
       await page.click('tr[data-repo="acme/ops"] [data-repo-conn]');
-      await page.waitForFunction(() => location.hash.startsWith('#connections/gitea'));
-      // the Gitea page: Repositories (3), the list narrowed to Gitea
-      await page.waitForSelector('[data-cn-repos]');
-      expect(await page.textContent('[data-cn-repos]')).toBe('Repositories (3) →');
-      expect(await page.getAttribute('[data-cn-repos]', 'href')).toBe('#connections/repositories?host=gitea');
+      // the Gitea row of Connected, open, its repositories in it (the Gitea page with Repositories (3) until 2026-12-30)
+      await page.waitForFunction(() => location.hash === '#connections?credential=gitea');
+      await page.waitForSelector('[data-cn-body="gitea"] [data-repos="3"]');
+      expect(await page.getAttribute('[data-cn-row="gitea"] [data-cn-repo-count]', 'data-cn-repo-count')).toBe('3');
       await shot(page, 'connection-gitea-1440-haze');
-      await page.click('[data-cn-repos]');
-      await page.waitForSelector('[data-repo-filter=gitea]');
-      expect(await page.textContent('[data-repo-filter]')).toBe('Only Gitea: 3 repositories of 3 · Show all');
-      expect(await page.getAttribute('[data-repos]', 'data-repos')).toBe('3');
-      await shot(page, 'repositories-gitea-1440-haze');
-      await page.click('[data-repo-all]');
-      await page.waitForFunction(() => location.hash === '#connections/repositories' && !document.querySelector('[data-repo-filter]'));
-      await page.waitForSelector('[data-repos="3"]');
       // Settings no longer lists it; its search still finds it, and leads here
       await page.goto(`${w.url}/#settings`);
       await page.waitForSelector('[data-set-over]');
       expect(await page.locator('[data-set-over] [data-set-card="infrastructure/repositories"]').count()).toBe(0);
       expect(await page.isVisible('[data-settings-side] [data-set-item="infrastructure/repositories"]')).toBe(false);
-      await page.goto(`${w.url}/#connections/repositories`);
+      await page.goto(`${w.url}/#connections?f=code`);
       await page.waitForSelector('[data-repos="3"]');
 
       // Add: the server's list (the token is not stored in this test: the list is given to the page), tick one
       await page.route('**/api/repositories/available?credential=gitea', (r) => r.fulfill({ json: { credential: 'gitea', more: false, repos: [{ repo: 'acme/new', private: false, allowed: true }, { repo: 'acme/ops', private: true, allowed: true }, { repo: 'other/x', private: false, allowed: false }] } }));
+      // + Add repositories is folded under the Gitea row's list (2026-12-30)
+      if (!(await page.isVisible('[data-repo-load]'))) await page.click('[data-repo-add-open]');
       await page.click('[data-repo-load]');
       await page.waitForSelector('[data-repo-list]');
       expect(await page.isDisabled('[data-repo-pick="acme/ops"]')).toBe(true);     // already read
@@ -163,6 +158,7 @@ describe.runIf(!!PW)('Connections → Repositories', () => {
       await page.waitForFunction(() => location.hash === '#settings/ai/findings-tickets');
       await page.waitForSelector('[data-ft-card=on]');
       expect(await page.textContent('[data-set-crumb]')).toBe('AI');
+      await page.click('[data-ft-where-fold] summary'); // Where tickets go starts folded
       expect(await ddText(page, '[data-ft-where]')).toBe('gitea-sandbox · acme/sandbox');
       await ddPick(page, '[data-ft-where]', 'gitea-ops');
       expect(await ddText(page, '[data-ft-where]')).toBe('gitea-ops · acme/ops');
@@ -175,12 +171,12 @@ describe.runIf(!!PW)('Connections → Repositories', () => {
       // a 390 px phone: the table scrolls in its card, nothing wider than the screen
       const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, storageState: await ctx.storageState() })).newPage();
       phone.on('pageerror', (e) => errors.push(e.message));
-      await phone.goto(`${w.url}/#connections/repositories`);
+      await phone.goto(`${w.url}/#connections?f=code`);
       await phone.waitForSelector('[data-repos="3"]');
       expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await shot(phone, 'repositories-390-haze');
-      await phone.goto(`${w.url}/#connections/gitea`);
-      await phone.waitForSelector('[data-cn-repos="3"]');
+      await phone.goto(`${w.url}/#connections?open=gitea`);
+      await phone.waitForSelector('[data-cn-body="gitea"] [data-repos="3"]');
       expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await shot(phone, 'connection-gitea-390-haze');
       expect(errors).toEqual([]);
@@ -202,7 +198,7 @@ describe.runIf(!!PW)('Connections → Repositories', () => {
       page.on('pageerror', (e) => { errors.push(e.message); console.error('pageerror', e.message); });
       expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
       // a repository's roles and owner: Edit on its row, saved into the intake's list
-      await page.goto(`${w.url}/#connections/repositories`);
+      await page.goto(`${w.url}/#connections?f=code`);
       await page.waitForSelector('[data-repos="3"]');
       expect(await page.getAttribute('tr[data-repo="acme/sandbox"] [data-owner]', 'data-owner')).toBe('org:acme-co');   // the company
       await page.click('[data-repo-edit="acme/sandbox"]');
@@ -219,6 +215,7 @@ describe.runIf(!!PW)('Connections → Repositories', () => {
 
       await page.goto(`${w.url}/#settings/ai/findings-tickets`);
       await page.waitForSelector('[data-ft-card=on]');
+      await page.click('[data-ft-where-fold] summary');
       // the rule in the file has no route: always one place, no rules
       expect(await ddText(page, '[data-ft-route]')).toBe('Always in one place');
       expect(await page.isVisible('[data-ft-rulebox]')).toBe(false);
@@ -255,8 +252,8 @@ describe.runIf(!!PW)('Connections → Repositories', () => {
       await page.goto(`${w.url}/#settings`);
       await page.goto(`${w.url}/#settings/ai/findings-tickets`);
       await page.waitForSelector('[data-ft-would="source:ward:root"]', { state: 'attached' }); // this visit's draw, not the page before
-      expect(await page.textContent('[data-ft-state]')).toBe('On: new findings become tickets in the repository of their owner in the knowledge tree, else in Gitea acme/ops.');
-      expect(await ddText(page, '[data-ft-route]')).toBe('By owner (from the knowledge tree)');
+      expect(await page.textContent('[data-ft-state]')).toBe('On · up to 5 a day · Medium and worse · to the owner\'s repo, else acme/ops');
+      expect(await ddText(page, '[data-ft-route]')).toBe('By owner');
       await page.click('[data-ft-show]');
       expect(await page.$$eval('[data-ft-would]', (xs) => xs.map((x) => [x.getAttribute('data-ft-to'), x.querySelector('[data-ft-why]')!.textContent]))).toEqual([
         ['gitea-sandbox', 'Goes to acme/sandbox by rule 1 (security)'], ['gitea-ops', 'Goes to acme/ops because service billing belongs to company acme'],
@@ -268,6 +265,93 @@ describe.runIf(!!PW)('Connections → Repositories', () => {
       await phone.waitForSelector('[data-ft-card]');
       expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await shot(phone, 'findings-by-owner-390-haze');
+      expect(errors).toEqual([]);
+    } finally {
+      await b.close();
+      await w.stop();
+    }
+  }, 120_000);
+  it('Findings → tickets is simple: one line, the switch with its status, three fields, the preview; Where tickets go folded; Save as before', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = await world();
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    try {
+      const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(20_000);
+      page.on('pageerror', (e) => { errors.push(e.message); console.error('pageerror', e.message); });
+      expect((await ctx.request.post(`${w.url}/api/session`, { data: { name: 'anna', code: w.code() } })).status()).toBe(200);
+      // what the server says (given): on, by owner, 15 tickets this week, one it would file now
+      const af = { on: true, policy: 'default', rule: { tracker: 'gitea-ops', kinds: ['source', 'theme'], route: 'owner', minSeverity: 'medium', perDay: 5, labels: ['from-findings'] }, tracker: { fileIn: 'Gitea acme/ops' },
+        today: 2, perDay: 5, interrupted: [], week: 15, sources: [],
+        next: [{ id: 1, key: 'source:ward:root', title: 'A pod of billing runs as root', severity: 'high', to: 'gitea-ops', why: 'goes to acme/ops because service billing belongs to company acme', by: 'owner' }] };
+      await page.route('**/api/findings?limit=1', (r) => r.fulfill({ json: { findings: [], autoFile: af } }));
+      await page.goto(`${w.url}/#settings/ai/findings-tickets`);
+      await page.waitForSelector('[data-ft-card=on] [data-ft-now="1"]');
+      // the order: the switch and its status, the three fields, the preview, Where tickets go, Save (no lead line: owner 2026-12-30)
+      expect(await page.locator('[data-ft-lead]').count()).toBe(0);
+      const order = await page.$$eval('[data-ft-switch], [data-ft-state], [data-ft-severity], [data-ft-perday], [data-ft-chips], [data-ft-week], [data-ft-where-fold], [data-ft-save]',
+        (xs) => xs.map((x) => [...x.attributes].map((a) => a.name).find((n) => n.startsWith('data-ft-'))));
+      expect(order).toEqual(['data-ft-switch', 'data-ft-state', 'data-ft-severity', 'data-ft-perday', 'data-ft-chips', 'data-ft-week', 'data-ft-where-fold', 'data-ft-save']);
+      expect(await page.isChecked('[data-ft-switch]')).toBe(true);
+      expect(await page.textContent('[data-ft-state]')).toBe('On · up to 5 a day · Medium and worse · to the owner\'s repo, else acme/ops');
+      expect(await ddText(page, '[data-ft-severity]')).toBe('Medium and worse');
+      expect(await page.inputValue('[data-ft-perday]')).toBe('5');
+      // From: one chip per operator of this profile, all of them and repeating themes ticked
+      const chips = await page.$$eval('[data-ft-chips] [data-ft-from]', (xs) => xs.map((x) => x.getAttribute('data-ft-from')));
+      expect(chips[0]).toBe('source');
+      expect(chips).toContain('source:ward');
+      expect(chips).toContain('theme');
+      expect(await page.isChecked('[data-ft-from=source]')).toBe(true);
+      expect(await page.isChecked('[data-ft-from="source:ward"]')).toBe(false);
+      // the preview: visible, right under the fields
+      expect(await page.isVisible('[data-ft-week]')).toBe(true);
+      expect((await page.textContent('[data-ft-week]'))!.trim()).toBe('Last 7 days: 15 tickets · now: 1 · Show them');
+      // Where tickets go starts folded: the place, the label and the rules are not on screen
+      expect(await page.getAttribute('[data-ft-where-fold]', 'open')).toBe(null);
+      for (const s of ['[data-ft-route]', '[data-ft-where]', '[data-ft-label]', '[data-ft-rulebox]']) expect(await page.isVisible(s)).toBe(false);
+      expect(await page.textContent('[data-ft-where-fold] summary')).toBe('Where tickets go · to the owner\'s repo, else acme/ops');
+      // no config words and no arrow chains on what is shown
+      const shown = await page.$$eval('[data-ft-card]', (xs) => xs.map((e) => (e as HTMLElement).innerText).join('\n'));
+      for (const x of ['knowledge tree', 'Policy', 'autoFile', 'improve', '→', 'dry-run']) expect(shown).not.toContain(x);
+      await page.click('[data-ft-show]');
+      expect(await page.isVisible('[data-ft-would="source:ward:root"]')).toBe(true);
+      await shot(page, 'findings-tickets-simple-1440-haze');
+      // opened: Where, the default, the label, the rules with two plain lines
+      await page.click('[data-ft-where-fold] summary');
+      expect(await page.isVisible('[data-ft-rulebox]')).toBe(true);
+      expect(await ddText(page, '[data-ft-route]')).toBe('By owner');
+      expect(await ddText(page, '[data-ft-where]')).toBe('gitea-ops · acme/ops');
+      expect(await page.inputValue('[data-ft-label]')).toBe('from-findings');
+      expect(await page.locator('[data-ft-how] li').count()).toBe(2);
+      await shot(page, 'findings-tickets-where-1440-haze');
+      // Save: the same config save as before, into the Policy's rule
+      await ddPick(page, '[data-ft-severity]', 'high');
+      await page.fill('[data-ft-perday]', '3');
+      await page.check('[data-ft-from="source:ward"]');
+      const saved = page.waitForRequest((q) => q.url().endsWith('/api/config/save') && q.method() === 'POST');
+      await page.click('[data-ft-save]');
+      const body = (await saved).postDataJSON() as { doc: { kind: string; spec: { improve: { autoFile: Record<string, unknown> } } }; why: string };
+      expect(body.doc.kind).toBe('Policy');
+      expect(body.why).toBe('create tickets from findings');
+      expect(body.doc.spec.improve.autoFile).toMatchObject({ tracker: 'gitea-ops', route: 'owner', minSeverity: 'high', perDay: 3, labels: ['from-findings'], kinds: ['source', 'theme', 'source:ward'] });
+      await page.waitForSelector('#toast.on');
+      expect(await page.textContent('#toast')).toMatch(/Saved/);
+      // a new visit: folded again
+      await page.goto(`${w.url}/#settings`);
+      await page.goto(`${w.url}/#settings/ai/findings-tickets`);
+      await page.waitForSelector('[data-ft-where-fold]');
+      expect(await page.getAttribute('[data-ft-where-fold]', 'open')).toBe(null);
+      // a 390 px phone: nothing wider than the screen, the preview on screen
+      const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, storageState: await ctx.storageState() })).newPage();
+      phone.on('pageerror', (e) => errors.push(e.message));
+      await phone.route('**/api/findings?limit=1', (r) => r.fulfill({ json: { findings: [], autoFile: af } }));
+      await phone.goto(`${w.url}/#settings/ai/findings-tickets`);
+      await phone.waitForSelector('[data-ft-card=on] [data-ft-now="1"]');
+      expect(await phone.isVisible('[data-ft-week]')).toBe(true);
+      expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      await shot(phone, 'findings-tickets-simple-390-haze');
       expect(errors).toEqual([]);
     } finally {
       await b.close();
@@ -300,13 +384,14 @@ spec: { title: Billing, team: platform, repos: [{ host: gitea, credential: gitea
       const intake = async (name: string) => ((await (await ctx.request.get(`${w.url}/api/config/resources/Intake/${name}?workspace=acme`)).json()) as { doc: { spec: Record<string, unknown> } }).doc.spec;
       const docs0 = await intake('docs');
       const gitea0 = await intake('gitea');
-      await page.goto(`${w.url}/#connections/repositories`);
+      await page.goto(`${w.url}/#connections?f=code`);
       await page.waitForSelector('[data-repos="4"]');
       expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-roles]', 'data-roles')).toBe('tickets,knowledge');
       // each chip says where its role comes from (tooltip and accessible name)
-      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=knowledge]', 'title')).toBe('Knowledge: its Service billing lists it');
-      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=knowledge]', 'aria-label')).toBe('Knowledge: its Service billing lists it');
-      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=tickets]', 'title')).toBe('Tickets: Intake docs reads its tickets (the default role)');
+      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=knowledge]', 'title')).toBe('Docs: dop reads its docs/ into its service\'s knowledge. Here: its Service billing lists it');
+      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=knowledge]', 'aria-label')).toBe('Docs: dop reads its docs/ into its service\'s knowledge. Here: its Service billing lists it');
+      expect(await page.textContent('tr[data-repo="acme/docs"] [data-role=knowledge]')).toBe('Docs');
+      expect(await page.getAttribute('tr[data-repo="acme/docs"] [data-role=tickets]', 'title')).toBe('Tickets: dop takes tasks from its issues. Here: Intake docs reads its tickets (the default role)');
 
       // Edit: Tickets is its own (ticked, editable); Knowledge comes from the Service (ticked, locked, says where)
       await page.click('[data-repo-edit="acme/docs"]');
@@ -317,7 +402,13 @@ spec: { title: Billing, team: platform, repos: [{ host: gitea, credential: gitea
       for (const k of ['skills', 'knowledge-base']) expect([await page.isChecked(box(k)), await page.isDisabled(box(k))]).toEqual([false, false]);
       expect(await page.textContent('[data-repo-editor="acme/docs"] [data-role-note=knowledge]')).toBe('Its Service billing lists it. Change it in Service billing →.');
       expect(await page.getAttribute('[data-repo-editor="acme/docs"] [data-role-note=knowledge] a', 'href')).toBe('#config/Service/billing');
-      expect(await page.getAttribute(box('knowledge'), 'aria-describedby')).toBe('repo-role-note-knowledge');
+      expect(await page.getAttribute(box('knowledge'), 'aria-describedby')).toBe('repo-role-hint-knowledge repo-role-note-knowledge');
+      expect(await page.getAttribute(box('skills'), 'aria-describedby')).toBe('repo-role-hint-skills');
+      // the labels and their hints: Docs (a service's docs/) and Knowledge base (the whole repo) are told apart
+      expect(await page.$$eval('[data-repo-editor="acme/docs"] [data-repo-role] label', (xs) => xs.map((x) => x.textContent!.trim()))).toEqual(['Tickets', 'Docs', 'Skills', 'Knowledge base']);
+      expect(await page.textContent('[data-repo-editor="acme/docs"] [data-role-hint=knowledge]')).toBe('dop reads its docs/ into its service\'s knowledge');
+      expect(await page.textContent('[data-repo-editor="acme/docs"] [data-role-hint=knowledge-base]')).toBe('the whole repo is your team\'s knowledge (handbook, runbooks, wiki)');
+      expect(await page.getAttribute('[data-repo-editor="acme/docs"] [data-repo-role=knowledge-base] label', 'title')).toBe('Knowledge base: the whole repo is your team\'s knowledge (handbook, runbooks, wiki)');
       expect(await page.textContent('[data-repo-editor="acme/docs"] [data-role-note=tickets]')).toBe('');
       expect(await page.textContent('[data-repo-edit-help]')).toContain('Ticked and locked: a role it has from elsewhere');
       await shot(page, 'repositories-edit-inherited-1440-haze');
@@ -365,7 +456,7 @@ spec: { title: Billing, team: platform, repos: [{ host: gitea, credential: gitea
       // a 390 px phone: Edit brings its form into view (the table had scrolled to the buttons), nothing wider than the screen
       const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, storageState: await ctx.storageState() })).newPage();
       phone.on('pageerror', (e) => errors.push(e.message));
-      await phone.goto(`${w.url}/#connections/repositories`);
+      await phone.goto(`${w.url}/#connections?f=code`);
       await phone.waitForSelector('[data-repos="4"]');
       await phone.click('[data-repo-edit="acme/docs"]');
       await phone.waitForSelector('[data-repo-editor="acme/docs"]');

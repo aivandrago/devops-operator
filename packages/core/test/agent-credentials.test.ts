@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConnectionStore, openConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { openProfileConfig, connectionStoreFor } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { configTier, ConnectionService, Deliverer, type KubeApi } from '../src/index.js';
 
 const API_KEY = 'sk\x2dant-api03-abcdefghijklmnop';
@@ -28,10 +29,10 @@ function world(yaml: string) {
   writeFileSync(join(dir, 'agents', 'zz.yaml'), `${yaml}---\n${CREDS}`);
   const cat = loadCatalogue(join(dir, 'agents'));
   const errors = cat.invalid.flatMap((e) => e.errors);
-  const config = openConfigStore(join(dir, 'data'), 'acme');
-  const store = new SqliteStateStore(':memory:');
+  const config = openProfileConfig(join(dir, 'data'), 'acme');
+  const store = memState();
   const key = Buffer.alloc(32, 7);
-  const svc = new ConnectionService({ connections: new ConnectionStore(config.db, 'acme', () => key), store, workspace: 'acme', catalogue: () => cat });
+  const svc = new ConnectionService({ connections: connectionStoreFor(config, 'acme', () => key), store, workspace: 'acme', catalogue: () => cat });
   return { cat, errors, store, svc };
 }
 

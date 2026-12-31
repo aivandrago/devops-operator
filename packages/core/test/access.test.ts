@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ChatService, ScriptedModel, accessCard, checkRequest, isAccessAsk, parseAccess, requestOfCredential, secretsIn } from '../src/index.js';
 import { makeRedactor } from '../src/redact.js';
 
@@ -85,7 +85,7 @@ function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-access-'));
   cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
   const cat = loadCatalogue(dir);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const model = new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'model answer' }) });
   const chat = new ChatService({ store, workspace: 'acme', catalogue: () => cat, model, giteaHosts: () => ['git.example.com'] });
   return { store, model, chat };

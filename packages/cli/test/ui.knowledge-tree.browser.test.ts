@@ -90,6 +90,8 @@ async function world(big = false) {
   k.addFact({ node: 'service:warehouse', text: 'Warehouse loads run hourly.', status: 'confirmed', source: learned });
   k.addFact({ node: 'service:warehouse', text: 'Warehouse keeps 13 months of history.', status: 'proposed', source: learned });
   k.addFact({ node: 'service:clusters', text: 'Every cluster runs the same base image.', status: 'confirmed', source: p });
+  // a task's scratchpad: on its task's page, not listed under the tree
+  k.addFact({ node: 'task:FIX-6', text: 'FIX-6 runs against the staging copy only.', status: 'confirmed', source: p });
   if (big) for (let i = 0; i < 60; i++) k.addFact({ node: `service:r${i % 4}-t${i % 5}-svc-${i % 24}`, text: `Generated fact number ${i}.`, status: i % 7 ? 'confirmed' : 'proposed', source: p });
   st.close();
   const ac = new AbortController();
@@ -172,6 +174,23 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       expect(await page.isVisible('[data-tree-pane]')).toBe(false);
       const wide = (await box(page, '.kt-left')).width;
       expect(wide).toBeGreaterThan(1250);
+      // the Overview's numbers on top, in one low row (the same tiles, each opens its view); no scratchpad line below
+      const tiles = '[data-knowledge-tiles] > .kpi';
+      expect(await page.$$eval(tiles, (xs) => xs.map((x) => x.getAttribute('data-kpi')))).toEqual(['k-services', 'k-learned', 'k-review', 'k-themes', 'k-gaps']);
+      expect(await page.getAttribute('[data-knowledge-tiles] [data-kpi=k-services] [data-flip-open]', 'href')).toBe('#knowledge/tree');
+      expect(await page.getAttribute('[data-knowledge-tiles] [data-kpi=k-learned] [data-flip-open]', 'href')).toBe('#knowledge/learned');
+      expect(await page.getAttribute('[data-knowledge-tiles] [data-kpi=k-review] [data-flip-open]', 'href')).toBe('#knowledge/review/details');
+      expect(await page.getAttribute('[data-knowledge-tiles] [data-kpi=k-gaps] [data-flip-open]', 'href')).toBe('#inbox/needs');
+      // the number is the link (the low row has little room for the back's list)
+      expect(await page.$$eval('[data-knowledge-tiles] [data-kstat-open]', (xs) => xs.map((x) => [x.getAttribute('data-kstat-open'), x.getAttribute('href')]))).toEqual([
+        ['k-services', '#knowledge/tree'], ['k-learned', '#knowledge/learned'], ['k-review', '#knowledge/review/details'], ['k-themes', '#inbox/findings'], ['k-gaps', '#inbox/needs']]);
+      expect(await page.textContent('[data-knowledge-tiles] [data-kpi=k-gaps]')).toMatch(/Gaps\s*1\s*of 2 asked/);
+      const tb = await page.$$eval(tiles, (xs) => xs.map((x) => { const r = x.getBoundingClientRect(); return [Math.round(r.y), Math.round(r.height)]; }));
+      expect(new Set(tb.map((t) => t[0])).size).toBe(1);
+      expect(Math.max(...tb.map((t) => t[1]))).toBeLessThan(120);
+      expect(tb[0]![0] + tb[0]![1]).toBeLessThan((await box(page, '.kt-left')).y);
+      expect(await page.textContent('main')).not.toContain('scratchpad');
+      expect(await page.textContent('main')).not.toContain('FIX-6');
 
       // ---- a click selects: its page in the drawer, its dependencies under the row, a new history entry
       const len0 = await page.evaluate(() => history.length);
@@ -296,7 +315,7 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       await page.waitForSelector('[data-tree] [data-node="org:payments"][aria-selected=true]');
 
       // ---- search: "/" focuses it; matches lit, their ancestors open, the rest dim; "only matches" hides the rest; Back keeps it
-      await page.click('.kt-intro');
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.keyboard.press('/');
       expect(await page.evaluate(() => document.activeElement?.hasAttribute('data-tree-find'))).toBe(true);
       await page.click('[data-tree-all=fold]');
@@ -390,6 +409,9 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
       await phone.waitForSelector('[data-tree] [data-node="service:billing"]');
       expect(await phone.isVisible('[data-tree-pane]')).toBe(false);
       expect(await fits(phone)).toBe(true);
+      // the numbers row scrolls sideways on a phone, the page does not
+      expect(await phone.$$eval('[data-knowledge-tiles] > .kpi', (xs) => new Set(xs.map((x) => Math.round(x.getBoundingClientRect().y))).size)).toBe(1);
+      expect(await phone.$eval('[data-knowledge-tiles]', (e) => e.scrollWidth > e.clientWidth)).toBe(true);
       await phone.click('[data-node="service:billing"] .kt-name');
       await phone.waitForSelector('[data-tree-pane] [data-knode="service:billing"] [data-knode-crumbs]');
       const pd = await box(phone, '[data-tree-pane]');
@@ -465,6 +487,50 @@ describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge tree', () => {
   }, 180_000);
 });
 
+/** The owner's live numbers (2026-12-30): long words on two tiles, so one tile could stretch the row. */
+const LONG_GAPS = { total: 21, open: 8, nodes: [{ node: 'service:auth', where: 'Auth', asked: 21, open: 8, recent: [] }] };
+const LONG_THEMES = { cloud: [{ key: 'cost', label: '9.35 EUR of 10.07 EUR a month in cluster dop-work-prod, the biggest spender of all of them', count: 51 }] };
+
+describe.runIf(!!PW && !ONLY_SHOTS)('the knowledge stats tiles: one size on Overview and Tree', () => {
+  it('the same tiles at the same height on both pages, at 1440 and 390; long words clamped', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = await world();
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    try {
+      const page = await b.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.route((u) => u.pathname === '/api/knowledge/gaps', (r) => r.fulfill({ json: LONG_GAPS }));
+      await page.route((u) => u.pathname === '/api/improve', (r) => r.fulfill({ json: LONG_THEMES }));
+      await signIn(page, w);
+      await page.evaluate(() => { localStorage.setItem('dop-theme', 'haze'); document.documentElement.setAttribute('data-theme', 'haze'); });
+      const tag = process.env.DOP_TILES_TAG || 'after';
+      const sizes = async () => page.$$eval('[data-knowledge-tiles] > .kpi', (xs) => xs.map((x) => { const r = x.getBoundingClientRect(); return { k: x.getAttribute('data-kpi'), y: Math.round(r.y), h: Math.round(r.height), text: (x.querySelector('.face.front') as HTMLElement).innerText.replace(/\s+/g, ' ').trim() }; }));
+      for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
+        await page.setViewportSize({ width, height });
+        const seen: Record<string, Awaited<ReturnType<typeof sizes>>> = {};
+        for (const [name, hash] of [['overview', '#knowledge'], ['tree', '#knowledge/tree']] as const) {
+          await page.goto(`${w.url}/${hash}`);
+          await page.waitForSelector('[data-knowledge-tiles] [data-kpi=k-themes]');
+          await page.waitForTimeout(400);
+          if (SHOTS && width === 1440) await shot(page, `${tag}-${name}-haze-1440`, false);
+          seen[name] = await sizes();
+        }
+        const [o, t] = [seen.overview!, seen.tree!];
+        // the same five tiles with the same words, one row, one height, the same on both pages
+        expect(o.map((x) => x.k), `${width}`).toEqual(['k-services', 'k-learned', 'k-review', 'k-themes', 'k-gaps']);
+        expect(t.map((x) => x.k), `${width}`).toEqual(o.map((x) => x.k));
+        expect(t.map((x) => x.text), `${width}`).toEqual(o.map((x) => x.text));
+        for (const xs of [o, t]) { expect(new Set(xs.map((x) => x.y)).size, `${width} one row`).toBe(1); expect(new Set(xs.map((x) => x.h)).size, `${width} one height`).toBe(1); }
+        expect(t[0]!.h, `${width} same height on both pages`).toBe(o[0]!.h);
+        expect(o[0]!.h).toBeLessThan(130);
+        expect(o.find((x) => x.k === 'k-gaps')!.text).toMatch(/8 of 21 asked/);
+      }
+      expect(errors, errors.join(' | ')).toEqual([]);
+    } finally { await b.close(); await w.stop(); }
+  }, 180_000);
+});
+
 describe.runIf(!!PW && ONLY_SHOTS)('the knowledge tree: previews only (also of the page before)', () => {
   it('writes the previews', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
@@ -478,6 +544,16 @@ describe.runIf(!!PW && ONLY_SHOTS)('the knowledge tree: previews only (also of t
         const tag = process.env.DOP_TREE_TAG || 'new';
         const go = async (at: string) => { await page.goto(`${w.url}/${at}`); await page.waitForSelector('[data-tree] [data-node]'); };
         if (!big) {
+          // Haze (the default light theme) at 1440 and 390, the tree with nothing selected: its top (the numbers row)
+          await page.evaluate(() => { localStorage.setItem('dop-theme', 'haze'); document.documentElement.setAttribute('data-theme', 'haze'); });
+          for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
+            await page.setViewportSize({ width, height });
+            await go('#knowledge/tree');
+            await page.waitForTimeout(400);
+            await shot(page, `${tag}-haze-${width}`, true);
+          }
+          await page.setViewportSize({ width: 1440, height: 1000 });
+          await theme(page, 'dark');
           await go('#knowledge/tree/service%3Abilling');
           await page.waitForSelector('[data-tree-pane] [data-knode]');
           await shot(page, `${tag}-1440-dusk`, tag === 'before');

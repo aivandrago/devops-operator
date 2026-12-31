@@ -2,7 +2,7 @@
  * Settings → Profiles (SPEC §9.1.6): make, list, edit, archive, restore and delete work profiles while core runs, and
  * copy or move resources from one profile to another.
  *
- * - A profile is a Workspace with its own state dir: state.db, config.db (resources and encrypted connections), its
+ * - A profile is a Workspace with its own state dir: its store (resources and encrypted connections), its
  *   own Policy, models, credentials, intakes, sources and sign-ins. Profiles of the resource folder are found at start;
  *   profiles made here are kept in a small registry file in the data root (`profiles.json`, 0600), read by serve
  *   together with the folder. A name in both: the folder wins (doctor warns).
@@ -18,7 +18,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { join } from 'node:path';
 import { decideTier } from '@devops-operator/policy';
 import { API_VERSION, loadTemplates, packItems, renderTemplate, type Catalogue, type Entry, type Override, type Policy, type ProfileTemplate, type TemplateCatalogue, type Workspace } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore, openProfileConfig, openProfileState, profileDataExists, profileFile, type ConfigStoreApi, type StateStore } from '@devops-operator/state';
+import { openProfileConfig, openProfileState, profileDataExists, profileFile, scratchProfile, type ConfigStoreApi, type StateStore } from '@devops-operator/state';
 import type { ConnectionService } from './connection-service.js';
 import { PROVIDERS } from './connections.js';
 import { Settings } from './settings.js';
@@ -763,8 +763,8 @@ export class ProfileManager {
     const base = this.templateDocs(name, c, actor);
     const ws = { apiVersion: API_VERSION, kind: 'Workspace', metadata: { name }, spec: { title, keychainPrefix: `devops-operator/${name}/`, ...(base.model ? { model: base.model } : {}), policy: 'default' } };
     const docs = [ws, ...base.docs];
-    const config = new ConfigStore(':memory:');
-    const store = new SqliteStateStore(':memory:');
+    const scratch = scratchProfile();
+    const { config, store } = scratch;
     try {
       config.batch(() => {
         for (const d of docs) config.save({ kind: String(d.kind), workspace: meta(d).workspace ?? '', name: meta(d).name, doc: d, by: actor.name, why: 'plan' });
@@ -795,11 +795,11 @@ export class ProfileManager {
         profile: docs.map((d) => ({ kind: String(d.kind), name: meta(d).name, title: d.kind === 'Policy' ? this.title(c.rules) : d.kind === 'ModelConfig' ? this.title(c.model) : 'The profile', action: 'profile', why: ['made with the profile, once a second person approves it'] })),
         pack: strip(pack), org: strip(org), errors: [...bad, ...pack.errors, ...org.errors], next,
       };
-    } finally { config.close(); store.close(); }
+    } finally { scratch.close(); }
   }
 
   // ---------------------------------------------------------------- editing
-  /** Title, colour and description: a new Workspace version in the profile's own config.db, in force at once. */
+  /** Title, colour and description: a new Workspace version in the profile's own store, in force at once. */
   edit(name: string, patch: { title?: unknown; colour?: unknown; description?: unknown }, actor: Actor): ProfileInfo {
     const h = this.need(name);
     const e = h.settings.catalogue.find('Workspace', name);

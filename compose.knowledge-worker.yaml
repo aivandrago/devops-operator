@@ -1,0 +1,39 @@
+# The knowledge worker in a container of its own, the way the pollers attach (compose.pollers.yaml; SPEC §5.22.8):
+#
+#   docker compose -f compose.yaml -f compose.knowledge-worker.yaml up -d --build
+#
+#   knowledge-worker   scores new and changed knowledge items: read-only looks at the code host (pull requests,
+#                      commits, tags, files) with the sign-in core hands it for exactly those repositories
+#
+# Core keeps the database, the score's other grounds and every decision. The worker opens no database, calls no model
+# and writes nowhere; it reaches core's internal API with a token of its own (role knowledge), which core makes in the
+# knowledge volume at its first start. Silent for 3 heartbeats: the items wait, nothing is added without a score.
+# Stop it with "docker compose stop knowledge-worker": new items then wait under To review as before.
+# Works beside compose.pollers.yaml (both set DOP_INTERNAL_LISTEN the same way).
+services:
+  core:
+    environment:
+      DOP_KNOWLEDGE_WORKER: external
+      DOP_INTERNAL_LISTEN: 0.0.0.0:8771          # the internal API: reached on the compose network only, never published
+      DOP_KNOWLEDGE_TOKEN_FILE: /op/knowledge/token
+    volumes:
+      - knowledge-worker:/op/knowledge
+
+  knowledge-worker:
+    image: registry.example.com/dop/dop:latest
+    command: ["server", "knowledge-worker", "--core", "http://core:8771", "--pod", "knowledge-worker", "--token-file", "/op/knowledge/token"]
+    volumes:
+      - knowledge-worker:/op/knowledge:ro
+    depends_on:
+      core: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    cpus: 0.5
+    restart: unless-stopped
+
+volumes:
+  # the token core makes for the worker (0600, uid 1000); not in a backup of data
+  knowledge-worker: {}

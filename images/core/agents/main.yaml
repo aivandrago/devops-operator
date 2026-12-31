@@ -2,7 +2,7 @@
 # credential is active until you add one (Settings: "Add from template", or your own folder mounted at /op/agents).
 # The built-in fallback playbooks (answer, investigate, ops-*) ship with dop itself and are not resources here.
 # The examples (examples/agents in the repository and the release kit) are a catalogue to copy from; core never
-# loads them by itself. Imported into config.db on the first start; from then on Settings is the place to change it.
+# loads them by itself. Imported into the store on the first start; from then on Settings is the place to change it.
 apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Workspace
 metadata: { name: main }

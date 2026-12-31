@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type PermissionRule } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, ApiUsers, ChatService, Settings, ScriptedModel, cardApproval, cleanupChange, cleanupSuggestions, ruleView, generateSshKey, isApprovalWords, prefixOf, ruleFromCard, ruleId, stepAt, totp, withRules,
   type AgentRequest, type SshCard, type SshRunRequest, type SshRunResult, type SshRunner,
@@ -53,8 +53,8 @@ function world(turn: Turn, o: { twoPerson?: boolean; permissions?: string } = {}
   writeFileSync(join(dir, 'ssh.yaml'), SSH_YAML);
   writeFileSync(join(dir, 'agents/cluster-chat.yaml'), readFileSync(join(dir, 'agents/cluster-chat.yaml'), 'utf8').replace('metadata: { name: cluster-chat }', 'metadata: { name: cluster-chat, workspace: acme }').replace('  limits:', '    - { server: servers, allow: [run] }\n  limits:'));
   writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('spec:\n  environments:\n    dev:', `spec:\n  autonomy: assisted\n${o.permissions ?? ''}  environments:\n    dev:`));
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   let n = 0;

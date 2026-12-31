@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ApiUsers, ChatDirect, ChatIssues, ChatService, GiteaIssues, Operator, Outbox, ScriptedModel, Settings, stepAt, totp, type AgentRequest, type GiteaHttp } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -23,9 +23,9 @@ const LOGIN = JSON.stringify({ url: 'https://git.example.com', token: 'c'.repeat
 function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-ui-direct-'));
   cpSync(EXAMPLES, join(dir, 'agents'), { recursive: true });
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   // the Settings pages read the resources through it (Rules & approvals has the switch)
-  const settings = new Settings({ config: new ConfigStore(':memory:'), store, workspace: 'acme', load: (overrides) => loadCatalogue(join(dir, 'agents'), { overrides }) });
+  const settings = new Settings({ config: memConfig(), store, workspace: 'acme', load: (overrides) => loadCatalogue(join(dir, 'agents'), { overrides }) });
   const cat = settings.catalogue;
   expect(cat.invalid).toEqual([]);
   const g = { posts: 0, closed: [] as string[] };

@@ -1,12 +1,12 @@
 /**
- * The record mode's tables (ADR docs/adr/0001-store-record.md §2.3): every table of state.db and config.db kept in the
+ * The record mode's tables (ADR docs/adr/0001-store-record.md §2.3): every table of the state and the config kept in the
  * store in the rows layout of §2.2 (store-rows.ts: one collection per table, one record per row, the row as canonical
- * JSON with every value typed as SQLite types it), read and written here with no SQLite at all.
+ * JSON with every value typed as SQLite types it), read and written here.
  *
  * - **Values as SQLite keeps them.** A value written is typed by its column's affinity, as SQLite would store the
  *   value node:sqlite binds (a JS number is bound as a double: an INTEGER column keeps a whole one as an integer, a
- *   REAL column keeps a real, a TEXT column a text); a row read back is what node:sqlite would return for it. So the
- *   bodies are the ones the double write made, and `export-sqlite` gives back the file.
+ *   REAL column keeps a real, a TEXT column a text); a row read back is what node:sqlite would return for it. The records
+ *   were first made from SQLite files, and the rules stayed.
  * - **One writer.** A profile's store is written by one process (the cluster's writer lease, the embedded store's
  *   directory lock); a second one opens read only and is refused every write. Every change of a method is one store
  *   transaction (`tx`): all or none. Inserts carry `{absent}`, updates and deletes `{exists}`: a record changed under
@@ -22,6 +22,7 @@ import type { KurwaStore, KurwaTxnCond, KurwaTxnOp } from './kurwa.js';
 import { isUnavailable } from './kurwa-cluster.js';
 import { RECORD_SCHEMA, type RecordColumn, type RecordPart, type RecordTableDef } from './record-schema.js';
 import { ROWS_FORMAT, hashId, type RowSchema } from './store-rows.js';
+import { columnDefault, planUpgrade, type RecordStep, type RecordUpgrade } from './record-upgrade.js';
 import { StateError } from './store.js';
 
 /** A value as node:sqlite returns it. */
@@ -101,16 +102,6 @@ export function cmp(a: Cell | undefined, b: Cell | undefined): number {
   return Buffer.compare(Buffer.from(a as Uint8Array), Buffer.from(b as Uint8Array));
 }
 
-/** A column's DEFAULT as SQLite gives it (the literals dop's schema uses). */
-function defaultOf(c: RecordColumn): Cell {
-  const d = c.dflt;
-  if (d === null || d === undefined || /^NULL$/i.test(d)) return null;
-  const m = /^'(.*)'$/s.exec(d);
-  if (m) return m[1]!.replace(/''/g, "'");
-  if (NUMERIC.test(d)) return Number(d);
-  throw new Error(`column ${c.name}: default ${d} is not a literal`);
-}
-
 /** How a table is read in the record mode. */
 export interface TableUse {
   /** cache: every row in memory; index: read from the store through `indexes`. */
@@ -168,7 +159,7 @@ export class RecTable {
     for (const c of this.def.cols) {
       const cd = this.colDefs.get(c.name)!;
       let v = input[c.name];
-      if (v === undefined && o.fill) v = defaultOf(c);
+      if (v === undefined && o.fill) v = columnDefault(c);
       const s = storedOf(cd.aff, v);
       if (s.t === 'null' && c.notnull) throw new Error(`NOT NULL constraint failed: ${this.def.name}.${c.name}`);
       kept[c.name] = keptOf(s);
@@ -190,7 +181,7 @@ export class RecTable {
   /** The same from a body already parsed. */
   decodeObj(o: Record<string, unknown>): Row {
     const row: Row = {};
-    for (const c of this.def.cols) row[c.name] = c.name in o ? readOf(o[c.name]) : defaultOf(c);
+    for (const c of this.def.cols) row[c.name] = c.name in o ? readOf(o[c.name]) : columnDefault(c);
     if (this.def.id === 'rowid') row.$rowid = Number(o.$rowid);
     return row;
   }
@@ -358,11 +349,16 @@ export interface RecordDbOptions {
   beforeWrite?: () => void;
   /** How long a change whose outcome was lost waits to read it back (15 s; a leader election takes well under it). */
   settleMs?: number;
+  /** Called before a record of an older schema is changed (a backup); throws: nothing is changed. */
+  beforeUpgrade?: (u: RecordUpgrade) => void;
+  /** Another schema than this build's, and its steps (tests). */
+  schema?: RecordPart & { tables: RecordTableDef[] };
+  steps?: RecordStep[];
   /** Ask the store whether it is there again (the cluster client refuses calls while it found it away). */
   probe?: () => boolean;
 }
 
-/** The record of one part (state.db or config.db) of a profile in the store. */
+/** The record of one part (rows: the state; config) of a profile in the store. */
 export class RecordDb {
   readonly tables = new Map<string, RecTable>();
   private tx_?: Tx;
@@ -375,7 +371,7 @@ export class RecordDb {
   readonly defs: RecordPart & { tables: RecordTableDef[] };
   constructor(readonly kv: KurwaStore, readonly part: 'rows' | 'config', private readonly o: RecordDbOptions = {}) {
     if (typeof kv.txn !== 'function' || typeof kv.listIndex !== 'function') throw new StateError('the store module has no transactions or ordered indexes: use a newer one', 'invalid');
-    this.defs = RECORD_SCHEMA[part];
+    this.defs = o.schema ?? RECORD_SCHEMA[part];
     this.meta = `${part === 'rows' ? 'row' : 'cfg'}.m`;
     for (const d of this.defs.tables) this.tables.set(d.name, new RecTable(this, d, o.uses?.[d.name] ?? { mode: 'cache' }));
   }
@@ -400,13 +396,17 @@ export class RecordDb {
     const t0 = Date.now();
     const m = this.kv.get(this.meta, 1);
     let fresh = false;
+    let upgrade: RecordUpgrade | undefined;
     if (m) {
       const s = JSON.parse(m.body) as RowSchema;
       if (s.format !== ROWS_FORMAT) throw new StateError(`the record of ${this.part} is in format ${s.format}; this build reads ${ROWS_FORMAT}`, 'invalid');
-      if (s.userVersion > this.defs.userVersion) throw new StateError(`the record of ${this.part} was written by a newer dop (schema ${s.userVersion}, this build knows ${this.defs.userVersion}): run the newer build, or export it (dop admin store export-sqlite) and migrate the file`, 'invalid');
-      if (s.userVersion < this.defs.userVersion) throw new StateError(`the record of ${this.part} has schema ${s.userVersion}, this build ${this.defs.userVersion}: open the profile once with this build in the double write (DOP_STORE=kurwa-cluster-dual), which migrates SQLite and copies again, then switch`, 'invalid');
-      const missing = this.defs.tables.filter((d) => !s.tables.some((x) => x.name === d.name));
-      if (missing.length) throw new StateError(`the record of ${this.part} has no table ${missing.map((d) => d.name).join(', ')}`, 'invalid');
+      if (s.userVersion > this.defs.userVersion) throw new StateError(`the record of ${this.part} was written by a newer dop (schema ${s.userVersion}, this build knows ${this.defs.userVersion}): run the newer build again, or restore a backup taken with this one`, 'invalid');
+      upgrade = planUpgrade(this.part, s, this.defs, this.o.steps);
+      if (upgrade && this.o.readOnly) throw new StateError(`the record of ${this.part} has schema ${s.userVersion}, this build ${this.defs.userVersion}: the dop that writes it upgrades it at its start; this process only reads`, 'invalid');
+      if (upgrade) {
+        this.o.beforeUpgrade?.(upgrade);
+        for (const n of upgrade.tables) { const t = this.t(n); this.kv.schemaSet?.(t.coll, this.schemaDef(t)); }
+      }
     } else {
       if (this.o.readOnly) throw new StateError(`the store holds no record of ${this.part} for this profile yet (the writer makes it at its first start)`, 'not-found');
       fresh = true;
@@ -427,18 +427,34 @@ export class RecordDb {
       t.rows = map;
       rows += map.size;
     }
+    if (upgrade) {
+      for (const step of upgrade.steps) step.run?.(this);
+      this.markUpgraded(JSON.parse(m!.body) as RowSchema, upgrade);
+    }
     return { fresh, rows, ms: Date.now() - t0 };
   }
 
   private writeSchema(): void {
     const s: RowSchema = {
-      format: ROWS_FORMAT, part: this.part, token: randomUUID(), userVersion: this.defs.userVersion, objects: this.defs.objects,
+      format: ROWS_FORMAT, part: this.part, token: randomUUID(), userVersion: this.defs.userVersion,
       tables: this.defs.tables.map((d) => ({ name: d.name, cols: d.cols.map((c) => c.name), pk: d.pk, id: d.id })), sig: this.defs.sig, at: this.now(), counts: {},
     };
     const ops: KurwaTxnOp[] = [{ put: this.meta, record: { id: 1, body: JSON.stringify(s) } }];
     const r = this.kv.txn!(ops, [{ coll: this.meta, id: 1, absent: true }]);
     if (!r.ok) throw new StateError(`the record of ${this.part} was made by another process meanwhile`, 'conflict');
     for (const t of this.tables.values()) this.kv.schemaSet?.(t.coll, this.schemaDef(t));
+  }
+  /** The last write of an upgrade: from here on the record has this build's schema. */
+  private markUpgraded(had: RowSchema, u: RecordUpgrade): void {
+    const s: RowSchema = {
+      ...had, userVersion: this.defs.userVersion, sig: this.defs.sig,
+      tables: this.defs.tables.map((d) => ({ name: d.name, cols: d.cols.map((c) => c.name), pk: d.pk, id: d.id })),
+      upgrades: [...(had.upgrades ?? []), { from: u.from, to: u.to, at: this.now() }].slice(-20),
+    };
+    const r = this.kv.txn!([{ put: this.meta, record: { id: 1, body: JSON.stringify(s) } }], [{ coll: this.meta, id: 1, exists: true }]);
+    if (!r.ok) throw new StateError(`the record of ${this.part} was changed by another process during its upgrade`, 'conflict');
+    const added = [...u.tables.map((t) => `table ${t}`), ...u.columns.map((c) => `column ${c}`)];
+    this.o.log?.(`dop: the record of ${this.part} is upgraded from schema ${u.from} to ${u.to}${added.length ? ` (new: ${added.slice(0, 8).join(', ')}${added.length > 8 ? `, ${added.length - 8} more` : ''})` : ''}`);
   }
   private schemaDef(t: RecTable): { version: number; coldBodies: boolean; fieldIndex: boolean; indexes?: { name: string; fields: string[] }[] } {
     const idx = Object.entries(t.use.indexes ?? {}).map(([name, fields]) => ({ name, fields }));
@@ -522,6 +538,9 @@ export class RecordDb {
     const msg = String((e as Error)?.message ?? e).split('\n')[0]!.slice(0, 300);
     return new StateError(`the store cannot be written: ${msg}`, 'io');
   }
+
+  /** No transaction whose outcome is unknown (a lost answer not read back yet): memory and the store agree. */
+  get settled(): boolean { return !this.unsure; }
 
   /** Is a transaction open (a method called inside another's)? */
   get inTx(): boolean { return !!this.tx_; }

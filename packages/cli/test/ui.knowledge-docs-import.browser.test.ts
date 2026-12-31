@@ -91,7 +91,7 @@ describe.runIf(!!PW)('knowledge import of your own documents in the browser', ()
       expect(await page.$('[data-kx-edited]')).toBeNull();
       expect(await page.textContent('[data-kx-docfile="DevOps KB & handoff.md"]')).toContain('Acme');
       expect(await page.getAttribute('[data-kx-ai]', 'data-kx-ai')).toBe('on');
-      expect(await page.textContent('[data-kx-extract]')).toBe('Extract facts (at most $0.02)');
+      expect(await page.textContent('[data-kx-extract]')).toBe('Extract facts (at most $0.10)');
       expect(await page.textContent('[data-kx-apply=documents]')).toBe('Store 1 file as documents only');
       expect((await (await ctx.request.get(`${w.url}/api/knowledge/imports`)).json()).imports).toEqual([]);
       await shot(page, 'kb-import-own-md-plan-1440-haze');

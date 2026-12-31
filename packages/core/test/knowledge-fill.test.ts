@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, KnowledgeView, Operator, ScriptedModel, blanksOf } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -25,7 +25,7 @@ function world() {
   writeFileSync(join(dir, 'knowledge.yaml'), YAML);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const view = new KnowledgeView({ store, know: store.knowledge('acme'), catalogue: () => cat, workspace: 'acme' });
   const draft = (node: string, text: string) => view.draft('anna', { node, text }, 'knowledge-small-company');
   return { cat, store, view, draft };
@@ -105,7 +105,7 @@ describe('suggestions for blanks', () => {
     expect(s.tools.length).toBeGreaterThan(0);
     for (const t of s.tools) expect(cat.find('ToolServer', t, 'acme')).toBeTruthy();
     // another profile: its own Policy and tracker, never acme's
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const g = new KnowledgeView({ store, know: store.knowledge('globex'), catalogue: () => cat, workspace: 'globex' }).suggestions();
     expect(g.approvers).toEqual(['platform-lead', 'globex-oncall']);
     expect(g.trackers).toEqual(['Jira OPS']);

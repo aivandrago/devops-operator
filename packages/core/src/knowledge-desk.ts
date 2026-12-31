@@ -12,7 +12,11 @@
  *   confidence outside the unsure middle, its own review of the item, the model's wording, a duplicate or conflict
  *   the clean-up found, the vacuum's reason, the second opinion's suggestion. Accept N recommended applies those only.
  * - **What dop did by itself.** `accepted`: what the learn step took in at once (at or above `minConfidence`) and what
- *   the auto mode accepted, this week, each with Undo.
+ *   the auto mode and the standing policy accepted (the scored scope too), this week, each with Undo, who added it (the
+ *   AI: the learn step; the policy: a person's standing decision), its score, and whether a person has seen it: "Seen
+ *   and fine (N)" marks them seen (Undo per item). An item a person has not seen is "not yet seen".
+ * - **Scores.** Each fact carries the knowledge worker's score and its grounds when it has one (SPEC §5.22.8), and the
+ *   permission class read by code (`permissionRule`): such an item always waits for a person.
  * - **The week.** `stats`: per day, what dop decided by itself, what a person decided and what still waits, from the
  *   audit; and how many would come to a person a week at each auto-accept threshold (`estimate`).
  */
@@ -22,6 +26,7 @@ import type { AutoApply, RecEntry } from './knowledge-accept.js';
 import type { Learner } from './knowledge-learn.js';
 import type { QuickAnswer, QuickQuestion, QuickReview } from './knowledge-quick.js';
 import { sameWorkspace } from './profile-rename.js';
+import { liveScore, permissionRule } from './knowledge-score.js';
 
 const DAY = 86_400_000;
 /** dop is unsure between these: a confidence here (and nothing else to go on) leaves the answer to the person. */
@@ -32,6 +37,7 @@ export const DESK_THRESHOLDS = [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95];
 /** The Inbox shows this many of a task's items as rows; the rest are a click away. */
 export const DESK_TASK_ROWS = 4;
 const VIEW_CACHE_MS = 2_000;
+const SEEN_KEY = 'W:auto-ok';
 
 export type DeskGroupKind = 'task' | 'learn' | 'proposed' | 'cleanup' | 'vacuum' | 'second';
 export const DESK_GROUP_ORDER: DeskGroupKind[] = ['task', 'learn', 'proposed', 'cleanup', 'vacuum', 'second'];
@@ -63,9 +69,21 @@ export interface DeskItem {
   step: string | null;
   /** A starter fact with a blank: Fill in… (the editor). */
   fill: boolean;
+  /** The knowledge worker's score of it now, with its grounds (facts only). */
+  score: import('@devops-operator/state').FactScore | null;
+  /** A permission or pre-approval kind (code): a person decides it, always. */
+  permission: string | null;
 }
 export interface DeskGroup { key: string; kind: DeskGroupKind; title: string; ref: string | null; state: string | null; n: number; rec: number; at: number }
-export interface DeskAccepted { ref: string; text: string; where: string; at: number; by: 'learn' | 'auto'; origin: { kind: string; ref: string; title: string } | null; confidence: number | null; undo: { ref?: string; decision?: string } }
+export interface DeskAccepted {
+  ref: string; text: string; where: string; at: number; by: 'learn' | 'auto'; origin: { kind: string; ref: string; title: string } | null; confidence: number | null; undo: { ref?: string; decision?: string };
+  /** Who added it: the AI (the learn step at once) or the policy (a person's standing decision: auto mode, scored). */
+  who: 'ai' | 'policy';
+  /** Added by the scored scope: the score it had. */
+  score: number | null;
+  /** A person marked it seen and fine; null: not yet seen. */
+  seen: { at: number; by: string } | null;
+}
 
 const oneLine = (s: string, n = 240) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const choice = (a: QuickAnswer | undefined) => !!a && a.action !== 'snooze' && a.action !== 'edit' && a.action !== 'split';
@@ -132,6 +150,7 @@ export class ReviewDesk {
       const x = reviewOf.get(q.id);
       const g = groupOf.get(q.id);
       let origin: DeskItem['origin'] = null, step: string | null = null, text = q.question, where = '', at = this.now, kind: DeskItem['kind'];
+      let score: DeskItem['score'] = null, permission: string | null = null;
       if (x) {
         text = x.text; where = x.where; at = x.at;
         origin = x.origin ? { kind: x.origin.kind, ref: x.origin.ref, title: x.origin.title } : null;
@@ -139,6 +158,7 @@ export class ReviewDesk {
         if (x.kind === 'fact') {
           const f = this.o.know.getFact(Number(x.ref.slice(1)));
           if (f?.source.step) step = f.source.step;
+          if (f) { score = liveScore(f) ?? null; permission = permissionRule(f) ?? score?.person ?? null; }
           // an agent's proposal names its task: it belongs with that task
           if (!origin && f?.source.task) { const t = taskOf(f.source.task); origin = { kind: 'task', ref: f.source.task, title: t?.title ?? f.source.task }; }
         }
@@ -151,7 +171,7 @@ export class ReviewDesk {
       const group = kind === 'duplicate' || kind === 'conflict' ? 'cleanup' : origin && origin.kind === 'task' ? `task:${origin.ref}` : x && x.learned ? 'learn' : 'proposed';
       items.push({
         id: q.id, stamp: q.stamp, refs: q.refs, kind, line: q.by === 'dop' ? q.question : oneLine(text), question: q.question, text, where,
-        answers, rec: fill ? null : deskPick(q, e), why: q.why, confidence: q.confidence, at, group, origin, step, fill,
+        answers, rec: fill ? null : deskPick(q, e), why: q.why, confidence: q.confidence, at, group, origin, step, fill, score, permission,
       });
     };
     src.questions.forEach(add);
@@ -165,7 +185,9 @@ export class ReviewDesk {
         : [{ id: e.answer, label: e.action === 'keep-decision' ? 'Keep the decision' : `Correct: ${e.label}`, action: e.action }, ...(e.action === 'keep-decision' ? [] : [{ id: 'keep', label: 'Keep the decision', action: 'keep-decision' }])];
       items.push({
         id: e.id, stamp: e.stamp, refs: e.refs, kind: archive ? 'archive' : 'second', line: oneLine(e.question), question: e.question, text: e.question, where: '',
-        answers, rec: deskPick(undefined, e) && answers[0]!, why: e.why, confidence: e.confidence, at: this.now, group: archive ? 'vacuum' : 'second', origin: null, step: null, fill: false,
+        answers, rec: deskPick(undefined, e) && answers[0]!, why: e.why, confidence: e.confidence, at: this.now, group: archive ? 'vacuum' : 'second', origin: null, step: null, fill: false, score: null,
+        // a correction undoes what a person decided: a person accepts it (R1)
+        permission: archive ? null : 'R1 a second opinion\'s correction: it undoes a decision',
       });
     }
     // groups: the tasks (the newest first), then the other kinds in their order
@@ -192,6 +214,7 @@ export class ReviewDesk {
     const unworded = src.questions.flatMap((q) => (q.parts ? [q, ...q.parts] : [q])).filter((q) => q.by === 'code').length;
     return {
       total: items.length, recommended: items.filter((x) => x.rec).length, snoozed: src.snoozed, items, groups: ordered,
+      scored: { n: items.filter((x) => x.score).length, below: items.filter((x) => x.score && (x.score.value < p.scoreMin || x.score.capped)).length, person: items.filter((x) => x.permission).length, line: p.scoreMin, on: !!p.on && !!p.scopes.scored },
       // the header: the auto mode (#426) and the learn step's threshold, kept in the Policy
       auto: { on: p.recommended, by: p.recommended ? p.by : null, blocked: blocked === 'off' ? null : blocked, perDay: p.perDay },
       learn: { min: this.o.learner.settings().minConfidence, policy: this.o.learner.policyRef() },
@@ -227,6 +250,8 @@ export class ReviewDesk {
   accepted(days = 7): DeskAccepted[] {
     const since = this.now - days * DAY;
     const out: DeskAccepted[] = [];
+    const seen = this.seenMap();
+    const seenOf = (ref: string) => seen[ref] ?? null;
     const inBatch = new Set<string>();
     for (const b of this.o.auto.batches(since)) {
       if (b.mode !== 'auto') continue;
@@ -235,21 +260,50 @@ export class ReviewDesk {
         d.refs.forEach((r) => inBatch.add(r));
         const f = d.refs[0]?.startsWith('F') ? this.o.know.getFact(Number(d.refs[0].slice(1))) : undefined;
         const o = f?.source.origin;
-        out.push({ ref: d.refs.join(', '), text: f?.text ?? d.question, where: '', at: b.at, by: 'auto', origin: o ? { kind: o.kind, ref: o.ref, title: o.title } : null, confidence: d.confidence, undo: { decision: `${b.id}/${d.n}` } });
+        const ref = d.refs.join(', ');
+        out.push({ ref, text: f?.text ?? d.question, where: '', at: b.at, by: 'auto', origin: o ? { kind: o.kind, ref: o.ref, title: o.title } : null, confidence: d.confidence, undo: { decision: `${b.id}/${d.n}` }, who: 'policy', score: d.score ?? null, seen: seenOf(ref) });
       }
     }
     for (const f of this.o.know.listFacts({ status: ['confirmed'], limit: 5000 })) {
       if (f.source.kind !== 'learned' || f.created < since || inBatch.has(`F${f.id}`)) continue;
       if (f.decidedBy && f.decidedBy !== 'learn' && f.decidedBy !== f.by) continue; // a person confirmed it: not dop's own
       const o = f.source.origin;
-      out.push({ ref: `F${f.id}`, text: f.text, where: f.node, at: f.created, by: 'learn', origin: o ? { kind: o.kind, ref: o.ref, title: o.title } : null, confidence: f.source.confidence ?? null, undo: { ref: `F${f.id}` } });
+      out.push({ ref: `F${f.id}`, text: f.text, where: f.node, at: f.created, by: 'learn', origin: o ? { kind: o.kind, ref: o.ref, title: o.title } : null, confidence: f.source.confidence ?? null, undo: { ref: `F${f.id}` }, who: 'ai', score: null, seen: seenOf(`F${f.id}`) });
     }
     for (const l of this.o.know.listLearned({ status: ['accepted'], since, limit: 5000 })) {
       if (l.created < since || l.decidedBy || inBatch.has(`L${l.id}`)) continue;
       const o = l.sources[0];
-      out.push({ ref: `L${l.id}`, text: l.kind === 'edge' ? `${l.node} ${l.rel ?? ''} ${l.target ?? ''}` : `${l.type} ${l.title}`, where: l.node, at: l.created, by: 'learn', origin: o ? { kind: o.kind, ref: o.ref, title: o.title } : null, confidence: l.confidence, undo: { ref: `L${l.id}` } });
+      out.push({ ref: `L${l.id}`, text: l.kind === 'edge' ? `${l.node} ${l.rel ?? ''} ${l.target ?? ''}` : `${l.type} ${l.title}`, where: l.node, at: l.created, by: 'learn', origin: o ? { kind: o.kind, ref: o.ref, title: o.title } : null, confidence: l.confidence, undo: { ref: `L${l.id}` }, who: 'ai', score: null, seen: seenOf(`L${l.id}`) });
     }
     return out.sort((a, b) => b.at - a.at);
+  }
+
+  private seenMap(): Record<string, { at: number; by: string }> {
+    return this.o.know.getDraft<Record<string, { at: number; by: string }>>(SEEN_KEY)?.draft ?? {};
+  }
+  /**
+   * "Seen and fine (N)": a person marks what dop added by itself as seen (the ones they saw, by ref); `undo`: one of them
+   * is not yet seen again. Nothing about the items changes: their own Undo stays.
+   */
+  markSeen(by: string, b: { refs?: unknown; undo?: unknown }): { seen: number; undone?: string } {
+    this.drop();
+    const map = this.seenMap();
+    const cut = this.now - 30 * DAY;
+    for (const [k, v] of Object.entries(map)) if (v.at < cut) delete map[k];
+    if (typeof b.undo === 'string' && b.undo) {
+      if (!map[b.undo]) throw new KnowledgeError(404, `${b.undo} is not marked seen`);
+      delete map[b.undo];
+      this.o.know.setDraft(SEEN_KEY, map);
+      this.o.store.audit({ actor: by, kind: 'knowledge.review.unseen', data: { workspace: this.o.workspace, item: b.undo } });
+      return { seen: 0, undone: b.undo };
+    }
+    if (!Array.isArray(b.refs) || !b.refs.length || b.refs.length > 500) throw new KnowledgeError(400, 'refs: what you saw (F12, L5, "F1, F2"), at most 500');
+    const known = new Set(this.accepted(7).map((x) => x.ref));
+    const refs = b.refs.map(String).filter((r) => known.has(r) && !map[r]);
+    for (const r of refs) map[r] = { at: this.now, by };
+    this.o.know.setDraft(SEEN_KEY, map);
+    if (refs.length) this.o.store.audit({ actor: by, kind: 'knowledge.review.seen', data: { workspace: this.o.workspace, items: refs.slice(0, 100), n: refs.length } });
+    return { seen: refs.length };
   }
 
   /** Undo of something dop accepted by itself: an auto-mode decision (its batch's undo), or what the learn step took in (rejected). */

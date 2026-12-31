@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
+import { noonZone } from './noon-zone.js';
 import { safeRoute } from './route-safe.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -72,7 +73,7 @@ const DECISIONS = [dec(5, 'Keep the old cluster', { status: 'open' }), dec(4, 'T
 /** Sample jobs over the real ones; an approval that waits until it is approved (counted); the decisions. */
 async function sample(page: Page, posted: string[]) {
   let waiting = true;
-  await page.route('**/api/tasks', safeRoute(async (r) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
     const res = await r.fetch();
     await r.fulfill({ response: res, json: [...(await res.json() as unknown[]), ...SAMPLE_TASKS.map((t) => ({ workspace: 'acme', ...t }))] });
@@ -116,7 +117,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
   }, 90_000);
   afterAll(async () => { await b?.close(); await w?.stop(); });
   const fresh = async (posted: string[] = [], width = 1440, height = 900) => {
-    const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
+    const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce', timezoneId: noonZone() });
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page, posted);
     await page.goto(`${w.url}/`);
@@ -128,12 +129,12 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
   it('three tabs (Needs you, Findings, Jobs), no History; #inbox/history lands on Jobs, Done, 14 days (folded: the list beside the session; a phone: its own list)', async () => {
     const page = await fresh();
     await page.waitForSelector('[data-itab=needs][aria-selected=true]');
-    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
+    expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'tasks']);
     expect(await page.$('[data-itab=history]')).toBeNull();
     await page.goto(`${w.url}/#inbox/history`);
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide&f=done&p=14d');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide&f=done&p=14d');
     await page.waitForSelector('[data-jobs-wide=done] [data-job-row="OPS-90"]');
-    expect(await page.getAttribute('[data-itab=jobs]', 'aria-selected')).toBe('true');
+    expect(await page.getAttribute('[data-itab=tasks]', 'aria-selected')).toBe('true');
     expect(await page.getAttribute('[data-jobs-f=done]', 'aria-pressed')).toBe('true');
     expect(await page.getAttribute('[data-jobs-p="14d"]', 'aria-pressed')).toBe('true');
     // what ended in the last 14 days, newest first; nothing older, nothing still going
@@ -142,7 +143,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     await page.evaluate(() => localStorage.setItem('dop-jobs-fold', '1'));
     await page.goto(`${w.url}/#settings/infrastructure/servers`);
     await page.goto(`${w.url}/#inbox/history`);
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-jobs-f=done][aria-pressed=true]');
     await page.waitForSelector('[data-job-detail]');
     expect(await page.$('[data-jobs-timeline]')).toBeNull(); // no folded timeline any more: Jobs → Timeline has it
@@ -150,7 +151,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     await page.close();
     const phone = await fresh([], 390, 844);
     await phone.goto(`${w.url}/#inbox/history`);
-    await phone.waitForFunction(() => location.hash === '#inbox/jobs');
+    await phone.waitForFunction(() => location.hash === '#inbox/tasks');
     await phone.waitForSelector('[data-jobs-p="14d"][aria-pressed=true]');
     expect(await rows(phone)).toEqual(['OPS-121', 'OPS-99', 'OPS-90']);
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -160,14 +161,14 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
 
   it('Done picks its period: today, 7 days, 14 days; in the address expanded, kept beside the session', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs`);
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
+    await page.goto(`${w.url}/#inbox/tasks`);
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide');
     await page.waitForSelector('[data-jgroup=done] [data-jobs-p=today][aria-pressed=true]');
     const done = async () => (await rows(page)).filter((x) => ['OPS-121', 'OPS-99', 'OPS-90', 'OPS-80'].includes(x!));
     expect(await done()).toEqual(['OPS-121']);
     expect(await page.textContent('[data-jgroup=done] > span')).toBe('Done · 1');
     await page.click('[data-jobs-p="7d"]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide&p=7d');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide&p=7d');
     await page.waitForSelector('[data-job-row="OPS-99"]');
     expect(await done()).toEqual(['OPS-121', 'OPS-99']);
     await page.click('[data-jobs-p="14d"]');
@@ -181,7 +182,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     await page.waitForSelector('[data-jobs-p="7d"][aria-pressed=true]');
     // folded, the period stays and is the browser's own from then on
     await page.click('[data-jobs-expand]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-job-detail]');
     expect(await page.getAttribute('[data-jobs-p="7d"]', 'aria-pressed')).toBe('true');
     await page.click('[data-jobs-p=today]');
@@ -193,8 +194,8 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
 
   it('List | Timeline: the switch beside the chips, the address (with ?wide and folded), a reload keeps it, no timeline under the list', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs`);
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
+    await page.goto(`${w.url}/#inbox/tasks`);
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide');
     await page.waitForSelector('[data-jobs-list] [data-job-row]');
     // List by default; the timeline is no longer folded under the list
     expect(await page.$$eval('.jtop [data-jobs-view]', (xs) => xs.map((x) => [x.getAttribute('data-jobs-view'), x.getAttribute('aria-pressed'), x.textContent]))).toEqual([['list', 'true', 'List'], ['timeline', 'false', 'Timeline'], ['failures', 'false', 'Why tasks fail']]);
@@ -207,11 +208,11 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     expect(await page.evaluate(() => document.activeElement!.getAttribute('data-jobs-view'))).toBe('timeline');
     expect(await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle)).toBe('solid');
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide&view=timeline&period=24h');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide&view=timeline&period=24h');
     await page.waitForSelector('[data-jobs-view=timeline] [data-jobs-timeline="24h"] [data-day-bars="24"]');
     expect(await page.getAttribute('[data-jobs-view=timeline][aria-pressed]', 'aria-pressed')).toBe('true');
     expect(await page.$('[data-jobs-list]')).toBeNull();
-    expect(await page.getAttribute('[data-itab=jobs]', 'aria-selected')).toBe('true');
+    expect(await page.getAttribute('[data-itab=tasks]', 'aria-selected')).toBe('true');
     // the timeline takes the page column, the chat stays on the right
     const geo = await page.evaluate(() => { const t = document.querySelector('[data-jobs-timeline] .day')!.getBoundingClientRect(), c = document.querySelector('.sidechat, [data-side-chat], .chatcol')?.getBoundingClientRect(); return { w: t.width, chatLeft: c ? c.left : null, right: t.right }; });
     expect(geo.w).toBeGreaterThan(700);
@@ -220,28 +221,28 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     await page.reload();
     await page.waitForSelector('[data-jobs-timeline="24h"] [data-day-bars]');
     await page.click('[data-jobs-view=list]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide');
     await page.waitForSelector('[data-jobs-list] [data-job-row]');
     // folded: the switch above the list beside the session, Timeline keeps it folded on the way back
     await page.click('[data-jobs-expand]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-job-detail]');
     await page.click('[data-jobs-view=timeline]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?view=timeline&period=24h');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?view=timeline&period=24h');
     await page.waitForSelector('[data-jobs-timeline] [data-day-bars]');
     await page.click('[data-jobs-view=list]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-job-detail]');
     await page.waitForTimeout(300);
-    expect(await hash(page)).toBe('#inbox/jobs');
+    expect(await hash(page)).toBe('#inbox/tasks');
     // the Jobs tab and an old link open List
-    await page.goto(`${w.url}/#inbox/jobs?view=timeline&period=7d`);
+    await page.goto(`${w.url}/#inbox/tasks?view=timeline&period=7d`);
     await page.waitForSelector('[data-jobs-timeline="7d"]');
-    await page.click('[data-itab=jobs]');
+    await page.click('[data-itab=tasks]');
     await page.waitForSelector('[data-jobs-list]');
     expect(await page.$('[data-jobs-timeline]')).toBeNull();
     // a job open: its session, no timeline
-    await page.goto(`${w.url}/#inbox/jobs/OPS-121`);
+    await page.goto(`${w.url}/#inbox/tasks/OPS-121`);
     await page.waitForSelector('[data-job-detail="OPS-121"]');
     expect(await page.$('[data-jobs-timeline]')).toBeNull();
     expect(errors).toEqual([]);
@@ -250,7 +251,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
 
   it('Timeline: period chips in the address (24 h, 7 or 30 days), the period totals under the chart, a click opens the job', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs?wide&view=timeline`);
+    await page.goto(`${w.url}/#inbox/tasks?wide&view=timeline`);
     await page.waitForSelector('[data-jobs-timeline="24h"] [data-tl-totals]');
     expect(await page.$$eval('[data-jobs-timeline] [data-range]', (xs) => xs.map((x) => [x.getAttribute('data-range'), x.getAttribute('aria-pressed')]))).toEqual([['24h', 'true'], ['7d', 'false'], ['30d', 'false']]);
     // the totals sit under the chart, above the log
@@ -262,7 +263,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     expect(t24.failed).toBe('0');
     expect(t24.machine).toContain('31 min');
     await page.click('[data-range="7d"]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs?wide&view=timeline&period=7d');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks?wide&view=timeline&period=7d');
     await page.waitForSelector('[data-jobs-timeline="7d"] [data-day-bars="28"]');
     expect(await page.getAttribute('[data-range="7d"]', 'aria-pressed')).toBe('true');
     const t7 = await tot();
@@ -285,18 +286,18 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     await page.goBack();
     await page.waitForSelector('[data-range="7d"][aria-pressed=true]');
     // no period in the address: the one picked last
-    await page.goto(`${w.url}/#inbox/jobs?view=timeline`);
+    await page.goto(`${w.url}/#inbox/tasks?view=timeline`);
     await page.waitForSelector('[data-jobs-timeline="30d"]');
     // a click on a task's lane opens its job, as a row does; its key is that link for the keyboard
     await page.click('[data-range="24h"]');
     await page.waitForSelector('[data-jobs-timeline="24h"] [data-lane="PLAT-7"]');
     expect(await page.$('[data-lane="PLAT-7"][data-ctx]')).toBeNull();
     await page.click('[data-lane="PLAT-7"] .tr');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs/PLAT-7');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks/PLAT-7');
     await page.waitForSelector('[data-job-detail="PLAT-7"]');
     await page.goBack();
     await page.waitForSelector('[data-lane-job="PLAT-7"]');
-    expect(await page.getAttribute('[data-lane-job="PLAT-7"]', 'href')).toBe('#inbox/jobs/PLAT-7');
+    expect(await page.getAttribute('[data-lane-job="PLAT-7"]', 'href')).toBe('#inbox/tasks/PLAT-7');
     await page.focus('[data-lane-job="PLAT-7"]');
     await page.keyboard.press('Enter');
     await page.waitForSelector('[data-job-detail="PLAT-7"]');
@@ -306,11 +307,11 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
 
   it('Timeline on a phone: the switch above the list, the timeline full width, no sideways scroll', async () => {
     const phone = await fresh([], 390, 844);
-    await phone.goto(`${w.url}/#inbox/jobs`);
+    await phone.goto(`${w.url}/#inbox/tasks`);
     await phone.waitForSelector('[data-jobs-list] [data-job-row]');
     expect(await phone.evaluate(() => { const s = document.querySelector('.jvsw')!.getBoundingClientRect(), l = document.querySelector('[data-jobs-list]')!.getBoundingClientRect(); return s.bottom <= l.top; })).toBe(true);
     await phone.click('[data-jobs-view=timeline]');
-    await phone.waitForFunction(() => location.hash === '#inbox/jobs?view=timeline&period=24h');
+    await phone.waitForFunction(() => location.hash === '#inbox/tasks?view=timeline&period=24h');
     await phone.waitForSelector('[data-jobs-timeline] [data-tl-totals]');
     expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await phone.click('[data-range="7d"]');
@@ -324,7 +325,7 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
 
   it('an ended row says what it took against its estimate; the decided ones, answered and withdrawn, are in the fold of Needs you', async () => {
     const page = await fresh();
-    await page.goto(`${w.url}/#inbox/jobs?wide&f=done`);
+    await page.goto(`${w.url}/#inbox/tasks?wide&f=done`);
     await page.waitForSelector('[data-job-row="OPS-121"] [data-done-eta]');
     expect(await page.textContent('[data-job-row="OPS-121"] [data-done-eta]')).toBe(' · took 31 min, est. 25 min (×1.24)');
     expect(await page.getAttribute('[data-job-row="OPS-121"] [data-done-eta]', 'data-done-eta')).toBe('1.24');
@@ -346,23 +347,23 @@ describe.skipIf(!PW)('Inbox: History folded into Jobs and Needs you', () => {
     await page.goto(`${w.url}/#inbox/needs`);
     const row = '[data-needs-top] [data-key="step:OPS-120/restart"]';
     await page.waitForSelector(`${row} [data-approve="OPS-120/restart"]`);
-    expect(await page.getAttribute(`${row} [data-job-link="OPS-120"]`, 'href')).toBe('#inbox/jobs/OPS-120');
+    expect(await page.getAttribute(`${row} [data-job-link="OPS-120"]`, 'href')).toBe('#inbox/tasks/OPS-120');
     // Jobs: the same job waits for you; its row unfolds the very card (made when asked for, not twice in the page)
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     const jr = '[data-jobs-wide] [data-job-row="OPS-120"]';
     await page.waitForSelector(`${jr}[data-jg=you]`);
     expect(await page.$(`${jr} [data-approve]`)).toBeNull();
     await page.click(`${jr} [data-job-act]`);
     await page.waitForSelector(`${jr} .ndet:not([hidden]) [data-approve="OPS-120/restart"]`);
     expect(await page.textContent(`${jr} .ndet`)).toContain('kubectl rollout restart deploy/payment-worker');
-    expect(await hash(page)).toBe('#inbox/jobs?wide');
+    expect(await hash(page)).toBe('#inbox/tasks?wide');
     // approved in Needs you: one request; both places redraw from the Inbox, the card is gone from either
     await page.goto(`${w.url}/#inbox/needs`);
     await page.click(`${row} [data-approve="OPS-120/restart"]`);
     await page.waitForSelector(row, { state: 'detached' });
     expect(posted).toHaveLength(1);
     expect(JSON.parse(posted[0]!)).toMatchObject({ step: 'restart' });
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-jobs-wide] [data-job-row="OPS-120"]');
     // it stayed open from before (an open row is kept through redraws and visits, as on Needs you)
     expect(await page.getAttribute('[data-jobs-wide] [data-job-row="OPS-120"] .ntog', 'aria-expanded')).toBe('true');

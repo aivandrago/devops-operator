@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { AutoApply, DESK_THRESHOLDS, Learner, QUICK_SYSTEM, QuickReview, ReviewDesk, Reviewer, ScriptedModel, deskPick, type RecEntry } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -28,7 +28,7 @@ function world() {
   writeFileSync(join(dir, 'knowledge.yaml'), YAML);
   const cat = loadCatalogue(dir);
   const clock = { t: Date.UTC(2026, 11, 29, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const know = store.knowledge('acme');
   const model = new ScriptedModel({ structured: { report: (r) => (r.system === QUICK_SYSTEM ? { questions: [] } : { verdict: 'edit', why: '', fields: [], groups: [] }) }, costUsd: 0.001 });
   const learner = new Learner({ store, know, workspace: 'acme', catalogue: () => cat, model, now: () => clock.t });
@@ -139,6 +139,30 @@ describe('the review list', () => {
     expect(w.desk.forTask('acme/billing#25').items.map((x) => x.id)).toEqual([`F${s.middle.id}`]);
     expect(w.desk.view().items.some((x) => x.id === it.id)).toBe(false);
     expect(w.desk.inbox().tasks[0]!.n).toBe(1);
+  });
+
+  it('Accept all from this task: the person\'s own answer for each item (also against dop\'s), one batch, one Undo; a stale or unknown answer is skipped', () => {
+    const w = world();
+    const s = sample(w);
+    const items = w.desk.forTask('acme/billing#25').items;
+    const yes = items.map((x) => ({ id: x.id, stamp: x.stamp, answer: x.answers.find((a) => a.action === 'accept')!.id }));
+    const unsure = items.find((x) => x.id === `F${s.unsure.id}`)!;
+    // dop recommends dropping the unsure one; the person says Yes to all
+    expect(unsure.rec!.action).toBe('reject');
+    const stale = { id: `F${s.loose.id}`, stamp: 'old', answer: 'accept' };
+    const none = { id: `F${s.middle.id}`, stamp: items.find((x) => x.id === `F${s.middle.id}`)!.stamp, answer: 'no-such' };
+    const b = w.auto.acceptAll('anna', { items: [...yes.filter((x) => x.id !== none.id), stale, none] });
+    expect(b.decisions).toHaveLength(items.length - 1);
+    expect(b.skipped.map((x) => x.id).sort()).toEqual([stale.id, none.id].sort());
+    expect(b.skipped.find((x) => x.id === none.id)!.why).toMatch(/no answer no-such/);
+    for (const f of [...s.sure, s.unsure, s.agent]) expect(w.know.getFact(f.id)!.status).toBe('confirmed');
+    // recorded as the person's pick where it differs from dop's, as dop's where it is the same
+    expect(b.decisions.find((d) => d.id === unsure.id)!.recommended).toBe(false);
+    expect(b.decisions.find((d) => d.id === `F${s.sure[0]!.id}`)!.recommended).toBe(true);
+    w.desk.drop();
+    expect(w.desk.forTask('acme/billing#25').items.map((x) => x.id)).toEqual([`F${s.middle.id}`]);
+    w.auto.undo('anna', { batch: b.id });
+    for (const f of [...s.sure, s.unsure, s.agent]) expect(w.know.getFact(f.id)!.status).toBe('proposed');
   });
 
   it('lists what dop took in by itself this week, per task too, and Undo takes it back', () => {

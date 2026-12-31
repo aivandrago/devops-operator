@@ -64,7 +64,7 @@ describe('defaults per kind', () => {
 
   it('ModelConfig: model and route; the subscription spends no API key', () => {
     const e = entry('', 'ModelConfig', 'sonnet');
-    expect(e.resource!.spec).toEqual({ model: 'claude-sonnet-5-5', route: 'subscription' });
+    expect(e.resource!.spec).toEqual({ model: 'claude-opus-5-6', route: 'subscription' });
   });
 
   it('Agent: role task, the workspace model', () => {

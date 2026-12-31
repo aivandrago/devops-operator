@@ -65,6 +65,46 @@ function world(o: { engine?: 'podman' | 'docker' | 'none'; full?: boolean } = {}
 }
 
 describe('dop local up --native', () => {
+  const has = (w: ReturnType<typeof world>, file: string) => { mkdirSync(join(w.paths.data, 'main', 'kurwa'), { recursive: true }); writeFileSync(join(w.paths.data, 'main', file), ''); };
+
+  it('a new dop: its whole state in the embedded store and daily backups; kept once there is data', async () => {
+    const w = world();
+    w.c.env = { ...w.c.env, DOP_KURWA_ADDON: '/opt/kurwa' };
+    expect(await local(['up', '--native'], w.c)).toBe(0);
+    expect(w.spawned[0]!.env).toMatchObject({ DOP_STORE: 'kurwa-embedded', DOP_BACKUP_DIR: join(w.dir, 'backups'), DOP_KURWA_ADDON: '/opt/kurwa' });
+    expect(w.out.join('\n')).toContain(`Keep a copy of the key ${w.paths.key}`);
+    has(w, 'kurwa/wal-00000000.log');
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(w.spawned[1]!.env).toMatchObject({ DOP_STORE: 'kurwa-embedded' });
+    expect(await local(['up', '--store', 'sqlite'], w.c)).toBe(2);
+    expect(w.err.at(-1)).toContain('--store is gone');
+    expect(w.spawned).toHaveLength(2);
+    expect(w.killed).toHaveLength(1);
+  });
+
+  it('data in SQLite: a fresh start, told once, the old files left', async () => {
+    const w = world();
+    w.c.env = { ...w.c.env, DOP_KURWA_ADDON: '/opt/kurwa' };
+    has(w, 'state.db');
+    expect(await local(['up', '--native'], w.c)).toBe(0);
+    expect(w.spawned[0]!.env.DOP_STORE).toBe('kurwa-embedded');
+    expect(w.err.join('\n')).toMatch(/STARTS EMPTY[^]*state\.db/);
+    has(w, 'kurwa/wal-00000000.log');
+    w.err.length = 0;
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(w.err.join('\n')).not.toContain('STARTS EMPTY');
+    expect(existsSync(join(w.paths.data, 'main', 'state.db'))).toBe(true);
+    expect(w.spawned.map((x) => x.env.DOP_STORE)).toEqual(['kurwa-embedded', 'kurwa-embedded']);
+  });
+
+  it('without the store module nothing starts: how to get it', async () => {
+    const w = world();
+    w.c.full = { ...w.c.full!, root: tmp('dop-native-root-') };
+    expect(await local(['up', '--native'], w.c)).toBe(2);
+    expect(w.err.join('\n')).toMatch(/without the store module[^]*fetch-store-module/);
+    expect(w.spawned).toEqual([]);
+  });
+
   it('core as a process of yours: the warning once, workers in rootless Podman, never a host runner; status, logs, down', async () => {
     const w = world();
     expect(await local(['up', '--native', '--workspace-dir', join(w.home, 'src', 'app')], w.c)).toBe(0);

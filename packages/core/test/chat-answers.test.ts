@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, ApiUsers, ChatAnswers, ChatService, OPEN_TEXT, Operator, ScriptedModel, Watcher, getAsk, joinAnswers, questionsNow, splitAnswers, stepAt, totp,
   type AgentRequest, type Runner,
@@ -43,7 +43,7 @@ async function world() {
   writeFileSync(join(dir, 'tree.yaml'), TREE);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const chatReqs: AgentRequest[] = [];
   const stepPrompts: string[] = [];

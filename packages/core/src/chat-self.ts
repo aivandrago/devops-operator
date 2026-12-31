@@ -113,7 +113,7 @@ export function selfKnowledge(i: SelfInput): string {
     (i.shipping ?? '').trim() || DEFAULT_SHIPPING,
     '',
     '## Facts about live systems',
-    `It is ${asOf(i.now, i.now, i.tz)} now. Images and versions, pod readiness, disk and memory, a task's state, a pull request's state and CI change all the time. Before you state one, read it now with your tools (the cluster reads, ssh_run, the Gitea reads, tickets). What the context or the conversation below says (step results, old answers) is a past reading: when you use it without reading again, say its time ("as of 14:02 UTC") and that it may have changed. When the two differ, the reading of now wins; say so.`,
+    `It is ${asOf(i.now, i.now, i.tz)} now. Images and versions, pod readiness, disk and memory, a task's state, a pull request's state and CI change all the time. Before you state one, read it now with your tools (the cluster reads, ssh_run, the Gitea reads, tickets). What the context or the conversation below says (step results, old answers) is a past reading: when you use it without reading again, say its time ("as of 14:02 UTC") and that it may have changed. When the two differ, the reading of now wins; say so. Core checks every answer: a tag, a disk or memory percentage, a pod count or a pod status that no read of this answer returned is marked for the person "(as of <time>, not re-read)", so read it.`,
     '',
     '## Cost',
     ...money,

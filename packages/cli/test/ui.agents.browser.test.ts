@@ -187,7 +187,7 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       await page.waitForSelector('[data-agent-page="ci-fixer"]');
       // one page (owner 2026-12-29): the model is a pick with its route, the connections and the jobs under it, one Save
       expect(await ddValue(page, '[data-agent-model-pick]')).toBe('sonnet-exec');
-      expect(await page.textContent('[data-agent-model-hint]')).toContain('claude-sonnet');
+      expect(await page.textContent('[data-agent-model-hint]')).toContain('claude-opus-5-6');
       expect(await page.$$eval('[data-agent-access]', (xs) => xs.map((x) => x.getAttribute('data-agent-access')))).toEqual(['Credential/gh-app']);
       // its connections as rows, only the ones it has: R + W0 without merge is Write; the others are in Add a connection
       expect(await page.getAttribute('[data-tool-row="github-cli"]', 'data-level')).toBe('w0');
@@ -215,7 +215,7 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       expect(await page.textContent('[data-recipe="p5-red-ci"] [data-job-sources]')).toContain('no intake by labels');
       await page.waitForSelector('[data-blk=problems] [data-agent-unrouted] [data-unrouted-source="Policy/default"]');
       expect(await page.locator('[data-unrouted-source="Intake/platform-jira"] [data-route-pick] .dd-btn').isDisabled()).toBe(true);
-      expect(await page.getAttribute('[data-blk=problems] [data-agent-reads]', 'href')).toBe('#connections/reads');
+      expect(await page.getAttribute('[data-blk=problems] [data-agent-reads]', 'href')).toBe('#connections?f=reads');
       await shot(page, 'agent-page-1440-dusk', true);
       // Route to job…: a draft change of the job's labels, saved with the page's one Save (in force at once, Undo)
       await ddPick(page, '[data-route-pick="Policy/default"]', 'p5-red-ci');
@@ -251,7 +251,7 @@ describe.runIf(!!PW)('Agents: a role and the problems it solves', () => {
       expect(await page.getAttribute('[data-tool-row="cluster"]', 'data-level')).toBe('off');
       // access to something new is Connect a system, for this agent (owner 2026-12-28: no access is made on an agent's page)
       expect(await page.locator('[data-agent-new-target]').count()).toBe(0);
-      expect(await page.getAttribute('[data-agent-new-connect] a', 'href')).toMatch(/^#connect\?agent=/);
+      expect(await page.getAttribute('[data-agent-new-connect] a', 'href')).toMatch(/^#connections\/add\?agent=/);
       // take a tool server away: its switch to Off is a draft; Save says it is in force at once and saves it
       await page.click('[data-tool-row="github-mcp"] [data-tool-level=off]');
       await page.waitForSelector('[data-tool-row="github-mcp"][data-level=off][data-changed]');

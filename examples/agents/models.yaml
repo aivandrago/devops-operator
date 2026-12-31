@@ -3,7 +3,7 @@ apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ModelConfig
 metadata: { name: opus-plan }
 spec:
-  model: claude-opus-5-5
+  model: claude-opus-5-6
   route: subscription          # subscription | api | bedrock | vertex
   thinking: adaptive
   use: [triage, plan, epic-brief, review]
@@ -12,7 +12,7 @@ apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ModelConfig
 metadata: { name: sonnet-exec }
 spec:
-  model: claude-sonnet-5-5
+  model: claude-opus-5-6
   route: subscription
   thinking: adaptive
   use: [execute]
@@ -21,7 +21,7 @@ apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ModelConfig
 metadata: { name: haiku-triage }
 spec:
-  model: claude-haiku-5-5
+  model: claude-opus-5-6
   route: api                   # cheap classification of every Slack message
   apiKeyRef: { env: ANTHROPIC_API_KEY }
   budget: { usdPerDay: 1 }
@@ -31,7 +31,7 @@ apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: ModelConfig
 metadata: { name: globex-sonnet, workspace: globex }
 spec:
-  model: claude-sonnet-5-5
+  model: claude-opus-5-6
   route: api                   # the client's own API key, from the keychain
   credential: anthropic-api
   thinking: adaptive

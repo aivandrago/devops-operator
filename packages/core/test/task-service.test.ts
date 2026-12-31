@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, ChatDirect, KnowledgeTree, KnowledgeView, Operator, ScriptedModel, resolveTaskService, stepAt, suggestService, totp } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -35,7 +35,7 @@ function catalogue() {
 
 function local() {
   const { cat } = catalogue();
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }) } as never), workspace: 'acme', owner: 't', knowledge: know });
   const view = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme' });
@@ -162,7 +162,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function served() {
   const { cat, dir } = catalogue();
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }) } as never), workspace: 'acme', owner: 'test', knowledge: know });
   const knowledge = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme' });

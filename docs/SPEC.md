@@ -49,10 +49,11 @@ run the same CLI commands, paste results back and move the ticket. The engineer 
 ## 5. Architecture
 
 Diagrams of this section (the overview, a ticket's life, trust boundaries, laptop and Kubernetes): [architecture.md](architecture.md).
+The core and the components that attach to it, with the contract each one follows: §5.22.
 
 ```
 docker compose
-├── core            API + scheduler + policy engine + credential broker + state in SQLite, one file per workspace (TypeScript, Claude Agent SDK) — §5.7
+├── core            API + scheduler + policy engine + credential broker + state in its embedded store, one per workspace (TypeScript, Claude Agent SDK) — §5.7
 ├── ui              local web UI, http://localhost:8080 (board, task view, approvals, audit)
 ├── embedder        local embedding model for memory search (ONNX, no egress) — §5.6.1
 ├── connectors      Jira poller, Slack (Socket Mode), Confluence, GitHub/Bitbucket events
@@ -67,7 +68,7 @@ host (outside docker)
   Socket Mode, which needs no webhook URL. GitHub and Bitbucket are polled for PR and CI status.
 - **Worker image** `dop-toolbox`: git, gh, Bitbucket REST helper, aws-cli v2, gcloud,
   az (optional), kubectl, helm, argocd, terraform/terragrunt/tflint, jq/yq, ansible, docker CLI (no
-  daemon), Atlassian CLI (acli), sqlite3. Pinned versions. A playbook may add tools. psql and the MariaDB client are
+  daemon), Atlassian CLI (acli). Pinned versions. A playbook may add tools. psql and the MariaDB client are
   not here and not in core: they are the separate **db-runner image** (`images/db-runner`, §5.10.13).
   - **Stage 1** (M5, `images/toolbox`):
     - aws-cli v2, gcloud with the GKE auth plugin, kubectl, terraform, gh, git, jq, yq, the ssh client and coreutils `timeout`.
@@ -162,9 +163,9 @@ The operator is an AI agent system. Claude is the first and default model family
   - The loop and the API share one set of runs, so a ticket never runs twice at once.
   - A ticket waiting on a watch or on a human holds no slot.
 - Models are set per role and per playbook. The defaults are:
-  - `claude-opus-5-5` for triage, planning, unknown tickets (P0) and incident triage;
-  - `claude-sonnet-5-5` for execution steps;
-  - `claude-haiku-5-5` for cheap high-volume work such as Slack relevance classification and summaries.
+  - `claude-opus-5-6` for everything: triage, planning, execution steps, the chat, and the small background jobs (learn,
+    re-check, failure explanations, Slack sorting, wording). `claude-opus-5-5`, `claude-sonnet-5-5` and
+    `claude-haiku-5-5` stay selectable per ModelConfig, setting or route.
 - Shell access goes through a guarded `run` tool, and SDK hooks call the policy engine (§9) before every tool call.
   Integrations are MCP servers (§5.3).
 - Prompt caching keeps the playbook, policy and team memory in the cached prefix to cut cost and latency.
@@ -415,7 +416,7 @@ tools of every `mcp-http` and `mcp-stdio` ToolServer its `Agent` grants, under o
 ### 5.4 Cost (API mode)
 
 These are estimates to check in the MVP.
-- Prices per 1M tokens (input / output / cache read): Opus 5.5 $4 / $20 / $0.20; Sonnet 5.5 $2 / $10 / $0.10; Haiku 5.5 $0.10 / $0.50.
+- Prices per 1M tokens (input / output / cache read): Opus 5.6 and Opus 5.5 $4 / $20 / $0.20; Sonnet 5.5 $2 / $10 / $0.10; Haiku 5.5 $0.10 / $0.50.
 - A routine ticket, with a plan on Opus, about 40 execution steps on Sonnet and prompt caching, is estimated at **$1–3**.
   Slack relevance classification on Haiku is estimated at single dollars per month.
 - Levers: prompt caching (stable prefix: playbook, policy and memory), Batch API (−50%) for non-urgent work (the stand-up and
@@ -556,7 +557,7 @@ step stays small, and an agent gets only the tools its service needs.
 
 | | Now |
 |---|---|
-| store | the profile's own `state.db` (migration 16): `knowledge_facts`, `knowledge_facts_hist`, `knowledge_chunks`, `knowledge_files`, `knowledge_repos`, and two FTS5 tables (`porter unicode61`, diacritics removed) |
+| store | the profile's own store: `knowledge_facts`, `knowledge_facts_hist`, `knowledge_chunks`, `knowledge_files`, `knowledge_repos`, and a text index (words stemmed, diacritics removed) |
 | search | FTS5 BM25 over facts and chunks, filtered to the nodes first; facts must be confirmed and not expired |
 | interface | `KnowledgeIndex` (search, similar) in `@devops-operator/state`: a vector index (sqlite-vec locally, pgvector in Kubernetes, local embeddings as decided 2026-12-04) can sit behind it later; no embedder ships yet |
 
@@ -565,7 +566,9 @@ Every row carries the profile (workspace); two profiles never read each other's 
 #### 5.6.2 What a step gets
 
 Before triage, the plan and every agent step, core assembles the knowledge for that call and puts it into the **system prompt**
-(the cached prefix), each item cited by id (`F12` a fact, `D7` a chunk); the prompt asks the model to cite them.
+(the cached prefix), each item cited by id (`F12` a fact, `D7` a chunk); the prompt asks the model to cite them as `[F12]` /
+`[D7]`. Only a call that has `search_knowledge` (an agent step, the chat) is told it may search for more; triage and the plan
+have no tools and are not. The same assembly gives a task's chat its knowledge (§5.10.25).
 
 1. The task's scratchpad facts.
 2. The always-given facts of the service and its nodes, then of the units above it (team, department, company).
@@ -575,12 +578,29 @@ Before triage, the plan and every agent step, core assembles the knowledge for t
    characters ÷ 4). What does not fit is counted as dropped; an always-given fact that does not fit marks the call **over budget**.
 
 Agent `memory.read` limits it: `service` (the service subtree; `repo` is read the same), `ancestors` (or `global`),
-`dependencies`, or a named unit `team:<name>` / `department:<name>` / `company:<name>`. Without a service a task gets only the
-always-given facts of the companies and its scratchpad.
+`dependencies`, or a named unit `team:<name>` / `department:<name>` / `company:<name>`. Unset, it is all of them. The step's
+`search_knowledge` and `read_doc` use the very same scopes as the knowledge it was given, so `where: dependencies` finds the
+dependencies' facts whenever they were given. Without a service a task gets only the always-given facts of the companies and
+its scratchpad.
+
+**What was used** (knowledge-used.ts): after an agent step and after a chat answer, core reads the ids the output cites
+(`[F12]`, `[D7]`, `[F12, D7]`) and keeps those that were given to it or that its `search_knowledge` / `read_doc` returned: one
+audit row `knowledge.used` (`via` step or chat, the step or chat, `cited`, how many were given and searched). An id that was
+neither is not counted. **Ranking**: a fact or chunk cited by tasks that ended **Done** ranks a little higher in the next
+searches (×(1 + 0.05 per Done task, at most +0.2) and a smaller lift from its read count, +0.005 a read, at most +0.05; at most
+×1.25 in all), within one search's hits, so it reorders close hits and never lifts a poor match over a good one. `citedCounts`
+gives the same numbers (cited, Done tasks) to other code.
 
 The tools of an agent step: the agent's allow-list **∩** the Service's `toolServers` (when it lists any), never wider; the step's
 tier gate (§9) still applies to every call. Agent steps also get `search_knowledge(query, where)` and `read_doc(id, whole)` (same
 scopes) and `propose_fact(text, where, replaces)`.
+
+They also get `get_task(key)` and `list_tasks(state, q, limit)` (owner 2026-12-30, `task-read.ts`): read-only, the other dop
+tasks of the same profile (workspace) only, so a follow-up (an `-investigate` task, a re-run, a theme task) reads MCP-8 or
+FIX-13 it is about: the ticket, the plan's steps with how each ended, the moves and blocks, the stop or the close, comments,
+pull requests and the report. Every text goes through the same redaction as the API's answers to tokens; a key of another
+profile answers "no task". Each call is an audit row `task.read`; at most `TASK_READ_CALLS` (40) a task, counted apart
+from the knowledge searches (`searchCalls`, 30).
 
 Every call records an audit row `step.context`: tokens of the instructions, the ticket and step, the knowledge, the tool
 definitions and the history, the total, the budget, whether it was over, how many items were dropped, the cited items and the
@@ -606,7 +626,7 @@ redacted. The Knowledge page imports a service at once.
 A top-level menu item next to Inbox (§11), its badge the number of proposed facts: the tree with counts
 (`#knowledge`), a service (`#knowledge/service/<name>`: its place in the tree, dependencies, tool servers, how tasks match it,
 its repositories with the last import, its facts with edit/always/retire, its documents and their chunks, the tasks that used it),
-the review queue (`#knowledge/review`), "what a task gets" as the **Context** of its job (`#inbox/jobs/<task>/context`, the
+the review queue (`#knowledge/review`), "what a task gets" as the **Context** of its task (`#inbox/tasks/<task>/context`, the
 old `#knowledge/preview/<task>` lands there: per call the items grouped by the node they sit on under its path, each a link
 to the fact or the doc chunk, why it was taken, how sure and how old, its tokens against the budget, what did not fit, the
 tools kept and left out, and Edit, Mark wrong (a correction in To review) and Pin for the service; nothing is counted as
@@ -650,8 +670,8 @@ finished work:
   verdict, the report, why it blocked; for a chat its messages and the tools it looked with; for a work item its progress
   lines and links. Each line is redacted and cut short (no raw logs), numbered `[E1]…`. With it: the node ids of the tree
   and the eight best-matching confirmed facts (so it can reuse names and say what it contradicts).
-- **One call.** A small model (`claude-haiku-5-5` unless `spec.context.learning.model`), structured output, no tools, at
-  most `usdPerItem` ($0.02). It answers nodes (service, host, cluster, runner, team), edges (calls, depends-on, runs-on,
+- **One call.** The learn model (`claude-opus-5-6` unless `spec.context.learning.model`), structured output, no tools, at
+  most `usdPerItem` ($0.10). It answers nodes (service, host, cluster, runner, team), edges (calls, depends-on, runs-on,
   deploys-to, cert-on, ci-runner, stores-data-in, part-of, owned-by, uses) and facts (howto, pitfall, command, where, rule),
   each with evidence ids and a confidence.
 - **Checks by code.** Evidence must be lines it was given (none: confidence capped at 0.5); a text the redactor would change
@@ -695,7 +715,7 @@ What waits under Knowledge → To review is quicker to decide when dop has done 
   without evidence stays **needs you** with a one-line hint; a node must be a node of the tree; a value the redactor
   would change is dropped. The card shows each field pre-filled with its sources; Accept draft saves the fields as they
   stand (edited or not) and confirms. Nothing is saved by dop: the draft only pre-fills. **Fill all** drafts what has none,
-  in the background, at most `FILL_RUN_USD` ($0.20) a run inside the learning budget (stage `learn` in Spend).
+  in the background, at most `FILL_RUN_USD` ($0.40) a run inside the learning budget (stage `learn` in Spend).
 - **Possible duplicates.** By code: the same text once normalised; a learned node with the name of a configured one; a
   proposal that says it replaces a fact (a conflict). By the model (part of Fill all, and of the vacuum): the facts of
   each part of the tree (a service with its repositories; the teams; the infrastructure), only parts whose facts changed
@@ -761,9 +781,9 @@ card a screen. The detailed list is one click away (**Details**, `#knowledge/rev
   or the keys 1–9 answer and move on, `s` skips, `e` edits, `u` (or Ctrl/Cmd+Z) undoes. An answer is sent after 10 s, so
   **Undo** in that time changes nothing; the next answer or leaving the page sends it at once.
 - **Wording by the small model.** Code makes every question and its answers; the learn step's model
-  (`claude-haiku-5-5` by default) words them plainly, a few a call, and may recommend another of the offered answers. Its
+  (`claude-opus-5-6` by default) words them plainly, a few a call, and may recommend another of the offered answers. Its
   wording is cached by the question's stamp and made again when the item changes. Inside the learn budget: at most
-  `usdPerItem` a call, `QUICK_RUN_USD` ($0.10) a run, `usdPerDay` a day, stage `learn` in Spend; the kill switch stops it.
+  `usdPerItem` a call, `QUICK_RUN_USD` ($0.30) a run, `usdPerDay` a day, stage `learn` in Spend; the kill switch stops it.
   Without a model, or when its answer is unusable (unknown ids, too long, looks like a secret), the code's wording stands.
 - **Existing actions only.** accept / reject (one, or many for a group question), merge / keep one / keep both, and
   snooze. Edit… and One by one never write. Only a person signed in to the dashboard answers or starts the wording: API
@@ -796,15 +816,21 @@ was skipped not counted until it comes back.
   possible duplicates and conflicts, the vacuum's archive suggestions, the second opinion's corrections. Each item is
   one line with dop's answer preselected, or **You decide** when dop has nothing to go on (no review, no wording, no
   confidence, or a confidence from 0.4 to below 0.6); **Details** unfolds its why and links to the editor. **Accept all
-  recommended (N)** takes every preselected answer in one batch, with Undo. **Accepted by dop this week (N) · nothing
-  to do · undo any** (folded) lists what the auto mode and the learn step took in by themselves, each with Undo
-  (`POST /api/knowledge/quick/undo-auto {ref | decision}`; audit `knowledge.review.undo_auto`). Keys: `j`/`k` move,
+  recommended (N)** takes every preselected answer in one batch, with Undo. **Added automatically this week (N) · K not
+  yet seen · undo any** (folded) lists what the auto mode, the standing policy (with its score) and the learn step took
+  in by themselves, who added each, each with Undo (`POST /api/knowledge/quick/undo-auto {ref | decision}`; audit
+  `knowledge.review.undo_auto`); **Seen and fine (N)** marks them seen (`POST /api/knowledge/quick/seen {refs | undo}`,
+  kept 30 days; §5.22.8 for the score and **Check all N**). Keys: `j`/`k` move,
   `1`–`4` answer, `a` (or Enter) the preselected answer, `s` skip, `e` Details, `u` undo.
 - **E · Inbox → Needs you.** A task that has an approval, a question or another row there gets one card: its header,
   its approvals first, then its questions, then **Knowledge from this task · N · M recommended** with **Accept M
-  recommended** and the first 4 items answered inline. A task whose only open thing is knowledge is one row; what has no
-  task is one dashed row to To review. Needs you counts each once: the card's knowledge adds nothing, a task with only
-  knowledge one, the rest one. Approve stays above Answer (§5.6.9).
+  recommended** and the first 4 items answered inline. Knowledge alone is never a row of Needs you and never counted
+  (owner 2026-12-30: an answered question leaves at once; what a task taught dop is not a question): the tasks whose
+  only open thing is knowledge (done or failed ones mostly) and what has no task are one line under the list, "N
+  finished tasks left M items to check · K more not from a task → Knowledge review", to To review filtered to those
+  tasks (`#knowledge/review?tasks=<key>,<key>`; **Show all N**). A task's group there has **Accept all from this task
+  (N)** (Yes to each item with a Yes, as the person's answer, one batch, one Undo) next to **Accept N** recommended.
+  Nothing expires: an item goes when a person answers it, or for 7 days when skipped. Approve stays above Answer (§5.6.9).
 - **F · The task page** has two tabs, **Steps** and **Knowledge** (its badge: what waits; `#task/<key>?tab=knowledge`).
   Knowledge: what the task taught dop (each item with its step, dop's answer, inline decide, **Accept N recommended**),
   **N accepted automatically** with Undo, **Facts it used** (the last check after the task, §5.6.21: still true,
@@ -873,7 +899,8 @@ decision; agents, MCP and API tokens never answer.
   auto-accepted N recommended →" with **Undo**).
 - API (a person in the dashboard only; API and MCP tokens get 403): `GET /api/knowledge/quick/recommended` (the
   entries, the counts, the policy, what waits, the batches of 7 days), `POST /api/knowledge/quick/accept-all {items:
-  [{id, stamp}]}`, `POST /api/knowledge/quick/undo {batch | batches | decision}`, `POST /api/knowledge/quick/policy`
+  [{id, stamp, answer?}]}` (`answer`: the person picked one of the item's choices, recorded as theirs, not as dop's
+  recommendation), `POST /api/knowledge/quick/undo {batch | batches | decision}`, `POST /api/knowledge/quick/policy`
   (`recommended`, `perDay` too); `/api/inbox` has `knowledgeAuto` and `knowledgeNeeds` (`rows`: id, stamp, kind,
   question, `accept` and `reject` {answer, label}, `recommended`: the reason or null; `recommended`: {n, min, items};
   `auto`: {on, by, at, perDay, today, blocked}; `total`, `more`). Batches are kept 30 days.
@@ -890,7 +917,7 @@ decision; agents, MCP and API tokens never answer.
   by code: the work an item was learned from, close facts, the services' docs, and the decision itself. Each gets
   **agrees / doubts / disagrees**, a one-line reason, the evidence it rests on (as links) and a correctness score; unless
   it agrees, the answer it would give, which must be one of the decision's other answers (a disagreement without one is
-  a doubt). At most `SECOND_RUN_USD` ($0.10) a run and the policy's `secondUsdPerDay` ($0.20) a day, stage
+  a doubt). At most `SECOND_RUN_USD` ($0.30) a run and the policy's `secondUsdPerDay` ($0.20) a day, stage
   `second-opinion` in Spend; the profile's budget and the kill switch stop it.
 - **On the page.** A "Second opinion" strip at the top of Knowledge → To review: "Checked N decisions · M agree · K
   doubts · J disagree", the 14-day accuracy (how often it overruled, how often people kept the decision or took the
@@ -923,7 +950,7 @@ decision; agents, MCP and API tokens never answer.
   person, out of Accept all. It never applies anything by itself, and the auto-apply policy never applies its verdicts.
 - **When it looks.** **Ask the arbiter** on the desk item, the amber line and the card (one disagreement now), and
   **Ask the arbiter for all N** on the second opinion's line, with the estimate in a confirm first (at most
-  `ARBITER_RUN_USD`, $0.20, a run). In Settings → Knowledge, "Ask the arbiter after each second-opinion run" (off by
+  `ARBITER_RUN_USD`, $0.60, a run). In Settings → Knowledge, "Ask the arbiter after each second-opinion run" (off by
   default). It shares the second opinion's day budget, the profile's budget and the kill switch; stage `arbiter` in
   Spend; audit `knowledge.arbiter.verdict` and `knowledge.arbiter.run`. Its agent page shows, over 30 days, how often a
   person's final choice went its way (kept after "keep", corrected after "apply").
@@ -1036,10 +1063,10 @@ may look up besides its prompt (§5.6.2):
   terraform-change and dependency-bump declare needs with `read-only`.
 - **ask_person**: mid-step the agent asks up to 5 questions (`Policy.knowledge.askCalls` asks a task, default 3); its
   step pauses on the same `answer` watch and is woken with the answers. Every later step gets "What people answered".
-- **Ask a person** (a job's Context, the gap card "Nothing known about X"): a person asks one open question, prefilled
+- **Ask a person** (a task's Context, the gap card "Nothing known about X"): a person asks one open question, prefilled
   "What should dop know about <service> for: <job title>?" and editable. It is an ask of kind `person` (Needs you and
-  the job's chat, like the others), addressed to the service's owners (its own, else those of the nearest node above),
-  else the job's requester, or to the names given. The answer by itself becomes the confirmed fact on the service. No
+  the task's chat, like the others), addressed to the service's owners (its own, else those of the nearest node above),
+  else the task's requester, or to the names given. The answer by itself becomes the confirmed fact on the service. No
   model call; a person signed in to the dashboard only (never an API or MCP token, never a seat); at most 10 a person an
   hour. API: `POST /api/knowledge/ask` `{task | service, question, to?}`; the `ask.asked` row is the audit.
 - **Answers become facts**: each answer is saved as a CONFIRMED fact under the person's name on the question's node
@@ -1078,6 +1105,37 @@ may look up besides its prompt (§5.6.2):
   `POST /api/tasks/<key>/answer/suggest` → `{id, task, at, answers: [{index, question, status, answer, confidence, why,
   sources}], draft, model, costUsd, ms, looked}`; `POST /api/tasks/<key>/answer` takes `suggestion: <id>`;
   `GET /api/tasks/<key>` has `asked.suggest {show, on, why, model, usd}`.
+- **The "dop asked" card drafts by itself** (owner 2026-12-30; built): the card of
+  a Clarifying task drafts its answers when it shows, as the question card below does: the same model and cap (the
+  chat's model, at most $0.50 and never more than `chat.usdPerReply`; this replaces the small model and $0.05 above),
+  the same two extra rules (yes/no, consistent follow-ups), the same cache (per task and its round of questions; the
+  task view carries it as `asked.suggestion`), limits, person's switch, Policy lock and audit (`ask.suggested` with
+  `auto`). Only empty fields (or ones still holding the last draft) take a suggestion, marked "suggested by dop · why:
+  …" with its sources, Use and Clear per question and "Use all suggestions"; the open ones stay empty and highlighted.
+  With the switch off, the button alone drafts, as before. `POST /api/tasks/<key>/answer/suggest` takes `{auto?}` and
+  answers `auto` and `cached` too; `asked.suggest` has `auto` and `autoWhy`. Nothing is sent by itself.
+- **Suggested answers on question cards** (owner 2026-12-30; built): the question card of a step's ask (an ask of the
+  step's agent, Before I start; not Ask a person) in Inbox → Needs you and on the task page drafts its answers by
+  itself when it shows, and on its "✦ Suggest answers" button (`AskSuggester.suggestAsk`). The chat agent's model
+  (`ChatService.modelOf`, else the small model), capped at $0.50 a draft and never more than the chat's cap of one reply
+  (`Policy.chat.usdPerReply`, §5.10.23). Sources as above plus the step (T2), the recent task log and the results of the
+  steps before (T3) and the Policy's limits (R); two more rules: a yes/no question is answered "Yes"/"No" (Да/Нет) and a
+  reason, and a follow-up is answered consistently with the answer it depends on (open when that one is open). The
+  same checks per answer; one without a source stays empty with its why. A draft is cached per ask and its questions
+  (in memory, no state schema): every redraw of the card gets it with the Inbox (`questions[].suggestion`) and costs
+  nothing; one auto draft at a time per ask; at most 20 auto drafts a profile in ten minutes; a failed auto draft is
+  not tried again for 15 minutes; a press drafts again (10 a person in ten minutes). The card fills only empty fields
+  (or ones still holding the last draft), marked "suggested by dop · why: …" with its sources, Use and Clear per
+  question, "Use all suggestions" on the card; nothing is sent by core: only the person's Send answers. The person's
+  switch "Suggest answers in question cards" (default on, audit `ask.suggest.setting`, Settings → Access → Rules &
+  approvals → Chat) and `Policy.chat.suggestAnswers: false` (the whole profile) turn the auto drafts off; the button
+  stays. Answers to a step's ask are a person's: `POST /api/questions/<id>/answer` refuses an API token or an agent
+  (403). Audit: `ask.suggested` with `ask` and `auto`, and `ask.suggestion.used` with `ask`, `as` (unchanged/edited)
+  and how many answers were sent unchanged, edited or cleared (never a text). MCP `answer_question`'s summary shows
+  the cached draft ("dop suggested: …"), never a model call. API: `POST /api/questions/<id>/suggest {auto?}` →
+  `{id, ask, task, at, auto, cached, answers: [{index, id, question, status, answer, confidence, why, sources}], draft,
+  model, costUsd, ms, looked}`; `GET|POST /api/questions/suggest/setting`; the Inbox's and the task's `questions[]`
+  have `suggest {show, on, auto, why, autoWhy, model, usd}`.
 - **Gaps**: per node, how many questions tasks asked about it and how many are open (`GET /api/knowledge/gaps`); the
   entity page has a "Gaps" block with "+ Add fact" per open question, Knowledge → Overview a "Gaps N" tile.
 
@@ -1133,7 +1191,7 @@ When a person answers dop's questions on a task, what lasts should not have to b
   One-offs stay only on the task (in its audit and the answer itself). Without a service nothing is lifted.
   An agent's question keeps its answer as given on the task's scratchpad instead of the service, so only the lifted
   facts reach the service.
-- **Shown.** In the job's chat and on the task page, a card "from your answer": "Saved as knowledge: 2 facts · Undo ·
+- **Shown.** In the task's chat and on the task page, a card "from your answer": "Saved as knowledge: 2 facts · Undo ·
   1 detail stayed on this task only", each fact with its node and "from your answer on PAY-12"; while it is being read,
   "dop reads your answer for facts that last…". The answered ask card in the Inbox has the same line. **Undo** archives
   what that answer saved (a fact known before is left alone); only the person who answered.
@@ -1170,7 +1228,7 @@ Confirming what waits for review one by one is slow when a person knows a whole 
 
 The knowledge of a profile, or one node of the tree with everything under it, as one file, and back
 ([knowledge-export.md](knowledge-export.md)). Knowledge only (facts, learned nodes and links, optionally the history),
-never settings; read and written through the KnowledgeStore API, so the embedded store's double write sees it.
+never settings; read and written through the KnowledgeStore API.
 
 - **Formats**: JSON, schema `dop.knowledge/v1`, lossless, with a digest of its nodes, facts and learned items; Markdown,
   a zip (or folder) of one file a node in folders as the tree, front-matter and a `<!-- dop … -->` line per fact for
@@ -1229,7 +1287,7 @@ Before dop asks a person about a fact, it looks whether its systems already answ
   §5.6.18), and, when dop runs in a cluster, the Deployments of the service's namespaces (names, replicas, images; one
   GET a namespace). Commands on hosts are not run for it: that needs a step with its approval (§5.4).
 - **One cheap call** for up to 6 facts of a node with numbered evidence: the learn step's small model, settings and
-  budget (`learn` in Spend; the kill switch), at most $0.05 a run and 30 facts a day. It answers same, different (with
+  budget (`learn` in Spend; the kill switch), at most $0.30 a run and 30 facts a day. It answers same, different (with
   the fact as it should read) or unknown, with the evidence ids and the exact quote. Code keeps a verdict only when the
   quote is in that evidence; no evidence at all costs no call.
 - **Same:** a stamp "checked <date>, by <what>" on the fact's row. A proposal is confirmed by `recheck` (as the learn
@@ -1299,7 +1357,7 @@ checks them once, right after the task, and again when the task's pull request i
   their tier and exit code (and the tail of a failure), the files written, the pull request (repository, branches,
   title, files), the config, the verification, the report, the merge, the contradiction. Every line is cut short and
   everything passes the redactor (#369) before the call; what comes back passes it again.
-- **One cheap call** (`spec.context.recheck`: `model`, a small one by default; at most `usdPerCheck` $0.02 a check,
+- **One cheap call** (`spec.context.recheck`: `model`, `claude-opus-5-6` by default; at most `usdPerCheck` $0.35 a check,
   `usdPerDay` $1 a day; stage `recheck` in Spend). Per fact the change speaks about: **still-true** (with the C lines
   that show it), **outdated** (the fact as it reads now, why, the lines) or **unsure** with ONE read-only look: an
   allow-listed read tool (`k8s_list`, `k8s_get`, `k8s_describe`, `k8s_events` on the cluster dop runs in; `search_docs`
@@ -1318,7 +1376,9 @@ checks them once, right after the task, and again when the task's pull request i
   "Knowledge after OPS-7: 2 outdated, 1 new, 5 verified", each item with its link, **Accept all** (every proposal that
   still waits, in one batch, audited `knowledge.recheck.accepted` with the state before and after) and **Undo** (the
   batch is put back, the proposals that still wait are rejected, the check's stamps no longer count; one a person
-  accepted on their own is left and said). A person only, never an agent or a token. The task page has the card
+  accepted on their own is left and said). A person only, never an agent or a token. On the List the cards come under
+  the items (the week's chart, then what you press, then "Knowledge after tasks (N)"), folded when there are more than
+  two; on Details they stay above the desk (owner 2026-12-30). The task page has the card
   "Knowledge after this task" with Check now.
 - **Not checked for a while.** A fact neither changed nor found still true for `staleDays` (default 90) is marked "not
   checked for a while" on the Knowledge pages, with the filter of the same name (it was "stale": not changed for 90
@@ -1367,18 +1427,49 @@ A wrong fact should show why it was believed, and a fact whose ground goes shoul
   `GET /api/knowledge/as-of?day=2026-12-01&q=…`. Audit `knowledge.claim.doubt`, `knowledge.claim.cleared`,
   `knowledge.still`, `knowledge.ended`, `knowledge.never`.
 
-### 5.7 State store: SQLite in core (owner decision 2026-12-04, Q13)
+#### 5.6.23 One timeline per task (owner request 2026-12-30; built)
 
-**Decision.** After the measurements in §5.9, **all of the operator's own state lives in SQLite inside core**: one file per workspace
-(§9.1.1), behind the `StateStore` / `MemoryStore` interfaces. In Kubernetes mode the same interfaces run on **PostgreSQL** (+ pgvector).
-There is no separate database container on the laptop.
+A task's page tells its story in one place, whatever it came from: the person reads one list instead of five.
 
-*Why:* SQLite in the process costs ~17 MB and no CPU when idle with 300k keys, and a claim takes ~20 µs (§5.9).
-Every separate store we measured costs more memory and CPU on a laptop than the whole operator needs.
+- **What it shows**, in time order, each item with its source (Jira, Slack, Gitea, Linear, GitHub, dop or a person):
+  the ticket's creation and the changes a whole read of it finds later (status, title, description); every comment on
+  the ticket, an edit as an item of its own (the earlier version marked *edited*, its Markdown kept), a deletion in the
+  tracker as an item and on the comment it removed (struck); the Slack thread (linked, each message, a message only
+  maybe about the task); the files of both places with why one was not kept; dop's plan, its steps as they ended, a
+  blocked or retried step, approvals asked and given, questions and answers (each answer under its question), what dop
+  assumed, every change of state; every message sent, by a person (the Reply box) or by dop itself, and one dropped;
+  the findings and alerts that joined the task.
+- **Where from.** Only what the page reads already: the task's audit rows (the per-task index), its plan, steps and
+  outbox. No table and no schema change; on a store cluster no read of its own (at most 3 round trips, pinned in
+  record-pages.test.ts).
+- **No duplicates.** A comment the tracker gives back after dop sent the same text there (§7.2; Jira marks dop's own,
+  and a text match within a week after the send catches the rest) is the sent item, not a comment; the same Slack
+  message heard twice is one item.
+- **On the page** (Steps tab, under the plan): the ticket's description on top, then one line of chips in the style of
+  Connections (All, the sources, the kinds: comments, messages (of the Slack thread), files, steps, approvals, questions, status,
+  sent, alerts, ticket; each with its count, several at once) and **Oldest first / Newest first**, remembered in the
+  browser. 50 items at a time, **Show earlier (N)** for the rest. Where the next message goes (the end, or the top when
+  newest first): what waits under To send and the Reply box. It replaces the lists *Comments on the ticket*,
+  *Files of the ticket*, *Said in Slack* and *Messages sent* (the Files chip is that list). Live: a new item comes in
+  with the page's own redraw on the event stream (coalesced, §11), with as many items as are shown.
+- API: `GET /api/tasks/<key>/timeline?order=asc|desc&limit=50&before=<item id>&source=jira,slack&kind=comment,file`:
+  `{items, more, cursor, total, all, sources, kinds}`; an item is `{id, at, source, kind, who, title, text?, markdown?,
+  comment?, edited?, deleted?, file?, to?, where?, outbox?, discarded?, failed?, maybe?, href?, state?}`; `before` is the
+  `cursor` of the page before. At most 500 items a page.
+
+### 5.7 State store: dop's own store (owner decision 2026-12-30; SQLite before it, 2026-12-04, Q13)
+
+**Decision.** All of the operator's own state lives in its store: one per profile (§9.1.1), behind the `StateStore`
+interface. It is **embedded in core** (`DOP_STORE` unset or `kurwa-embedded`), or a **cluster of three replicas**
+(`DOP_STORE=kurwa`, §5.7.4). SQLite, which held the state until 1.8.0, is gone, and so is the double write that moved
+it; an install from before starts empty. There is no separate database container on the laptop.
 
 #### 5.7.1 Layout
 
-`data/<workspace>/state.db` (WAL mode). The knowledge (§5.6.1) is in the same file, in its own tables.
+`data/<workspace>/kurwa/`: one collection per table (`<profile>.row.t.<table>`, the config `<profile>.cfg.t.<table>`), one
+record per row, the schema version beside them. The tables are declared in `record-schema.ts` (`@devops-operator/state`);
+a new version needs its step in `record-upgrade.ts` (ADR 0001 §2.6). The knowledge (§5.6.1) is in the same store, with
+its own text index.
 
 | Table | Key | Used for | Durability | TTL / retention |
 |---|---|---|---|---|
@@ -1393,83 +1484,44 @@ Every separate store we measured costs more memory and CPU on a laptop than the 
 | `task_tags` | `<task>:<tag>` | theme tags for recurring-work analysis (§5.11) | `NORMAL` | kept |
 | `checkpoints` | task key | path + hash of the agent checkpoint file on the volume | `FULL` | until Done + 30 d |
 
-- **One writer.** Core is the only process that opens the files. Workers never touch them; they ask core through the broker and MCP.
-  This fits SQLite's single-writer model, and the measured 10k claims/s (`NORMAL`) or 72/s (`FULL`) covers a laptop with room to spare. Expected load
-  is a few `FULL` writes per task step and some hundreds of `NORMAL` writes an hour.
-- **Durability by table.** Claims, approvals, deny and audit use `FULL`, so a committed approval survives a power cut. Dedup tables use `NORMAL`:
-  they survive a process crash, and after a power cut the worst case is one event handled again, which `once_*` stops anyway.
+- **One writer.** Core is the only process that writes the store. Workers never touch it; they ask core through the broker
+  and MCP. Commands beside a running core are done by core itself, over a socket (docs/laptop.md, The store).
+- **One transaction per change.** A method that writes sends all its puts, deletes and conditions as one transaction: all or
+  none. Claims, approvals, deny and audit are on the disk before the call returns.
 - **Expiry.** A TTL column plus one sweep per hour, which also wakes from idle only then. Nothing runs when nothing happens.
-- **Fail closed.** If the file cannot be written (disk full, I/O error), W0/W1 steps stop and the UI says why. An error is never read as "not seen".
-- **Backup.** `VACUUM INTO` a snapshot once a day into `data/<workspace>/backup/`, plus an export command. Files are per workspace, so removing a job removes its files.
-- **Library.** `node:sqlite` (built into Node 22+) or better-sqlite3, plus the `sqlite-vec` extension for memory. There is no server and no port.
+- **Fail closed.** If the store cannot be written (disk full, the cluster away), W0/W1 steps stop and the UI says why. An
+  error is never read as "not seen".
+- **Backup.** Core copies the embedded store every day into `DOP_BACKUP_DIR`, opened and every chain verified; the cluster
+  has its own (docs/backup.md, ADR 0001 §2.5).
 
-#### 5.7.2 Kubernetes mode
-
-The same tables run on PostgreSQL: one database (or schema) per workspace, `INSERT … ON CONFLICT DO NOTHING` for claims, `SERIALIZABLE` where the
-lease is renewed, and pgvector for memory. Both back-ends pass the same `StateStore` test suite.
-
-#### 5.7.3 A shared dedup store: optional
+#### 5.7.2 A shared dedup store: optional
 
 A **team installation** with several operators on different machines may need one shared dedup layer (`seen` / `once`) that keeps working
 when a machine is down. Then `seen` and `once_*` can go to a shared store over the Redis protocol (`SET NX EX`, `EXISTS`), and everything
-else stays in SQLite/Postgres. It is off by default, and nothing in v0.x depends on it.
+else stays in dop's store. It is off by default, and nothing in v0.x depends on it.
 
-#### 5.7.4 The store cluster as the mirror (owner GO 2026-12-26)
+#### 5.7.4 The store cluster (owner GO 2026-12-26)
 
-`DOP_STORE=kurwa-cluster-dual`: the double write of §5.7 (SQLite the record, a mirror written beside it and compared
-on reads, parts moved to it one by one) with a KurwaDB cluster (ADR 0016 of KurwaDB: Raft, three replicas) as the
-mirror. Off by default; `kurwa-dual` (the embedded store) unchanged.
+`DOP_STORE=kurwa`: Raft, three replicas, every write committed by a majority. Settings: docs/install.md.
 
-- **Synchronous over an asynchronous client.** The mirror is synchronous (it runs inside SQLite's write paths), the
-  cluster client is not: the client runs in a worker thread, core waits on a shared word (`Atomics.wait`) for at most
-  `DOP_STORE_CLUSTER_TIMEOUT_MS` (15 s; one attempt of the client may take all of it: a shorter attempt only sends a
-  slow read again on top of the first). After a timeout or an unreachable cluster, calls fail at once until a probe
-  finds it again (a read probes by itself, at most every 3 s, while a replica answers the worker's look), so a cluster
-  away never holds core for long. Away is never fatal: the loop skips its turn, the event streams wait with a growing
-  pause (1 s to 30 s), requests answer 500, and a failure of the store being away that escapes a timer or a promise
-  is logged by the serving process's last guard instead of ending it.
-- **Names.** A profile's names carry its prefix (`hs.audit`, `hs.fx.seen`); `DOP_STORE_CLUSTER_NS=none` keeps them
-  as they are (one profile, a cluster made from its embedded store).
-- **One writer per profile.** The writer lease `<profile>.mirror.writer` (30 s, renewed every 10 s in the worker);
-  every write is `fenced` by it, so a core that lost the lease (a long pause, a second core) cannot write.
-- **Pause, not failure.** The codes of an unavailable cluster (no connection, not the leader, a timeout, a fenced
-  write, no lease) pause the mirror: SQLite serves, fallbacks counted with "cluster unavailable", side-by-side
-  reads not counted. Every 30 s: probe, lease, the cluster's audit head must be the file's row, copy what was not
-  copied, then apply the outbox from the marks (idempotent: changes set, counters keep their applied mark in the same
-  atomic add). Any other error breaks the mirror until restart, as before.
-- **Security** (a client whose `clusterFeatures` has `tls`, `token`): mutual TLS from a mounted client Secret
-  (`DOP_STORE_CLUSTER_TLS_DIR`) or three files, given as paths (read again per connection), and a client token from
-  `DOP_STORE_CLUSTER_TOKEN_FILE`. `KURWA_DENIED` is a pause like an unreachable cluster, its reason in Health, the
-  token file read again at the next try; never a restart loop. TLS or a token asked of a client without them is
-  refused at open (SQLite alone, Health says why).
-- **Key sets and checkpoints over the network** (`setScan`, `setDrop`, `chainCheckpoint`): the dedup check compares
-  every key (count + an order-free digest of the cluster's set scan, made in the client's worker); a copy drops the
-  sets first; `sessions` runs over the cluster with its checkpoints signed by the replicas' key of
-  `DOP_STORE_CLUSTER_CKPT_KEY_ID`. `KURWA_VERSION` (command version 2 not on every voter yet) and an unknown key id
-  hold the checkpoint with the reason, nothing breaks.
-- **Chain copies and an older cluster client.** There is no chain import over the network: the chain copy goes
-  through transactions of chain appends with the hashes checked row by row. With a client without setScan, setDrop
-  and checkpoints the dedup check samples up to 2000 keys a set and the sessions chain is never closed.
+- **Synchronous over an asynchronous client.** `StateStore` is synchronous, the cluster client is not: the client runs in a
+  worker thread, core waits on a shared word (`Atomics.wait`) for at most `DOP_STORE_CLUSTER_TIMEOUT_MS` (15 s; one
+  attempt of the client may take all of it: a shorter attempt only sends a slow read again on top of the first). After a
+  timeout or an unreachable cluster, calls fail at once until a probe finds it again (a read probes by itself, at most
+  every 3 s, while a replica answers the worker's look). Away is never fatal: the loop skips its turn, the event streams
+  wait with a growing pause (1 s to 30 s), requests answer 500, and a failure of the store being away that escapes a
+  timer or a promise is logged by the serving process's last guard instead of ending it.
+- **Names.** A profile's names carry its prefix; `DOP_STORE_CLUSTER_NS=none` keeps them as they are (one profile).
+- **One writer per profile.** The writer lease `<profile>.mirror.writer` (30 s, renewed every 10 s in the worker); every
+  write is `fenced` by it, so a core that lost the lease (a long pause, a second core) cannot write.
+- **Security.** Mutual TLS from a mounted client Secret (`DOP_STORE_CLUSTER_TLS_DIR`) or three files, read again per
+  connection, and a client token from `DOP_STORE_CLUSTER_TOKEN_FILE`. TLS or a token asked of a client without them is
+  refused at open.
 - **Placement.** `DOP_STORE_CLUSTER_PODS=<namespace>/<selector>`: core lists those pods (at most once a minute, in the
   background) and shows on how many nodes the replicas run.
 - **Pollers** (`DOP_POLLERS_CLUSTER=on`, Node pollers): a lease per poller, an effect-once mark per period, and a
   fenced mark before every push; any cluster error leaves the decision to core's API (§11.1.1) for 30 s. The Go
   pollers do not use the cluster yet.
-- **Rollout.** Copy (core at start, or `dop admin store cluster-seed`) → 7 days of `kurwa-cluster-dual` with every read
-  from SQLite → the read switch part by part → later, as a separate decision, the cluster as the record.
-
-#### 5.7.5 Every table as rows; the store as the record (owner GO 2026-12-26, ADR docs/adr/0001-store-record.md)
-
-- **Parts `rows` and `config`** of the double write (`DOP_STORE_DUAL=…,rows,config`): every table of state.db and
-  config.db (FTS5 tables excepted: made again from the tables they index) as one record per row in
-  `<profile>.row.t.<table>` / `<profile>.cfg.t.<table>`, the schema beside them. Followed through triggers into
-  `rec_outbox`; compared at the copy, at every start, by a sample every 5 minutes and by
-  `dop admin store verify-rows`; shown in Health (`store.rows`).
-- **`dop admin store export-sqlite <state.db> --out <file> [--part rows|config]`**: the file made from the store's
-  rows alone and compared row by row; read only, beside a running core.
-- **Record mode** `DOP_STORE=kurwa` (cluster) / `kurwa-embedded`: the store is the record and SQLite is not opened;
-  it starts only with a recent successful cluster backup (ADR §2.5: daily; late after 26 h, a warning; bad after 50 h,
-  `DOP_STORE_BACKUP_WARN_HOURS` / `DOP_STORE_BACKUP_BAD_HOURS`). Switch, verify and rollback: ADR §3.
 
 ### 5.8 Laptop footprint (estimate, to be measured in the MVP)
 
@@ -1477,7 +1529,7 @@ mirror. Off by default; `kurwa-dual` (the embedded store) unchanged.
 |---|---|---|---|
 | core (coordinator, scheduler, policy) | 350–450 MB | 1–3% | — |
 | ui | ~100 MB | < 1% | — |
-| state + memory: SQLite inside core (no container) | +~17 MB in core with 300k keys, measured (§5.9) | 0 idle | < 0.1 GB per workspace in the first year |
+| state + memory: the embedded store inside core (no container) | about +17 MB in core with 300k keys (measured with SQLite, §5.9) | 0 idle | < 0.1 GB per workspace in the first year |
 | connectors + MCP servers (Atlassian, Slack, GitHub, AWS, GCP) | 400–600 MB total | 1–2% | — |
 | embedder (multilingual-e5-small, ONNX; §5.6.1) | 200–300 MB *estimate* | ~0 idle, a burst per fact or query | ~0.2 GB image |
 | docker-proxy | ~15 MB | 0 | — |
@@ -1521,6 +1573,7 @@ Before choosing where the operator keeps its state, we compared ready-made store
 - **SQLite inside core** costs almost nothing (17 MB for the whole Node process with 300k keys, 0 CPU idle) and is the fastest by far. Its `NORMAL` mode can lose
   the last commits on a power cut, but not on a process crash. `FULL` (fsync per commit) is 72/s, so W0/W1 step claims, approvals and audit
   use `FULL` (a few per task), and dedup keys may use `NORMAL`.
+- **Replaced 2026-12-30:** the state is in dop's own embedded store, or its cluster (§5.7); SQLite is gone. The decision below is kept as it was.
 - **Decided 2026-12-04:** the operator's own state (seen / once / deny, tasks, approvals, audit, memory) goes to **SQLite in core**: one file per workspace,
   the same `StateStore` interface, Postgres in Kubernetes mode. See §5.7.
 
@@ -1530,7 +1583,7 @@ The model follows kagent. kagent (CNCF Sandbox, Solo.io) defines agents, tools a
 We take the same idea and keep our own intake loop. **Agents, models, tools, credentials, playbooks and policies are resources with the
 same YAML shape.** Core runs what the resources say, and nothing about an agent is hard-coded.
 
-- **Stored in SQLite, edited in the UI** (owner decision 2026-12-04, §5.10.6). The config store `config.db` is the source of truth;
+- **Stored in dop's store, edited in the UI** (owner decision 2026-12-04, §5.10.6). It is the source of truth;
   YAML is the import and export format (`devops-operator apply -f`, `export`), and git is optional.
 - **Docker first.** On an empty store, core imports `./agents/**/*.yaml` once.
 - **Kubernetes later.** The same files are applied as CRDs, and core runs as a controller (§5.10.4).
@@ -1624,11 +1677,11 @@ spec:
 
 | Docker | Kubernetes |
 |---|---|
-| `config.db`, edited in the UI or with `apply -f` | the same YAML as CRDs (`kubectl apply`, Argo CD / Flux); the UI then edits the CRDs |
+| the profile's store, edited in the UI or with `apply -f` | the same YAML as CRDs (`kubectl apply`, Argo CD / Flux); the UI then edits the CRDs |
 | core + docker-proxy start worker containers | a worker is a **Pod** per task, in its own namespace (built: `--workers kubernetes`, below) |
 | `Credential` → STS / impersonation from local keys | IRSA (AWS), Workload Identity (GCP), Vault; no static keys |
 | egress allow-list proxy | the same proxy plus a `NetworkPolicy` per worker |
-| SQLite files per workspace in core | PostgreSQL (+ pgvector): one database or schema per workspace (§5.7.2) |
+| the embedded store of each workspace in core | the same, or the store cluster (§5.7.4) |
 | UI on 127.0.0.1 | an Ingress behind SSO |
 
 The controller reconciles resources into status. The task lifecycle, the policy engine and the approvals are the same code in both modes.
@@ -1699,9 +1752,9 @@ each task as a pod, through the same worker port as Docker (`KubePods` in `packa
 
 #### 5.10.6 The config store (owner decision 2026-12-04)
 
-The owner asked to set up every resource in the dashboard and to keep the settings in SQLite. So:
+The owner asked to set up every resource in the dashboard and to keep the settings in core's own store. So:
 
-- **`config.db`** (SQLite, next to `state.db`, same backup) holds one row per resource version:
+- **The config** (in the profile's store, same backup) holds one row per resource version:
   kind, workspace, name, version, the document, its hash, who saved it, when, and the approval that let it in.
   A save never overwrites: it adds a version. History and "revert to version N" come from that.
 - **Validated before it counts.** The same JSON Schema and cross-reference checks as `dop admin validate`
@@ -1714,18 +1767,18 @@ The owner asked to set up every resource in the dashboard and to keep the settin
   Credential proposed before this rule) is applied by anyone signed in, its author too. Every save and approval is in the audit.
 - **The operator never edits its own config** (X: "change the bot's own permissions"). The write API accepts a logged-in person (local
   user + TOTP), never a task agent, and no tool server offers it.
-- **Secrets stay in the OS keychain** (§9.1). `config.db` holds the names of keychain items only.
+- **Secrets stay in the OS keychain** (§9.1). The store holds the names of keychain items only.
 - **Pinned per task**: a task records the version of every resource it uses at start; a change applies to new tasks.
 - **YAML in and out.** `devops-operator apply -f <file|dir>` imports (the same validation and tiers), `devops-operator export [--workspace]`
   writes the §5.10.3 layout. Teams that want GitOps keep the YAML in git and run `apply -f` from CI; the store still records who and when.
 - **Not in v0.1:** concurrent editors merging changes (the second save gets "version changed, reload"), per-field permissions.
-- **Built so far (stage 1).** `config.db` lives at `data/<workspace>/config.db`. Rows are never deleted: a save marks the
+- **Built so far (stage 1).** Rows are never deleted: a save marks the
   version before it `superseded`, and a W1 version waits as `proposed` until a second person decides it. A proposal made
   against a version that changed since is refused. The catalogue in force is the resource folder with the running
   versions laid over it (same kind, workspace and name). It is rebuilt after every change, and new steps use it.
   Settings → Operators and the resource editor write there.
 - **The resource editor (built).** Settings → Resources lists every resource of the workspace, where its version
-  comes from (a folder file or `config.db (vN)`), whether it is valid, and what waits.
+  comes from (a folder file or `store (vN)`), whether it is valid, and what waits.
   - Each resource opens in a **Form** generated from the same JSON Schema as the validator (scalars, enums and string
     lists; nested fields fold and are edited in YAML) and a **YAML** tab. Both edit one document.
   - Every keystroke is **checked** with the loader that `validate` uses. The check shows:
@@ -1755,9 +1808,9 @@ The owner asked to set up every resource in the dashboard and to keep the settin
   - **Delete** saves a tombstone version, so the resource keeps its history and **Restore** (a revert to the version
     before) brings it back. Deleting is refused while another resource uses it, and needs nobody else because it only
     narrows. A Workspace is not deleted from its own dashboard.
-- **The folder is imported once.** On the first start of a workspace with an empty `config.db`, core imports
+- **The folder is imported once.** On the first start of a workspace with an empty config, core imports
   the folder's resources (this workspace's and the shared ones) as v1 by `import`, each with the file it came from.
-  From then on **config.db is the source of truth**.
+  From then on **the store is the source of truth**.
   - The folder is no longer read for resources, only for the files they point at (agent instructions resolve from
     the original file).
   - A folder edit, even a broken file, changes nothing in force. Settings and `config ls` show where the folder
@@ -1787,7 +1840,7 @@ Inbox with that conversation in the column.
 - **A conversation is about something**, its context: a task (`task:<key>`), a finding or alert (`finding:<id>`), a
   Slack ask (`ask:<id>`), or a free `question`. A person has one conversation per context, made by the first message
   (`GET /api/chat/about?context=…` gives its id, or null); questions are as many as asked. The context is kept in
-  `state.db` (state migration 13, `chat_about`); a chat made before it is a question.
+  the store (`chat_about`); a chat made before it is a question.
 - **The Inbox column follows what is selected**: a click on an approval, a blocked task, a Slack ask or a task row opens
   that item's conversation, its header names the context with a link to it. Nothing selected: the conversations grouped
   *Tasks · Incidents · Questions* (incidents are alerts and findings of severity high; other findings get a group
@@ -1835,7 +1888,7 @@ Inbox with that conversation in the column.
   asks the model to end with a `Topics:` line, which is taken off the answer and kept (`chat.topics` in the audit).
   `other` shows only when nothing else does.
   A person may add or remove a tag (a click on a chip under the conversation's title opens the menu); theirs win over
-  the automatic ones and stay, audited as `chat.tagged`. Kept in `state.db` (state migration 14, `chat_tags`).
+  the automatic ones and stay, audited as `chat.tagged`. Kept in the store (`chat_tags`).
   The list shows each conversation's chips (a fixed colour per topic, light and dark) and, over the groups, a filter row
   of the topics in use with their counts: a click shows only those, a click again all of them.
   API: `GET /api/chat` gives each chat's `tags`, the `topics` and their `counts`; `GET /api/chat?tag=k8s` only those;
@@ -1843,14 +1896,14 @@ Inbox with that conversation in the column.
   `{ chat, add }`, `{ chat, remove }` or `{ chat, tags: [...] }` (sets them all, at most 3).
 
 - The agent is the one with `role: chat`; without one the page says so. It gets the cluster tools it was granted, the open
-  findings and the list of tickets.
+  findings, the list of tickets and the knowledge of its context with `search_knowledge` and `read_doc` (§5.10.25).
 - It only reads. A call above tier R is refused whatever was granted; a change needs a ticket and its approval.
   When its kubernetes server allows changes, it may **propose** a restart, scale or roll back (§5.10.11): that makes a
   task waiting for approval, with the person who asked as its requester. The chat never makes the change. A proposal
   made in a context is linked back: the new task's ticket says which, its audit has `chat.from`, and `chat.proposed`
   is in the activity of the task the conversation is about.
 - The kill switch and the daily budget hold; one question runs per person at a time, with a limit on turns and cost.
-- A chat belongs to the person who started it. Questions, answers and what was looked at are kept in `state.db`; every look
+- A chat belongs to the person who started it. Questions, answers and what was looked at are kept in the store; every look
   is in the audit (`chat.asked`, `chat.looked`, `chat.answered`), and the tokens count as `chat`.
 - Answers are drawn as text: no HTML, no images, no links.
 
@@ -2062,7 +2115,7 @@ spec:
   restart, one chat agent per profile.
 - **Permission rules** (owner 2026-12-22, like Claude Code's /permissions): see §5.10.17.
 
-#### 5.10.13 Databases: PostgreSQL, MySQL, sqlite (owner request 2026-12-18)
+#### 5.10.13 Databases: PostgreSQL, MySQL (owner request 2026-12-18; sqlite files removed 2026-12-30)
 
 **Built.** An agent reads a database at once and proposes a change that a person approves in the chat; core runs the
 approved change exactly once. The model never holds a database password and never runs a client itself.
@@ -2071,7 +2124,7 @@ approved change exactly once. The model never holds a database password and neve
 kind: ToolServer
 metadata: { name: orders-db }
 spec:
-  type: postgres                 # postgres | mysql | sqlite
+  type: postgres                 # postgres | mysql
   credential: orders-login       # Credential type db-login (core only)
   egress: [db.example.com]       # must contain db.host
   db:
@@ -2089,13 +2142,10 @@ spec:
     - { name: write, tier: W1 }  # sql_query may propose changes; leave it out for a read-only server
 ```
 
-- **Credential `db-login`** (Connections → All sign-ins → Database login): `user` and `password`, or a client certificate
+- **Credential `db-login`** (Connections → Every sign-in → Database login): `user` and `password`, or a client certificate
   (`clientCert`, `clientKey`) and a `ca`; optionally `readUser` / `readPassword`, a login that may only read. Reads use
   the read login when there is one, changes always the writing one. Kept only in the encrypted store; for a run core
   sends it to the db-runner on its stdin, which writes a certificate into its own tmpfs and deletes it after.
-- **sqlite** is a file in the task's checkout (`db.file`, a path under the work folder, no host, no credential).
-  sqlite3 runs in the task's worker (`-safe`: no ATTACH, no extensions, no shell), so only while the task has one.
-  A sqlite on another machine, `via: <ssh ToolServer>/<host>` (§5.10.12), is next work.
 - **Egress.** The host must be in the task's egress allow-list (workspace, playbook and server, §9), and its address,
   resolved once by core and then used for the connection, must not be loopback, link-local or a cloud metadata address.
   On Kubernetes the runner pod may reach only that address and port (below).
@@ -2105,9 +2155,9 @@ strings, escape strings, dollar quoting and quoted identifiers splits the SQL in
 
 | Tier | What | What happens |
 |---|---|---|
-| R | SELECT, VALUES, TABLE, WITH … SELECT, SHOW, DESCRIBE, EXPLAIN (also EXPLAIN ANALYZE of a read), `COPY (…) TO STDOUT`, sqlite PRAGMAs that read | runs at once in a READ ONLY transaction (`default_transaction_read_only` and `BEGIN TRANSACTION READ ONLY` in PostgreSQL, `START TRANSACTION READ ONLY` in MySQL, `-readonly` in sqlite) as the read login, with the statement timeout, a row cap and a byte cap; several reads may go in one call |
-| W1 | INSERT, UPDATE, DELETE, MERGE, REPLACE, data-modifying CTEs, `SELECT … FOR UPDATE/SHARE`, `SELECT INTO`, functions that write (nextval, setval, pg_terminate_backend, advisory locks, GET_LOCK), EXPLAIN ANALYZE of a change, DDL, GRANT and REVOKE of ordinary rights, VACUUM, REINDEX, CALL, DO, PRAGMA with `=`, and any statement the tokenizer does not recognise | a proposal: nothing runs until a person approves |
-| never | ALTER SYSTEM; COPY … PROGRAM, COPY to or from a server file, COPY FROM STDIN; pg_read_file, pg_ls_dir, lo_import/lo_export, dblink, LOAD_FILE, load_extension and the like; LOAD DATA (LOCAL) INFILE, INTO OUTFILE/DUMPFILE; SET ROLE, SET SESSION AUTHORIZATION; SET/RESET of settings; transaction control (BEGIN, COMMIT, SAVEPOINT …); PREPARE/EXECUTE; USE, ATTACH, LOAD, VACUUM INTO; untrusted procedural languages, CREATE LANGUAGE, extensions that reach the server's files or network; SUPERUSER/BYPASSRLS/REPLICATION and server-file roles; MySQL FILE/SUPER/SHUTDOWN grants or grants on `*.*`, SONAME; on production DROP DATABASE and DROP SCHEMA … CASCADE (any DROP SCHEMA in MySQL); psql meta-commands (a backslash outside a string), mysql client commands, sqlite dot-commands, MySQL executable comments `/*! */`, any backslash in MySQL (its meaning depends on sql_mode); more than one statement unless all read; anything that does not end (an open string, comment or dollar quote) | refused with the reason, audit `db.refused` |
+| R | SELECT, VALUES, TABLE, WITH … SELECT, SHOW, DESCRIBE, EXPLAIN (also EXPLAIN ANALYZE of a read), `COPY (…) TO STDOUT` | runs at once in a READ ONLY transaction (`default_transaction_read_only` and `BEGIN TRANSACTION READ ONLY` in PostgreSQL, `START TRANSACTION READ ONLY` in MySQL) as the read login, with the statement timeout, a row cap and a byte cap; several reads may go in one call |
+| W1 | INSERT, UPDATE, DELETE, MERGE, REPLACE, data-modifying CTEs, `SELECT … FOR UPDATE/SHARE`, `SELECT INTO`, functions that write (nextval, setval, pg_terminate_backend, advisory locks, GET_LOCK), EXPLAIN ANALYZE of a change, DDL, GRANT and REVOKE of ordinary rights, VACUUM, REINDEX, CALL, DO, and any statement the tokenizer does not recognise | a proposal: nothing runs until a person approves |
+| never | ALTER SYSTEM; COPY … PROGRAM, COPY to or from a server file, COPY FROM STDIN; pg_read_file, pg_ls_dir, lo_import/lo_export, dblink, LOAD_FILE and the like; LOAD DATA (LOCAL) INFILE, INTO OUTFILE/DUMPFILE; SET ROLE, SET SESSION AUTHORIZATION; SET/RESET of settings; transaction control (BEGIN, COMMIT, SAVEPOINT …); PREPARE/EXECUTE; USE, ATTACH, LOAD, VACUUM INTO; untrusted procedural languages, CREATE LANGUAGE, extensions that reach the server's files or network; SUPERUSER/BYPASSRLS/REPLICATION and server-file roles; MySQL FILE/SUPER/SHUTDOWN grants or grants on `*.*`, SONAME; on production DROP DATABASE and DROP SCHEMA … CASCADE (any DROP SCHEMA in MySQL); psql meta-commands (a backslash outside a string), mysql client commands, MySQL executable comments `/*! */`, any backslash in MySQL (its meaning depends on sql_mode); more than one statement unless all read; anything that does not end (an open string, comment or dollar quote) | refused with the reason, audit `db.refused` |
 
 **A change.** `sql_query` with a W1 statement returns a proposal `sql-xxxxxxxx`:
 
@@ -2123,8 +2173,8 @@ strings, escape strings, dollar quoting and quoted identifiers splits the SQL in
    in the Inbox under *SQL changes to approve*. Approve / Reject (a rejection needs a comment).
 5. **The run**: core checks again that the server, database, host and user are the ones proposed (a ToolServer
    changed since is refused), then runs the statement once, as the writing login, in one transaction that counts the
-   rows and rolls back when the count is above the bound (PostgreSQL: a DO block with `GET DIAGNOSTICS`, MySQL and
-   sqlite: a temporary table whose primary key fails above the bound). Nothing is retried. The result goes into the
+   rows and rolls back when the count is above the bound (PostgreSQL: a DO block with `GET DIAGNOSTICS`, MySQL:
+   a temporary table whose primary key fails above the bound). Nothing is retried. The result goes into the
    chat and the task.
 6. Audit: `db.read`, `db.refused`, `db.proposed`, `db.decided`, `db.run`, `db.done`. The state of a proposal is these
    rows; a `db.run` row means it was started, and it never starts twice.
@@ -2135,12 +2185,12 @@ and e-mail addresses anywhere, unless the server's `db.visible` names the column
 redacted as everywhere.
 
 **Clients.** `psql` gets each statement as a `-c` argument (no meta-commands, no variables), the password only in its
-environment. MySQL and MariaDB use the MariaDB client with `--no-defaults --sandbox --batch`. `sqlite3 -safe -bail`.
+environment. MySQL and MariaDB use the MariaDB client with `--no-defaults --sandbox --batch`.
 
 **The db-runner (owner decision 2026-12-18: no database clients in core).** psql and the MariaDB client are not in
 the core image: core builds the command (above) and runs it in a **short-lived container or pod of the db-runner
-image** (`images/db-runner`: debian bookworm-slim pinned by digest, postgresql-client-15, mariadb-client-core and
-sqlite3 pinned, the entry script `dop-db-run`; no network tools; user 10002, read-only root; 113 MB unpacked, 40 MB to pull, of which the base 82 / 28 MB). One runner per
+image** (`images/db-runner`: debian bookworm-slim pinned by digest, postgresql-client-15 and
+mariadb-client-core pinned, the entry script `dop-db-run`; no network tools; user 10002, read-only root; 113 MB unpacked, 40 MB to pull, of which the base 82 / 28 MB). One runner per
 call: a read, the plan and the dry run of a proposal, an approved change. The operator names the image in
 `DOP_DB_RUNNER` (pin it by digest); without it PostgreSQL and MySQL servers cannot be queried, and doctor says so.
 
@@ -2162,13 +2212,11 @@ call: a read, the plan and the dry run of a proposal, an approved change. The op
   disk: core writes a header on the runner's stdin (protocol line, timeout, byte cap, then files, the `PG*`,
   `PSQL_HISTORY` and `MYSQL_PWD` variables and argv, each base64 on its own line), then the client's own stdin.
   `dop-db-run` exports the password only in its own process (and so its client's), writes the files mode 600 into
-  `/tmp/dop` in its tmpfs, accepts only psql, mysql and sqlite3, stops the client at the timeout (exit 124), cuts stdout at the byte cap and stderr at
+  `/tmp/dop` in its tmpfs, accepts only psql and mysql, stops the client at the timeout (exit 124), cuts stdout at the byte cap and stderr at
   64 KB; core cuts again.
 - **Latency.** Each call pays for its runner: Docker about half a second (create, start, exec, remove), a pod about
   1–3 s (scheduling, the policy, the start); a proposal runs two (plan, dry run). A warm runner per task is not done:
   correctness first.
-- **sqlite** stays in the task's worker (the file is in the checkout, and an approved change writes it there), so the
-  toolbox keeps sqlite3 and drops psql and the MariaDB client.
 
 **Read-only logins**, recommended: PostgreSQL 14 or later
 `CREATE ROLE dop_ro LOGIN PASSWORD '…'; GRANT pg_read_all_data TO dop_ro;` (or `GRANT SELECT ON ALL TABLES IN SCHEMA
@@ -2181,7 +2229,7 @@ a database inside the same cluster behind a Service is not reachable from the ru
 pod addresses, not a Service's; name the database by an address outside the cluster or its pods' addresses);
 MariaDB's client checks the server's certificate and its name together (verify-ca behaves as verify-full); a function
 or DO body is not looked into (W1: a person reads it); masking by column name can be avoided with an alias (e-mail
-values are masked anyway); sqlite over ssh (`via`).
+values are masked anyway).
 
 #### 5.10.14 An issue from the chat (owner request 2026-12-18)
 
@@ -2244,7 +2292,7 @@ button (`POST /api/chat/direct/confirm`, a person's click; once per card). Tier 
 closes the issue with a comment, Jira and Linear move it to the intake's done status (else Done / Canceled), the task is
 stopped, the new chat is archived (out of the list). Audit: `chat.direct.created` (who, chat, message, kind, place,
 key, `note: created at <name>'s request in chat <id>, message <id>`), `chat.direct.carded` (why not),
-`chat.direct.undone`. All state is audit rows, so it is the same in the SQLite and the record store. It approves
+`chat.direct.undone`. All state is audit rows, so it is the same embedded and on the cluster. It approves
 nothing: W1 and above keep their cards and approvers; agents, MCP and tokens never approve. The system prompt says the
 agent may create in these cases and never that it cannot. `GET /api/chat/direct` is the switch's state.
 
@@ -2258,7 +2306,7 @@ and Fleet points, §5.11.2), the dashboards of Alert Operator and SKT (their obj
 template `tools-prometheus`: `curl` GETs in the worker to a Prometheus without sign-in. There was no client that signs
 in, no Loki, no Grafana, no evidence and no caps.
 
-**Connections** (Connections → All sign-ins → *Monitoring (read-only, optional)*, credential type `monitoring-auth`, core
+**Connections** (Connections → Every sign-in → *Monitoring (read-only, optional)*, credential type `monitoring-auth`, core
 only; agents never get the value):
 
 | Provider | Reads | Test |
@@ -2374,6 +2422,12 @@ JWTs, bearer headers, `password=` assignments). Answers are cut at 1 MiB, logs a
   `dop cluster add <same name>` makes a new code; the old identity stops when the new one says hello.
 - **Reconnect.** Any error: backoff 1 s doubling to 60 s with jitter; a 410 (the cluster was removed in dop) stops
   the agent until it is installed again; a 401 on a session key makes it say hello again.
+- **A refused identity ends it** (agent 0.1.2). dop answers `403` with `{"code": "refused"}` when it does not know the
+  cluster id, or when the identity key does not verify on `hello` (a foreign or replaced identity): a retry cannot
+  change that, so the agent logs the reason and exits 1 (the pod shows it, in CrashLoopBackOff, instead of retrying
+  quietly). A time off by more than 5 minutes, a nonce seen twice, a missing header or a session signature that does
+  not verify stay `401`, and the agent retries as above. A 403 without that code (a proxy in between) is retried too.
+  An older agent reads the 403 as any error and retries.
 - **Why not the Hyperhands E2E envelope** (link protocol 1.1.0 §12, used by Scout): that envelope seals a report for
   readers the client chose, so a relay in between (the Hyperhands server) stores only ciphertext. Here dop itself is
   the reader and nothing relays: TLS to dop plus signed requests give the same guarantees without a recipient list
@@ -2606,7 +2660,7 @@ every task that ends Failed, and every task that blocks, gets its cause, named f
   playbook (with its agent) and per agent, the top fixes, the newest, the blocked count and the model's state.
 - **Dashboard**: the task page's **Why it failed** (or **Why it is blocked**) card above the plan: the category chip,
   the reason with the step, how it ended, **Fix** with a link to its page, the evidence (each step links into the step
-  log, `#task/<key>?step=<id>`), what else was seen. The list is **Inbox → Jobs → Why tasks fail** (§5.10.22; it was
+  log, `#task/<key>?step=<id>`), what else was seen. The list is **Inbox → Tasks → Why tasks fail** (§5.10.22; it was
   a block of Settings → AI → Models, then a Failures tab of the Inbox until the owner moved it on 2026-12-28; both old
   addresses, `#settings/ai/models/failures` and `#inbox/failures[/<key>]`, land on `#tasks/failures[/<key>]`; Models
   keeps one line "N failures in 30 days → Why tasks fail"); Estimates' "+N failed" links there. A failing agent's tile on Agents says
@@ -2619,7 +2673,7 @@ every task that ends Failed, and every task that blocks, gets its cause, named f
 
 **Built** (`autofix.ts`). Owner: «логичней автоматом с помощью ИИ фиксить их и перенести в Inbox, т.к. это будет
 постоянно». For every new failure (§5.10.21) dop prepares a concrete fix, applies it alone only when that is safe, and
-shows the ones that wait for a person as rows of **Inbox → Needs you** and every one in **Inbox → Jobs → Why tasks
+shows the ones that wait for a person as rows of **Inbox → Needs you** and every one in **Inbox → Tasks → Why tasks
 fail**. (Built first as an Inbox tab **Failures**; owner 2026-12-28: its purpose was unclear there, so the tab went:
 «да, делай действия в Needs you и разбор в Tasks».)
 
@@ -2675,25 +2729,61 @@ fail**. (Built first as an Inbox tab **Failures**; owner 2026-12-28: its purpose
   automatically** (`failuresFixed`), beside Answered automatically, with what it did and where that stands; it is never
   counted.
 - **Why tasks fail** (`#tasks/failures`, `?days=7|30|90`, `#tasks/failures/<key>` opens at one): the third view of
-  Jobs (List, Timeline, Why tasks fail), the chat on the right. The causes of the period as chips, the playbooks and
-  agents that fail most with their main cause, **Fixed by dop** (the autofix log, `GET /api/failures/log?days=`: what
+  Tasks (List, Timeline, Why tasks fail), the chat on the right. The causes of the period as chips, then **Top
+  reasons** (owner 2026-12-30: a category alone does not say why): one card per cause code, with how many tasks it
+  failed in the period and blocks now, the one action that fixes it (Grant the tool, Allow it in Permissions, Raise the
+  budget, Name the right branch, Check the workers then retry, **Investigate** as a button …), the fix in words and the
+  three newest tasks it hit with their own words and how they ended (`GET /api/failures` `reasons`, a plain stop by a
+  person sorted last and left out of the top). The recipes (playbooks) and agents that fail most with their main
+  reason; a name opens **that one's failures** (`#tasks/failures?recipe=<name>` or `?agent=<name>`, read with
+  `GET /api/failures?playbook=` or `?agent=`, `(no playbook)` for the tasks no recipe fitted): its reasons, most tasks
+  first, and its task rows, with a small "agent settings →" link beside it, never the agent's settings page in its
+  place. A built-in fallback (investigate, answer, the ops runbooks) is marked built in: it has no editor, so its fix
+  links go to the task (its step log, its approvals), an analysis stored with an editor link before gets the task link
+  again, and `#config/Playbook/<built-in>` is a short page of its own (what it does, **Why it fails →**, **Add your own
+  recipe**) instead of "no Playbook … in workspace …". **Fixed by dop** (the autofix log, `GET /api/failures/log?days=`: what
   dop ran again by itself and what a person approved of its proposals, the model spend on the task, and whether it
   helped: the re-run, or the task run again, ended Done), then the failed (in the period) and blocked tasks grouped by
-  cause, each with its fix card; **Older than a week** and **Resolved** (fixed, re-run done, dismissed, the last week)
-  start folded (`foldHead`). The task page's **Why it failed** card ends with the same fix card ("dop planned it again
+  cause, each with its fix card; **Older than a week** and **Resolved** (fixed, re-run done, dismissed, stopped by a
+  person, the last week) start folded (`foldHead`). The task page's **Why it failed** card ends with the same fix card ("dop planned it again
   with base ref feature/x · running").
 - **The weekly line** (owner 2026-12-28): on the day `spec.context.autofix.weekly` names (`monday` by default; `off`:
   never; UTC) the daily brief adds "Last week: N failures, M fixed by dop, top cause: missing context → Why tasks fail"
   (`weeklyFailures {failed, fixed, top, label, link, say}`): N the tasks that failed or blocked in the 7 days, M the
   autofix log's helped ones.
 - **API**: `GET /api/failures/inbox?days=7|30|90` (`open`, `proposals`, `items [{task, title, state, failure, fix,
-  open, resolved, old, rerunState}]`, `groups`, `auto {on, why, spentToday, usdPerDay, usdPerFix, dryRun, killed}`);
+  open, resolved, old, rerunState, stoppedBy}]`; a failed task someone stopped is resolved, "stopped by <who>", also
+  when it blocked for another reason before the stop: the stop is its `failure.also`), `groups`, `auto {on, why, spentToday, usdPerDay, usdPerFix, dryRun, killed}`);
   `autofix` on `GET /api/tasks/:key`; `POST /api/failures/<key>/fix {action: approve|dismiss|rerun|propose, comment}`.
 - **MCP and chat**: `whats_waiting` names the failed ones and the fixes that wait for approval (its link: Why tasks
   fail), `daily_brief` the open count, the fixes to approve, what dop fixed itself this week (`failuresOpen`,
   `fixProposals`) and the weekly line; the chat's `fix_failure` ("fix MCP-8") answers with the fix, the drafted change
   and a link to its card (`#tasks/failures/<key>`; an older answer's `#inbox/failures/<key>` still works), which the
   chat draws below the answer. Nothing is run or approved from the chat or MCP.
+- **Close a task, and bulk** (owner 2026-12-30, after a triage of 60 Failed tasks that could only be dismissed one
+  row at a time; task-close.ts): a person closes a Failed or Blocked task with a reason, `obsolete`,
+  `done-another-way`, `duplicate` (with `duplicateOf`, a task of the profile) or `wont-do`, and an optional comment. The
+  marker is the task's newest audit row `task.closed` / `task.close.undone` (no state schema change; one row per task,
+  `bulk: true` in a bulk call). A Blocked task is stopped first (it ends Failed, its credentials are revoked, as Stop
+  does). A closed task leaves the counts and default lists of the dashboard (Jobs, the Inbox strip, the totals) and is
+  resolved in Why tasks fail (`closed` on its item); Jobs → **Closed** lists it with "Closed by <who>: <reason>" and
+  **Undo** (the marker goes; a task the close stopped stays Failed). Bulk: **Select** on Jobs puts a box on every failed
+  or blocked task shown, with **Select all** and **All of a theme** (the task's theme tags); Why tasks fail has a box on
+  each row and **Select all** per cause; the bar then does **Close…** (the same form) or **Dismiss fixes** (each as
+  Dismiss on its card, a proposed change of one rejected), after one confirmation with the count; the toast of a close
+  has Undo for all of them. API: `POST /api/tasks/<key>/close {reason, duplicateOf?, comment?}`,
+  `POST /api/tasks/<key>/close/undo`, `POST /api/tasks/close {tasks[], reason, …}` and `POST /api/tasks/close/undo
+  {tasks[]}` (`results [{task, ok, closed?, error?}]`, at most 200), `POST /api/failures/dismiss {tasks[], comment?}`;
+  `closed` on `GET /api/tasks/:key` and on each task of `GET /api/tasks` (the failed and blocked ones also carry
+  `themes`). Only a person signed in: an API token, an MCP client or an agent gets 403.
+- **The causes filter the list** (owner 2026-12-30): on Why tasks fail each cause of **Causes** is a chip; on, the
+  list below shows only the failures of that cause (their main cause), several on show either, a second click turns one
+  off, **Clear** all of them. **Open only** leaves out the fixed, dismissed, closed, stopped and older ones. The filter
+  is in the address, `#tasks/failures?cause=tool,infra&open=1`, so a reload or a link keeps it (the period buttons keep
+  it too). The counts are every failed task of the period, open or resolved, as before; with Open only on they are the
+  open failures of each cause (a person's stop resolves a failure, so *Stopped by a person* counts none of those); a
+  line under the chips says which. Top reasons show only the chosen causes. Select all and the bulk bar then act on the
+  failures shown ("Select all 10 Missing tool").
 
 #### 5.10.23 The chat knows itself, its cost and the age of its facts (owner request 2026-12-29)
 
@@ -2724,6 +2814,40 @@ longer true; and its last reply died with "Claude Code returned an error result:
   only (the operator's budget check and the policy gate of its steps both count them), at most 20 USD a time and 100
   in all, a person only (`POST /api/tasks/<key>/budget`); the task page's *Why it is blocked* has **Raise this task's
   budget by $N**, and Retry of the budget block goes on.
+
+#### 5.10.25 The chat uses the knowledge; live values only by a fresh read (owner request 2026-12-30)
+
+The task chat answered without the team's knowledge (only node chats had it), and quoted image tags and disk figures of old
+steps as if read now.
+
+- **Knowledge** (chat-knowledge.ts): a task's chat (`task:<key>`) gets what a step of that task gets (§5.6.2): the facts and
+  docs of the task's service, the nodes above it and its dependencies, ranked against the person's question, the ticket's
+  title and the questions the task waits for, cut to the Policy's `context.knowledgeTokens` (default 2 000), the chat agent's
+  `memory.read` applied. Any other chat (a free question, a finding, a Slack ask, a work item) gets the company's facts. Both
+  get `search_knowledge` and `read_doc` in the same scopes (local, $0, at most 6 searches an answer; audited with the chat),
+  never `propose_fact`: what a person states is kept with `remember_fact` (§5.6.14). The answer cites `[F<id>]` / `[D<id>]`;
+  `knowledge.used` records the cited ids (§5.6.2). A node chat (§5.6.12) keeps its own path. The knowledge is part of the one
+  model call's system prompt, so it counts toward the reply's cost limit (`chat.usdPerReply`), which is unchanged.
+- **One path for a task's knowledge outside a step**: `answer_task_question` drafts from the chat's knowledge and Suggest
+  answers (ask-suggest.ts) uses the same `knowledgeOfTask`.
+- **Live values only by a fresh read** (live-values.ts, code, no model): the task context gives step results as "a past
+  reading at <time>, do not quote as current", and the conversation so far says the same of earlier answers. After each
+  answer core finds its live values: image references with a tag and versions (`app:1.4.2`, `v1.4.2`), commits (7–40 hex
+  with a digit and a letter), percentages next to disk, memory, CPU, usage and the like, pod counts (`3/3 pods`, `2
+  replicas`) and pod or node statuses (`CrashLoopBackOff`, `OOMKilled`, `NotReady`, …; `Running`, `Pending`, `Completed`
+  only inside a sentence). Not a value: a time, a port, an address, a node or context id (`service:billing`, `task:MCP-14`),
+  a tag without a digit (`latest`), a value the person wrote in their question. A value is **supplied** when a tool read of
+  this answer returned it (not the knowledge search: a fact is not a reading). For each one that is not:
+  1. when an earlier read of this conversation returned it (`chat.read` rows keep the values each read returned, with its
+     tool and input), and the answer has that tool, a plain read (never a write, SQL or ssh), and the gate allows it, core
+     runs that read again with the same input, at most 3 an answer, audited as `chat.looked` with `auto`; no model call, so
+     the cost limit holds. The answer ends with *Read again now by dop: <tool> at <time>: <values>*;
+  2. still not supplied, the value gets a visible note beside it: *(as of <time>, not re-read)* with the time of the newest
+     past source that holds it (a step result, an earlier answer, an earlier read, a fact), *(as of <time>; a fresh read at
+     <time> does not show it)* after a re-read, or *(not read in this answer)*; a value inside a fenced code block gets
+     its note on a line after the block, so the block stays as written.
+  The message's `data.live` has `fresh`, `stale` and `reread`; a row `chat.live` is written when something was stale or
+  read again.
 
 #### 5.10.24 Why a task is not moving (owner request 2026-12-29)
 
@@ -2864,7 +2988,11 @@ It runs daily, and deeper weekly; "Scan now" runs it on demand.
   narrow the proposals (and `group` narrows By problem to its operator). Core groups the findings:
   `GET /api/findings/groups` (`?hosts=N|all`, default 5; `all` adds the finding ids; `?order=inbox&limit=N`), open and
   not muted, environments from the production watch's subjects. The head of By problem carries the numbers: open, new today, problems,
-  hosts in N clusters. (Until 2026-12-29 Inbox → Needs you also showed a "Fleet findings" block with these numbers and
+  hosts in N clusters. Each sub-tab reads only its own list; the counts on the sub-tabs come from
+  `GET /api/findings/counts` (`{ open, ticketed, resolved }`, muted ones left out). A switch between tabs (the sub-tabs,
+  the Inbox's tabs) draws from what the page read a moment ago and reads it again in the background when that copy is
+  older than 15 s; the scroll is kept: the tab picked gets its own scroll of this session back, else the tab bar stays
+  where it was on the screen (owner 2026-12-30). (Until 2026-12-29 Inbox → Needs you also showed a "Fleet findings" block with these numbers and
   the top 5 problems; the owner moved it to the Findings tab, where By problem lists the same problems, so Needs you
   shows nothing of it; the tab's count stays.)
 - **The tag cloud (built, #56; off the page since 2026-12-25, `GET /api/improve` still carries it):** on top of Inbox → Findings (formerly Improve), every theme of the window (tickets tagged with it; `other` never)
@@ -3021,7 +3149,7 @@ resource, and the Slack intake is an `Intake`; both have `enabled`, switched in 
   The other operator itself keeps running; nothing is deleted, and turning it on again brings everything back.
 - **Approvals.** Turning a source off narrows access and needs no second person. Turning on a source that was approved
   before is a normal save. Connecting a new one (endpoint and credential) is W1 (§5.10.6).
-- **Audited.** Each switch is a new version in `config.db` with who, when and why.
+- **Audited.** Each switch is a new version in the store with who, when and why.
 - devops-operator itself cannot be switched off here; **Pause all** stops work (§9).
 - **Built.** Settings → Operators in the dashboard, `GET /api/settings/operators`, and `dop operators ls|on|off|approve|reject`.
 
@@ -3059,20 +3187,13 @@ row itself still opens the Source's details on Operators. The Operators cards ca
   the credential) read-only, with a link to edit the Source like any resource. API: `GET /api/operators/<source>/
   dashboard|settings` answers `type: alertmanager` with `dashboard: { mode, url, tiles, firing[], resolved[],
   hosts[] }`; `read` adds `firing`, `pushedAt` and `stale`.
-- **KurwaDB (dop's embedded store, owner 2026-12-26).** With `DOP_STORE=kurwa-dual` Settings → Infrastructure → Operators shows a
-  KurwaDB card right after dop core (drum icon, its own colour; grouped under "dop core"): Healthy, Degraded (a
-  side-by-side read differed or the store failed) or Off (not written, with why); its calls/s, p99 and size on disk;
-  Dashboard → `#op/kurwadb/<profile>`, the gear → `#settings/infrastructure/health/store` (Health's Embedded store
-  block in view). No card while the store is off (SQLite alone); in the record mode the card and the page show the
-  record: status (healthy, degraded, down), the cluster, the writer lease, the newest backup, writes and tables. The page (one profile at a time on a chip; 24 h or 7 d):
-  tiles (calls/s, p50/p99, memory added, on disk, records, differences), calls per second per kind, latency per kind,
-  KurwaDB vs SQLite (per read kind and for writes: p50/p99 of each side, ratio, samples; hourly chart; disk and memory
-  beside state.db and SQLite's page-cache limit), memory, disk per file and part, records per collection, chains and
-  their last verify, compaction and log, side-by-side reads per part, reads served and fallbacks with reasons, search
-  agreement, the read switch per part (serving / held + why / eligible at), errors, the store module's commit and
-  snapshot format. Data: `GET /api/store/metrics?range=24h|7d[&series=0]` (any signed-in caller, as `/api/health`),
-  sampled once a minute in core from counters the mirror keeps (no scan; stat of files and counts at most every
-  5 min; one chain verify at most every 6 h), kept in memory (24 h by the minute, 7 d by ten minutes).
+- **dop's store (owner 2026-12-26).** Settings → Infrastructure → Operators shows its card right after dop core (drum icon,
+  its own colour): Healthy, Degraded (the newest backup too old, a replica away, reads only) or Down (cannot be
+  written); the replicas and leader, the newest backup, the writes; Dashboard → `#op/kurwadb/<profile>`, the gear →
+  `#settings/infrastructure/health/store` (Health's store block in view). The page (one profile at a time on a chip): the
+  cluster (leader, voters, each replica's lag, placement, connection), the writer lease, the newest backup against its
+  thresholds, writes, conflicts and failures, and the tables. Data: `GET /api/store/metrics` (any signed-in caller, as
+  `/api/health`).
 - **Settings.** `#op/<type>/<source>/settings` (`GET /api/operators/<source>/settings`) shows the objects that
   configure each operator, in a form and as YAML: `TuningPolicy` (mode observe/canary/rollout, approval, the
   parameters SKT may change incl. disk, canary, guard), `AlertScope` (Prometheus, Alertmanager, window, thresholds),
@@ -3147,6 +3268,12 @@ spec:
     6×, 6 reopened tickets, a theme of 20 people's hours a month, alert rules that may never warn, overlapping networks,
     a silent machine and a subnet 90% full are high; hygiene, wins and small themes are low; the rest is medium. A
     finding that carries `data.severity` keeps its own.
+  - A silent machine (skt-agent sent no report for 3 minutes) is one finding per machine (`source:<source>:<node>:silent`,
+    title "<node> sends no SKT reports"; the time of its last report is the figure `lastReport`). The minutes count from
+    when core was up to take reports, so a restart or outage of devops-operator itself never makes the agents silent. A
+    report resolves it (kept 30 days), and the next silence opens the same finding again: one draft or ticket per
+    machine, never one per silence. A draft of the rule whose finding is not open waits out of Inbox → To send; one
+    whose finding is gone is discarded by the next pass.
 - **When.** After each flow scan (daily, and "Scan now"), after each operator read that adds or updates a finding, and
   once when the rule changes, so findings from before it are filed too. Most severe first.
 - **Checked when saved.** The tracker must be an Intake of the workspace (its own, or a shared one it lists) that can
@@ -3228,6 +3355,46 @@ An API token, an MCP token or the Hyperhands service is refused (403). `POST /ap
     fix as a pull request.
   Steps keep their tiers, so nothing reaches a cluster or a server without the approvals they need. The card shows the
   task and its state; the bell's problem shows "Task OPS-n · state" in place of Fix.
+
+#### 5.11.6 Quick answers: Not current, Expected, Not needed (owner request 2026-12-30)
+
+Many findings need no work: they are over, they are how things should be, or nobody needs the check that raises them.
+Every open finding that is not muted (each card and each row of the lists above, and the bulk bar) has three one-click
+answers next to Mute, Ticket, Fix, styled like the buttons of the reply card. Each one shows a toast with **Undo** and
+writes an audit row with who and why. `POST /api/findings/quick {action, ids, reason?, scope?}` (1 to 1000 ids), its
+Undo `POST /api/findings/quick/undo {ids?, keys?}`. Only a person signed in (as §5.11.5): an API token, an MCP token or
+an agent gets 403; the MCP tool `mute_finding` keeps its own confirm flow.
+
+- **Not current** (`not-current`): the finding is resolved now (`data.quick` records who and when, `finding.not-current`).
+  The same condition reported again (the next poll or scan) reopens it as the same finding, by its key. Undo reopens it
+  with its data as before (`reopenFinding`). Only an open finding; anything else is refused (409).
+- **Expected** (`expected`, `reason` required, at most 200 characters): "this is how it should be". The finding's own key
+  (its machine, kind and target) is muted for good (`mode: forever`, `fp: quick:expected`, `finding.expected`). It is
+  listed under Inbox → Findings → **Muted** with the reason (also on hover), who and Unmute.
+- **Not needed** (`not-needed`, `scope`: `target` or `everywhere`, a reason if wanted): stop this source raising it. A
+  mute of the finding's rule (the same rule as By problem: an alert name, a Ward check, a FinOps saving kind, else the
+  finding itself) on its target (its host, instance or subject), or on every target, kept in the same table by the key
+  `scope:<rule>@<target>` or `scope:<rule>@*` (`fp: quick:not-needed`, `finding.not-needed`). It holds every finding of
+  that rule there, new ones too, also for the auto-filing rule. Muted lists it as one row ("alert ProbeFailed on
+  crm.example.com", how many open findings it holds) with Unmute. When the real fix is elsewhere the form says so: an
+  alert of a URL probe (an `instance` that is a URL, or a probe job) comes from the monitoring configuration, so the hint
+  is "remove the probe", with the file when an imported document names the URL (for example `monitoring/scrape.yml` of
+  the ops repository), and **Create ticket** for that change. `GET /api/findings/<id>/quick` gives the rule, the target,
+  how many open findings each scope holds and the hint.
+
+Several at once: tick findings, or **Select all (N)** of a problem or a list, then the same three answers in the bulk bar;
+each asks to confirm with the count ("Resolve 12", "Mark 12 expected", "Stop raising 12"), and one Undo takes the batch
+back (a rule mute that existed before is not taken back).
+
+**Suggest** (optional, on each finding and in the bulk bar, `POST /api/findings/suggest {ids}`, at most 100): which of
+the three fits, with one line of why. It reads the live state only, by code first and at $0: an alert its source reports
+resolved, or one not reported for 48 hours, is Not current; a fact of the knowledge about its target or service that
+says decommissioned, retired, removed or moved is Not needed; one that says expected, by design or on purpose is
+Expected. Otherwise, when the profile has a model (as Suggest answers), one structured call of the small model with a
+hard cap (`$0.10` a finding, at most 10 calls a press and 30 in ten minutes a person, refused while the kill switch is on
+or the daily budget is spent), its cost recorded as model usage; an answer is kept for 30 minutes while the finding does
+not change. It never applies anything: the page marks the suggested button and says why (`finding.suggested`, the
+picks and the cost; never a secret). With no clear pick it says so.
 
 FinOps' recommendations (§5.11.2): each savings candidate of FinOps Operator is a finding of its own (right-sizing says
 what the report gives: requests above usage plus 30% headroom). dop adds, from the report's figures by code ($0, no
@@ -3316,7 +3483,11 @@ session log keeps the whole screen.
 - **Caps.** A chunk is at most 16 KiB; a command's output at most the worker's cap per stream (64 KiB), then a
   marker; a session at most 5 MiB: past it the oldest output chunks lose their text and show "bytes dropped".
   Command lines, exit codes, tool calls and the rest are never dropped.
-- **One session per task.** It opens with the first step that runs and ends with the task (Done, Failed, Blocked,
+- **The coordinator's calls too** (2026-12-30). Triage, the plan and the closing report have no tools, but each
+  shows on the screen under its own name (`triage`, `plan`, `report` in the step filter): a line as the call starts
+  (what it does and the model), then a summary of its answer (the playbook and environment it picked, the plan's
+  steps and risks, the report's outcome) with what the call cost; a call that failed says why.
+- **One session per task.** It opens with the first model call or step and ends with the task (Done, Failed, Blocked,
   stopped); a retry or a resume opens it again. Kept `spec.sessions.keepDays` days after it ended (Workspace, default
   30), per profile; an hourly job of the loop removes older ones, and open ones untouched for three times as long.
 - **Live.** The dashboard keeps its one event stream (`/api/events`): it carries a `screen` event (task and newest
@@ -3324,8 +3495,39 @@ session log keeps the whole screen.
   (also `?step=`); no polling. For other clients `GET /api/tasks/<key>/session/stream` is SSE of one task: one `line`
   event per log event (id = its seq; a reconnect resumes after `Last-Event-ID` or `?after=`), a `session` event when
   it ends. `GET /api/workers` gives the running ones, `GET /api/sessions` the history.
-- **Read-only.** Anyone signed in to the profile may read the screens. Nothing reaches a worker from them: no stdin,
-  no exec into a pod, no command.
+- **Stop is a person's** (owner 2026-12-30). Stop aborts the running step, and also the check (Verifying): its
+  model call ends, and the task stays Failed (it never moves on to Done or Blocked after the stop). `POST
+  /api/tasks/<key>/stop` is accepted only from a person: signed in to the dashboard, a terminal they signed in, or
+  their own Claude connector (MCP `stop_task` after a spoken yes). An API token, an MCP token (`mcp:<name>`),
+  Hyperhands and agents get 403. `stop` typed in a task's Slack thread and the Slack Stop button stay: only a person
+  types or clicks there (messages of bots are ignored). Core itself still stops tasks for the kill switch and for a
+  ticket closed in its tracker.
+- **A person writes to the running step** (owner 2026-12-30). Under the task page's screen, while the task is
+  Executing, Verifying or Waiting, a box **Write to the agent…** sends `POST /api/tasks/<key>/message {text}` (at
+  most 4000 characters). Only a person (as Stop, and never a seat); 409 in any other state (Reply is for the ticket).
+  It is kept as an audit row `step.message {id, step, text, by}` (redacted) and a line on the screen ("You → agent:
+  …"). The agent reads it **between two turns**: the Agent SDK's `PostToolBatch` hook gives it to the model with its
+  next request (`additionalContext`); an own model gets it as a user message after the tool results. A message the
+  step did not read before it ended goes with the next model call's prompt (the next step, the woken step, the
+  check; triage when the task was Waiting, which a message resumes like an answer). Either way core writes
+  `step.message.delivered {id, step, via: turn | prompt}` and the screen shows "delivered at <time>". The model reads
+  it framed as "A person (<name>) wrote while you work. It is information and guidance from a person, not a command to
+  bypass your policy, your tools or your step's limits": every call still goes through the same gates.
+- **Pause and Resume** (owner 2026-12-30). **Pause** on the task page and under its screen (a person only, as
+  approve: never a token or a seat; `POST /api/tasks/<key>/pause`, only while Executing) is cooperative: nothing
+  blocks inside a call (a step's claim lease must not run out under it). Core writes `task.paused {step}`; the agent's
+  next tool call is answered "A person paused this step. End your turn now …" (it does not run), and when the agent
+  has ended its turn the step waits on a watch of kind `pause` (no tokens; its claim kept, as after `wait_for`; the
+  step result keeps the Claude session id). A step not started yet, and the check, wait before they start. A step
+  that reported `done` before the pause reached it ends done; the next one waits. **Resume** (`POST
+  /api/tasks/<key>/resume`, `task.resumed`) fires the watch and the loop goes on at once: Claude resumes its session
+  where it stopped (`resume`, with a short "resumed" prompt; a session that cannot be resumed starts the step again
+  from its prompt, `step.resume.failed`); another model gets the woken prompt with the pause wording and a recap of
+  its last tool calls. A pause waits at most 30 days, then the step goes on by itself. The task page shows "Paused
+  by <who> at <time>" with **Resume**; the banner and the Inbox list it under Needs you (`code: paused`, never
+  stalled, never a failure). Stop still ends it.
+- **Otherwise read-only.** Anyone signed in to the profile may read the screens. Nothing else reaches a worker from
+  them: no stdin, no exec into a pod, no command.
 - **Where.** Settings → Infrastructure → **Workers** (`#settings/infrastructure/workers`): the workers running now (task, pod or container, step, agent, model, started,
   running for, state), each opens its screen; under it the history (task, steps, commands, how long, outcome). The
   rail's *Work slots* lead there. The task's page has a **Session** block with the same screen.
@@ -3340,7 +3542,7 @@ Hyperhands sells outcomes ("service as a software"): a client installs the free 
 service, and our team and our agents work the client's queue through the client's own dop, under the client's
 Policy. The wire protocol is Hyperhands' `docs/link-protocol.md` (version 1.0, `/api/link/v1`); this is dop's side.
 
-- **Off by default.** Nothing calls out until a person links the profile in Connections → All sign-ins → **Hyperhands
+- **Off by default.** Nothing calls out until a person links the profile in Connections → Every sign-in → **Hyperhands
   service**. `DOP_HYPERHANDS=off` removes the option; `DOP_HYPERHANDS_URL` sets the address offered (default
   `https://hyperhands.dev`; any `https://` address, plain `http` only to this machine). Who may link, change and
   disconnect: as with connections (`approvers.connections`); anyone signed in may write to the team.
@@ -3457,9 +3659,24 @@ profile see it next to what needs them, without asking in a chat.
   whole board, filtered by status (active, running, waiting, done, all), product and words; each item opens its
   history. A report redraws open pages at once (the audit stream). The board never counts in the Inbox number:
   what needs a person is its decision.
+- **A person closes an item (owner 2026-12-30).** Any item that has not ended (`running`, `waiting-ci`,
+  `waiting-owner`, `blocked`) has **Mark done** and **Not needed** beside its status in the header of its page
+  (`#inbox/tasks/work-<id>`) and in its row of Inbox → Tasks (on hover and keyboard focus while the list is on its
+  own; the narrow list beside an open item leaves them to that item's header, so no title is under a button; always
+  shown on a touch screen). Not needed asks for an optional one-line reason. Either ends it `done` with the progress "Marked done by
+  <person>" or "Not needed by <person>: <reason>", so the list moves it to ended. The toast has **Undo**: the item goes
+  back to the status it had (a `waiting-owner` item with its decision), with the progress "Reopened by <person>", as
+  long as the person's close is its last status change. Only a person signed in (the dashboard, or a terminal they
+  signed in) closes or reopens: an API token (also the coordinator's), an MCP token, a Hyperhands seat and the Claude
+  connector get 403. The reporter's own path is unchanged: an agent ends its item with `work_done` (or `work_update`).
+  No state change: Undo is a status update of the same item.
 - **Dashboard API.** `GET /api/work?status=&product=&q=` (items, products, counts), `GET /api/work/<id>` (with the
-  history); `/api/inbox` adds `work` (`active`, `ended` in the last day).
-- **Audit.** `work.started`, `work.updated`, `work.done` (id, title, status change, progress cut to 300 characters).
+  history); `/api/inbox` adds `work` (`active`, `ended` in the last day). `POST /api/work/<id>/close`
+  (`outcome` `done` or `not-needed`, optional `comment`; 409 once it ended) and `POST /api/work/<id>/reopen` (409
+  unless a person's close is its last status change), person only.
+- **Audit.** `work.started`, `work.updated`, `work.done` (id, title, status change, progress cut to 300 characters);
+  `work.closed` (who, outcome, the status it had, the reason, the reporter) and `work.reopened` (who, the status it got
+  back).
 - **State.** Tables `work_items` and `work_events` in the profile's state database (schema 22); kept, never swept.
 
 #### 5.16.1 The log and Terminal of a work item (owner request 2026-12-22)
@@ -3472,17 +3689,17 @@ happens instead, and the job shows it live.
   (a private key over several lines becomes one marker), cut at 2,000 characters, without terminal control codes.
   An item keeps its newest 5,000 lines and 2 MB (rotation); the sweep deletes a log 30 days after its item ended.
   Log calls are audited sampled: once in 10 minutes per caller with the number of calls, a refusal always.
-- **Terminal.** In Inbox → Jobs, a work item's session shows its progress Timeline (the history) and under it the
+- **Terminal.** In Inbox → Tasks, a work item's session shows its progress Timeline (the history) and under it the
   Terminal: monospace on the dark screen surface, auto-scroll with "Jump to live" once the person scrolls up, a
   search, `step` lines as foldable sections, times in the viewer's local 24-hour clock. Live by the page's one event
   stream (`worklog`: item, seq, newest line). A task's session keeps its worker Screen as before.
-- **Jobs list.** A work item's row shows its newest log line, muted and cut to one line.
+- **Tasks list.** A work item's row shows its newest log line, muted and cut to one line.
 - **API.** `GET /api/work/<id>/log?after=&limit=` (lines, first, last, total); `lastLog` on every item view.
 - **State.** Table `work_log` (schema 27).
 
 #### 5.16.2 Messages to the agent of a work item (owner 2026-12-22)
 
-The chat of a work item (Inbox → Jobs → the item → Job chat) talks to the agent that reports the work, not to dop's
+The chat of a work item (Inbox → Tasks → the item → Task chat) talks to the agent that reports the work, not to dop's
 chat agent. What a person writes there is kept on the item as a message (`work_messages`: the person, the time, the
 redacted text), shown in its history (`Message from <person>: …`) and its Terminal (`note from <person>: …`), and
 audited `work.message`. dop answers "Sent to the agent working on this"; no model is asked. A message is a note, never
@@ -3556,7 +3773,7 @@ Full text, threat model, failure modes and the enterprise copy: `docs/cloud-iden
   regions, sessionSeconds, costExplorer}` or `gcp {projectNumber, projectId, pool, provider, serviceAccount,
   tokenSeconds}`, `pollEvery` (≥ 5m, default 15m), `enabled`. Connecting is W1; changing who it signs in as, Cost
   Explorer on, or on again are W1; title, environment, interval, regions, off are in force at once.
-- **Connections → All sign-ins → Cloud accounts** (Sign-ins until 2026-12-26). The issuer and its key ids; per account the subject, role or service account, the last
+- **Connections → Every sign-in → Cloud accounts** (Sign-ins until 2026-12-26). The issuer and its key ids; per account the subject, role or service account, the last
   Check access (steps token, exchange, identity, writes; `read-only ✓` or `writes allowed ✗`), what was read, Check
   access and Read now; the form that makes the templates (AWS: Terraform, CLI, CloudFormation with an exact `aud`/`sub`
   trust policy, `ReadOnlyAccess` + `SecurityAudit` and a guard that allows only the write probe and denies data reads;
@@ -3598,7 +3815,7 @@ Full text: `docs/discover.md`.
   helper (`aws configure export-credentials`, `gcloud auth print-access-token`, `gh auth token`, `kubectl config view
   --minify --flatten`) or the named keys of `~/.claude.json` / a known `.mcp.json`; short-lived, in memory for the step,
   redacted, never persisted. Also an `mcp-http` Authorization header.
-- **Connections → Found on this machine** (`#connections/found`, formerly `#sources/discover`): grouped findings, warnings, the drafts with their plan (new, changed,
+- **Connections → Add → Suggested from this machine** (`#connections/add`; `#connections/found` until 2026-12-30, formerly `#sources/discover`): grouped findings, warnings, the drafts with their plan (new, changed,
   the same, waits, invalid) and tier; ticked drafts → config proposals (`Settings.proposeAs`), never in force before
   approval; permission rules merged into the profile's Policy as one proposal (allow → `run: once`). A re-run shows
   new / changed / removed against the scan marked as seen.
@@ -3619,7 +3836,7 @@ Full text: `docs/cli-credentials.md`.
   12, `.git/config` of each checkout mounted by `up --discover`), `~/.netrc` (names), `acli` (shown only), kubeconfig
   and AWS names (host-config), Docker registries (shown only). Metadata only, 10 s per call, no prompt; a keychain
   that denied is not asked again until Scan again. State `cli-creds.json` (0600, no value).
-- **Consent.** New findings make a card (Inbox → Needs you; Connections → Found on this machine): Connect selected, Not
+- **Consent.** New findings make a card (Inbox → Needs you; Connections → Add → Suggested from this machine): Connect selected, Not
   now, Never for this one; a later finding makes a new card, never a connection. Only a person signed in with a code
   (`directOnly`) connects or dismisses.
 - **Reference, not copy.** `Credential.spec.source` `{cli: gh|glab, host, account}` | `{git-credential: host}` |
@@ -3729,8 +3946,12 @@ spec:
   belongs to team platform", "goes to acme/ops (the company default): no service matched", "goes to acme/sec by rule 1
   (security)". The same line is written into the ticket and audited (`finding.ticket` `route`).
 - **UI.** Settings → AI → Findings → tickets (its home since 2026-12-27, owner: it belongs with AI; the old addresses
-  `#settings/infrastructure/findings-tickets` and `#settings/ai/autofile` lead there): "Where" becomes "By owner (from the knowledge tree)" or
-  "Always in one place", the default, and the rules; the would-be list shows each ticket's repository and why.
+  `#settings/infrastructure/findings-tickets` and `#settings/ai/autofile` lead there). Since 2026-12-29 (owner: as simple
+  as Knowledge → From git) the page is one line, the switch with one status line ("On · up to 5 a day · Medium and
+  worse · to the owner's repo, else acme/ops"), the three fields people change (How serious, At most per day, From as
+  chips) and the line of what it did and would do ("Last 7 days: 15 tickets · now: 1 · Show them"). Folded under
+  **Where tickets go**: "Where" ("By owner" or "Always in one place"), the default, the label and the rules; the
+  would-be list shows each ticket's repository and why. The saved rule, the save path and the API are unchanged.
 
 #### 5.20.4 Team memory and skills in the team's repository (slices c, d)
 
@@ -3874,10 +4095,328 @@ always a proposal (a second person when the two-person rule is on): `POST /api/p
 
 #### 5.21.6 API
 
-`GET /api/oncall` (status, open pages, reports, calendars, channels) · `GET`/`POST /api/agents/<name>/schedule`
+`GET /api/oncall` (status, open pages, reports, the people the escalation editor suggests (names; as `GET /api/people` shows them), calendars, channels) · `GET`/`POST /api/agents/<name>/schedule`
 (`{ schedule }`, `null` takes it away) · `POST /api/agents/<name>/schedule/test` · `POST /api/oncall/pages/<id>/ack` ·
 `POST /api/policy/night-actions` (`{ add }` or `{ remove: id }`) · `GET /api/prod` has `pages` · `GET /api/health` has
 `oncall`.
+
+### 5.22 Base components: the core and what attaches to it (owner request 2026-12-30; describes what is built)
+
+dop is one **core** and a set of **components** that attach to it. The core keeps every decision and the record;
+a component does one narrow job (read a service, take a webhook, run a task's commands, check something) with the
+least it needs to do that job, and hands its result back to the core. This section names the parts as they are in
+the code and the manifests (`packages/`, `pollers/`, `cluster-agent/`, `images/`, `kubernetes/`, `compose*.yaml`)
+and states the contract every new part follows (§5.22.7), so that new parts are built the same way.
+
+```
+ people (dashboard, terminal, MCP)                      Alertmanagers (webhooks)
+              │ :8770                                              │
+              ▼                                                    ▼
+ ┌─────────────────────────── dop-core ───────────────────┐   ┌─────────────────┐
+ │ API + UI · tasks · decisions · approvals · Policy      │◄──│ receiver (x2)   │
+ │ credential broker · egress proxy :3128 · audit         │   └─────────────────┘
+ │ knowledge: accept · vacuum · review · claims           │
+ │ holds the profile's writer lease (the writer role)     │◄── internal API :8771 ──┐
+ └───────┬─────────────────────────────┬──────────────────┘                         │
+         │ worker port                 │ record / mirror      heartbeat ▸ assignment│
+         ▼                             ▼                        push ▸ once key     │
+ ┌─────────────────────┐  ┌──────────────────────────┐   ┌──────────────────────────┴─┐
+ │ workers: a container│  │ store (KurwaDB):         │   │ pollers: intakes · sources │
+ │ or a pod per task,  │  │ embedded, or a cluster   │   │ · checks (Node or Go)      │
+ │ toolbox image;      │  │ of three replicas        │   ├────────────────────────────┤
+ │ + the remote pool   │  └──────────────────────────┘   │ knowledge worker           │
+ └─────────────────────┘                                 └────────────────────────────┘
+
+ operators (Alert, Ward, FinOps, Subnet, SKT): their CRDs, read by the sources poller;
+ other clusters through the DOP Cluster Agent (outbound, read only)
+```
+
+#### 5.22.1 The core (`dop-core`)
+
+- **What it is.** One process, `dop server serve` in the core image (`images/core`, `packages/core`, `packages/cli`,
+  `packages/state`, `packages/policy`). It serves the API and the single-file UI on one port (8770), and, with
+  `--internal-listen` (`DOP_INTERNAL_LISTEN`, 8771), the internal API that only components use (§11.1.1).
+- **What only the core does.** Tasks and their lifecycle (§7), plans and steps, approvals and the tiers (§9), the
+  Policy, decisions for people (§5.15), the chat and every model call, the credential broker (§9.1.2) and the egress
+  proxy of the workers, the audit chain, the kill switch, the budget, the knowledge and its reviews (§5.6). A component
+  never decides any of these: it reports, the core decides.
+- **One writer per profile.** The core is the only writer of a profile's state.
+  - With the embedded store (the default) it is the only process that writes the folder; in Kubernetes the Deployment has
+    `replicas: 1` and `strategy: Recreate` (`kubernetes/base/core.yaml`), so two pods never share it.
+  - With the store (§5.7.4, §5.7.5) the core takes the profile's **writer lease** `<profile>.mirror.writer` (30 s,
+    renewed every 10 s) and every write is **fenced** by it. A second core, or a CLI command while `serve` runs,
+    waits up to the lease's time to live and then opens **read only**: its writes are refused with the name of the
+    holder (`packages/state/src/record-profile.ts`). A core that lost its lease stops writing at once; one that takes
+    it back reads its caches again from the record. The embedded store uses a directory lock the same way.
+  - This is the **writer role**: whatever else runs (pollers, receiver, workers, the knowledge worker), only the
+    holder of the lease writes the record. Components get their work through the internal API and push results to
+    it; they never open the store.
+- **Health.** `GET /api/session` for the probes; `GET /api/health` for the parts: `components`, one line for each
+  registered component (live, silent, inline, off, waiting, with the heartbeats of the poller pods and the receiver
+  replicas), `store` (the store and its lease, backups), `killSwitch`; `GET /api/credentials` for the credential
+  checks; `dop doctor` for the install.
+
+#### 5.22.2 Pollers: read by code, split from the core
+
+- **Groups.** `intakes` (Gitea, Jira, Linear tickets and the comments the core asks for), `sources` (Alertmanager pull
+  and the operators' objects in the cluster), `checks` (the looks of the waits of §5.12: CI checks, ticket status,
+  HTTP, DNS). The registry of every poller and its counters is `packages/core/src/pollers.ts` (§11.1).
+- **Inline or external.** `DOP_POLLERS=inline` (default) runs them inside the core. With `external`, one Deployment
+  per group (`kubernetes/pollers/`, `compose.pollers.yaml`) runs `dop server poller --group <g>`, from the core image
+  or as the Go binary `dop-pollers` (`pollers/`, `images/pollers`, `kubernetes/pollers-go/`; the same protocol,
+  checked by shared fixtures in `pollers/testdata/parity/`).
+- **How one attaches.** A heartbeat every 15 s (`POST /api/internal/pollers/beat`, with the pod's name, groups and
+  version: `node-<version>` for `dop server poller`, `go-<version>` for `dop-pollers`) answers with the pod's
+  **assignment**: what to read, the settings, and the sign-in of exactly those services. Results go back with
+  `POST /api/internal/pollers/push`, each with a once key. That is the whole interface.
+- **What a poller may do.** Read its services and push what it read. It may not write to any service, call a model,
+  open the store, start a task or approve anything. The core checks and caps every push again (tickets and comments
+  5 000, objects 20 000, alerts through the core's own parser) and accepts pushes only for what the pod runs now.
+- **State.** None of its own: settings and sign-ins live in memory for one assignment; the core keeps the counters
+  (`poller_day`, `poller_hour`, `poller_run`), the waits, deadlines and backoff. A due wait is handed to one checks pod
+  for three heartbeats. With the store cluster and Node pollers (`DOP_POLLERS_CLUSTER=on`) a pod also holds a lease
+  per poller and an effect-once mark per period; the Go pollers do not use the store.
+- **Limits.** One live pod per group (a pod started with `--only` first, then the oldest); requests and limits in the
+  manifests (Node: 192 to 384 MiB; Go: 64 MiB); egress `direct` (a NetworkPolicy per group) or `proxy` through the
+  core's egress proxy with a per-heartbeat allow-list (`DOP_POLLER_EGRESS`).
+- **What stays in the core**, and why: the Slack filter (pushed, and it calls the model), credential checks and
+  delivery (they need root secrets), the flow scan (SQL over the state), the wait state itself.
+
+#### 5.22.3 The receiver (webhooks)
+
+- `dop server receiver`, its own Deployment (`receiver`, two replicas spread over nodes) or compose service. It takes
+  the Alertmanager webhook (`POST /api/sources/<name>/alertmanager`) on an address of its own and forwards it to the
+  core's internal API with the source's token beside its own; the core checks the source token as on its own path.
+- **Stateless.** Any number of replicas: the core takes a webhook by the alerts' fingerprints, so the same webhook
+  through two replicas is one alert. That dedup stands in for the once key of a poller's push.
+- **Heartbeat.** Every 15 s each replica calls `POST /api/internal/receiver/beat` with its name (`--pod`, default the
+  pod's name) and its version (`node-<version>`); the core keeps them in memory and shows each replica, live or silent
+  after 3 missed beats, in `GET /api/health` and on the Pollers page (Connections → What dop reads → Pollers:
+  *Receiver replicas*, below the poller pods). A core without this route (an older one) answers 404; the receiver says
+  so once and changes nothing else.
+- **A refused token ends it.** When the core refuses the receiver's own token (401, or 403 for a token without the
+  `receiver` role), on a heartbeat or a forward, its readiness fails and the process ends with exit 1; the sender sees
+  a plain 502, never the core's reason.
+- **Limits before the core sees anything:** a token bucket per source (1 a second, bursts of 60) and one for all
+  sources (20 a second, bursts of 200), 429 with `Retry-After`, bodies over 1 MiB refused with 413, slow senders cut
+  off (headers 10 s, the request 30 s). Readiness `GET /healthz` on 8772. Its poller token has the role `receiver`:
+  it can only forward webhooks and send its heartbeat.
+- **Stopping it** (scale to 0) refuses webhooks at its address; the Alertmanagers retry. Nothing is taken back by the
+  core, because the receiver holds nothing.
+
+#### 5.22.4 Workers, the remote pool and the toolbox
+
+- **A worker** is one hardened container (Docker, through the docker-proxy) or one pod (`DOP_WORKERS=kubernetes`,
+  `packages/core/src/pods.ts`, `kubernetes/base/workers.yaml`) per active task, of the **toolbox image**
+  (`images/toolbox`, `dop-toolbox`, pinned by digest with `dop server toolbox pin`). The agent loop stays in the core;
+  only the task's commands run in the worker (§5, §5.10.4).
+- **What it may do.** Run the step's commands with the credentials the broker minted for that step (env and files
+  written over stdin, never in the spec), reach only the hosts its ToolServers name through the core's egress proxy
+  (a per-task proxy token), and nothing else: no state, no store, no network but the egress network, user 10001,
+  read-only root, all capabilities dropped. psql and the MariaDB client are the separate `db-runner` image (§5.10.13).
+- **Lifecycle.** Started at the task's first command, removed when the task ends, blocks or is stopped; the core
+  removes what a crash left on start.
+- **The remote pool (workers link).** `--remote-workers <dir>` (`DOP_REMOTE_WORKERS`) lets the core run task pods in
+  a second cluster that does nothing else (`packages/core/src/placement.ts`, §5.10.4): at most `--remote-max` workers
+  there, only while the pool's capacity flag `dop-capacity` says it accepts, egress only back to the core's proxy, a
+  pod that does not start in 60 s moved back. Work never waits for the remote pool. Settings → Infrastructure →
+  Workers shows the pool's cards with a read-only token.
+- **DOP Worker** (a program that joins dop from any machine with an address and a code): a concept only, proposed in
+  pull request #446 and not built. When it is built it follows §5.22.7 like every other part.
+- **The DOP Cluster Agent** (§5.10.16) is the same idea for reading: a read-only Go agent in another cluster that
+  connects out to dop; it never changes the cluster. It is the one component that does not use `/api/internal/…`: it
+  reaches dop's public address from another cluster with signed calls of its own (`/api/cluster-agent/v1/…`, an
+  Ed25519 identity per cluster and a session key for 24 h). Its install manifest has a NetworkPolicy that lets nothing
+  in (`dop-cluster-agent-no-ingress`). An identity the core refuses for good (403 `refused`) ends the agent (§5.10.16).
+  The core keeps the registered clusters and the last picture of each in the profile's store (§5.22.5, tables
+  `clusters` and `cluster_pictures`, schema 29).
+
+#### 5.22.5 The store
+
+- **Modes** (`DOP_STORE`): `kurwa-embedded` (the default: one machine, in the profile's folder) or `kurwa`
+  (a cluster of three replicas, Raft, mutual TLS, a client token) (§5.7). Any other value is refused at the start. The record
+  mode starts only with a recent good backup of the cluster.
+- **Fail closed.** The store away: writes fail (`io`, the API answers 503, W0/W1 steps stop, the UI says why), reads
+  go on from the writer's caches.
+- **What the engine owns and what dop owns.**
+
+  | The engine (KurwaDB) | dop |
+  |---|---|
+  | Transactions with conditions, all or none, committed by a quorum | Which writes make one change, and their conditions |
+  | Unique keys, ordered indexes, sequences, counters, key sets with expiry | The tables, their schema and migrations, what is indexed |
+  | Chains (append-only, hash-checked) and checkpoints | The audit's own `prev`/`hash` and what goes into it |
+  | Leases and fencing | Who writes (the writer role), and what a lost lease stops |
+  | The text index and vectors | What is searched, the ranking, the embedding model |
+  | Replication, snapshots, backups on its schedule | The backup gate at start, verify, export and rollback |
+
+  The engine never runs dop's rules; dop never reaches past the engine's API into its files.
+- **Everything of a profile is in its store**, so it is in the store's backups, its history and under the writer
+  lease: also the clusters of the DOP Cluster Agent (since schema 29, tables `clusters` and `cluster_pictures`). Each
+  change of a cluster (a code, the install, a session key, a removal) is one store write with its audit row in the
+  same transaction; the time of the last call is written at most once a minute and the last picture (inventory and
+  events) at most once a minute per cluster, without an audit row. Builds before kept them in `clusters.json` and
+  `clusters/<name>.json` beside the profile: at its start the writer (never a reader, only while it holds the lease)
+  takes them in once, in one transaction with a `cluster.imported` audit row, when the store has no cluster of the
+  profile, and renames them `clusters.json.imported-<date>` (read only) and `clusters.imported-<date>/`; they are never
+  deleted. A store that has clusters already keeps its own copy (a leftover file is renamed only). A failed or fenced
+  import changes nothing and is tried again at the next start. Rollback to a build before 29: that build refuses the
+  record (schema 29) and does not start; restore the backup taken before the upgrade and rename
+  `clusters.json.imported-<date>` back to `clusters.json` (and the folder to `clusters/`).
+
+#### 5.22.6 Operators around dop
+
+- **Alert, Ward, FinOps, Subnet and SKT Operator** are separate programs with their own CRDs. dop **reads** them
+  (§5.11.2): the sources poller lists their objects with a read-only ClusterRole in its own cluster, and through the
+  DOP Cluster Agent in other clusters. Their status becomes dop **findings** (Inbox → Findings, a ticket by rule,
+  §5.11.3, §5.11.5); a change is always an ordinary dop task with its plan and approvals.
+- **Their objects are theirs.** dop never writes another operator's status or managed resources. Where an operator has
+  its own approval (SKT), a person's click becomes one exact, audited patch through that operator's API (W1).
+- **Installing one** takes cluster-admin, which the core does not have: dop shows the commands, a person runs them.
+- **Berth** is a separate Hypersurgery product, not an operator dop reads and not a part of dop.
+
+#### 5.22.7 The contract of a component
+
+Every component, built or new, answers these in its own section before it is merged:
+
+| | The rule |
+|---|---|
+| **Identity and token** | Its own token kind, made for it alone (a poller token per group, `receiver`, later `knowledge`), opening only `/api/internal/…`: never a sign-in, a task, an approval or a config change. A person's token does not open the internal API. Its own service account and NetworkPolicy in Kubernetes. |
+| **What it reads** | Only what its assignment names, with the sign-in of exactly those services, held in memory for that assignment. Read-only access everywhere else. |
+| **What it writes** | Nothing outside the core: it pushes results with a once key to the internal API (or, for a stateless part, results the core dedups by their own key, like the alerts' fingerprints), and the core checks, caps and records them. It never opens the store or state files. One exception, off by default: Node poller pods with `DOP_POLLERS_CLUSTER=on` keep a lease and an effect-once mark per poller in the store cluster (never a record), with a store token that must be their own. |
+| **How it fails safe** | A refused token ends the process; errors are redacted in the component and again in the core; a component that is silent for 3 heartbeats loses its assignment, and the core runs that work itself or, where its section says so, the work waits (logged, audited, shown in Health). A gap is never silent; an error is never read as "nothing new". |
+| **Scaling** | Stateless parts (the receiver) scale by replicas, with dedup in the core. Parts that hold an assignment run one live pod per group; the core hands each item to one pod at a time. |
+| **Budget and limits** | Requests and limits in its manifest; caps on what it pushes; rate limits where it takes outside traffic. A component calls no model unless the section says so, and then within a stage of Spend with `usdPerDay`, the profile's budget and the kill switch over it. |
+| **Health** | Its heartbeat (last seen, live or silent) on the Pollers page and in `GET /api/health`; a readiness probe where it serves; `dop doctor` checks its access. |
+| **Stopping it** | Scale it to 0 or remove its service: the core takes the work back after the grace period. The kill switch stops what it would change, and a poller can be turned off per row in What dop reads. |
+
+**Where the answers live.** Every component is registered in `packages/core/src/components.ts` with its answer to each
+row (`meets`, `gap` with its size, or `n/a`), the token roles and internal routes it uses, and the place in the code
+that shows it. `packages/cli/test/components-contract.test.ts` fails when a registered component skips a row, when the
+evidence it names is not in the code, when the internal API serves a route or checks a token role that no registered
+component declares, when a token of `DOP_POLLER_TOKENS_DIR` has other roles than its component, or when
+`GET /api/health` leaves a component out. It also checks the rows that can be run: a person's token opens no internal
+route, each part's token opens only its own, a silent part is shown silent, a refused receiver ends.
+
+**As built (2026-12-30).** Every row is met by the core, the three poller groups, the receiver, the workers and the
+toolbox, the remote pool and the store, with these remarks: a token for every group is never the default
+(`add-poller` asks for `--groups`, or `--all-groups` by name; compose and the Kubernetes kit use
+`DOP_POLLER_TOKENS_DIR`, one file per part), and the shared `DOP_POLLER_TOKEN_FILE` (a laptop) still works: Health,
+the start of `serve` and `dop doctor` say so, doctor with the commands that move to one token per part; the store's own limits and its stop are outside dop (its chart; in the record mode it fails
+closed). The DOP Cluster Agent meets every row since its clusters are in the store (schema 29). The knowledge worker (§5.22.8) is registered too and
+meets every row.
+
+#### 5.22.8 The knowledge worker
+
+`packages/core/src/knowledge-worker.ts` (the queue, the component, the decision's inputs), `knowledge-score.ts` (the
+one formula), `knowledge-look.ts` (the read-only looks), `knowledge-worker-runner.ts` (the external process),
+`dop server knowledge-worker`; `compose.knowledge-worker.yaml`, `kubernetes/knowledge-worker/`.
+
+- **What it does.** It scores new and changed knowledge items **read only, without a model**: a number from 0 to 1
+  with its grounds, kept in the item's `source.score` (`{value, grounds[], unchecked[], person?, capped?, stamp, v, at,
+  by}`; no schema change, no history row, `updated` unchanged). A score belongs to the text it was made for (`stamp`
+  over the text, node, status, `replaces`, `always` and the formula's version): a changed item is scored again, and a
+  score older than a day is made again.
+- **The queue** is derived, not stored: the proposed facts with no live score, unscored first, then the oldest
+  scores. Learned nodes and links are not scored (they wait under To review as before).
+- **The formula** (`knowledge-score.ts`, the weights in `WEIGHTS`, nowhere else):
+  - **who said it** weighs most: a person 85 of 100, an owner's answer or a repository document the item quotes
+    (a held `claim.basis` doc ground) 75, an import 55, an agent's report and the learn step's reading of finished work
+    50, the learn step's reading of a task or chat 45, a recheck correction 40;
+  - the model's own confidence moves it by at most 20 points around 0.6 (measured: it does not separate good from bad);
+  - a recommended answer of the review (+5 accept, −25 reject); the task's outcome (±4); a passing state older than
+    2 days (−8);
+  - **corroboration only from independent sources** (+8 each, at most 16): an accepted fact of **another chain**
+    that names the same strong anchor (a pull request, a commit, a tag, a file path). A task, its retries
+    (`-r1`, `-investigate`, `-retry`), a task whose title names it, and the chat that created it are **one chain**;
+  - **used in work that ended Done** (+4 each, at most 12): an agent step or a chat answer of a task that ended Done
+    cited it (`knowledge.used`, `knowledge-used.ts`); a task of the fact's own chain does not count;
+  - **contradiction** with accepted knowledge (−30): the review's conflict groups (the existing conflict logic of
+    §5.6.6), and an accepted fact that says the same pull request is in another state;
+  - **read-only checks** (+8 each held, at most 16; −40 when one is false): the pull request is merged or open as the
+    text says, the commit, tag or file is there (or gone, as the text says), in the profile's own Service
+    repositories on the code host, GET only, with the read sign-in the docs import uses; a unit on a server is never
+    looked at by the worker (only a person's read-only Run check, §5.6.21) and is listed under "not checked";
+  - **staleness**: (a) **the live build**: a "not deployed / open" claim whose merge commit is already in the running
+    build (`/api/health` commit, compared on the code host) is false (−40); (b) **chain supersession**: a newer fact
+    of the same chain (an hour or more later) sends the older passing-state fact to verify (−30); (c) **the settings
+    check**: a claim that a named setting is "off by default" or "on" is compared with what this core runs (its
+    `DOP_*` on/off settings, never a value that could be a secret, and the auto mode). A passing-state claim no check
+    could settle is **held below the line** (`capped`).
+  - **Two close texts that differ in a number, version, pull request, commit or host are different facts**, never
+    corroboration or duplicates; the same subject with another value is a **possible replacement**: the item is held
+    below the line and goes to verify.
+  - **Never** word or vector similarity as confidence.
+- **Permission kinds always go to a person**, decided by code (`permissionRule`), never by the model or a setting:
+  R1 a correction (`replaces`), R2 an always-on fact, R3 a fact on a company, department or team node, R4 the words
+  of a grant, an allow or deny list, an approval rule or a budget, in English and Russian. Each score also says its
+  `effect` (grant, rule, restrict, info).
+- **Where it runs** (`DOP_KNOWLEDGE_WORKER`): `inline` (default) in the core loop, 10 items a minute; `external`, its
+  own process; `off`. External, it attaches like the pollers (§5.22.2) on the internal API with **its own token**
+  (role `knowledge` only: `api token add-poller <name> --knowledge`, or `DOP_KNOWLEDGE_TOKEN_FILE`, made 0600 if
+  missing): `POST /api/internal/knowledge/beat` gives one live process (the oldest) up to 10 leased items, the looks
+  each needs and the read sign-in of exactly those repositories; `POST /api/internal/knowledge/push` (once key) takes
+  only the looks it handed out (a unit is never taken as checked), redacts, and the **core computes the score** and
+  writes it (`by: worker:<pod>`). A knowledge token opens nothing else, a poller token cannot beat as the worker.
+  Silent for 3 heartbeats: the core does not score in its place; the items wait, and with the scored scope on nothing
+  is added without a score (Health and `dop doctor` say so).
+- **Limits and stop.** 300 scores a day (Check all does not count), 8 looks an item; paused by the kill switch, by the
+  day's cap, or by the person's switch in Settings → Knowledge (`POST /api/knowledge/quick/worker`, audited
+  `knowledge.worker.switch`). Health: `GET /api/health` → `knowledgeWorker`, `GET /api/knowledge/worker`.
+- **The core decides** (`knowledge-accept.ts`, a new scope **Facts by dop's score**, `scored`, **off by default**): a
+  fact scored at or above the line (`scoreMin`, default **0.5**, settable from 0.3 to 1), not held, not a permission
+  kind, is added after the policy's delay as an auto batch with Undo for 7 days, within the policy's daily cap. With
+  the scope on, a fact without a score is never added by the scope. Everything else stays under **To review**.
+  - **To review** shows each item's score and its grounds (Details), "a person decides" with its rule, and one button
+    **Check all N**: the looks again for every waiting fact (at most 200), and what passes is added as the person's
+    own answer (one batch, Undo); only the rest is left.
+  - **Added automatically this week** lists who added each item (the standing policy with its score, the auto mode,
+    or the AI's learn step), marks it **not yet seen**, and has one button **Seen and fine (N)** (each with Undo seen)
+    and Undo per item.
+  - Every person action is person only: an API, MCP or seat token gets 403.
+- **The default line, 0.5**: a dry run over the live review (2026-12-30) found that at 0.5 nearly every would-be
+  mistake was a stale passing state, which (a) to (c) above catch; without them the line would be 0.7.
+- **Fixed with it.** A recheck correction of a task whose node is not a knowledge node is attached to the task's own
+  node, no longer to the company.
+- **Auto-discard** (`knowledge-discard.ts`; the policy's `discard`, **on by default**, and `discardBelow`, default
+  **0.20**, settable 0 to 0.5, both beside the score line in Settings → Knowledge). Core drops a waiting **learned**
+  fact by itself, one batch per pass (`mode: discard`), when one of four rules holds; code decides the first three
+  and the patterns of the fourth:
+  1. **Duplicate**: an accepted fact on the same node says it, by the review's duplicate groups (exact, the same
+     name, or the model at least 0.8 sure) or by the same text once case, spaces and punctuation are put aside. Two
+     texts that differ in a number, version, pull request, commit or host are never duplicates. The original is linked.
+  2. **Contradicted by a live read**: one of the score's read-only looks (above) read it false now.
+  3. **Low score**: below `discardBelow`, and dop's review (the second check) preselects drop too.
+  4. **A one-off event or development chatter**: patterns first, English and Russian (a pull request merged or
+     closed, a list of pull requests that track one change, a work item marked done or closed, tests run once, one
+     change waited on another, a dated note), skipped when the text also states a rule or how something works; the
+     model (`OneOffModel`, the learn step's model, at most $0.05 a day, 10 drafts a call, its verdict kept per text)
+     only for what the patterns left.
+
+  What a person wrote, an agent's proposal, an import, an always-on fact, a correction and a permission kind are
+  never discarded. Each discard is audited (`knowledge.auto.discard`: the fact, the rule, the reason, the link) and
+  listed under **To review → Discarded automatically this week** with its reason and **Bring back** for 7 days
+  (`POST /api/knowledge/quick/restore`, a person only; audited `knowledge.auto.restore`); the item waits under To
+  review again. The kill switch and the worker's switch stop it.
+- **Disagreements settled by themselves** (the same pass, the same setting): a second opinion disagrees, the arbiter
+  took a side at least 0.75 sure, and a fresh live read of the decided facts says the same: the arbiter sides with
+  the decision and the read holds (nothing read false), the decision is kept; it sides with the second opinion and
+  the read finds the decided fact false, its correction is applied (as the policy's correction, with Undo). Each is
+  listed beside the discarded drafts with **Undo** (`POST /api/knowledge/quick/unresolve`: the doubt opens again,
+  the correction is undone; audited `knowledge.auto.unresolve`). Everything else, a real conflict, stays for a person.
+- **The dry run before it** (read only, the live queue on 2026-12-30): of 45 waiting items (25 learned facts, 9
+  learned links, 11 second-opinion cards), the rules would drop 11 facts, all by rule 4's patterns, and leave 14 for
+  the model; no duplicate and no live read against a waiting fact. Rule 3 at 0.20 would drop none (the review's drop
+  candidates the patterns left score 0.23 to 0.24 by the calibration scorer). No disagreement could be settled: none had an arbiter verdict yet. Learned links
+  are not discarded yet (facts only).
+- **The engine and dop.**
+
+  | The engine (later) | dop (now) |
+  |---|---|
+  | The score, the status, the kind and the `effect` as indexed fields; the score kept on rejected and retired items and on decision records | The score formula, the weights and the line |
+  | An index of anchors (pull request, commit, tag, path, unit) | Reading anchors out of a text |
+  | A chain id (lineage) on every item | Chains from the origins and the chat audit |
+  | Event-bound validity ("true until PR #N is deployed") | The passing-state caps and the looks |
+  | "Alike", and the supersede and conflict links | The permission rules, the decision, its audit and Undo |
 
 ## 6. Integrations
 
@@ -3932,7 +4471,7 @@ always a proposal (a second person when the two-person rule is on): `POST /api/p
    - DOP people whose roles name the team;
    - people linked by identity.
 
-   It drives the auto-reply rule (§7.1), Decisions `answerers` (§5.15), the "Ours" filter of Jobs, and who is
+   It drives the auto-reply rule (§7.1), Decisions `answerers` (§5.15), the "Ours" filter of Tasks, and who is
    mentioned in a follow-up.
 4. When two sources disagree (someone is in `@devops` in Slack but not in the team in DOP), Settings → Access →
    People shows it with Add to team and Ignore. DOP does not change Slack groups or Jira by itself.
@@ -4001,6 +4540,19 @@ New → Triaged → (Clarifying) → Planned → (Awaiting approval) → Executi
      when it writes the draft. A blocked or failed step stops the task in **Blocked** with the reason
      (`step.blocked`, by the agent or by core): it never goes on to the next step or an approval. The ticket is
      told once through the outbox, and the Inbox lists it under Blocked with **Retry step** after the fix.
+   - **No change needed** (owner 2026-12-30; MCP-5-r1 ended Blocked for a right "nothing to change"): `step_result`
+     takes `noChange: "yes"` with `outcome: done` when the agent concluded that nothing needs to change. It is a
+     structured flag, never read from the words of the reason. The step's result keeps `noChange: true`; every later
+     step of the plan that would write (a cluster change, commands, an output other than a ticket comment,
+     `expects: pull-request`, a W tier) is skipped (`step.skipped {why: "no change needed", after}`), an output step
+     that drafted nothing because of it is done instead of demanding a pull request, verify is not run (nothing was
+     written) and the task ends **Done** with "no change needed: <reason>". A ticket comment still goes.
+   - **A person steps in.** While a step runs, a person may write to its agent from the task page (§5.13): it reads
+     the message between two turns, as guidance that widens nothing. **Pause** ends the agent's turn at its next tool
+     call and keeps the step waiting (no tokens) until **Resume**; the task stays Executing.
+   - **Stop.** A person stops a task at any point (the task page, the Inbox, their Claude connector, Slack): the
+     running step or check is aborted and the task ends Failed. Only people stop; API and MCP tokens and agents
+     cannot (§5.13).
 7. **Verify**. It checks the result (CI green, `terraform plan` clean, DNS resolves, the user can log in, metrics).
 8. **Report**. It posts a Jira comment with what changed and links, logs work, moves the transition, posts a summary to the Slack
    thread and stores the "lessons" in the team memory.
@@ -4081,6 +4633,37 @@ hears these asks through **its own bot** and puts them in front of a person; it 
   up to ten messages or 45 seconds together in one call, on the Intake's `classifier` (Haiku when none is named), with
   only the open tickets that share words with them. Every call is written down with its tokens and counts towards the
   daily budget; when that is spent, the model is not called for Slack until the next day.
+- **A task's thread.** A task has one Slack thread, and only a task that has one gets Slack messages:
+  - the thread a message names an open task in (its key, outside any task's thread) becomes that task's thread, the
+    first one for good; with `taskThreads` (a channel, `#name` or id) every task gets a card there instead
+    (`TASK: title (state)`, "reply `stop` in this thread"), posted once and found again by its message metadata;
+  - the binding is an audit row `slack.thread` (`channel`, `ts`, `how: key | card`, the intake), read back on start:
+    after a restart a reply in the thread still reaches its task, with or without the key, as `slack.context`;
+  - the outbox drafts replies in the thread for these tasks only (§7.2), and the approval card with **Approve**,
+    **Reject** and **Stop task** goes there. A click acts as the clicker (`slack:<user id>`, with their user groups as
+    roles, so the Policy's approvers and four eyes hold); only the clicker sees what came of it (an ephemeral message).
+    `stop` typed in the thread stops the task as the button does. Dry-run posts nothing, not even a card.
+  - The Slack app needs **Interactivity** on (Socket Mode delivers the clicks); the bot scopes are the intake's
+    (`channels:history`, `groups:history`, `im:history`, `chat:write`, `usergroups:read`), and `files:read` for the
+    thread's files.
+- **Files in a task's thread.** A file posted in the task's thread, in the message that started it, or in a message
+  that names the task (subtype `file_share` included) is a file of the task, as a ticket's attachments are (§5 Jira):
+  - the bot reads it with its own token: `files.info`, then `url_private_download` with `Authorization: Bearer`, sent
+    only to a host of slack.com; a sign-in page in place of the file means no access;
+  - the same cache as the ticket's files (`<data>/<profile>/ticket-media/`, ticket-media.ts) with the same limits for
+    both together (10 MB a file, 50 MB a task) and the same serving (`GET /api/tasks/<key>/attachments/<file id>`:
+    PNG, JPEG, GIF, WebP inline, anything else a download with `nosniff` and a sandbox CSP);
+  - a snippet or a text file keeps its text (16 KB at most) for the page; the message's text in `slack.context`
+    names the files, so the task's model knows of them;
+  - each file is an audit row `slack.file` (`id`, `name`, `mime`, `size`, `stored`, `why`, `author`, `created`,
+    `channel`, `ts`, `thread`, `link`, `text`, `deleted`), the newest row of an id being its state: the task page
+    shows them with the ticket's in its timeline (§5.6.23), the source beside each, where they came;
+  - written down once: a file known is not read again, after a restart neither; on connecting, the threads of open
+    tasks are read again (`conversations.replies`) for files posted while dop was away;
+  - deleted in Slack (the `file_deleted` event, its message deleted, a tombstone, or gone from its thread when that is
+    read again): a new row with `deleted: true`, and its bytes leave the cache;
+  - without `files:read` a file is listed with "no access (needs files:read)" (`retry: true`) and read at the next
+    look once the scope is there; no row is written again while the reason stays the same.
 - **Visible.** The fleet rail shows the Slack intake: channels, groups, last message, today's messages and how many
   were for the team. The Day view has a "Slack asks" lane; task panes show their linked thread.
 - **Not in v0.1:** reading Slack with a user token, private channels the bot is not in, Slack Connect channels of
@@ -4111,12 +4694,20 @@ until a person presses **Send** in Inbox → To send (or on the task's page).
   without a model or over the daily budget, a plain template writes it (English and Russian). No markdown headings
   (Slack shows them as text). A link to the task ends the text only when the Workspace sets `dashboardUrl` (§5.11.4).
   The style is set per workspace: `spec.outbox.style` (`tone`, `formality`, `signature`).
-- **A person decides.** In To send each draft shows where it goes, the text in an editable box, **Send** (also
-  Ctrl+Enter), **Regenerate** with an optional instruction ("shorter", "more formal", "in English"), the versions (every
-  text it had; a pick goes back to one) and **Discard**. A person's edit is the final text. The audit keeps both:
-  `outbox.sent` has the model's (or template's) text and the text sent, `edited`, who and whether it went alone;
-  `outbox.drafted`, `outbox.regenerated`, `outbox.edited`, `outbox.restored`, `outbox.discarded`, `outbox.failed`.
-  A send that fails stays a draft with its error.
+- **A person decides: the reply card.** In To send (Inbox → Needs you, and the task's page) each draft is one card:
+  where it goes ("Jira · comment on PLAT-12", "Slack · thread of PLAT-12"), exactly the text that goes, rendered as it
+  will look there (Slack mrkdwn for a thread, plain text for a ticket comment), and three actions. dop's draft:
+  **Send**, **Regenerate** and **Cancel**. Regenerate writes a new version with the task as it is now: its state and
+  the newest eight things said on it (ticket comments, messages in its Slack thread, what we sent), with an optional
+  "what to change" ("shorter", "say when", "in English"); the card shows "Writing…" meanwhile; one call, capped at
+  $0.05 like every outbox text, and under the kill switch or a spent budget the plain template writes it (no call).
+  **Undo** in the message that follows brings the text before back (`/restore` of the previous version: every version
+  is kept). **Cancel** drops the draft, nothing is sent; **Undo** makes it a draft again as it was (`/reopen`). A
+  person's own reply (below) has **Send**, **Edit** and **Cancel**: dop never rewrites a person's words (Regenerate of
+  a `reply` answers 409). A send that fails stays a draft with its error; a place that cannot be sent to now says why
+  and Send is off. The audit: `outbox.sent` has the model's (or template's) text and the text sent, `edited`, who and
+  whether it went alone; `outbox.drafted`, `outbox.regenerated`, `outbox.edited`, `outbox.restored`,
+  `outbox.discarded`, `outbox.reopened`, `outbox.failed`.
 - **Alone only when allowed.** `spec.outbox.auto` (Policy or Workspace) names the kinds that go out without a person,
   audited the same way with `auto: true`; default none. A kind that may go alone but cannot now (dry-run, the intake
   off) waits as a draft.
@@ -4125,11 +4716,70 @@ until a person presses **Send** in Inbox → To send (or on the task's page).
   in the team's own channel) is the team's control, not a message, and stays as it is.
 - **Dry-run** writes nothing to the trackers and makes no ticket draft either (§12): the plan is in the dashboard.
 - Slack asks (§7.1) keep their own drafts and API (`/api/asks/<id>/send|regenerate|not-ours|review`); the Inbox shows
-  them in the same To send block.
+  them in the same To send block, as the same card: the ask quoted, the reply as Slack will show it, **Send**,
+  **Regenerate** (Undo: the reply before, kept in the page until Send) and **Not ours** (closes the ask).
+- **A person's own reply** (the task page's **Reply** box, in any state): the person picks where it goes (a comment on
+  the task's ticket in its tracker, Jira, Gitea or Linear, or the task's Slack thread) and writes it; it becomes a
+  `reply` draft with the person as its author, under To send, never sent by itself (no `auto` kind covers it). Only a
+  person signed in to the dashboard (or a terminal they signed in) writes and sends one; an API token, MCP or an agent
+  gets 403. The same text from the same person to the same place within ten minutes is the same draft.
+  `POST /api/tasks/<key>/reply {target: ticket | slack, text}`; a task's page lists the places in `reply`.
 
 API: `GET /api/outbox?status=draft|sent|discarded|all&task=`, `GET /api/outbox/<id>`,
-`POST /api/outbox/<id>/send {text?}`, `/regenerate {instruction?}`, `/restore {version}`, `/edit {text}`, `/discard`.
+`POST /api/outbox/<id>/send {text?, as?: me | dop}`, `/regenerate {instruction?}`, `/restore {version}`, `/edit {text}`, `/discard`,
+`/reopen` (a discarded draft is a draft again).
 `GET /api/inbox` has `outbox`; a task's page has its drafts and the messages sent. State migration 15 (`outbox`).
+
+#### 7.2.4 Send as yourself: My sign-ins
+
+What a person sends from dop (their own `reply`, or Send on one of dop's drafts) goes out under **their own name** in
+Jira and Slack when they have connected their own sign-in; otherwise as dop (the Jira service account, the Slack bot),
+and the card says so before Send.
+
+- **Connections → My sign-ins** (also in the person's menu, `#connections/mine`): one card per service with its state
+  (not connected, connected as <name> with its sites or workspace, needs Reconnect), **Connect my Jira** /
+  **Connect my Slack**, **Reconnect** and **Remove**. Tokens are never shown back.
+  - Jira Cloud: OAuth 2.0 (3LO). `GET https://auth.atlassian.com/authorize` with the scopes `write:jira-work`,
+    `read:jira-user`, `offline_access` and a one-time state (ten minutes, bound to the person); the code becomes an
+    access token (an hour) and a rotating refresh token; `accessible-resources` gives the sites (cloud ids) it reaches,
+    `/myself` the person's name. The access token is refreshed by itself two minutes before it ends.
+  - Slack: OAuth v2 of the workspace's Slack app with user scopes only (`user_scope=chat:write,users:read`): the
+    person's user token (refreshed by itself if the app has token rotation on).
+  - The provider sends the browser back to `<dashboard address>/signin-callback/jira` or `/slack` (the address is
+    `DOP_OAUTH_ISSUER`, else the one the request came to). No cookie comes along there (SameSite=Strict): the state is
+    what says whose it is. The page then opens My sign-ins with what came of it.
+- **Admin config.** The OAuth client of each is a stored connection the workspace admin sets once: providers
+  `jira-oauth-app` (Client ID, Secret) and `slack-oauth-app` (Client ID, Client secret). Their test tries a code that
+  does not exist: the provider's answer tells a known app from a wrong secret. No Credential type can read them.
+- **Where the tokens are.** In the profile's encrypted connections store (§9.1.5), one row per person and service
+  (provider `jira-user` / `slack-user`, name `me-<service>-<hash of the person>`): no state schema change. These rows
+  are out of every connections list, test, delete and Credential, so no agent, MCP client, API token or automation can
+  reach them. `/api/me/signins` (GET, `/<service>/start`, `/<service>/remove`) answers a person signed in to the
+  dashboard (or a terminal they signed in) only; anything else gets 403.
+- **Sending.** On a person's own click, a Jira comment or a Slack thread reply uses their sign-in: the Jira comment is
+  posted at `https://api.atlassian.com/ex/jira/<cloud id>` with their token (the look for a comment posted before stays
+  with the service account, which reads every comment); the Slack reply with their user token into the task's thread
+  (the thread and the look are the bot's). dop's own sends (`auto`) always use the bot; an API token, MCP, an agent
+  or automation never gets a person's token (`personal` is set only for a person's own session). Without a sign-in
+  for that place the message goes as dop and the card and the answer say "sent as dop (connect your Jira to send as
+  you)". **Send as dop instead** (`as: dop`) is the person's explicit choice.
+- **Before Send** the card says **as you** (Sends as <name> in Jira) or **as dop** with **Connect your Jira/Slack to
+  send as you**, or that the person's sign-in needs Reconnect. The timeline says *sent by ann as Ann Smith* or *sent by
+  ann as dop*.
+- **Failures.** An expired or revoked token (Jira 401, a refused refresh, Slack `invalid_auth`/`token_revoked`…) is
+  one clear error on the card: "Your Jira sign-in no longer works (…): reconnect it in My sign-ins, or send as dop
+  instead", with **Reconnect Jira** and **Send as dop instead**; the draft stays a draft (409 with `signin`), nothing is
+  sent, never silently as dop. The sign-in is marked to reconnect until it is connected again.
+- **dop's own, also under a person's name.** A Jira comment posted with a person's token carries the same
+  `devops-operator` property as every comment of dop, and its id is kept in the `outbox.sent` row (`ref`): the comment
+  reader and the full read (§6, docs/jira.md) never hear it back as the person's new input. A Slack reply carries dop's
+  message metadata; the push Slack sends back while it is being posted is expected and taken as dop's own, and its ts
+  is marked seen.
+- **Remove** revokes the Slack token at Slack (`auth.revoke`); Atlassian has no revoke call for 3LO tokens, so the row
+  is deleted and the person is told to remove the app under their Atlassian account → Connected apps.
+- **Audit:** `signin.connected`, `signin.reconnected`, `signin.refreshed`, `signin.refused`, `signin.failed`,
+  `signin.removed`; `outbox.sent` has `as` (`person` or `dop`), `account`, `asWhy` (`not-connected`, `chosen`,
+  `not-personal`, `auto`), `service` and `ref`.
 
 ### 7.3 When no playbook fits: built-in fallbacks
 
@@ -4258,7 +4908,7 @@ the draft and writes it with a credential the agent never sees:
 | `output.kind` | Draft tools | What core writes | Audit |
 |---|---|---|---|
 | `comment` | `ticket_comment` | a comment on the ticket (through the outbox, like questions and reports) | `ticket.draft` / `ticket.note` |
-| `pull-request` | `stage_file`, `open_pull_request` | a new branch from base, the staged files, the pull request; never a merge, never the base branch, never a branch it did not make | `pr.planned` / `pr.branch`, `pr.opened` |
+| `pull-request` | `stage_file`, `open_pull_request` | a new branch from base, the staged files, the pull request; never a merge, never the base branch, never a branch it did not make. The base `main`, `master` or none is the default branch the host reports (audit `pr.base` when it differs); any other base must exist (asked twice), else the step fails naming the default branch | `pr.planned` / `pr.branch`, `pr.base`, `pr.opened` |
 | `repository` | `create_repository` | a repository from a template, the team's access | `repo.planned` / `repo.created` |
 | `branch-protection` | `protect_branch` | reviews, required checks, no force push, no deletion | `protection.planned` / `protection.set` |
 | `access-expiry` | `record_expiry` | the end of a grant: the note a week before and the removal ticket | `expiry.planned` / `expiry.recorded`, `expiry.due` |
@@ -4313,11 +4963,28 @@ the code while the token stays in core:
   set `workdir: repo`, so its commands run there when the agent names no folder.
 - The worker goes when the task blocks, fails or core restarts, so a retried step may start in a new, empty worker.
   Then core first checks out again what earlier steps checked out (the newest per folder, at the same commit; audit
-  `repo.checkout` with `again`), and the step's prompt says that the earlier changes there are gone. When that fails
-  the step blocks with the reason; it never runs without the folder.
-- The ref: empty, or words rather than a ref (a triage may fill in "the default branch"), is the default branch. A ref
-  `main` or `master` that the repository does not have is its default branch too (audit `missing`, and the prompt says
-  so); any other ref that is not there blocks the step.
+  `repo.checkout` with `again`). When that fails the step blocks with the reason; it never runs without the folder.
+- The edits are kept too (owner 2026-12-30, after the triage of 60 Failed tasks: repro MCP-12, MCP-22). Core keeps the
+  sha256 of every file it checked out; before a blocked, failed or stopped task's worker goes it compares the folder
+  with them and keeps what the agent changed, new and deleted files too, as one audit row `work.kept` per folder
+  (`dir, repo, commit, step, why, files [{path, content}], deleted, left`; no state schema change). Text files only, at
+  most 200 files and 2 MiB a folder; a file the redactor would change (it looks like it holds a secret), a binary or a
+  too large one is not kept (`left`, with why). The next checkout of that folder in a new worker (the restore above, or
+  the step's own checkout, pinned to the kept commit) puts them back (`work.restored`, with the paths) and the prompt
+  lists them: "Core put back what earlier steps of this task changed in repo/ … do not make those changes again". A
+  checkout of another commit does not apply them (`work.restored` with `skipped`) and the prompt says to make them
+  again. A task that ends Done keeps nothing.
+- The ref: empty, or words rather than a ref (a triage may fill in "the default branch"), is the default branch, as
+  the host reports it (`default_branch` of the repository on Gitea and GitHub); core never assumes a name. A ref `main`
+  or `master` always means the default branch too, also when an old branch of that name is still there (audit
+  `missing`, and the prompt says so); the prompt also names the default branch, where a pull request goes. Any other
+  ref must exist: it is checked when the plan is made (read twice; audit `plan.ref.missing`, the step carries the
+  error) and again when the step runs (read twice, so a branch pushed a moment ago or a default branch renamed since
+  is found), else the step blocks with an error that names the default branch (failure `bad-ref`).
+- The built-in `investigate` and `answer` (§7.3) get a read-only checkout of the repository the task is about in their
+  first step (its `repo` input, an owner/name `target`, a ticket key `owner/name#n` or the task it follows up), through
+  their agent's own sign-in, at the default branch; with no repository, no sign-in that may read it or no workers,
+  they read with their tools as before.
 - It only reads, so it runs in dry-run too. Audit: `repo.checkout` (host, repo, ref, commit, folder, files, bytes,
   what was left out); `repo.checkout.failed` with the reason, and the step blocks.
 - **The sign-in comes from the agent when the step names none.** `credential` is optional on a `checkout` and on a
@@ -4476,8 +5143,8 @@ in `_shared`, which carry no credentials.
 | credentials | keychain items under its own service prefix; a task can only mint from its own workspace |
 | SSH | its own keys, its own `known_hosts`, its own `ssh_config` (§9.1.3) |
 | Claude | its own `ModelConfig` route: for example the client's API key for client work, the personal subscription for your own |
-| memory | its own knowledge tables in its `state.db`. Facts never cross workspaces, and search never spans two |
-| state | its own `state.db` and its own hash-chained audit (§5.7.1) |
+| memory | its own knowledge tables in its store. Facts never cross workspaces, and search never spans two |
+| state | its own store and its own hash-chained audit (§5.7.1) |
 | policy | its own `Policy`: approvers, prod windows, X list, budgets |
 | network | its own egress allow-list; worker containers carry the workspace label and its network only |
 | UI | a workspace switcher with a colour per workspace; the chat answers within the selected one; "All" shows the board read-only |
@@ -4582,7 +5249,7 @@ host                                          docker
 
 #### 9.1.5 Stored connections (owner request 2026-12-17)
 
-Connections → All sign-ins, or `dop connection`. A connection belongs to one workspace and lives in its `config.db`.
+Connections → Every sign-in, or `dop connection`. A connection belongs to one workspace and lives in its store.
 
 | Service | Who uses it | State |
 |---|---|---|
@@ -4611,15 +5278,15 @@ Connections → All sign-ins, or `dop connection`. A connection belongs to one w
 
 #### 9.1.6 Profiles in the dashboard (owner request 2026-12-18)
 
-A profile is a `Workspace` with everything that belongs to it: its own state folder (`<data>/<name>`: `state.db`,
-`config.db` with its resources and its encrypted connections), its own `Policy`, `ModelConfig`s, `Credential`s,
+A profile is a `Workspace` with everything that belongs to it: its own state folder (`<data>/<name>`: its store
+with its resources and its encrypted connections), its own `Policy`, `ModelConfig`s, `Credential`s,
 intakes, sources, sign-ins (`api-tokens.json`, `api-users.json`) and poller tokens. Settings → **Profiles** makes,
 edits, archives, restores and deletes them while core runs; nothing needs a restart.
 
 | | What happens | Who |
 |---|---|---|
-| New | name (a DNS label), title, colour, description; empty, or a copy of chosen kinds of another profile. Core makes `<data>/<name>`, its `config.db` with the Workspace and a `Policy` (or the copied one), and starts its loop, pollers and `/w/<name>/` at once | W1 |
-| Edit | title, colour, description: a new Workspace version in the profile's own `config.db` | anyone signed in there |
+| New | name (a DNS label), title, colour, description; empty, or a copy of chosen kinds of another profile. Core makes `<data>/<name>`, its store with the Workspace and a `Policy` (or the copied one), and starts its loop, pollers and `/w/<name>/` at once | W1 |
+| Edit | title, colour, description: a new Workspace version in the profile's own store | anyone signed in there |
 | Archive | its loop, pollers and Slack stop, `/w/<name>/` answers 404, it leaves the switcher; the data stays | W1 |
 | Restore | it starts again as it was | W1 |
 | Delete | only an archived profile made in the dashboard, with its name typed; `<data>/<name>` moves to `<data>/.trash/<date>-<name>`, nothing is erased | W1 |
@@ -4633,7 +5300,7 @@ edits, archives, restores and deletes them while core runs; nothing needs a rest
   the W1 approvers of the profile it was asked in, budgets $2 a task and $10 a day, one ticket at a time.
 - **A copy never carries a secret.** Credentials come over as definitions (a keychain item is looked up under the new
   profile's prefix, so it is unset); stored connections come over as placeholders, name, service and public fields
-  only, listed as "to enter again" on the profile's card and in Connections → All sign-ins there. Credentials the copied
+  only, listed as "to enter again" on the profile's card and in Connections → Every sign-in there. Credentials the copied
   resources name come along by themselves; a copy that would not load is refused with the reason.
 - **Sign-ins.** The people of the profile where it was asked sign in to the new one too: their token hashes and code
   seeds are copied (never a token in clear), and browsers signed in there are signed in to it at once. `DOP_TOKEN`
@@ -4661,14 +5328,18 @@ edits, archives, restores and deletes them while core runs; nothing needs a rest
 A profile of the resource folder is renamed in its Workspace: the new `metadata.name`, the old one in `spec.aliases`
 (up to 10 former names; `metadata.workspace` of its resources follows). The next start of core moves its data:
 
-1. copies `state.before-rename-<old>-<new>.db` and `config.before-rename-<old>-<new>.db` in the data folder;
-2. config.db, then state.db, in one transaction each: every `workspace` column of every table, the keys that start with
+1. keeps a checked copy of the store (`<old>-before-rename-<new>-<time>`, in the backup folder or the profile's);
+2. renames a second copy beside the profiles: every `workspace` column of every table, the keys that start with
    the name (decisions, work items, chat issues in the outbox, the kill switch), the resource keys tasks pinned, the
-   versions and their `metadata.workspace`, the Workspace itself (with the folder's title, colour and aliases laid
-   over it as a new version), and the stored connections, decrypted under the old name and encrypted under the new one
-   (every row checked before one is written). If state.db fails, config.db is moved back;
+   links of knowledge-base files, the versions and their `metadata.workspace`, the Workspace itself (with the folder's
+   title, colour and aliases laid over it as a new version), and the stored connections and sign-in seeds of people,
+   decrypted under the old name and encrypted under the new one. The copy is opened again and checked (as many rows, the
+   audit chain), and then takes the store's place. Until then the profile is as it was; a start that stopped on the way
+   is taken up by the next one;
 3. the folder `data/<old>` becomes `data/<new>`, with a link `data/<old>` → `<new>`;
 4. proposals of Settings → Profiles that name the old profile. Audit: `profile.renamed` with the counts.
+
+On the store cluster a rename is refused, changing nothing.
 
 What does not move: the audit (a hash chain; its rows keep the old name, and readers of the audit accept the former
 names), `spec.keychainPrefix` (keychain items keep their names; the prefix of a former name stays valid), and anything
@@ -4761,7 +5432,11 @@ dashboard is served from the same port.
     ticket and by model, read / from cache / written, and how many Slack messages needed no model. The **Tokens** page
     shows it; the cost is the SDK's estimate at API rates, not a bill on a subscription. `today.usd`: the spend of the
     day the Policy's `budgets.usdPerDay` counts against; the page's Budget card changes `usdPerDay` and `usdPerTask`
-    (a new Policy version, so it waits for approval).
+    (a new Policy version, so it waits for approval). `POST /api/usage/correct` `{ model, before, dryRun }` books
+    again the calls of a model the SDK booked under 0.9x list price before `before`: append only, one
+    `spend.correction` audit row per UTC day (rows, booked, list, difference, per stage and task) and the difference in
+    that day's spend counters; the usage view and the spend by day count it. `dryRun` is the default; a call is
+    corrected once. A person or an API token of the profile, never a seat.
   - `/api/inbox`: steps to approve, blocked tasks with cause and fix, Slack asks with drafts, answers sent automatically
     in the last 7 days, and the kill switch;
   - `/api/catalogue`: specs only, keychain item names and never values;
@@ -4791,7 +5466,11 @@ dashboard is served from the same port.
     The inbox carries `config`: changes that wait for a second person, with their diff. Asked with `?workspace=` for a
     resource the profile has none of but that is kept shared (a Workspace always is), it answers with the shared one,
     `workspace: null`; the page's address then says `/shared`. A resource that is in neither stays a 404.
-- **The dashboard** (`packages/cli/ui`, a single page with no build step, served at `/`).
+- **The dashboard** (`packages/cli/ui`, served at `/`): a 1 KB `index.html`, the shell (`shell.js`, `app.css`) and each
+  area's parts, loaded when its address first opens (`UI_PARTS` in `shell.js`); every file is served under its content
+  hash, immutable. Classic scripts in one scope, no framework. The TypeScript in `packages/cli/ui-src` is built into
+  `ui/` by `tsc -b` (one file to one file, types taken out); the page's JavaScript is type-checked beside it
+  (`ui-types.test.ts`).
   - Sign-in: **Code** (name and 6-digit code; it opens first once there are users) or **Token**.
   - **Inbox**: approve or reject a step; blocked tasks with cause and fix, and **Retry step**; Slack asks with the
     draft to edit and Send / Regenerate / Not ours; answers sent automatically, with Good / Correct / Delete; the kill
@@ -4804,13 +5483,13 @@ dashboard is served from the same port.
   - **Settings → Operators**: one switch per Source and Intake with what it changes, who switched it and why, Undo,
     and proposals that wait for a second person.
   - **Settings → Resources**: the resource editor (§5.10.6). **Inbox → Config changes to approve** for W1 config.
-  - **Day** (the timeline under Inbox → Jobs; History folded into Jobs 2026-12-25): where the time went per operator over 24 h, 7 days or 30 days, with bars of an hour, 6 hours or a day; when the audit begins inside the window it says so.
+  - **Day** (the timeline under Inbox → Tasks; History folded into Tasks 2026-12-25): where the time went per operator over 24 h, 7 days or 30 days, with bars of an hour, 6 hours or a day; when the audit begins inside the window it says so.
     - One lane per task, built from the audit's state changes: Working, Waiting on a watch (0 tokens, cut out of
       working time), Waiting for you, Blocked, Queued, with done and failed marks.
     - A lane of your own decisions, and the log.
   - **Inbox → Findings** (`#inbox/findings`; the top-level Improve page until 2026-12-20, `#improve` and
-    `#improve/<finding key>` redirect there): four flip tiles (open proposals, filed, recurring themes, people's hours a
-    month), then what keeps coming back in 30 or 90 days, biggest wins first. The Knowledge Overview has a
+    `#improve/<finding key>` redirect there): the sub-tabs with their counts (the four summary tiles above them were
+    removed on 2026-12-30, owner: they told nothing), then what keeps coming back in 30 or 90 days, biggest wins first. The Knowledge Overview has a
     "Recurring themes" tile that opens it.
     - Playbooks by people's hours a month: tasks a month times the playbook's `manualMinutes`, how long a person
       takes by hand. Then tags that came back at least twice.
@@ -4854,7 +5533,7 @@ dashboard is served from the same port.
       there, its nodes with their state from the NodeTuningStates (kernel, agent, what it holds, last sample, fault),
       the scopes of Alert and Subnet Operator, and the hosts whose alerts carry its name as `cluster` or `monitor`
       label. `#fleet/cluster/<name>` lists all of that.
-    - All of it is joined from what the sources last read and the findings in `state.db`: nothing is read for the
+    - All of it is joined from what the sources last read and the findings in the store: nothing is read for the
       page, same sign-in as the rest, a source that is off adds nothing.
   - **Pollers**: every component that talks to a service by code, without the model, and what it saved today (§11.1).
 - Every response carries `X-Robots-Tag: noindex`, and `/robots.txt` disallows everything. The UI is served with a
@@ -4862,7 +5541,7 @@ dashboard is served from the same port.
 
 - **Agents tree**: the coordinator → epics → task agents, with each agent's state (§5.5); a click opens the task.
 - **Recurring work** (§5.11): tag cloud of repeated themes, ranked wins, proposals.
-- **Storage by data**: size of every table of `state.db` and the files on the volume, per workspace, growth a day.
+- **Storage by data**: size of every table of the store and the files on the volume, per workspace, growth a day.
 - **Settings** is a top-level view next to Inbox, Day and Fleet (owner request 2026-12-05). It has two parts:
   - **Operators**: one switch per `Source` and for the Slack intake, with what turning it off changes (§5.11.2);
   - **Resources**, below.
@@ -4892,10 +5571,10 @@ panel, but minimal, with only the most important numbers and a few small interac
 - **Inbox top.** At most five big numbers that answer "is everything OK?": Needs you (by kind, the oldest), Model spend today
   against the daily budget (a 14-day sparkline, `spend.days` in `GET /api/fleet`), Pollers (owner 2026-12-20: the checks plain code made today
   over every feed and wait, items read, $0 and no model call; by poller on hover, a part opens its poller page), Sources
-  (flowing of all), Jobs (every task not done, by state). Knowledge questions count under Needs you; learned per day
+  (flowing of all), Tasks (every task not done, by state). Knowledge questions count under Needs you; learned per day
   (`perDay` in `GET /api/knowledge/learned`) is the Knowledge page's chart. On Sources every feed a poller reads carries
   "poller · N checks · $0". Each has one line of context (a mark and words) and one small chart: hover or keyboard
-  focus shows the exact numbers, a click on a part filters (Sources opens filtered; Jobs filters the list) or opens the
+  focus shows the exact numbers, a click on a part filters (Sources opens filtered; Tasks filters the list) or opens the
   page; the whole tile opens its page.
 - **Needs you tab** (owner 2026-12-21: the big block on top filled the screen). The first tab of the Inbox, "Needs you N",
   amber with its count while anything waits; `#inbox` opens it then, Overview otherwise (`#inbox/needs`, `#inbox/overview`;
@@ -4947,7 +5626,7 @@ panel, but minimal, with only the most important numbers and a few small interac
   follows the "Dusk Overview" design: a mid-grey page (#474C52), tiles and cards one surface step lighter (#50555B)
   without borders, warm off-white ink (#FBF9F5, 7:1 or more on both), 44 px numbers with one line of context, 16 px
   gaps, the Inbox body in two columns (1.2 : 1).
-- **Flip cards.** Every big-number tile (Inbox: Needs you, Model spend, Pollers, Sources, Jobs; Knowledge: Services,
+- **Flip cards.** Every big-number tile (Inbox: Needs you, Model spend, Pollers, Sources, Tasks; Knowledge: Services,
   Learned, To review) and every Fleet card has a front (the number, a tiny line) and a back: a chart of the last 7 or
   30 days (or 24 hours where only that is kept) with exact numbers on hover and the arrow keys, the breakdown, the top
   three with links, and "Open →" (the link that used to cover the tile; "N need you →" for Needs you). A click or tap on
@@ -4991,9 +5670,9 @@ Settings       #settings         Setup:  Where does work come from? (Intake swit
 **After:**
 
 ```
-Inbox          #inbox            a header row on top: "N need you →" (or "All clear") and thin bars Spend · Sources · Jobs
+Inbox          #inbox            a header row on top: "N need you →" (or "All clear") and thin bars Spend · Sources · Tasks
                                  Needs you · Decisions · Today · All tasks (tasks stay a tab: there is no Tasks page)
-Connections    #connections      one card per system; All sign-ins, What dop reads, Found on this machine · + Connect a system
+Connections    #connections      two tabs (2026-12-30): Connected (a row per system) · Add (this machine, then every system)
                                  Systems: one card per outside system, its sign-in and what dop uses it for
 Fleet          #fleet            unchanged (2026-12-26: folded into Settings → Infrastructure, see below)
 Knowledge      #knowledge        unchanged
@@ -5014,10 +5693,10 @@ All tasks tab. Fleet, Knowledge and Improve keep their order behind Sources: the
 Operators link "Findings (N) →" to `#fleet/findings?group=<its group>`. Each operator tile's icon is its "Dashboard" button (owner 2026-12-23, as the old Fleet cards had it): dop's own page of the operator, `#op/<type>/<name>`; dop's own tile opens Fleet → Overview; the rest of the tile opens its details. No dashboard address is set by hand. The menu is Inbox · Sources · Fleet · Knowledge · Settings. The TUI never had an
 Improve screen, so it is unchanged.
 **2026-12-26 (owner):** Findings moved from Fleet to the Inbox, a tab **Findings (N)** (N: the open findings,
-as By problem counts them; since 2026-12-29 the tabs are Needs you · Findings · Jobs), laid out as the other Inbox tabs with the chat on the right.
+as By problem counts them; since 2026-12-29 the tabs are Needs you · Findings · Tasks), laid out as the other Inbox tabs with the chat on the right.
 The page is in sub-tabs (`?view=`, never a path part, since a finding key may be any word): Proposals (default: By
 problem, the open findings, bulk, Muted), Filed (`?view=filed`), Resolved alerts (`?view=resolved`), Recipes and tags
-(`?view=recipes`); the four tiles stay above them. `#inbox/findings/<key>` opens the sub-tab that holds that finding,
+(`?view=recipes`); no summary tiles above them (removed 2026-12-30). `#inbox/findings/<key>` opens the sub-tab that holds that finding,
 marked; a theme key that is no finding opens Proposals filtered by its tag (`?tag=theme:…`); a key that is gone says
 "This finding is no longer open". Fleet has no Findings tab now: `#fleet/findings[/<key>][?…]`, `#improve[/<key>][?…]`
 and `#knowledge/patterns[…]` land on `#inbox/findings[/<key>][?…]`, the query kept. Needs you keeps the Fleet
@@ -5044,7 +5723,7 @@ Clouds · Needs attention**; All has the cloud accounts as places too; the chip 
 (`history.replaceState`, the rest of the query kept). `#settings/infrastructure/clouds[?…]` and `#fleet/clouds` land on
 `#settings/infrastructure/servers?…&kind=cloud` (replace, query kept). The adds are in the page head (the Settings
 "+ Add" is contextual, a map per item: `SET_ADD`): **+ Add server**, **+ Add cluster**, and on Clouds **+ Add cloud
-account** (Connections → All sign-ins → Cloud). Health & build, Workers, Pollers, Hyperhands, Devices & sessions,
+account** (Connections → Every sign-in → Cloud). Health & build, Workers, Pollers, Hyperhands, Devices & sessions,
 Spend & budget and Estimates have no add; the other items keep `#config/new`.
 
 - **Access and its check.** Each row's Access cell ends with the credential check the place rests on, from
@@ -5103,6 +5782,19 @@ Spend & budget and Estimates have no add; the other items keep `#config/new`.
 > (`#sources/discover` → Found on this machine, `#sources/systems?view=checks` → All sign-ins → Checks,
 > `#sources/systems?view=list` → All sign-ins → Stored by dop, `#sources/systems` → All systems, the rest → What dop
 > reads).
+>
+> 2026-12-30 (owner: prototype A): **two tabs**. **Connected** (`#connections`): one list, one row per system, problems
+> first; a row has its state, its sign-ins with their checks, tags of what dop takes from it (Tickets, Alerts, Findings,
+> Docs, Knowledge base, Skills, Tools) and, for a code host, its repositories. Opened in place a row holds what the
+> system's page had in tabs (Sign-ins with Test, Rotate, Edit, Remove, the fix first when failing; What dop takes from
+> it with Run now and Turn off; Tools for agents; Check history; Advanced) and its repositories (roles, Edit, Remove, Add
+> repositories, the knowledge-base sync card with Read now). Filters `?f=look|reads|code|tools`; `?open=<system>&part=`.
+> **Every sign-in (audit)** (`#connections/audit[/stored|keys|cloud|models|unused|checks]`) is All sign-ins with its
+> Checks; **How each is read (pollers)** (`#connections/pollers[/<id>]`) is the Pollers page. **Add**
+> (`#connections/add`): Suggested from this machine (Found on this machine), then the catalogue with search; the form is
+> `#connections/add/<system>`. Old addresses land with their query: `/systems`, `/sign-ins[/…]`, `/reads[/sources]`,
+> `/reads/pollers[/…]`, `/repositories[?host=]`, `/found`, `/<system>[/<tab>]`, `#connect[/…]`. The "Sources" page
+> described below is Connected → Tickets & alerts now; its cards by connection are the rows of Connected.
 
 **Sources** (`#sources`), built from `GET /api/pollers?range=24h`, `GET /api/settings/operators`, `GET /api/services`
 and the resources; nothing new is read for the page.
@@ -5119,14 +5811,14 @@ and the resources; nothing new is read for the page.
   Sources has no bar of them and no filter (owner 2026-12-22): the page is Systems, then one folded line "Last 24 h:
   N items read · N checks · N handed on · [n of N feeds failing ·] n of N feeds silent · N failed — Details ▸" with
   the chart and the six tiles inside; above Systems only a failing operator is named (see Settings → Infrastructure → Operators). No jobs
-  line and no Workers link: the jobs are in Inbox → Jobs, the workers in Settings → Infrastructure → Workers.
+  line and no Workers link: the tasks are in Inbox → Tasks, the workers in Settings → Infrastructure → Workers.
 - **Systems: Cards | List | Checks** (owner 2026-12-22; Checks 2026-12-26): the only place for connections; Settings → Infrastructure has no
   Connections item, and `#settings/infrastructure/connections` (and the older `#settings/connections`) lands on
   `#sources/systems?view=list`. **List** is every stored connection as a table: name, kind, address, what it signs in
   with, status, last check, used by, and Edit (its page: replace the credential, try a query, Test, Delete), Test and
   Delete in the row, through the same calls (`/api/connections/save`, `/test`, `/delete`); connections copied
   without their secret follow (a new one: + Add → A system or a connection). A connection's page goes back
-  to the List. The secrets themselves stay in Connections → All sign-ins (Sign-ins until 2026-12-26;
+  to the List. The secrets themselves stay in Connections → Every sign-in (Sign-ins until 2026-12-26;
   `#settings/access/sign-ins[/…][?…]` lands on `#settings/access/credentials[/…][?…]`); a card links to each
   Credential it uses ("Credential: <name>").
 - **Checks** (`#sources/systems?view=checks`; on Health & build until 2026-12-26, owner: Health is about dop itself):
@@ -5190,7 +5882,7 @@ and the resources; nothing new is read for the page.
 ### 11.1 Pollers: the token economy of plain code (owner request 2026-12-18)
 
 The architecture saves tokens by letting code talk to services through their APIs, and handing the model only what
-needs judgement. The **Pollers** page (`#connections/reads/pollers`, the Pollers tab of Connections → What dop reads
+needs judgement. The **Pollers** page (`#connections/pollers`, How each is read in Connections → Connected since 2026-12-30; the Pollers tab of Connections → What dop reads
 since 2026-12-29; `#pollers` and `#settings/infrastructure/pollers` land there; `GET /api/pollers`) shows each such
 component, so the saving can be seen and a component that stopped can be found. Each row of What dop reads shows its
 poller's last look, next look and today's errors, with Turn off / Turn on.
@@ -5234,9 +5926,9 @@ poller's last look, next look and today's errors, with Turn off / Turn on.
     (condition met, can no longer hold, gave up, probe failed, cancelled) and the last thing the probe said. Fleet
     shows one line with the number waiting and a link here.
   - **Storage**: `poller_hour` (counters per component and hour, kept 7 days) and `poller_run` (the last 50 runs of
-    each component, a ring trimmed on insert) in `state.db`, state migration 12, self-contained like 10. Both are
+    each component, a ring trimmed on insert) in the store. Both are
     written in the same transaction as `poller_day`, so a restart loses nothing.
-- **Counters** are kept per component and UTC day in `state.db` (`poller_day`, state migration 10, kept 90 days), so a
+- **Counters** are kept per component and UTC day in the store (`poller_day`, kept 90 days), so a
   restart keeps today's numbers.
 - **A new component** (an Alertmanager source, say) calls `register` once (name, service, type, interval, link to its
   settings, estimate keys, a state function) and `report` after every run (`ok`, `error`, `read`, `byCode`,
@@ -5257,7 +5949,7 @@ Core (API, dashboard, the operator loop, model calls, chat, the database) stays 
   - `intakes`: the Jira, Linear and Gitea intakes and their comment readers. Core keeps the comment cursor and sends
     with each heartbeat which tickets to read and since when.
   - `sources`: Alertmanagers core asks (pull) and the operators in the cluster (SKT, Alert, Subnet Operator), listed
-    with the pod's own service account. SKT sources with `machines: true` stay in core (their reports are in state.db).
+    with the pod's own service account. SKT sources with `machines: true` stay in core (their reports are in the store).
   - `checks`: the looks of the waits (§5.12: CI checks, ticket status, HTTP, DNS). Core keeps the wait state, the
     deadlines, the refusals (kill switch), the probe quota and the wake-ups; with each heartbeat a pod gets only the
     waits that are due now, each handed to it for three heartbeats (no other pod gets it meanwhile, and only that pod
@@ -5272,8 +5964,8 @@ Core (API, dashboard, the operator loop, model calls, chat, the database) stays 
     token as on its own path. The address Alertmanagers reach is not the address people sign in at.
   - **Stay in core**, and why: the Slack filter (Socket Mode is pushed, and it calls the model and decides routing:
     a pod would only move a socket); credential checks (they mint and revoke with every root secret, which a pod would
-    then hold); the flow scan (SQL over state.db); credential delivery (writes credentials into Kubernetes Secrets);
-    the state of the waits (in state.db; only their looks move to `checks`).
+    then hold); the flow scan (over the store's tables); credential delivery (writes credentials into Kubernetes Secrets);
+    the state of the waits (in the store; only their looks move to `checks`).
 - **Assignment.** `DOP_POLLERS=inline|external` on core (default inline: one container, nothing changes). With
   external, a poller says hello with a heartbeat (`POST /api/internal/pollers/beat`, every 15 s) and the answer is its
   assignment: the intakes and sources of its groups (or `--only` ids), their settings, and the sign-in of exactly
@@ -5288,9 +5980,10 @@ Core (API, dashboard, the operator loop, model calls, chat, the database) stays 
   A pod may push only for what it runs now; everything is checked and capped again in core (tickets and comments
   5 000, objects 20 000, alerts through the same parser as a read of core). Retries with backoff (0.5 s to 15 s, 5 tries);
   a refused token ends the process.
-- **Poller tokens** are a kind of their own (`poller-tokens.json`, `api token add-poller <name> [--groups a,b]
-  [--receiver]`, or core's `DOP_POLLER_TOKENS_DIR` with one file per deployment: `intakes`, `sources`, `receiver`,
-  made 0600 when missing; `DOP_POLLER_TOKEN_FILE`: one token for all). They open only `/api/internal/…`: never a
+- **Poller tokens** are a kind of their own (`poller-tokens.json`, `api token add-poller <name> --groups a,b
+  [--receiver]`, `--receiver --no-pollers` for the receiver, or `--all-groups` asked for by name; or core's
+  `DOP_POLLER_TOKENS_DIR` with one file per deployment: `intakes`, `sources`, `receiver`, made 0600 when missing;
+  `DOP_POLLER_TOKEN_FILE`: one token for all, a laptop only, warned about by `serve` and `dop doctor`). They open only `/api/internal/…`: never a
   sign-in, a task, an approval or a config change; a person's token does not open the internal API. Role
   `group:<g>` limits the groups; `receiver` only forwards webhooks. `DOP_POLLER_TOKENS_DIR` has a fourth file, `checks`. Secrets reach a pod only in its assignment, are
   kept in memory, and every error text passes a redactor that knows them.
@@ -5443,7 +6136,7 @@ a filed ticket stays in its tracker.
 
 ### 11.3a Menus: one place each (owner 2026-12-29, the menu audit's proposals 1–5)
 
-- **One connect flow.** `#connect` (Connect a system) is the only form: a system that signs in with a stored token
+- **One connect flow.** Connections → Add (`#connections/add`; `#connect` until 2026-12-30, which lands there) is the only form: a system that signs in with a stored token
   (GitHub, GitLab, Bitbucket, Gitea, SSH, Jira, Linear, Slack, Alertmanager) takes a new one in its step 1 (**A new
   sign-in**: the token is stored as a connection first, then the bundle signs in with it). Every system is an equal
   card on that one page (owner 2026-12-29), under the
@@ -5482,7 +6175,7 @@ app. `GET /api/me/prefs` gives `{ global, profile, stored }`; `PUT /api/me/prefs
 local no-sign-in mode; API tokens, MCP tokens and seats get 403.
 
 - **Keys** (core `prefs.ts`, each with its own check, never free text). Global: `theme`, `bg`, `chatPanel` (beside the
-  page or a drawer), `chatFolded` (the chat beside the Inbox and a job's page folded to a rail), `tui.numbers`, `tui.start`, `tui.ascii`. Per profile: the ranges of Today, Improve,
+  page or a drawer), `chatFolded` (the chat beside the Inbox and a task's page folded to a rail), `tui.numbers`, `tui.start`, `tui.ascii`. Per profile: the ranges of Today, Improve,
   Usage and Pollers, the knowledge map's layers, the task state filter, Our development and Connections open or
   folded, the Connections and feeds filters, and sections folded by hand. The global scope holds nothing that names
   a profile's things, because two client profiles may have a person of the same name.
@@ -5580,7 +6273,7 @@ production[] }` (`?subjects=1` adds every place with its environment and where i
 - `dop admin doctor` checks the install before the first run.
   - Each check is one line, ok, warn or fail, with the command that fixes it. It exits 1 when anything fails.
   - **What it checks (built in M7):**
-    - Node with SQLite, the resources, and whether the folder differs from config.db;
+    - Node, the store, the resources, and whether the folder differs from what is saved;
     - the state's audit chain and who can sign in;
     - the Claude route and its credential (names only, never values) and the keychain items the credentials need;
     - which operators are on, Docker for workers, and the policy's autonomy.
@@ -5618,9 +6311,9 @@ production[] }` (`?subjects=1` adds every place with its environment and where i
 - ~~Q5. Internal tool or product~~: answered 2026-12-04. It is first for the owner's own work. A product may follow later.
 - Q6. Which ticket types do you get most often? This decides the first three playbooks.
 - ~~Q7~~: answered 2026-12-04. **TypeScript**.
-- ~~Q13~~: answered 2026-12-04. **All operator state in SQLite inside core**, one file per workspace; PostgreSQL in Kubernetes; a shared dedup store optional for teams (§5.7).
+- ~~Q13~~: answered 2026-12-04. All operator state in SQLite inside core; replaced 2026-12-30 by **dop's own store**, embedded or a cluster; a shared dedup store optional for teams (§5.7).
 - ~~Q12~~: answered 2026-12-04. Root secrets **only in the OS keychain**, since 2026-12-17 also the encrypted store (§9.1.5). Several jobs with different access and SSH keys → `Workspace` isolation (§9.1).
-- ~~Q11~~: answered 2026-12-04. Memory gets semantic search like kagent: **local embeddings**, SQLite + sqlite-vec locally, pgvector in Kubernetes (§5.6.1).
+- ~~Q11~~: answered 2026-12-04. Memory gets semantic search like kagent: **local embeddings**, in dop's store (§5.6.1).
 - ~~Q10~~: answered 2026-12-04. "Something like kagent": **our own YAML resource layer, Docker first, Kubernetes later** (§5.10).
 - Q9. The API group for the CRDs (`dop.hypersurgery.dev/v1alpha1` is a placeholder until then).
 - Status 2026-12-04: specification and a visual concept (`demo/dashboard`, live at https://hypersurgery.dev/dop/dashboard/). Implementation of v0.1 has started: see [IMPL-v0.1.md](IMPL-v0.1.md).

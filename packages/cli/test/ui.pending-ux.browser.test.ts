@@ -78,7 +78,7 @@ describe.runIf(!!PW)('settings changes that wait for approval, in the browser', 
         }));
         await page.route('**/api/config/proposals', (r) => r.fulfill({ json: pending ? [PROPOSAL] : [] }));
         await page.route('**/api/operators/catalog', (r) => r.fulfill({ json: CATALOG(pending) }));
-        await page.route('**/api/tasks', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: TASKS }) : r.continue()));
+        await page.route(/\/api\/tasks(\?view=list)?$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ json: TASKS }) : r.continue()));
         await page.route(/\/api\/settings\/proposals\/\d+\/(approve|reject)$/, async (r) => {
           posted.push(`${new URL(r.request().url()).pathname} ${r.request().postData() ?? ''}`);
           pending = false;
@@ -102,7 +102,7 @@ describe.runIf(!!PW)('settings changes that wait for approval, in the browser', 
           }
         }
         expect(await page.textContent('[data-itab=needs]')).toBe('Needs you2');
-        expect(await page.textContent('[data-itab=jobs]')).toBe('Jobs');
+        expect(await page.textContent('[data-itab=tasks]')).toBe('Tasks');
         expect(await page.getAttribute('[data-needs-top]', 'aria-label')).toBe('Needs you (2)');
         expect(await page.getAttribute('[data-needs-top] [data-inbox-security]', 'data-inbox-security')).toBe('1');
         // the security list follows below the rows (Overview is gone)
@@ -184,7 +184,7 @@ describe.runIf(!!PW)('settings changes that wait for approval, in the browser', 
         pending = false;
         await page.goto(`${w.url}/#settings/infrastructure/servers`);
         await page.goto(`${w.url}/#inbox`);
-        await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+        await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
         expect(await page.$('[data-itab=needs] [data-need-count]')).toBeNull();
         await page.goto(`${w.url}/#inbox/needs`);
         await page.waitForSelector('[data-needs-top][data-n="0"]');

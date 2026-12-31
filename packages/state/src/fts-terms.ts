@@ -1,14 +1,14 @@
 /**
- * SQLite FTS5's tokenizer `porter unicode61 remove_diacritics 2` (the one of state.db's FTS5 tables) without SQLite:
+ * SQLite FTS5's tokenizer `porter unicode61 remove_diacritics 2` without SQLite:
  * the record mode (ADR 0001 §2.3) indexes facts and chunks in the store by the same terms FTS5 makes, so a search ranks
  * as it did in SQLite (the store scores `terms` with FTS5's BM25).
  *
- * - unicode61: a table read from SQLite itself (scripts/fts-table.mjs → fts-table.ts): for every code point, a separator,
+ * - unicode61: a table read from SQLite itself (fts-table.ts): for every code point, a separator,
  *   a character kept as it is, or what it folds to (lower case, diacritics removed);
  * - porter: FTS5's own Porter stemmer (fts5_tokenize.c), on the token's UTF-8 bytes; tokens shorter than 3 or longer
  *   than 64 bytes are kept as they are, and a byte other than a e i o u (y) is a consonant, as there.
  *
- * test/fts-terms.test.ts compares both with SQLite's FTS5 on a corpus of real texts.
+ * test/fts-terms.test.ts compares both with what SQLite's FTS5 gave for real words and texts.
  */
 import { FTS_RUNS } from './fts-table.js';
 import { searchWords } from './knowledge.js';
@@ -173,5 +173,5 @@ export function porter(token: string): string {
 /** Every term of a text in order, repeats kept: what FTS5 indexes for it. */
 export function ftsTerms(text: string): string[] { return unicode61(text).map(porter); }
 
-/** The terms of a search: those of each word SQLite is asked (a word of two terms gives both), as FtsTerms.query. */
+/** The terms of a search: those of each word SQLite is asked (a word of two terms gives both). */
 export function ftsQueryTerms(text: string): string[] { return searchWords(text).flatMap((w) => ftsTerms(w)); }

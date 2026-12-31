@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { decideSettingsChange } from '@devops-operator/policy';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, Operator, ScriptedModel, SourceReader, alertDashboard, keyArea, makeSettingsChange, operatorDashboard, planSettings, settingsChangesManifest,
   settingsView, soloState, specDiff, sktDashboard, subnetDashboard, type Lists, type Machine,
@@ -101,7 +101,7 @@ describe('the dashboards are made only of what the objects say', () => {
     cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
     writeFileSync(join(dir, 'sources.yaml'), '---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: nets, workspace: acme }\nspec: { type: subnet, inCluster: true }\n');
     const cat = loadCatalogue(dir);
-    const r = new SourceReader({ store: new SqliteStateStore(':memory:'), workspace: 'acme', catalogue: () => cat, kube: fakeOperatorCluster(operatorObjects(NOW)).kube });
+    const r = new SourceReader({ store: memState(), workspace: 'acme', catalogue: () => cat, kube: fakeOperatorCluster(operatorObjects(NOW)).kube });
     await r.tick();
     const got = r.objects('nets')!;
     expect(Object.keys(got.lists).sort()).toEqual(['networks', 'networkscopes', 'subnetclaims', 'subnets']);
@@ -120,7 +120,7 @@ describe('settings: shown as they are, changed only through an approved cluster 
     expect(cat.invalid).toEqual([]);
     const objects = operatorObjects(NOW);
     const c = fakeOperatorCluster(objects);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {} }), workspace: 'acme', owner: 'test', reads: { kube: c.kube } });
     const listed = { at: NOW, lists: objects as Lists };
     return { cat, store, op, listed, objects, ...c };
@@ -234,7 +234,7 @@ describe('the API of the dashboards', () => {
     cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
     writeFileSync(join(dir, 'sources.yaml'), ['kernel: skt', 'rules: alert', 'nets: subnet'].map((x) => { const [n, t] = x.split(': '); return `---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: ${n}, workspace: acme }\nspec: { type: ${t}, inCluster: true }\n`; }).join(''));
     const cat = loadCatalogue(dir);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const c = fakeOperatorCluster(operatorObjects(NOW));
     const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {} }), workspace: 'acme', owner: 't' });
     const sources = new SourceReader({ store, workspace: 'acme', catalogue: () => cat, kube: c.kube });

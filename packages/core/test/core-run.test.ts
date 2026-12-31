@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, WorkerPool, type Broker } from '../src/index.js';
 import { ShellDocker } from './shell-docker.js';
 
@@ -58,8 +59,8 @@ function catalogue(autonomy: 'auto' | 'dry-run' = 'auto'): Catalogue {
   return cat;
 }
 
-function setup(o: { autonomy?: 'auto' | 'dry-run'; store?: SqliteStateStore; applyOut?: string; applyCode?: number } = {}) {
-  const store = o.store ?? new SqliteStateStore(':memory:');
+function setup(o: { autonomy?: 'auto' | 'dry-run'; store?: RecordStateStore; applyOut?: string; applyCode?: number } = {}) {
+  const store = o.store ?? memState();
   const ran: string[] = [];
   const docker: ShellDocker = new ShellDocker((argv) => {
     ran.push(argv.join(' '));

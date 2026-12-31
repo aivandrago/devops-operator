@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type Finding } from '@devops-operator/state';
+import { type Finding } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, FindingMutes, Operator, ScriptedModel, findingGroups, findingRule, inboxRank, type Runner } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -93,7 +94,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 describe('GET /api/findings/groups', () => {
   it('groups the open findings that are not muted; hosts, order=inbox and limit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-fg-'));
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const cat = loadCatalogue(EXAMPLES);
     const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
     const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }), costUsd: 0 }), workspace: 'acme', runner, owner: 'fg-test' });

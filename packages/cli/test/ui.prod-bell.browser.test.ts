@@ -285,7 +285,7 @@ describe.runIf(!!PW)('the production bell in the browser', () => {
     expect(tabN).toBeGreaterThanOrEqual(1);
     expect(await page.textContent('nav a[href="#inbox"] .n')).toBe(String(tabN));
     expect(await page.getAttribute('[data-needs-top]', 'data-n')).toBe(String(tabN));
-    await page.goto(`${w.url}/#inbox/jobs`);
+    await page.goto(`${w.url}/#inbox/tasks`);
     await page.waitForSelector('[data-istrip] [data-need-go].bad');
     await page.waitForSelector('[data-kpi=needs] [data-prod-tile]', { state: 'attached' });
     expect(await page.textContent('[data-kpi=needs] [data-prod-tile]')).toMatch(/^Production: 3 problems/);

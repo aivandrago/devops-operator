@@ -34,7 +34,7 @@ import { recordUsage } from './usage.js';
 interface Lookup { fact(id: number): Fact | undefined; learned(id: number): LearnedItem | undefined }
 
 /** At most this much for one Fill all run (drafts and the duplicate pass together). */
-export const FILL_RUN_USD = 0.2;
+export const FILL_RUN_USD = 0.4;
 /** A model group below this is not shown. */
 const GROUP_MIN = 0.6;
 const MAX_SCOPE = 40;
@@ -383,6 +383,9 @@ export class Reviewer {
    * The model's pass over the facts, a part of the tree at a time, only for parts that changed since its last look.
    * Its groups are kept (as drafts `G:…`) until a person decides or an item changes.
    */
+  /** The cap of one model call here: the learn step's `usdPerItem`. */
+  perCallUsd(): number { return this.o.learner.settings().usdPerItem; }
+
   async dedupe(by: string, capUsd = FILL_RUN_USD, o: { what?: 'learn' | 'vacuum'; blocked?: () => string | undefined } = {}): Promise<{ scopes: number; groups: number; spent: number; stopped?: string }> {
     const tree = this.tree();
     const s = this.o.learner.settings();

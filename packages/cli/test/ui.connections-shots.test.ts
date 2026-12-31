@@ -14,7 +14,7 @@ const SHOTS = process.env.DOP_SHOTS;
 const PREFIX = process.env.DOP_SHOT_PREFIX ?? '';
 const PAGES: [string, string][] = [
   ['sources', '#sources'], ['credentials', '#settings/access/credentials'], ['tools', '#settings/ai/tools'],
-  ['connections', '#settings/ai/connections'], ['found', '#sources/discover'], ['connect-github', '#connect/github'],
+  ['connections', '#settings/ai/connections'], ['found', '#sources/discover'], ['connect-github', '#connections/add/github'],
   ['agent-fixer', '#settings/ai/agents/fixer'], ['systems', '#connections'], ['github', '#connections/github'],
 ];
 

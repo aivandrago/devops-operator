@@ -47,7 +47,7 @@ const SIGN_IN: Record<SignInKind, { label: string; cli?: string; connect: string
   gcloud: { label: 'Google Cloud', cli: 'gcloud', connect: '#connections/sign-ins/cloud' },
 };
 /** Credential types an agent's worker may hold (refs.ts CORE_ONLY are held by core only). */
-const CORE_ONLY = new Set(['atlassian-token', 'slack-bot', 'anthropic-api', 'linear-token', 'gitea-token', 'alertmanager-auth', 'db-login', 'monitoring-auth', 'model-api']);
+const CORE_ONLY = new Set(['atlassian-token', 'slack-bot', 'anthropic-api', 'linear-token', 'gitea-token', 'alertmanager-auth', 'db-login', 'monitoring-auth', 'model-api', 'datadog-auth']);
 /** Server types whose tools run in the agent's worker: the worker needs the server's credential among the agent's. */
 const IN_WORKER = new Set<ToolServer['spec']['type']>(['cli', 'mcp-stdio']);
 /** Credential types whose `repositories` core narrows for a grant (the GitHub App token, the gitea tools). */
@@ -113,7 +113,7 @@ export function describeServer(name: string, spec: ToolServer['spec']): { title:
     case 'gitea': return { title: 'Gitea', line: 'Gitea: read repositories, pull requests, issues and CI runs and their logs' };
     case 'monitoring': return { title: 'Monitoring', line: 'Monitoring: PromQL, LogQL and Grafana reads' };
     case 'ssh': return { title: 'SSH', line: `SSH: commands on ${spec.ssh?.hosts.length ?? 0} ${spec.ssh?.hosts.length === 1 ? 'server' : 'servers'}, each with its tier` };
-    case 'postgres': case 'mysql': case 'sqlite': return { title: 'Database', line: `Database (${spec.type}): SQL reads; changes after approval` };
+    case 'postgres': case 'mysql': return { title: 'Database', line: `Database (${spec.type}): SQL reads; changes after approval` };
     case 'a2a': return { title: 'Another agent', line: 'Another agent (A2A): ask it questions' };
     case 'mcp-http': case 'mcp-stdio': {
       if (signInKind(spec) === 'github') return { title: 'GitHub (MCP)', line: 'GitHub MCP: read pull requests, issues and CI runs' };

@@ -17,12 +17,17 @@ import { parseBitbucketRoot } from './minters.js';
 import { KnowledgeTree, repoKey } from './knowledge.js';
 import type { PollerSink } from './pollers.js';
 import { teamChunks, teamPrefixes, teamRepos } from './team-repos.js';
+import { githubCache, githubKbHost } from './github-kb.js';
 
 export type RepoSpec = NonNullable<Service['spec']['repos']>[number];
 export type DocsFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** One file of a repository listing. `sha` is the blob id when the host has one (Gitea, GitHub). */
-export interface DocsFile { path: string; sha?: string; size: number }
+export interface DocsFile {
+  path: string; sha?: string; size: number;
+  /** The old path, when the host itself reported the file as renamed (GitHub's compare API). */
+  from?: string;
+}
 
 /** What the import needs from a code host. Read only. */
 export interface DocsHost {
@@ -344,11 +349,21 @@ export class DocsSync {
   }
 }
 
-/** The code host of a Service repository, signed in with the profile's connection of its Credential. */
-export function docsHostFor(c: { gitea(credential: string, usedFor: string): { url: string; token: string; repositories: string[] }; forAgent(credential: string, usedFor: string): { value: string } }, fetchLike?: DocsFetch): DocsHostFor {
+/**
+ * The code host of a Service repository or a knowledge base, signed in with the profile's connection of its
+ * Credential. GitHub, when the connections can sign in for one repository (`githubToken`: a token, or a GitHub App's
+ * read-only installation token), is read with ETags and the compare API (github-kb.ts); the cache lives as long as
+ * this function.
+ */
+export function docsHostFor(c: { gitea(credential: string, usedFor: string): { url: string; token: string; repositories: string[] }; forAgent(credential: string, usedFor: string): { value: string }; githubToken?(credential: string, repo: string, usedFor: string): Promise<string> }, fetchLike?: DocsFetch): DocsHostFor {
+  const cache = githubCache();
   return (spec) => {
     const usedFor = `docs import of ${spec.repo}`;
     if (spec.host === 'gitea') return giteaDocs(c.gitea(spec.credential, usedFor), fetchLike);
+    if (spec.host === 'github' && c.githubToken) {
+      const token = c.githubToken.bind(c);
+      return githubKbHost({ token: () => token(spec.credential, spec.repo, usedFor), key: spec.credential, cache, ...(fetchLike ? { fetch: fetchLike } : {}) });
+    }
     if (spec.host === 'github') return githubDocs(c.forAgent(spec.credential, usedFor).value, fetchLike);
     return bitbucketDocs(c.forAgent(spec.credential, usedFor).value, fetchLike);
   };

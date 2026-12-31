@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, Operator, ProfileManager, ScriptedModel, Settings, configTier, parseTwoPerson, stepAt, totp, twoPersonRule, type ConnectionService, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -26,8 +26,8 @@ const script: Script = {
 function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-two-'));
   cpSync(EXAMPLES, dir, { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'Plan: 0 to add, 1 to change, 0 to destroy.', stderr: '', truncated: false, timedOut: false, ms: 1 });
   let op: Operator | undefined;
   const settings = new Settings({
@@ -114,8 +114,8 @@ describe('the rule off: core', () => {
   it('a W1 profile proposal: its author approves it without the role', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-two-p-'));
     cpSync(EXAMPLES, join(dir, 'agents'), { recursive: true });
-    const store = new SqliteStateStore(':memory:');
-    const config = new ConfigStore(':memory:');
+    const store = memState();
+    const config = memConfig();
     const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(join(dir, 'agents'), { overrides }), apply: () => undefined });
     const m = new ProfileManager({
       dataRoot: join(dir, 'data'), folderNames: () => ['acme'],

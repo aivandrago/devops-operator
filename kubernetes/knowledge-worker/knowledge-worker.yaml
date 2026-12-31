@@ -1,0 +1,66 @@
+# The knowledge worker's pod: the same image as core, no database, no volume claim, its own token (Secret
+# dop-knowledge-worker), its own service account (no Kubernetes API) and its own NetworkPolicy.
+apiVersion: v1
+kind: Service
+metadata: { name: dop-core-internal-knowledge, namespace: hypersurgery }
+spec:
+  type: ClusterIP
+  selector: { app: dop-core }
+  ports: [{ name: internal, port: 8771, targetPort: 8771 }]
+---
+# core's internal port: from the knowledge worker too
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-core-internal-from-knowledge-worker, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-core } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: dop-knowledge-worker } } }]
+      ports: [{ protocol: TCP, port: 8771 }]
+---
+# what the worker reaches: core's internal port, DNS, and the code host over HTTPS (any address: a code host may be
+# inside the cluster); it holds only a read-only sign-in for the assignment's repositories
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: dop-knowledge-worker, namespace: hypersurgery }
+spec:
+  podSelector: { matchLabels: { app: dop-knowledge-worker } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: dop-core } } }]
+      ports: [{ protocol: TCP, port: 8771 }]
+    - ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - ports: [{ protocol: TCP, port: 443 }]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: dop-knowledge-worker, namespace: hypersurgery }
+automountServiceAccountToken: false    # it never talks to the Kubernetes API
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dop-knowledge-worker, namespace: hypersurgery, labels: { app: dop-knowledge-worker } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: dop-knowledge-worker } }
+  template:
+    metadata: { labels: { app: dop-knowledge-worker, devops-operator/role: knowledge-worker } }
+    spec:
+      serviceAccountName: dop-knowledge-worker
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: worker
+          image: registry.example.com/dop/dop:latest   # the same image (and digest) as core
+          imagePullPolicy: IfNotPresent
+          args: ["server", "knowledge-worker", "--core", "http://dop-core-internal-knowledge:8771", "--token-file", "/op/token/token"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources: { requests: { cpu: 10m, memory: 64Mi }, limits: { cpu: 250m, memory: 192Mi } }
+          volumeMounts:
+            - { name: token, mountPath: /op/token, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: token, secret: { secretName: dop-knowledge-worker, defaultMode: 0440 } }
+        - { name: tmp, emptyDir: { sizeLimit: 32Mi } }

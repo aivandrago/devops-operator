@@ -1,11 +1,11 @@
 /**
  * Connections (owner 2026-12-28): one menu item for every external
- * system, in a real browser against a real serve with its own profile (agent-tools-world.ts). One card per system; a
- * system's page in tabs (Sign-in, Reads, Tools, Checks, Advanced); exactly one add, + Connect a system, and every other
- * add opens the same flow; the flow offers the sign-in the system has already, also the live shape (a github-token from
- * the stored connection of the same name); the old addresses of Sources, Credentials, Tools and Connections land on
- * their new places; the views All systems, All sign-ins, What dop reads, Found on this machine; Settings search finds
- * it. Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> writes the previews (Haze 1440 and 390)
+ * system, in a real browser against a real serve with its own profile (agent-tools-world.ts). Since 2026-12-30 two
+ * tabs, Connected and Add (ui.connections-a.browser.test.ts has the rest): one row per system; a row opened in place
+ * has what the system's page had in tabs (Sign-ins, What dop takes from it, Tools for agents, Check history, Advanced);
+ * exactly one add, the Add tab, and every other add opens the same flow; the flow offers the sign-in the system has
+ * already, also the live shape (a github-token from the stored connection of the same name); the old addresses of
+ * Sources, Credentials, Tools and Connections land on their new places; Settings search finds it. Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> writes the previews (Haze 1440 and 390)
  * named connections-*.
  */
 import { createRequire } from 'node:module';
@@ -30,7 +30,7 @@ spec:
 `;
 
 describe.runIf(!!PW)('Connections', () => {
-  it('one card per system, its tabs, one add that opens the flow everywhere, the sign-in it has offered first, old addresses, views', async () => {
+  it('one row per system, its parts in place, one add that opens the flow everywhere, the sign-in it has offered first, old addresses', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await toolsWorld(EXTRA, { toolGrants: 'propose' });
     const b = await chromium.launch();
@@ -67,40 +67,39 @@ describe.runIf(!!PW)('Connections', () => {
       await page.waitForSelector('[data-cn-systems]');
       expect(await page.$$eval('.top nav a', (xs) => xs.map((x) => x.getAttribute('href')))).toEqual(['#inbox', '#connections', '#knowledge', '#settings']);
       expect(await page.getAttribute('.top nav a[href="#connections"]', 'class')).toContain('on');
-      // one card per system, never two of the same; GitHub has both sign-ins and all three of its tool servers
-      const ids = await page.$$eval('[data-cn-card]', (xs) => xs.map((x) => x.getAttribute('data-cn-card')));
+      // one row per system, never two of the same; GitHub has both sign-ins and all three of its tool servers
+      const ids = await page.$$eval('[data-cn-row]', (xs) => xs.map((x) => x.getAttribute('data-cn-row')));
       expect(new Set(ids).size).toBe(ids.length);
       expect(ids).toContain('github');
-      expect(await page.textContent('[data-cn-card="github"] [data-cn-line]')).toContain('2 sign-ins');
-      expect(await page.textContent('[data-cn-card="github"] [data-cn-line]')).toContain('tools for 1 agent');
-      // exactly one add on the page, and it is the flow
-      expect(await page.locator('main a.btn[href="#connect"]').count()).toBe(1);
-      expect(await page.textContent('[data-cn-head] [data-connect-open]')).toBe('+ Connect a system');
-      // the views: All systems is on
-      expect(await page.$$eval('[data-cn-view]', (xs) => xs.map((x) => `${x.getAttribute('data-cn-view')}:${x.getAttribute('aria-pressed')}`))).toEqual(['systems:true', 'sign-ins:false', 'reads:false', 'repositories:false', 'found:false']);
+      expect(await page.textContent('[data-cn-row="github"] [data-cn-line]')).toContain('2 sign-ins');
+      expect(await page.locator('[data-cn-row="github"] [data-cn-tag="Tools"]').count()).toBe(1);
+      // exactly one way to add on the page, the Add tab, and it is the flow (no + Add a system besides it, owner 2026-12-30)
+      expect(await page.locator('main a.btn[href="#connections/add"], [data-cn-head] [data-connect-open]').count()).toBe(0);
+      expect(await page.locator('main a[href="#connections/add"]').count()).toBe(1);
+      expect(await page.getAttribute('[data-cn-tab=add]', 'href')).toBe('#connections/add');
+      // the tabs and the views: Connected, By system
+      expect(await page.$$eval('[data-cn-tab]', (xs) => xs.map((x) => `${x.getAttribute('data-cn-tab')}:${x.classList.contains('on')}`))).toEqual(['connected:true', 'add:false']);
+      expect(await page.$$eval('[data-cn-view]', (xs) => xs.map((x) => `${x.getAttribute('data-cn-view')}:${x.getAttribute('aria-pressed')}`))).toEqual(['systems:true', 'audit:false']);
       await shot('connections-systems-1440-haze');
 
-      // a system's page, in tabs
-      await page.click('[data-cn-card="github"]');
-      await page.waitForSelector('[data-cn-system="github"]');
-      await page.waitForSelector('[data-cn-tabs]');
-      expect(await page.$$eval('[data-cn-tab]', (xs) => xs.map((x) => x.getAttribute('data-cn-tab')))).toEqual(['sign-in', 'reads', 'tools', 'checks', 'advanced']);
-      expect(await page.getAttribute('[data-cn-tab="sign-in"]', 'aria-selected')).toBe('true');
-      // Sign-in: every sign-in of it, how it gets its value, Test, Rotate, Edit, Remove
-      expect(await page.$$eval('[data-cn-signin]', (xs) => xs.map((x) => x.getAttribute('data-cn-signin')).sort())).toEqual(['gh-app', 'github']);
-      expect(await page.textContent('[data-cn-signin="github"] [data-cn-type]')).toContain('stored token');
-      expect(await page.textContent('[data-cn-signin="gh-app"] [data-cn-type]')).toContain('an app');
-      expect(await page.getAttribute('[data-cn-signin="github"] [data-cn-rotate]', 'href')).toBe('#connection/github');
-      expect(await page.locator('[data-cn-signin="github"] button[data-connection-test]').count()).toBe(1);
-      expect(await page.getAttribute('[data-cn-signin="gh-app"] [data-connection-edit]', 'href')).toBe('#connect/github?credential=gh-app');
+      // a row opened in place: its parts in the order of the system page's tabs
+      await page.click('[data-cn-head-row="github"]');
+      const gh = '[data-cn-body="github"]';
+      await page.waitForSelector(`${gh} [data-cn-part="advanced"]`);
+      expect(await page.$$eval(`${gh} [data-cn-part]`, (xs) => xs.map((x) => x.getAttribute('data-cn-part')))).toEqual(['sign-in', 'tools', 'repositories', 'checks', 'advanced']);
+      // Sign-ins: every sign-in of it, how it gets its value, Test, Rotate, Edit, Remove
+      expect(await page.$$eval(`${gh} [data-cn-signin]`, (xs) => xs.map((x) => x.getAttribute('data-cn-signin')).sort())).toEqual(['gh-app', 'github']);
+      expect(await page.textContent(`${gh} [data-cn-signin="github"] [data-cn-type]`)).toContain('stored token');
+      expect(await page.textContent(`${gh} [data-cn-signin="gh-app"] [data-cn-type]`)).toContain('an app');
+      expect(await page.getAttribute(`${gh} [data-cn-signin="github"] [data-cn-rotate]`, 'href')).toBe('#connection/github');
+      expect(await page.locator(`${gh} [data-cn-signin="github"] button[data-connection-test]`).count()).toBe(1);
+      expect(await page.getAttribute(`${gh} [data-cn-signin="gh-app"] [data-connection-edit]`, 'href')).toBe('#connections/add/github?credential=gh-app');
       await shot('connections-github-signin-1440-haze');
-      // Tools: each server, each agent at its level; a switch is the agent's Tools switch (more access: a proposal)
-      await page.click('[data-cn-tab="tools"]');
-      await page.waitForSelector('[data-cn-panel="tools"] [data-cn-tool="gh-tools"]');
+      // Tools for agents: each server, each agent at its level; a switch is the agent's Tools switch (more access: a proposal)
+      await page.waitForSelector(`${gh} [data-cn-part="tools"] [data-cn-tool="gh-tools"]`);
       expect(await page.getAttribute('[data-cn-tool-agent="gh-tools/reviewer"]', 'data-level')).toBe('read');
       expect(await page.getAttribute('[data-cn-tool-agent="gh-tools/fixer"]', 'data-level')).toBe('off');
       expect(await page.locator('[data-cn-tool-agent="gh-tools/helper"]').count()).toBe(1);
-      await shot('connections-github-tools-1440-haze');
       await page.click('[data-cn-tool-agent="gh-tools/fixer"] [data-cn-level="read"]');
       await expect.poll(async () => ((await get('/api/config/proposals')) as { kind: string; name: string }[]).map((p) => `${p.kind}/${p.name}`)).toContain('Agent/fixer');
       // Taking away is at once
@@ -109,21 +108,18 @@ describe.runIf(!!PW)('Connections', () => {
       // reviewer's last GitHub tool: Off asks once
       await page.click('[data-tool-off-yes="reviewer/gh-tools"]');
       await expect.poll(async () => ((await get('/api/agents/reviewer/tools')) as { rows: { server: string; level: string }[] }).rows.find((r) => r.server === 'gh-tools')?.level).toBe('off');
-      // Checks: each sign-in with its history; Advanced: every part in its own editor
-      await page.click('[data-cn-tab="checks"]');
-      await page.waitForSelector('[data-cn-panel="checks"] [data-cn-check="github"]');
-      expect(await page.locator('[data-cn-check="gh-app"]').count()).toBe(1);
-      await page.click('[data-cn-tab="advanced"]');
-      await page.waitForSelector('[data-cn-panel="advanced"] [data-connection-raw]');
-      const raw = await page.$$eval('[data-connection-raw]', (xs) => xs.map((x) => x.getAttribute('data-connection-raw')));
+      // Check history (folded): each sign-in with its history; Advanced (folded): every part in its own editor
+      await page.waitForSelector('[data-cn-body="github"] [data-cn-part="checks"]');
+      expect(await page.locator('[data-cn-body="github"] [data-cn-check="github"]').count()).toBe(1);
+      expect(await page.locator('[data-cn-body="github"] [data-cn-check="gh-app"]').count()).toBe(1);
+      const raw = await page.$$eval('[data-cn-body="github"] [data-connection-raw]', (xs) => xs.map((x) => x.getAttribute('data-connection-raw')));
       for (const r of ['Credential/gh-app', 'Credential/github', 'ToolServer/gh-tools', 'ToolServer/gh-mcp', 'connection/github']) expect(raw).toContain(r);
-      expect(await page.getAttribute('[data-connection-raw="Credential/github"]', 'href')).toBe('#config/Credential/github');
-      // Reads: nothing from GitHub, and the way to read from a system that reads
-      await page.click('[data-cn-tab="reads"]');
-      await page.waitForSelector('[data-cn-panel="reads"] [data-cn-reads="0"]');
+      expect(await page.getAttribute('[data-cn-body="github"] [data-connection-raw="Credential/github"]', 'href')).toBe('#config/Credential/github');
+      // What dop takes from it: GitHub reads nothing (the catalogue has no reader for it), so the row has no such part
+      expect(await page.locator('[data-cn-body="github"] [data-cn-part="reads"]').count()).toBe(0);
 
       // the flow offers what the system has first; the live github-token from the stored connection is among them
-      await page.goto(`${w.url}/#connect/github`);
+      await page.goto(`${w.url}/#connections/add/github`);
       await page.waitForSelector('[data-connect-step=signin] [data-connect-existing]');
       expect((await page.getAttribute('[data-connect-existing]', 'data-connect-existing'))!.split(',').sort()).toEqual(['gh-app', 'github']);
       const say = await page.textContent('[data-connect-existing]');
@@ -138,51 +134,65 @@ describe.runIf(!!PW)('Connections', () => {
       await page.waitForSelector('[data-connect-plan] [data-connect-part], [data-connect-plan] [data-connect-nothing]');
       await shot('connections-connect-github-1440-haze');
       expect(await page.getAttribute('[data-crumbs] a', 'href')).toBe('#connections');
+      expect(await page.getAttribute('[data-cn-add-back]', 'href')).toBe('#connections/add');
 
       // every other add opens the flow: the views of Connections, Servers & clusters, the agent's page
-      for (const at of ['#connections/sign-ins', '#connections/reads', '#connections/found']) {
+      for (const at of ['#connections/audit', '#connections?f=reads', '#connections/add']) {
         await page.goto(`${w.url}/${at}`);
         await page.waitForSelector('[data-cn-head]');
-        expect(await page.locator('main a.btn[href="#connect"]').count(), at).toBe(1);
+        // the one add is the Add tab, on every view (no + Add a system button besides it)
+        expect(await page.locator('main a.btn[href="#connections/add"]').count(), at).toBe(0);
+        expect(await page.getAttribute('[data-cn-tab=add]', 'href'), at).toBe('#connections/add');
         expect(await page.locator('main [href="#config/new/Credential"], main [href="#config/new/ToolServer"], main [href="#config/new/Intake"], main [href="#config/new/Source"], main [data-add-source]').count(), at).toBe(0);
-        expect(await page.getAttribute(`[data-cn-view="${at.split('/')[1]}"]`, 'aria-pressed'), at).toBe('true');
+        expect(await page.getAttribute(`[data-cn-tab="${at === '#connections/add' ? 'add' : 'connected'}"]`, 'class'), at).toContain('on');
       }
-      await page.goto(`${w.url}/#connections/sign-ins`);
+      await page.goto(`${w.url}/#connections/audit`);
+      await page.waitForSelector('[data-signin-row="Credential/github"]');
+      await shot('connections-sign-ins-all-1440-haze');
+      await page.goto(`${w.url}/#connections/audit/keys`);
       await page.waitForSelector('[data-cred-connection="github"]');
       expect(await page.getAttribute('[data-cred-connection="github"]', 'href')).toBe('#connections?credential=github');
       await shot('connections-sign-ins-1440-haze');
-      await page.goto(`${w.url}/#connections/reads`);
+      await page.goto(`${w.url}/#connections?f=reads`);
       await page.waitForSelector('[data-cn-head]');
       await shot('connections-reads-1440-haze');
       await page.goto(`${w.url}/#settings/infrastructure/servers`);
       await page.waitForSelector('.phd [data-infra-add=server]');
-      expect(await page.getAttribute('.phd [data-infra-add=server]', 'href')).toBe('#connect/ssh');
+      expect(await page.getAttribute('.phd [data-infra-add=server]', 'href')).toBe('#connections/add/ssh');
       await page.goto(`${w.url}/#settings/ai/agents/fixer`);
       await page.waitForSelector('[data-agent-tools-list]');
-      expect(await page.getAttribute('[data-agent-connect-system] a', 'href')).toBe('#connect?agent=fixer');
+      expect(await page.getAttribute('[data-agent-connect-system] a', 'href')).toBe('#connections/add?agent=fixer');
       // the agent page lists the connections it has; one to add is picked from what is connected (a draft until Save)
       await ddPick(page, '[data-conn-add]', 'gh-mcp');
       await page.waitForSelector('[data-tool-row="gh-mcp"]');
       if (!(await page.locator('[data-tool-row="gh-tools"]').count())) for (let i = 0; ; i++) { try { await ddPick(page, '[data-conn-add]', 'gh-tools', 4000); break; } catch (e) { if (i >= 3) throw e; await page.keyboard.press('Escape'); await page.waitForTimeout(300); } }
       await page.waitForSelector('[data-tool-row="gh-tools"]');
-      expect(await page.getAttribute('[data-tool-row="gh-mcp"] [data-tool-signin-connect]', 'href')).toBe('#connect/github?agent=fixer');
+      expect(await page.getAttribute('[data-tool-row="gh-mcp"] [data-tool-signin-connect]', 'href')).toBe('#connections/add/github?agent=fixer');
       expect(await page.locator('[data-tool-signin-machine], [data-tool-signin-token], [data-agent-new-target]').count()).toBe(0);
-      expect(await page.getAttribute('[data-tool-row="gh-tools"] [data-tool-connection]', 'href')).toBe('#connections/github');
+      expect(await page.getAttribute('[data-tool-row="gh-tools"] [data-tool-connection]', 'href')).toBe('#connections?open=github');
 
       await page.click('[data-agent-discard]');
+      // the agent page draws again after Discard: let it finish before the next address (a late draw would cover it)
+      await page.waitForSelector('[data-agent-discard]', { state: 'detached' });
+      await page.waitForTimeout(500);
       // the old addresses land on their new places; the raw editor stays
-      await lands('#sources', /^#connections\/reads$/, '[data-cn-view="reads"][aria-pressed=true]');
-      await lands('#sources/discover', /^#connections\/found$/, '[data-cn-view="found"][aria-pressed=true]');
+      await lands('#sources', /^#connections\?f=reads$/, '[data-cn-filter="reads"][aria-pressed=true]');
+      await lands('#sources/discover', /^#connections\/add$/, '[data-cn-tab="add"].on');
       await lands('#sources/systems', /^#connections$/, '[data-cn-systems]');
-      await lands('#sources/systems?view=checks', /^#connections\/sign-ins\/checks$/, '[data-sign-group="checks"]:not([hidden])');
-      await lands('#sources/systems?view=list', /^#connections\/sign-ins\/stored$/, '[data-sign-group="stored"]:not([hidden])');
-      await lands('#settings/access/credentials', /^#connections\/sign-ins$/, '[data-cred-filters]');
-      await lands('#settings/access/credentials/cloud', /^#connections\/sign-ins\/cloud$/, '[data-sign-group="cloud"]:not([hidden])');
-      await lands('#settings/access/sign-ins/keys', /^#connections\/sign-ins\/keys$/, '[data-sign-group="keys"]:not([hidden])');
+      await lands('#sources/systems?view=checks', /^#connections\/audit\/checks$/, '[data-sign-group="checks"]:not([hidden])');
+      await lands('#sources/systems?view=list', /^#connections\/audit\/stored$/, '[data-sign-group="stored"]:not([hidden])');
+      await lands('#settings/access/credentials', /^#connections\/audit$/, '[data-cred-filters]');
+      await lands('#settings/access/credentials/cloud', /^#connections\/audit\/cloud$/, '[data-sign-group="cloud"]:not([hidden])');
+      await lands('#settings/access/sign-ins/keys', /^#connections\/audit\/keys$/, '[data-sign-group="keys"]:not([hidden])');
       await lands('#settings/ai/tools', /^#connections$/, '[data-cn-systems]');
       await lands('#settings/infrastructure/tools', /^#connections$/, '[data-cn-systems]');
       await lands('#settings/ai/connections', /^#connections$/, '[data-cn-systems]');
-      await lands('#settings/ai/connections/gh-app', /^#connections\/github\?credential=gh-app$/, '[data-cn-signin="gh-app"][data-open]');
+      // the address opens GitHub's row with that sign-in marked; under a loaded worker a redraw of the page before can
+      // land last (seen 1 in 3 runs in a full suite), so a fresh load of the same address is the check that matters
+      await lands('#settings/ai/connections/gh-app', /^#connections\?credential=gh-app$/, '[data-cn-body] [data-cn-signin="gh-app"][data-open]').catch(async () => {
+        await page.reload();
+        await page.waitForSelector('[data-cn-body] [data-cn-signin="gh-app"][data-open]');
+      });
       await lands('#settings/access/connections', /^#connections$/, '[data-cn-systems]');
       await lands('#config/Credential/gh-app', /^#config\/Credential\/gh-app$/, '[data-crumbs]');
       expect(await page.getAttribute('[data-crumbs] a', 'href')).toBe('#connections');
@@ -199,7 +209,7 @@ describe.runIf(!!PW)('Connections', () => {
 
       // a 390 px phone
       await page.setViewportSize({ width: 390, height: 844 });
-      for (const [at, sel, name] of [['#connections', '[data-cn-systems]', 'systems'], ['#connections/github', '[data-cn-signin]', 'github-signin'], ['#connections/github/tools', '[data-cn-tool]', 'github-tools'], ['#connections/sign-ins', '[data-cred-filters]', 'sign-ins'], ['#connect/github', '[data-connect-existing]', 'connect-github']] as const) {
+      for (const [at, sel, name] of [['#connections', '[data-cn-systems]', 'systems'], ['#connections?open=github', '[data-cn-signin]', 'github-signin'], ['#connections?open=github&part=tools', '[data-cn-tool]', 'github-tools'], ['#connections/audit', '[data-cred-filters]', 'sign-ins'], ['#connections/add/github', '[data-connect-existing]', 'connect-github']] as const) {
         await page.goto(`${w.url}/${at}`);
         await page.waitForSelector(sel);
         expect(await page.evaluate(() => document.documentElement.scrollWidth), at).toBeLessThanOrEqual(390);

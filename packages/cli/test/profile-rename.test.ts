@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ConnectionStore, openProfileState } from '@devops-operator/state';
+import { connectionStoreFor, openProfileConfig, openProfileState } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -28,10 +27,7 @@ function renameFolder(agents: string, from: string, to: string, title: string) {
   }
 }
 
-// SQLite files moved; the record mode's refusal is the case below
-const RECORD = process.env.DOP_STORE === 'kurwa' || process.env.DOP_STORE === 'kurwa-embedded';   // the record mode: no SQLite files
-
-describe.skipIf(RECORD)('renaming a profile (Workspace spec.aliases)', () => {
+describe('renaming a profile (Workspace spec.aliases)', () => {
   let stop: (() => Promise<unknown>) | undefined;
   afterEach(async () => { await stop?.(); stop = undefined; });
 
@@ -62,7 +58,7 @@ describe.skipIf(RECORD)('renaming a profile (Workspace spec.aliases)', () => {
     const mcp = (await cli(['api', 'token', 'add-mcp', 'bot', '--scopes', 'work:report', '--ws', 'acme'])).out.split('\n')[0]!;
     expect(token).toMatch(/^dop_/);
 
-    // a first run: config.db is made from the folder; the kill switch on, a task, a decision, a connection
+    // a first run: the config is made from the folder; the kill switch on, a task, a decision, a connection
     let s = await up(dir);
     const c = cookie(await fetch(`${s.url}/w/acme/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) }));
     expect((await fetch(`${s.url}/w/acme/api/kill`, { method: 'POST', headers: { Cookie: c, 'X-DOP': '1', 'Content-Type': 'application/json' }, body: '{"on":true,"reason":"rename test"}' })).status).toBe(200);
@@ -73,8 +69,8 @@ describe.skipIf(RECORD)('renaming a profile (Workspace spec.aliases)', () => {
       st.addDecision({ workspace: 'acme', once: 'q1', createdBy: 'bot', title: 'A question', question: 'yes?', options: [{ id: 'yes', label: 'Yes' }], allowText: false, urgency: 'normal', answerers: [], tags: [] } as never);
       st.audit({ actor: 'core', kind: 'cred.probe', data: { workspace: 'acme', credential: 'gh-app', ok: true } });
       st.close();
-      const db = new DatabaseSync(join(data, 'acme', 'config.db'));
-      new ConnectionStore(db, 'acme', () => key).put({ name: 'linear', provider: 'linear', public: { site: 'x' }, secret: { token: SECRET }, by: 'anna' });
+      const db = openProfileConfig(data, 'acme');
+      connectionStoreFor(db, 'acme', () => key).put({ name: 'linear', provider: 'linear', public: { site: 'x' }, secret: { token: SECRET }, by: 'anna' });
       db.close();
     }
     const chainBefore = openProfileState(data, 'acme');
@@ -89,8 +85,8 @@ describe.skipIf(RECORD)('renaming a profile (Workspace spec.aliases)', () => {
     expect(s.err()).toContain('profile acme renamed to hs');
     expect(lstatSync(join(data, 'acme')).isSymbolicLink()).toBe(true);
     expect(readlinkSync(join(data, 'acme'))).toBe('hs');
-    expect(existsSync(join(data, 'hs', 'state.before-rename-acme-hs.db'))).toBe(true);
-    expect(existsSync(join(data, 'hs', 'config.before-rename-acme-hs.db'))).toBe(true);
+    // the store as it was, kept in the folder
+    expect(readdirSync(join(data, 'hs')).filter((n) => n.startsWith('acme-before-rename-hs-'))).toHaveLength(1);
 
     // the old token signs in at the old and the new address; pages of the old address move to the new one
     const bearer = { Authorization: `Bearer ${token}` };
@@ -124,13 +120,13 @@ describe.skipIf(RECORD)('renaming a profile (Workspace spec.aliases)', () => {
       expect(rows.some((r) => r.kind === 'profile.renamed')).toBe(true);
       expect(st.verifyAudit()).toMatchObject({ ok: true });
       st.close();
-      const db = new DatabaseSync(join(data, 'hs', 'config.db'));
-      expect(new ConnectionStore(db, 'hs', () => key).open('linear').secret.token).toBe(SECRET);
-      expect(() => new ConnectionStore(db, 'acme', () => key).open('linear')).toThrow();
-      const ws = db.prepare("SELECT name, doc FROM versions WHERE kind = 'Workspace' AND status = 'running'").all() as { name: string; doc: string }[];
+      const db = openProfileConfig(data, 'hs');
+      expect(connectionStoreFor(db, 'hs', () => key).open('linear').secret.token).toBe(SECRET);
+      expect(() => connectionStoreFor(db, 'acme', () => key).open('linear')).toThrow();
+      const ws = db.running().filter((v) => v.kind === 'Workspace');
       expect(ws.map((w) => w.name)).toContain('hs');
-      expect(JSON.parse(ws.find((w) => w.name === 'hs')!.doc).spec).toMatchObject({ title: 'Hypersurgery', aliases: ['acme'] });
-      expect((db.prepare("SELECT count(*) n FROM versions WHERE workspace = 'acme'").get() as { n: number }).n).toBe(0);
+      expect((ws.find((w) => w.name === 'hs')!.doc as { spec: unknown }).spec).toMatchObject({ title: 'Hypersurgery', aliases: ['acme'] });
+      expect([...db.running(), ...db.pending()].filter((v) => v.workspace === 'acme')).toEqual([]);
       db.close();
     }
     // --ws with the former name opens the profile
@@ -148,8 +144,8 @@ describe.skipIf(RECORD)('renaming a profile (Workspace spec.aliases)', () => {
     expect(readlinkSync(join(data, 'hs'))).toBe('acme');
     expect((await (await fetch(`${s.url}/w/acme/api/me`, { headers: bearer })).json() as { workspace: string }).workspace).toBe('acme');
     await s.stop();
-    const db = new DatabaseSync(join(data, 'acme', 'config.db'));
-    expect(new ConnectionStore(db, 'acme', () => key).open('linear').secret.token).toBe(SECRET);
+    const db = openProfileConfig(data, 'acme');
+    expect(connectionStoreFor(db, 'acme', () => key).open('linear').secret.token).toBe(SECRET);
     db.close();
     const st = openProfileState(data, 'acme');
     expect(st.getTask('T-1')).toMatchObject({ workspace: 'acme' });
@@ -175,20 +171,17 @@ describe.skipIf(RECORD)('renaming a profile (Workspace spec.aliases)', () => {
   }, 30_000);
 });
 
-describe('renaming a profile in the record mode', () => {
+describe('renaming a profile in the store cluster', () => {
   it('is refused, changing nothing: the data stays under the old name, the new one does not start empty', async () => {
     const { renameProfileData, renamePending } = await import('@devops-operator/core');
-    const { mkdirSync, mkdtempSync, existsSync } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
-    const { join } = await import('node:path');
     const root = mkdtempSync(join(tmpdir(), 'dop-rn-rec-'));
-    mkdirSync(join(root, 'old', 'kurwa'), { recursive: true });
+    mkdirSync(join(root, 'old'));
     const was = process.env.DOP_STORE;
-    process.env.DOP_STORE = 'kurwa-embedded';
+    process.env.DOP_STORE = 'kurwa';
     try {
       expect(renamePending(root, 'old', 'new')).toBe(true);
-      expect(() => renameProfileData({ dataRoot: root, from: 'old', to: 'new' })).toThrow(/not supported yet/);
-      expect(existsSync(join(root, 'old', 'kurwa'))).toBe(true);
+      expect(() => renameProfileData({ dataRoot: root, from: 'old', to: 'new' })).toThrow(/store cluster .* not supported yet/);
+      expect(existsSync(join(root, 'old'))).toBe(true);
       expect(existsSync(join(root, 'new'))).toBe(false);
     } finally { if (was === undefined) delete process.env.DOP_STORE; else process.env.DOP_STORE = was; }
   });

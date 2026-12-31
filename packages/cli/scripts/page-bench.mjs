@@ -1,5 +1,5 @@
 // node packages/cli/scripts/page-bench.mjs [--budget N]: the dashboard's page endpoints served by `dop serve` over a
-// seeded profile, in the mode DOP_STORE names ('' = SQLite, kurwa-embedded, kurwa with DOP_STORE_CLUSTER). Prints one
+// seeded profile, in the mode DOP_STORE names (kurwa-embedded, the default, kurwa with DOP_STORE_CLUSTER). Prints one
 // JSON line per page: p50/p99 ms over 30 calls and, in the record mode on the cluster, the store round trips per call.
 // --budget N: exit 1 when a page needs more than N round trips (the per-request read budget).
 import { cpSync, mkdtempSync } from 'node:fs';
@@ -70,7 +70,7 @@ for (const p of PAGES) {
     console.log(JSON.stringify({ page: p, calls: c }));
   }
   ms.sort((x, y) => x - y);
-  const line = { mode: mode || 'sqlite', page: p, status, p50: +ms[15].toFixed(2), p99: +ms[29].toFixed(2), ...(prof?.kv.roundTrips !== undefined ? { roundTrips: rt } : {}) };
+  const line = { mode: mode || 'kurwa-embedded', page: p, status, p50: +ms[15].toFixed(2), p99: +ms[29].toFixed(2), ...(prof?.kv.roundTrips !== undefined ? { roundTrips: rt } : {}) };
   if (budget !== undefined && prof?.kv.roundTrips !== undefined && rt > budget) { over++; line.overBudget = true; }
   console.log(JSON.stringify(line));
 }

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type Agent, type Policy, type ToolServer } from '@devops-operator/resources';
 import { decide } from '@devops-operator/policy';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   Broker, HttpTransport, McpClient, McpError, Operator, ScriptedModel, StdioTransport, headerOf, makeRedactor, mcpToolName, mcpTools,
   type Gate, type KeyringPort, type McpFetch, type StdioPipe,
@@ -284,7 +284,7 @@ describe('an agent uses an MCP server in a task', () => {
   it('gets its tools, the token from the broker goes only to the server, W1 is held, and the audit has every call', async () => {
     const cat = catalogue(TRACKER);
     expect(cat.invalid.map((e) => `${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const redact = makeRedactor();
     const keyring: KeyringPort = { async get(_ws, item) { if (item !== 'tracker-token') throw new Error(`unexpected ${item}`); return TOKEN; } };
     const broker = new Broker({ store, catalogue: cat, workspace: 'acme', keyring, minters: [], redact });

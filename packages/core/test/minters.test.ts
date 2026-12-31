@@ -1,7 +1,7 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { join } from 'node:path';
 import { Broker, appJwt, awsSts, githubApp, makeRedactor, parseAwsRoot, type ExecFn, type KeyringPort } from '../src/index.js';
 
@@ -11,7 +11,7 @@ const ROOT_ID = 'AKI\x41ROOTSOURCEKEY0001';
 const ROOT_SECRET = 'rootSecretAccessKey0000000000000000000000';
 
 function world(root: string, minters: Parameters<typeof Broker>[0]['minters']) {
-  const store = new SqliteStateStore(':memory:', { now: () => T0 });
+  const store = memState({ now: () => T0 });
   const keyring: KeyringPort = { get: async () => root };
   const redact = makeRedactor();
   const broker = new Broker({ store, catalogue: loadCatalogue(EXAMPLES), workspace: 'acme', keyring, minters, redact, now: () => T0 });

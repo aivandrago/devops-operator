@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ProfileManager, Settings, profileTier, soloState, type ConnectionService, type SoloApproval } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -17,8 +17,8 @@ const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-papprove-'));
   cpSync(EXAMPLES, join(dir, 'agents'), { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(join(dir, 'agents'), { overrides }), apply: () => undefined });
   const started: string[] = [];
   const m = new ProfileManager({

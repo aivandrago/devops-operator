@@ -1,0 +1,8 @@
+# Datadog's Webhooks integration posts each notification to POST /api/sources/<name>/datadog; no keys needed.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Source
+metadata: { name: "${{ name }}" }
+spec:
+  type: datadog
+  datadog:
+    receive: true

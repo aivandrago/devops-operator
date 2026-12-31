@@ -114,7 +114,7 @@ describe.runIf(!!PW)('credentials from local CLIs, in the browser', () => {
         await page.waitForFunction(() => !document.querySelector('[data-cli-row]'));
 
         // Sources → Found on this machine: everything with its state
-        await page.goto(`${w.url}/#connections/found`);
+        await page.goto(`${w.url}/#connections/add`);
         await page.waitForSelector('[data-blk=cli-creds] [data-cli-fold=connected]');
         expect(await page.locator('[data-cli-fold=connected] [data-cli-item]').count()).toBe(2);
         expect(await page.getAttribute('[data-cli-fold=connected] [data-cli-cred="github-anna-dev"]', 'href')).toBe('#config/Credential/github-anna-dev');
@@ -124,13 +124,16 @@ describe.runIf(!!PW)('credentials from local CLIs, in the browser', () => {
         if (SHOTS) await page.screenshot({ path: join(SHOTS, 'found-on-this-machine-1440-haze.png'), fullPage: true });
         await noSecretOn(page);
 
-        // the Credentials page: where the value comes from, read-only
-        await page.goto(`${w.url}/#connections/sign-ins`);
+        // Every sign-in: one row each, by reference; Tokens & keys: where the value comes from, read-only
+        await page.goto(`${w.url}/#connections/audit`);
+        await page.waitForSelector('[data-signin-row="Credential/github-anna-dev"]');
+        expect(await page.textContent('[data-signin-row="Credential/github-anna-dev"]')).toContain('from gh');
+        expect(await page.locator('[data-cli-hint]').count()).toBe(0);
+        await page.goto(`${w.url}/#connections/audit/keys`);
         await page.waitForSelector('[data-cred-source]');
         expect(await page.getAttribute('tr[data-res="Credential/github-anna-dev"] [data-cred-source]', 'data-cred-source')).toBe('gh · github.com · anna-dev');
         expect(await page.textContent('tr[data-res="Credential/github-anna-dev"] [data-cred-write]')).toBe('read-only');
         expect(await page.textContent('tr[data-res="Credential/bitbucket-anna-bb"] [data-cred-source]')).toBe('from git credential · bitbucket.org');
-        expect(await page.getAttribute('[data-cli-creds-link] a', 'href')).toBe('#connections/found');
         if (SHOTS) await page.screenshot({ path: join(SHOTS, 'credentials-page-1440-haze.png'), fullPage: true });
 
         // the form: the source, what it reaches, git may push to one repository
@@ -142,7 +145,7 @@ describe.runIf(!!PW)('credentials from local CLIs, in the browser', () => {
         expect(await page.locator('[data-cli-repo]').count()).toBe(3);
         await page.check('[data-cli-repo="acme/infra"] input');
         await page.click('[data-cli-write-save]');
-        await page.goto(`${w.url}/#connections/sign-ins`);
+        await page.goto(`${w.url}/#connections/audit/keys`);
         await page.waitForSelector('tr[data-res="Credential/github-anna-dev"] [data-cred-write="1"]');
         expect(await page.textContent('tr[data-res="Credential/github-anna-dev"] [data-cred-write]')).toBe('pushes to 1 repository');
         await page.goto(`${w.url}/#config/Credential/github-anna-dev`);
@@ -154,7 +157,7 @@ describe.runIf(!!PW)('credentials from local CLIs, in the browser', () => {
       // 390: the Credentials page and the form fit
       const page = await ctx.newPage();
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${w.url}/#connections/sign-ins`);
+      await page.goto(`${w.url}/#connections/audit/keys`);
       await haze(page);
       await page.waitForSelector('[data-cred-source]');
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(392);
@@ -162,7 +165,7 @@ describe.runIf(!!PW)('credentials from local CLIs, in the browser', () => {
       await page.goto(`${w.url}/#config/Credential/github-anna-dev`);
       await page.waitForSelector('[data-cli-panel]');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'credential-source-390-haze.png'), fullPage: true });
-      await page.goto(`${w.url}/#connections/found`);
+      await page.goto(`${w.url}/#connections/add`);
       await page.waitForSelector('[data-blk=cli-creds]');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'found-on-this-machine-390-haze.png'), fullPage: true });
       expect(errors).toEqual([]);
@@ -179,14 +182,24 @@ describe.runIf(!!PW)('credentials from local CLIs, in the browser', () => {
       for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
         const page = await ctx.newPage();
         await page.setViewportSize({ width, height });
-        await page.goto(`${w.url}/#connections/found`);
+        // nothing of this machine to suggest (owner 2026-12-30): Add starts with the catalogue; Every sign-in says why
+        await page.goto(`${w.url}/#connections/add`);
         await haze(page);
-        await page.waitForSelector('[data-blk=cli-creds] [data-cli-note]');
-        expect(await page.textContent('[data-cli-note]')).toMatch(/^dop runs as user \S+.*which dop does not read: run dop connect in your own terminal, as yourself/);
-        expect(await page.textContent('[data-cli-connect-cmd]')).toBe('dop connect');
+        await page.waitForSelector('[data-cn-catalogue]');
+        expect(await page.locator('[data-cn-suggested]').count()).toBe(0);
+        // one small hint (owner 2026-12-30), the why in Help; hidden, it stays hidden in this browser
+        await page.goto(`${w.url}/#connections/audit`);
+        await page.waitForSelector('[data-cli-hint]');
+        expect(await page.textContent('[data-cli-hint]')).not.toMatch(/runs as user|does not read/);
+        expect(await page.textContent('[data-cli-hint] [data-cli-connect-cmd]')).toBe('dop connect');
+        expect(await page.getAttribute('[data-cli-hint] a', 'href')).toBe('#help/connections');
+        if (width === 390) {
+          await page.click('[data-cli-hint-off]');
+          await page.reload();
+          await page.waitForSelector('[data-signins]');
+          expect(await page.locator('[data-cli-hint]').count()).toBe(0);
+        }
         if (SHOTS) await page.screenshot({ path: join(SHOTS, `another-user-${width}-haze.png`), fullPage: true });
-        await page.goto(`${w.url}/#connections/sign-ins`);
-        await page.waitForSelector('[data-cli-note]');
         await page.close();
       }
     } finally { await b.close(); await w.stop(); }

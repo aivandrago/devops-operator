@@ -28,7 +28,7 @@ describe.runIf(!!PW)('Connect a system: one page of every system', () => {
       expect((await post('/api/connections/save', { name: 'ci-jenkins', provider: 'jenkins', fields: { url: 'https://jenkins.example.com', user: 'dop', token: 'not-a-real-token' } })).status()).toBe(200);
       const visible = () => page.$$eval('[data-connect-card]', (xs) => xs.filter((x) => !(x as HTMLElement).hidden && (x as HTMLElement).offsetParent).map((x) => (x as HTMLElement).dataset.connectCard));
 
-      await page.goto(`${w.url}/#connect`);
+      await page.goto(`${w.url}/#connections/add`);
       await page.waitForSelector('[data-connect-systems] [data-connect-card=github]');
       // one page, the headings in order; no "Something else" step
       expect(await page.$$eval('[data-connect-group] > h2', (xs) => xs.map((x) => x.textContent))).toEqual(['Code & CI', 'Clouds', 'Clusters & servers', 'Tickets & chat', 'Monitoring', 'Databases', 'AI models']);
@@ -46,15 +46,15 @@ describe.runIf(!!PW)('Connect a system: one page of every system', () => {
       expect(cards.filter((c) => !/^[^:]+: (connected|needs a look|not set up)/.test(c.label ?? '')).map((c) => c.id)).toEqual([]);
       // connected: its place in Connections and + Another; a new one: its form
       expect(by('github').chip).toMatch(/^(Connected|Needs a look) · \d+$/);
-      expect(by('github').href).toBe('#connections/github');
-      expect(by('github').another).toBe('#connect/github');
+      expect(by('github').href).toBe('#connections?open=github');
+      expect(by('github').another).toBe('#connections/add/github');
       expect(by('github').label).toMatch(/^GitHub: (connected, \d+ sign-ins?|needs a look)\./);
       expect(by('jenkins').chip).toMatch(/^(Connected|Needs a look) · 1$/);
       expect(by('jenkins').href).toBe('#connection/ci-jenkins');
-      expect(by('jenkins').another).toBe('#connect/other/jenkins');
-      expect([by('gitea').chip, by('gitea').href, by('gitea').another]).toEqual(['Not set up', '#connect/gitea', null]);
-      expect([by('azure').chip, by('azure').href]).toEqual(['Not set up', '#connect/other/azure']);
-      expect(by('git').href).toBe('#connect/other/git');
+      expect(by('jenkins').another).toBe('#connections/add/other/jenkins');
+      expect([by('gitea').chip, by('gitea').href, by('gitea').another]).toEqual(['Not set up', '#connections/add/gitea', null]);
+      expect([by('azure').chip, by('azure').href]).toEqual(['Not set up', '#connections/add/other/azure']);
+      expect(by('git').href).toBe('#connections/add/other/git');
 
       // the search: by name, by what it is, by a word the card does not show; Escape clears; Enter opens the one match
       await page.fill('[data-connect-search]', 'k8s');
@@ -70,24 +70,24 @@ describe.runIf(!!PW)('Connect a system: one page of every system', () => {
       await page.fill('[data-connect-search]', 'postgres');
       expect(await visible()).toEqual(['database']);
       await page.press('[data-connect-search]', 'Enter');
-      await page.waitForFunction(() => location.hash === '#connect/other/database');
+      await page.waitForFunction(() => location.hash === '#connections/add/other/database');
       await page.waitForSelector('#connsave');
-      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Connect a system›Database login');
+      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Add›Database login');
       expect(await page.getAttribute('main .cn-mark', 'data-mark')).toBe('database');
 
       // a search in the address; the agent a link names rides along to the system's form
-      await page.goto(`${w.url}/#connect?q=claude&agent=fixer`);
+      await page.goto(`${w.url}/#connections/add?q=claude&agent=fixer`);
       await page.waitForSelector('[data-connect-card=claude]');
       expect(await visible()).toEqual(['claude']);
       await page.fill('[data-connect-search]', '');
       await page.dispatchEvent('[data-connect-search]', 'input');
-      expect(await page.getAttribute('[data-connect-card=gitea] .cn-pmain', 'href')).toBe('#connect/gitea?agent=fixer');
+      expect(await page.getAttribute('[data-connect-card=gitea] .cn-pmain', 'href')).toBe('#connections/add/gitea?agent=fixer');
 
-      // the keyboard: the search first, then the cards in order. #connect after #connect?q=… is another address, so
+      // the keyboard: the search first, then the cards in order. #connect after #connections/add?q=… is another address, so
       // the page is drawn anew (and starts without a focus): until then the search on screen is the one of the page
       // before, so wait for the new one (tagged, the old one, before leaving)
       await page.$eval('[data-connect-search]', (x) => x.setAttribute('data-test-left', ''));
-      await page.goto(`${w.url}/#connect`);
+      await page.goto(`${w.url}/#connections/add`);
       await page.waitForSelector('[data-connect-search]:not([data-test-left])');
       await page.focus('[data-connect-search]');
       await page.keyboard.press('Tab');
@@ -95,18 +95,18 @@ describe.runIf(!!PW)('Connect a system: one page of every system', () => {
       expect(await page.getAttribute('.cn-find', 'role')).toBe('search');
       expect(await page.getAttribute('[data-connect-search]', 'aria-label')).toBe('Find a system to connect');
       await page.click('[data-connect-card=gitea]');
-      await page.waitForFunction(() => location.hash === '#connect/gitea');
+      await page.waitForFunction(() => location.hash === '#connections/add/gitea');
       await page.waitForSelector('[data-connect-title=gitea] .cn-mark');
 
       // the old addresses: Something else is this page, its forms keep their addresses and say where they sit
-      await page.goto(`${w.url}/#connect/other`);
-      await page.waitForFunction(() => location.hash === '#connect');
+      await page.goto(`${w.url}/#connections/add/other`);
+      await page.waitForFunction(() => location.hash === '#connections/add');
       await page.waitForSelector('[data-connect-systems]');
       await page.goto(`${w.url}/#connection/new/jenkins`);
-      await page.waitForFunction(() => location.hash === '#connect/other/jenkins');
+      await page.waitForFunction(() => location.hash === '#connections/add/other/jenkins');
       await page.waitForSelector('[data-conn-back]');
-      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Connect a system›Jenkins');
-      expect(await page.getAttribute('[data-conn-back]', 'href')).toBe('#connect');
+      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Add›Jenkins');
+      expect(await page.getAttribute('[data-conn-back]', 'href')).toBe('#connections/add');
 
       // the marks are readable on their tiles in Haze and Dusk (3:1 for a graphic); two columns at 390, nothing wider
       // in one evaluate: $$eval finds the marks first and reads them in a second step, and a redraw between the two
@@ -130,7 +130,7 @@ describe.runIf(!!PW)('Connect a system: one page of every system', () => {
           // the Inbox drawn first, so no draw of it is still on its way to land over the Connect page read below
           await page.goto(`${w.url}/#inbox`);
           await page.waitForSelector('.top nav a[href="#inbox"][aria-current=page]', { state: 'attached' });
-          await page.goto(`${w.url}/#connect`);
+          await page.goto(`${w.url}/#connections/add`);
           await page.waitForSelector('[data-connect-card=github]');
           expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
           expect(await contrast(), `${theme} ${width}`).toBeGreaterThanOrEqual(3);

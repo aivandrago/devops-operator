@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ApiUsers, ChatBudget, ChatService, Operator, Settings, accessSettings, recordUsage, stepAt, taskBudgetExtra, totp, type AgentRequest, type AgentResult, type ModelPort } from '@devops-operator/core';
 import { loadCatalogue, type Policy } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -25,8 +25,8 @@ function world() {
   const a = join(dir, 'agents');
   cpSync(EXAMPLES, a, { recursive: true });
   writeFileSync(join(a, 'policy.yaml'), readFileSync(join(a, 'policy.yaml'), 'utf8').replace('spec:\n  environments:\n    dev:', 'spec:\n  approvals: { twoPerson: false }\n  environments:\n    dev:'));
-  const store = new SqliteStateStore(':memory:');
-  const settings = new Settings({ config: new ConfigStore(':memory:'), store, workspace: 'acme', load: (overrides) => loadCatalogue(a, { overrides }), apply: () => undefined });
+  const store = memState();
+  const settings = new Settings({ config: memConfig(), store, workspace: 'acme', load: (overrides) => loadCatalogue(a, { overrides }), apply: () => undefined });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   let capped = 0;
   const ok = (text: string, r: AgentRequest): AgentResult => ({ ok: true, text, usage: { costUsd: 0.2, model: r.model }, denied: [] });
@@ -103,7 +103,7 @@ describe.runIf(!!PW)('the cost of a reply and budgets from the chat', () => {
       await shot(cap, 'budget-cap');
       await page.click(`${cap} [data-capped-continue]`);
       await page.waitForSelector('[data-chatpanel] [data-capped][data-state=continued]');
-      await page.waitForFunction(() => [...document.querySelectorAll('[data-chatpanel] .msg.agent')].some((m) => (m.textContent || '').includes('62% now')));
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-chatpanel] .msg.agent')].some((m) => (m.textContent || '').includes('The disk of web-1 is at 62%')));
 
       // this task only: before → after, Apply raises it, Retry is offered
       await ask('raise the budget of this task MCP-14');

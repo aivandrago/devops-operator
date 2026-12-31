@@ -26,13 +26,13 @@ import { parseIni, scanHost, slug } from './discover.js';
 
 export interface CliExecResult { code: number; stdout: string; stderr: string; timedOut?: boolean }
 /** Run a CLI without a shell: argv, its environment, what to write to its stdin, a time limit. */
-export type CliExec = (argv: string[], o: { env: Record<string, string>; input?: string; timeoutMs: number }) => Promise<CliExecResult>;
+export type CliExec = (argv: string[], o: { env: Record<string, string>; input?: string; timeoutMs: number; /** its working folder (default: this process's) */ cwd?: string }) => Promise<CliExecResult>;
 
 /** The real one: killed at the time limit; a missing binary is exit 127. */
 export const cliExec: CliExec = (argv, o) => new Promise((resolve) => {
   let out = '', err = '', done = false, timedOut = false;
   // its own process group: at the time limit the CLI and whatever it started (a credential helper) are killed
-  const p = spawn(argv[0]!, argv.slice(1), { env: o.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+  const p = spawn(argv[0]!, argv.slice(1), { env: o.env, ...(o.cwd ? { cwd: o.cwd } : {}), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   const finish = (r: CliExecResult) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
   const timer = setTimeout(() => {
     timedOut = true;

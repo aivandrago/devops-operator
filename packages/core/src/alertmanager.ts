@@ -19,6 +19,10 @@ export interface Alert {
   startsAt?: string;
   /** The rule's expression, from the alert's generatorURL (Prometheus …/graph?g0.expr=…): for links into the monitoring. */
   expr?: string;
+  /** Who sent it when it is not an Alertmanager: a Datadog monitor (datadog.ts). */
+  provider?: 'datadog';
+  /** Its own page there (https): the Datadog monitor. */
+  link?: string;
 }
 
 export type Severity = 'critical' | 'warning' | 'info';
@@ -160,6 +164,7 @@ export interface AlertFinding { key: string; title: string; figure: number; prop
 
 /** One finding per alert: a dismissed warning wakes again when it turns critical (its figure doubles). */
 export function alertFinding(source: string, a: Alert): AlertFinding {
+  if (a.provider === 'datadog') return datadogFinding(source, a);
   const sev = severityOf(a);
   const host = hostOf(a);
   const summary = a.annotations.summary || a.annotations.message || '';
@@ -179,6 +184,30 @@ export function alertFinding(source: string, a: Alert): AlertFinding {
   };
 }
 
+/** Labels a Datadog alert's finding keeps aside (they are fields of their own). */
+const DD_HIDDEN = new Set(['alertname', 'severity', 'state', 'priority', 'monitor_id']);
+
+/** A Datadog monitor's finding: the same keys as an Alertmanager alert's, with the monitor, its state, priority and link. */
+function datadogFinding(source: string, a: Alert): AlertFinding {
+  const sev = severityOf(a);
+  const host = hostOf(a);
+  const l = a.labels;
+  const where = host ?? (l.service ? `service ${l.service}` : undefined);
+  const title = `${l.alertname}${where ? ` on ${where}` : ''}${l.env ? ` (${l.env})` : ''}`.slice(0, 250);
+  const what = (a.annotations.description || `Datadog monitor ${l.alertname} is in ${l.state}`).slice(0, 1500);
+  const link = safeLink(a.link);
+  const proposal = `${what}${/[.!?]$/.test(what) ? '' : '.'} ${link ? `Monitor: ${link}` : `Datadog monitor ${l.monitor_id}.`}`;
+  return {
+    key: a.fingerprint, title, figure: FIGURE[sev], proposal,
+    data: {
+      source, provider: 'datadog', alert: l.alertname, severity: l.severity ?? '', ...(host ? { host } : {}), state: 'firing', ddState: l.state ?? '',
+      ...(l.priority ? { priority: l.priority } : {}), monitorId: l.monitor_id ?? '', ...(link ? { link } : {}),
+      ...(a.startsAt ? { since: a.startsAt } : {}), fingerprint: a.fingerprint,
+      labels: Object.fromEntries(Object.entries(l).filter(([k]) => !DD_HIDDEN.has(k))), annotations: a.annotations,
+    },
+  };
+}
+
 // ---------------------------------------------------------------- the map
 export interface HostPoint {
   id: string; name: string; cluster: string; clusterLabel: string; kind: 'host'; operator: 'alertmanager';
@@ -192,7 +221,8 @@ const ORDER: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
 export interface Seen { group?: string; at: number }
 
 /** The points of one Alertmanager: a host with firing alerts is a symptom (warning) or a fault (critical). */
-export function alertPoints(source: string, alerts: Alert[], seen: Map<string, Seen>, now: number, keepMs = 86_400_000): HostPoint[] {
+export function alertPoints(source: string, alerts: Alert[], seen: Map<string, Seen>, now: number, keepMs = 86_400_000, provider: 'alertmanager' | 'datadog' = 'alertmanager'): HostPoint[] {
+  const what = provider === 'datadog' ? 'Datadog' : 'Alertmanager';
   const by = new Map<string, { group?: string; alerts: Alert[] }>();
   for (const a of alerts) {
     const host = hostOf(a) ?? '(no host)';
@@ -222,7 +252,7 @@ export function alertPoints(source: string, alerts: Alert[], seen: Map<string, S
     }
     out.push({
       id: `${source}:host:${s.group ?? ''}:${name}`, name, cluster: `alertmanager:${source}:${s.group ?? ''}`,
-      clusterLabel: s.group ? `${s.group} (Alertmanager ${source})` : `Alertmanager ${source}`, kind: 'host', operator: 'alertmanager',
+      clusterLabel: s.group ? `${s.group} (${what} ${source})` : `${what} ${source}`, kind: 'host', operator: 'alertmanager',
       state: top === 'critical' ? 'error' : top ? 'symptom' : 'ok', facts, ...(links.length ? { links } : {}),
     });
   }

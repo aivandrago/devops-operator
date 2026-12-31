@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { BranchConfirm } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -25,7 +25,7 @@ function world() {
   ].join('\n---\n'));
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const learned = (node: string, text: string, confidence = 0.7) => know.addFact({ node, text, status: 'proposed', source: { kind: 'learned', by: 'learn', confidence, origin: { kind: 'task', ref: 'PAY-1', title: 't', at: 1 } } });
   const anna = know.addFact({ node: 'service:billing', text: 'Billing runs two replicas.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });

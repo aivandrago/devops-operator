@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Daemon, TaskRuns, type Operator, type Outcome } from '../src/index.js';
 
 /** An operator whose runs take as long as the test says: who runs, and how many at once. */
@@ -23,7 +23,7 @@ function slowOperator() {
 
 describe('tickets run side by side', () => {
   it('up to the WIP limit, one run per ticket, the loop never waits on a slow ticket', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     for (const k of ['A-1', 'A-2', 'A-3']) store.upsertTask({ key: k, workspace: 'acme', title: k, state: 'Executing' });
     const s = slowOperator();
     const runs = new TaskRuns((k) => s.op.run(k), { wip: 2 });

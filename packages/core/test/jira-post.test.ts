@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { JiraClient, JiraError, JiraPoster, adfText, toAdf, type FetchLike } from '../src/index.js';
 
 function fakeIssue() {
@@ -39,13 +39,13 @@ describe('Jira posting', () => {
     const client = new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'bot@acme.example:tok', fetch: f });
     // other people's comments first, so the search pages
     state.comments.push({ body: toAdf('hi') }, { body: toAdf('any news?') }, { body: toAdf('ping') });
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const poster = new JiraPoster(client, store);
     expect(await poster.comment('PLAT-1', 'PLAT-1:report:v1', 'Done. PR merged.')).toBe('posted');
     expect(await poster.comment('PLAT-1', 'PLAT-1:report:v1', 'Done. PR merged.')).toBe('already');
 
     // "crash": a fresh store that never recorded the post
-    const fresh = new JiraPoster(client, new SqliteStateStore(':memory:'));
+    const fresh = new JiraPoster(client, memState());
     expect(await fresh.comment('PLAT-1', 'PLAT-1:report:v1', 'Done. PR merged.')).toBe('already');
     expect(state.comments.filter((c) => c.properties?.[0]?.value.once === 'PLAT-1:report:v1')).toHaveLength(1);
     expect(await fresh.comment('PLAT-1', 'PLAT-1:plan:v2', 'New plan.')).toBe('posted');
@@ -54,7 +54,7 @@ describe('Jira posting', () => {
 
   it('transitions by name, is fine when already there, and names the choices when it cannot', async () => {
     const { state, f } = fakeIssue();
-    const poster = new JiraPoster(new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'a:b', fetch: f }), new SqliteStateStore(':memory:'));
+    const poster = new JiraPoster(new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'a:b', fetch: f }), memState());
     expect(await poster.transition('PLAT-1', 'in progress')).toBe('moved');
     expect(state.status).toBe('In Progress');
     expect(await poster.transition('PLAT-1', 'In Progress')).toBe('already');
@@ -65,7 +65,7 @@ describe('Jira posting', () => {
 
   it('worklog once per key, rounded up to minutes', async () => {
     const { state, f } = fakeIssue();
-    const poster = new JiraPoster(new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'a:b', fetch: f }), new SqliteStateStore(':memory:'));
+    const poster = new JiraPoster(new JiraClient({ site: 'https://acme.atlassian.net', auth: async () => 'a:b', fetch: f }), memState());
     const at = new Date(Date.UTC(2026, 11, 4, 9, 30));
     expect(await poster.worklog('PLAT-1', 'PLAT-1:work', 125, 'devops-operator: plan and PR', at)).toBe('logged');
     expect(await poster.worklog('PLAT-1', 'PLAT-1:work', 125, 'again', at)).toBe('already');

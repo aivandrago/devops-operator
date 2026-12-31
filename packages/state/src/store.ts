@@ -1,15 +1,13 @@
 /**
- * The StateStore interface (SPEC §5.7). SQLite implements it on a laptop, PostgreSQL will implement it in Kubernetes mode;
- * both must pass the same contract tests (test/contract.ts).
+ * The StateStore interface (SPEC §5.7). The record in the store implements it (record-state.ts);
+ * test/contract.ts is what every implementation must pass.
  */
-import type { StoreHealth } from './store-mirror.js';
-import type { StoreMetrics } from './store-metrics.js';
-import type { RecordMetrics } from './record-profile.js';
+import type { RecordHealth, RecordMetrics } from './record-profile.js';
 
-/** The embedded store's state in Health: open (StoreHealth), or why it is not. */
-export type StoreHealthView = StoreHealth | { mode: 'dual'; parts: string[]; open: false; error: string };
-/** The KurwaDB page: the metrics of the open store, or why it is not written. */
-export type StoreMetricsView = StoreMetrics | RecordMetrics | { mode: 'dual'; parts: string[]; open: false; status: 'off'; error: string; why: string };
+/** The store's state in Health. */
+export type StoreHealthView = RecordHealth & { auditChain: boolean };
+/** The numbers of the store's page. */
+export type StoreMetricsView = RecordMetrics;
 
 export type Tier = 'R' | 'W0' | 'W1' | 'X';
 export type TaskState =
@@ -304,6 +302,8 @@ export interface Finding {
 /**
  * A person muted a finding (SPEC §5.11.5): it leaves the Inbox and the proposals until `until` (null: no end), or, with
  * mode `changed`, until its fingerprint (`fp`: Ward's signature, else its severity) changes. Kept by the finding's key.
+ * A quick action's mute (SPEC §5.11.6, mode `forever`) carries `fp: quick:expected` or `quick:not-needed`; a "Not needed"
+ * mute of a rule on a target (or everywhere) is kept by the key `scope:<rule>@<target>` (`@*`), not a finding's.
  */
 export interface FindingMute {
   workspace: string; key: string; reason: string; by: string; at: number;
@@ -591,6 +591,8 @@ export type WorkLogStream = (typeof WORK_LOG_STREAMS)[number];
 export interface WorkLogInput { at: number; stream: WorkLogStream; text: string }
 /** A person's message to the reporter of a work item (SPEC §5.16.2): a note, never an approval. */
 export interface WorkMessage { id: number; item: number; at: number; by: string; text: string }
+/** A cluster of the DOP Cluster Agent (SPEC §5.10.16): its record as core keeps it (JSON: public keys, hashes of codes, times). */
+export interface ClusterRow { workspace: string; id: string; name: string; created: number; record: string; updated: number }
 export interface WorkLogLine extends WorkLogInput { /** Grows across all items: the cursor of the event stream and of `after`. */ seq: number }
 /** Links of an item and new ones: a link with the same URL is replaced (its label or kind may change), new ones are added; at most 30. */
 export function mergeLinks(old: WorkLink[], add: WorkLink[]): WorkLink[] {
@@ -652,11 +654,16 @@ export interface StateStore {
   // audit
   audit(e: AuditInput): AuditRow;
   auditRows(fromSeq?: number, limit?: number): AuditRow[];
+  /**
+   * The rows with these seqs, oldest first, in one read (a seq the chain does not have is left out): the rows of one
+   * task, scattered over the chain, without a read per row. Optional: a store without it is read row by row.
+   */
+  auditAt?(seqs: readonly number[]): AuditRow[];
   /** The newest n rows, oldest first. */
   auditTail(n: number): AuditRow[];
-  /** The embedded store beside SQLite, for Health (undefined: the switch is off). */
+  /** The store, for Health. */
   storeHealth?(): StoreHealthView | undefined;
-  /** The embedded store's metrics (GET /api/store/metrics); undefined when the double write is off. */
+  /** The embedded store's metrics (GET /api/store/metrics); undefined for a store that has none. */
   storeMetrics?(range?: '24h' | '7d', o?: { series?: boolean }): StoreMetricsView | undefined;
   /** Cluster mode: where the store cluster's pods run (core reads it from Kubernetes, DOP_STORE_CLUSTER_PODS). */
   setStorePlacement?(p: { pods: number; ready: number; nodes: number; error?: string }): void;
@@ -680,7 +687,8 @@ export interface StateStore {
   auditOf(kinds: string[], o?: { sinceMs?: number; task?: string }): AuditRow[];
 
   // model spend in USD, per task and per UTC day
-  addSpend(task: string, usd: number): void;
+  /** Adds to the task's spend of today, or of `day` (YYYY-MM-DD, UTC): a correction of a day gone by. */
+  addSpend(task: string, usd: number, day?: string): void;
   spent(task?: string): { task: number; day: number };
 
   // watches
@@ -718,6 +726,8 @@ export interface StateStore {
   claimOutbox(id: number, staleMs?: number): boolean;
   /** The end of a send: sent, back to draft with the error, or discarded (only a draft). */
   settleOutbox(id: number, r: { status: 'sent'; by: string; text: string } | { status: 'draft'; error: string } | { status: 'discarded'; by: string }): OutboxDraft | undefined;
+  /** A discarded draft is a draft again (Undo of Cancel); undefined when it was not discarded. */
+  reopenOutbox(id: number): OutboxDraft | undefined;
 
   // flow-scan findings (SPEC §5.11.1)
   /** Add or update by key. A dismissed finding stays quiet for 30 days unless its figure doubles. */
@@ -747,6 +757,8 @@ export interface StateStore {
   closeFinding(id: number): void;
   /** Its cause stopped (an alert resolved): an open finding becomes resolved, a dismissed or ticketed one keeps its status; the data is replaced. An upsert reopens it. */
   resolveFinding(id: number, data: Record<string, unknown>): Finding | undefined;
+  /** A resolved finding is open again, with this data (Undo of a person's "Not current"); undefined when it was not resolved. */
+  reopenFinding(id: number, data: Record<string, unknown>): Finding | undefined;
   getFinding(id: number): Finding | undefined;
   dismissFinding(id: number, by: string): Finding | undefined;
   /** `by: 'auto'` marks a ticket the auto-filing rule filed. Clears `filing`. */
@@ -845,9 +857,23 @@ export interface StateStore {
   /** Messages of an item after an id, oldest first. */
   workMessages(item: number, since?: number, limit?: number): WorkMessage[];
 
+  // other clusters through the DOP Cluster Agent (SPEC §5.10.16): the registered clusters and their last picture
+  /** The clusters of a workspace, removed ones too, oldest first. */
+  listClusters(workspace: string): ClusterRow[];
+  /** Write one cluster's record (by its id); with `audit`, that audit row in the same transaction. */
+  putCluster(workspace: string, c: Omit<ClusterRow, 'workspace' | 'updated'>, audit?: AuditInput): void;
+  /** The last picture (inventory and events, JSON) of a cluster by name. */
+  getClusterPicture(workspace: string, name: string): string | undefined;
+  putClusterPicture(workspace: string, name: string, picture: string): void;
+  /**
+   * The clusters and pictures of the files from before (clusters.json, clusters/<name>.json) in one transaction with
+   * its audit row, only when the workspace has no cluster yet. `reader`: this process may not write (a reader, or a
+   * writer without its lease now): nothing was done. `had`: the store has clusters already, nothing was written.
+   */
+  importClusters(workspace: string, clusters: Omit<ClusterRow, 'workspace' | 'updated'>[], pictures: { name: string; picture: string }[], audit: AuditInput): 'imported' | 'had' | 'reader';
+
   // housekeeping
   sweep(): number;
-  backup(path: string): void;
   close(): void;
 }
 

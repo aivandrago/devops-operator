@@ -225,17 +225,6 @@ templates:
       - { name: writes, label: Changes may be proposed, type: bool, default: true, hint: "Off: the agent only reads." }
     needs:
       - { kind: Credential, name: "${{ credential }}", template: cred-db-login }
-  - id: tools-sqlite
-    kind: ToolServer
-    file: tools/sqlite.yaml
-    title: SQLite file in the checkout
-    description: A sqlite file of the repository the task checked out, read in the task's worker (read-only, safe mode); changes as approval cards.
-    tags: [database, sqlite, sql]
-    inputs:
-      - { <<: *name, default: sqlite }
-      - { name: file, label: File, default: repo/data/app.db, hint: "The path in the task's work folder: repo/ is the step checkout." }
-      - { name: production, label: Production, type: bool, default: false }
-      - { name: writes, label: Changes may be proposed, type: bool, default: true }
   - id: tools-ssh-hosts
     kind: ToolServer
     file: tools/ssh-hosts.yaml
@@ -368,6 +357,15 @@ templates:
     inputs:
       - { <<: *name, default: alertmanager }
       - { <<: *connection, default: alertmanager }
+  - id: cred-datadog
+    kind: Credential
+    file: credentials/datadog-auth.yaml
+    title: Datadog keys
+    description: A Datadog API key and an application key with the scope monitors_read; the connection holds the site.
+    tags: [datadog, credential]
+    inputs:
+      - { <<: *name, default: datadog }
+      - { <<: *connection, default: datadog }
   - id: cred-atlassian
     kind: Credential
     file: credentials/atlassian-token.yaml
@@ -955,6 +953,25 @@ templates:
       - { name: credential, label: Alertmanager credential, type: ref, ref: Credential, default: alertmanager }
     needs:
       - { kind: Credential, name: "${{ credential }}", template: cred-alertmanager }
+  - id: source-datadog
+    kind: Source
+    file: sources/datadog.yaml
+    title: Datadog monitors
+    description: Monitors in Alert, Warn or No Data become items in the Inbox, read every minute; read-only.
+    tags: [datadog, alerts, monitors]
+    inputs:
+      - { <<: *name, default: datadog }
+      - { name: credential, label: Datadog credential, type: ref, ref: Credential, default: datadog }
+    needs:
+      - { kind: Credential, name: "${{ credential }}", template: cred-datadog }
+  - id: source-datadog-webhook
+    kind: Source
+    file: sources/datadog-webhook.yaml
+    title: Datadog webhook
+    description: Datadog's Webhooks integration pushes each notification (triggered and recovered); no keys needed.
+    tags: [datadog, alerts, webhook]
+    inputs:
+      - { <<: *name, default: datadog-webhook }
   - id: source-skt
     kind: Source
     file: sources/skt.yaml
@@ -972,8 +989,8 @@ templates:
     description: Claude through the subscription of the person signed in on this machine.
     tags: [model, claude]
     inputs:
-      - { <<: *name, default: sonnet }
-      - { name: model, label: Model, type: select, default: claude-sonnet-5-5, options: [[claude-sonnet-5-5, Claude Sonnet], [claude-opus-5-5, Claude Opus], [claude-haiku-5-5, Claude Haiku]] }
+      - { <<: *name, default: opus }
+      - { name: model, label: Model, type: select, default: claude-opus-5-6, options: [[claude-opus-5-6, Claude Opus 5.6], [claude-opus-5-5, Claude Opus 5.5], [claude-sonnet-5-5, Claude Sonnet], [claude-haiku-5-5, Claude Haiku]] }
   - id: model-api-key
     kind: ModelConfig
     file: models/api-key.yaml
@@ -981,8 +998,8 @@ templates:
     description: Claude through an Anthropic API key from core's environment, with a daily budget.
     tags: [model, claude, api]
     inputs:
-      - { <<: *name, default: sonnet-api }
-      - { name: model, label: Model, type: select, default: claude-sonnet-5-5, options: [[claude-sonnet-5-5, Claude Sonnet], [claude-opus-5-5, Claude Opus], [claude-haiku-5-5, Claude Haiku]] }
+      - { <<: *name, default: opus-api }
+      - { name: model, label: Model, type: select, default: claude-opus-5-6, options: [[claude-opus-5-6, Claude Opus 5.6], [claude-opus-5-5, Claude Opus 5.5], [claude-sonnet-5-5, Claude Sonnet], [claude-haiku-5-5, Claude Haiku]] }
       - { name: env, label: Environment variable, default: ANTHROPIC_API_KEY, pattern: "[A-Z_][A-Z0-9_]*", patternHint: "An environment variable name, e.g. ANTHROPIC_API_KEY." }
       - { name: usdPerDay, label: Budget per day (USD), type: number, default: 20 }
   - id: rules-starter

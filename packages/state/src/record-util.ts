@@ -1,4 +1,4 @@
-/** Shared by the SQLite store and the record mode, with no SQLite: the audit chain's hash. */
+/** The audit chain's hash. */
 import { canonicalJson, sha256 } from './hash.js';
 import type { AuditRow } from './store.js';
 

@@ -2,25 +2,25 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConfigStore, openConfigStore } from '../src/index.js';
+import { openProfileConfig } from '../src/index.js';
+import { memConfig } from './stores.js';
 
 const doc = (enabled: boolean) => ({ apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Source', metadata: { name: 's' }, spec: { type: 'skt', enabled } });
 
-describe('config.db', () => {
+describe('the config of a profile', () => {
   it('a save adds a version and keeps the one before', () => {
     let t = 1000;
-    const c = new ConfigStore(':memory:', { now: () => t++ });
+    const c = memConfig({ now: () => t++ });
     const v1 = c.save({ kind: 'Source', workspace: 'acme', name: 's', doc: doc(false), by: 'anna', why: 'off' });
     const v2 = c.save({ kind: 'Source', workspace: 'acme', name: 's', doc: doc(true), by: 'anna', why: 'on' });
     expect([v1.version, v2.version]).toEqual([1, 2]);
     expect(c.current('Source', 'acme', 's')).toMatchObject({ version: 2, by: 'anna', why: 'on', doc: doc(true) });
     expect(c.history('Source', 'acme', 's').map((v) => v.status)).toEqual(['superseded', 'running']);
     expect(c.running()).toHaveLength(1);
-    expect(() => c.db.exec('DELETE FROM versions')).toThrow('config versions are kept');
   });
 
   it('a proposal counts only when a second person approves it, against the version it was made on', () => {
-    const c = new ConfigStore(':memory:');
+    const c = memConfig();
     const p = c.propose({ kind: 'Source', workspace: '', name: 's', doc: doc(true), by: 'anna', why: 'new' });
     expect(c.current('Source', '', 's')).toBeUndefined();
     expect(c.pending()).toHaveLength(1);
@@ -36,7 +36,7 @@ describe('config.db', () => {
   });
 
   it('solo owner: the author approves their own proposal only with self, and it is marked solo', () => {
-    const c = new ConfigStore(':memory:');
+    const c = memConfig();
     const p = c.propose({ kind: 'Source', workspace: '', name: 's', doc: doc(true), by: 'anna', why: 'new' });
     expect(() => c.decide(p.id, 'anna', 'approved')).toThrow('a second person');
     expect(() => c.decide(p.id, 'boris', 'approved', undefined, { self: true })).toThrow('proposed by anna');
@@ -46,14 +46,14 @@ describe('config.db', () => {
     expect(c.decide(q.id, 'boris', 'approved').solo).toBeUndefined();
   });
 
-  it('lives next to state.db and survives a reopen', () => {
+  it('survives a reopen', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-config-'));
-    const a = openConfigStore(dir, 'acme');
+    const a = openProfileConfig(dir, 'acme');
     a.save({ kind: 'Intake', name: 'slack', doc: doc(false), by: 'anna', why: 'quiet' });
     a.close();
-    const b = openConfigStore(dir, 'acme');
+    const b = openProfileConfig(dir, 'acme');
     expect(b.current('Intake', '', 'slack')!.why).toBe('quiet');
     b.close();
-    expect(() => openConfigStore(dir, '../x')).toThrow('bad workspace');
+    expect(() => openProfileConfig(dir, '../x')).toThrow('bad workspace');
   });
 });

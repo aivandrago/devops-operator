@@ -8,6 +8,7 @@ import type { KubeApi } from './k8s.js';
 import { finopsFindings, finopsPlacement, fwSetup, mainCost, securityFact, securityOf, stampChange, wardFindings } from './finops-ward.js';
 import type { PollerSink } from './pollers.js';
 import { alertFinding, alertPoints, fetchAlerts, filterAlerts, parseAlerts, type Alert, type AlertmanagerAuth, type AmFetch, type PushedAlert, type Seen } from './alertmanager.js';
+import { DatadogRateLimited, DatadogRefused, fetchMonitors, type DatadogAuth, type DatadogState, type DdCache } from './datadog.js';
 
 export type OperatorType = 'alert' | 'skt' | 'subnet' | 'finops' | 'ward';
 
@@ -221,7 +222,10 @@ export interface Machine {
   lastChange?: number;
   /** When its last report came. */
   at: number;
-  /** No report for three minutes: the agent stopped, or it cannot reach us. */
+  /**
+   * No report for three minutes while devops-operator was up to take it: the agent stopped, or it cannot reach us. A gap
+   * while devops-operator itself was down (a restart, an outage) is not the agent's: the minutes count from when it was up again.
+   */
   stale?: boolean;
 }
 
@@ -280,7 +284,8 @@ function machineFindings(ms: Machine[]): Found[] {
   const out: Found[] = [];
   for (const m of ms) {
     const what = (s: { detector: string; device?: string }) => `${s.detector}${s.device ? ` on ${s.device}` : ''}`;
-    if (m.stale) out.push({ key: `${m.node}:silent`, figure: 1, hours: null, title: `${m.node} has sent no SKT report since ${new Date(m.at).toISOString().slice(0, 16).replace('T', ' ')} UTC`, data: { machine: m.node },
+    // the title names the machine only: the time of its last report is a figure, so a longer silence updates the same finding
+    if (m.stale) out.push({ key: `${m.node}:silent`, figure: 1, hours: null, title: `${m.node} sends no SKT reports`, data: { machine: m.node, lastReport: `${new Date(m.at).toISOString().slice(0, 16).replace('T', ' ')} UTC` },
       proposal: 'Check the agent there: systemctl status skt-agent. A trial it holds is still watched by its guards, also without us.' });
     if (m.symptoms.length && m.mode !== 'auto') {
       out.push({ key: `${m.node}:symptoms`, figure: m.symptoms.length, hours: null, title: `Kernel limits hold back ${m.node}: ${m.symptoms.map(what).join(', ')}`,
@@ -395,18 +400,36 @@ export interface SourceState {
 /** Why a webhook is not taken: no such pushed source (404), or it is switched off (409). */
 export class PushRefused extends Error { constructor(readonly code: 'unknown' | 'off', message: string) { super(message); } }
 
-type AmSpec = NonNullable<Source['spec']['alertmanager']>;
-/** A source the Alertmanager pushes to (its webhook), not one core reads. */
-export const pushed = (spec: Source['spec']) => spec.type === 'alertmanager' && spec.alertmanager?.receive === true;
-/** No push for this long and the source looks stale: about three times the Alertmanager's repeat_interval. */
-export const staleMs = (cfg: AmSpec | undefined) => { const m = /^(\d+)(m|h)$/.exec(cfg?.staleAfter ?? ''); return m ? Math.max(5 * 60_000, Number(m[1]) * (m[2] === 'h' ? 3_600_000 : 60_000)) : 3 * 3_600_000; };
+/** The settings every alert source has (an Alertmanager's or Datadog's): filters, push or poll, staleness. */
+type AmSpec = { match?: Record<string, string>; exclude?: Record<string, string>[]; pollEvery?: string; receive?: boolean; staleAfter?: string };
+/** A source of alerts: an Alertmanager or Datadog (datadog.ts); both go the same way to findings. */
+export const alertSource = (spec: Source['spec']): boolean => spec.type === 'alertmanager' || spec.type === 'datadog';
+/** The alert settings of a source: spec.alertmanager or spec.datadog. */
+export const alertCfg = (spec: Source['spec']): AmSpec => (spec.type === 'datadog' ? spec.datadog : spec.alertmanager) ?? {};
+/** A source the Alertmanager (or Datadog's Webhooks integration) pushes to, not one core reads. */
+export const pushed = (spec: Source['spec']) => alertSource(spec) && alertCfg(spec).receive === true;
+/** The path a pushed source's webhook posts to. */
+export const pushPath = (name: string, spec: Source['spec']) => `api/sources/${name}/${spec.type === 'datadog' ? 'datadog' : 'alertmanager'}`;
+/**
+ * No push for this long and the source looks stale: about three times the Alertmanager's repeat_interval. Datadog
+ * posts only when a monitor changes: without staleAfter it is stale only before its first push.
+ */
+export const staleMs = (cfg: AmSpec | undefined, type?: string) => { const m = /^(\d+)(m|h)$/.exec(cfg?.staleAfter ?? ''); return m ? Math.max(5 * 60_000, Number(m[1]) * (m[2] === 'h' ? 3_600_000 : 60_000)) : type === 'datadog' ? Infinity : 3 * 3_600_000; };
+/** What a source of alerts is called on the map, the Pollers page and in its notes. */
+const alertTitle = (type: string | undefined) => (type === 'datadog' ? 'Datadog' : 'Alertmanager');
 
 /** A firing alert as its finding keeps it: what a pushed source knows again after a restart. */
 function alertOf(f: Finding): Alert | undefined {
   const d = f.data as { alert?: unknown; severity?: unknown; labels?: unknown; annotations?: unknown; fingerprint?: unknown; since?: unknown };
   if (typeof d.alert !== 'string' || typeof d.fingerprint !== 'string') return undefined;
   const labels = { ...(d.labels && typeof d.labels === 'object' ? d.labels as Record<string, string> : {}), alertname: d.alert, ...(typeof d.severity === 'string' && d.severity ? { severity: d.severity } : {}) };
-  return { fingerprint: d.fingerprint, labels, annotations: d.annotations && typeof d.annotations === 'object' ? d.annotations as Record<string, string> : {}, ...(typeof d.since === 'string' ? { startsAt: d.since } : {}) };
+  const dd = f.data as { provider?: unknown; ddState?: unknown; priority?: unknown; monitorId?: unknown; link?: unknown };
+  const more = dd.provider === 'datadog' ? {
+    provider: 'datadog' as const, ...(typeof dd.link === 'string' ? { link: dd.link } : {}),
+    extra: { ...(typeof dd.ddState === 'string' ? { state: dd.ddState } : {}), ...(typeof dd.priority === 'string' ? { priority: dd.priority } : {}), ...(typeof dd.monitorId === 'string' ? { monitor_id: dd.monitorId } : {}) },
+  } : undefined;
+  return { fingerprint: d.fingerprint, labels: { ...labels, ...(more?.extra ?? {}) }, annotations: d.annotations && typeof d.annotations === 'object' ? d.annotations as Record<string, string> : {}, ...(typeof d.since === 'string' ? { startsAt: d.since } : {}),
+    ...(more ? { provider: more.provider, ...(more.link ? { link: more.link } : {}) } : {}) };
 }
 
 export interface SourceReaderOptions {
@@ -415,6 +438,8 @@ export interface SourceReaderOptions {
   pollers?: PollerSink;
   /** The address and sign-in of an alertmanager-auth credential (from its stored connection); core only. */
   alertmanager?: (credential: string, usedFor: string) => AlertmanagerAuth;
+  /** The site and keys of a datadog-auth credential (from its stored connection); core only. */
+  datadog?: (credential: string, usedFor: string) => DatadogAuth;
   fetch?: AmFetch;
   /** DOP_POLLERS=external: sources a poller pod reads are not read here, unless the hub says core runs them (no pod). */
   pollerHub?: { inline(group: 'intakes' | 'sources', id?: string): boolean };
@@ -446,7 +471,7 @@ export interface RemoteSource {
   alertmanager?: AlertmanagerAuth;
 }
 
-/** Can a poller pod read this source? An Alertmanager core asks, or an operator in the cluster (not SKT's machine reports: they are in state.db). */
+/** Can a poller pod read this source? An Alertmanager core asks, or an operator in the cluster (not SKT's machine reports: they are in the store). */
 export const remoteable = (spec: Source['spec']): boolean => (spec.type === 'alertmanager' ? !pushed(spec) : OPERATORS.some((o) => o.type === spec.type) && !!spec.inCluster && !spec.machines);
 
 /** List every object of an operator's kinds (all pages). An optional kind this version lacks stays out. */
@@ -500,12 +525,17 @@ export class SourceReader {
   private readonly amPushAt = new Map<string, number>();
   /** The address each polled Alertmanager source was last read at (its own UI is linked from its dashboard). */
   private readonly amUrl = new Map<string, string>();
+  /** Datadog sources: the ETag cache of the last read, and how many reads failed in a row (they slow the next down). */
+  private readonly ddCache = new Map<string, DdCache>();
+  private readonly ddFails = new Map<string, number>();
   /** What each operator source last read in other clusters, through their agents: source → cluster → read. */
   private readonly remote = new Map<string, Map<string, RemoteRead>>();
   /** The last Ward score written to the history, and the last fact about it, by source and cluster. */
   private readonly scoreAt = new Map<string, { at: number; sig: string }>();
   private readonly factSig = new Map<string, string>();
-  constructor(private readonly o: SourceReaderOptions) {}
+  /** Since when this core takes machine reports: while it was down none could come, so a silence counts from here. */
+  private readonly upSince: number;
+  constructor(private readonly o: SourceReaderOptions) { this.upSince = this.now(); }
 
   /** The cluster core runs in, by name (facts, the score history). */
   get ownCluster(): string { return this.o.ownCluster || 'this-cluster'; }
@@ -627,22 +657,27 @@ export class SourceReader {
     this.o.pollers?.replaceGroup('sources', entries.map((e) => {
       const spec = (e.resource as Source).spec;
       const op = OPERATORS.find((x) => x.type === spec.type);
-      const amr = spec.type === 'alertmanager';
+      const amr = alertSource(spec);
+      const dd = spec.type === 'datadog';
       const push = pushed(spec);
+      const who = alertTitle(spec.type);
       return {
-        id: `source:${e.name}`, name: `${amr ? 'Alertmanager' : op?.title ?? spec.type} ${e.name}`,
-        service: push ? 'Alertmanager webhook' : amr ? 'Alertmanager API' : spec.machines ? (spec.inCluster ? 'skt-agent reports and Kubernetes API' : 'skt-agent reports')
+        id: `source:${e.name}`, name: `${amr ? who : op?.title ?? spec.type} ${e.name}`,
+        service: push ? `${who} webhook` : dd ? 'Datadog monitors API' : amr ? 'Alertmanager API' : spec.machines ? (spec.inCluster ? 'skt-agent reports and Kubernetes API' : 'skt-agent reports')
           : op?.agent && spec.clusters?.length ? (spec.inCluster ? 'Kubernetes API and DOP Cluster Agent' : 'DOP Cluster Agent') : 'Kubernetes API',
-        kind: 'operator-read' as const, unit: amr ? 'alert' : 'object', everyMs: push ? null : amr ? durMs(spec.alertmanager?.pollEvery, 60_000) : spec.machines ? 60_000 : this.o.everyMs ?? 5 * 60_000,
-        ...(push ? { every: 'pushed by Alertmanager' } : {}),
+        kind: 'operator-read' as const, unit: amr ? 'alert' : 'object', everyMs: push ? null : amr ? durMs(alertCfg(spec).pollEvery, 60_000) : spec.machines ? 60_000 : this.o.everyMs ?? 5 * 60_000,
+        ...(push ? { every: `pushed by ${who}` } : {}),
         link: { href: `#config/Source/${encodeURIComponent(e.name)}${e.workspace ? '' : '/shared'}`, label: `Source ${e.name}` }, perRun: 'look' as const, perItem: 'object' as const,
-        does: amr
+        does: dd
+          ? `${push ? 'Takes the notifications Datadog\'s Webhooks integration posts' : 'Reads the monitors in Alert, Warn or No Data from Datadog'}, keeps those its match and exclude rules let through, and makes each monitor (each group of a multi-alert one) a finding in Improve and a point on the Fleet map. A monitor that recovers is marked resolved, and opens again when it triggers again. Read-only: nothing is muted or changed in Datadog.`
+          : amr
           ? 'Reads the alerts that fire now from Alertmanager, keeps those its match and exclude rules let through, and makes each one a finding in Improve and a point on the Fleet map. An alert that stops firing is marked resolved, and opens again when it fires again.'
           : `Reads the objects of ${op?.title ?? spec.type} (${op ? op.plurals.join(', ') : 'its resources'})${spec.machines ? ' and the reports its agents on plain machines send' : ''}, and turns what is wrong into findings in Improve and points on the Fleet map. A finding that is gone is closed.`,
         saves: amr ? 'Alerts are sorted, deduplicated and resolved by code; no alert is read by a model to decide whether it is new.' : 'Code reads and judges the objects by fixed rules; no object is summarised for a model to look at.',
-        calls: amr ? [{ method: 'GET', path: '/api/v2/alerts?active=true&silenced=false&inhibited=false', note: 'every look' }] : [
+        calls: dd ? (push ? [] : [{ method: 'GET', path: '/api/v1/monitor?group_states=alert,warn,no data&with_downtimes=true&page=<n>&page_size=200', note: 'every look, all pages; If-None-Match when the answer had an ETag; waits while the rate limit says so' }])
+          : amr ? [{ method: 'GET', path: '/api/v2/alerts?active=true&silenced=false&inhibited=false', note: 'every look' }] : [
           ...(op && spec.inCluster ? op.plurals.map((p) => ({ method: 'GET', path: `/apis/${op.group}/${op.version}/${p}?limit=500`, note: 'every read, all pages' })) : []),
-          ...(spec.machines ? [{ method: 'SQL', path: 'the last report of every machine in state.db', note: 'skt-agent sends them to core; nothing is asked' }] : []),
+          ...(spec.machines ? [{ method: 'SQL', path: 'the last report of every machine in the store', note: 'skt-agent sends them to core; nothing is asked' }] : []),
           ...(op?.agent ? (spec.clusters ?? []).flatMap((c) => op.plurals.map((p) => ({ method: 'GET', path: `/apis/${op.group}/${op.version}/${p}?limit=500`, note: `in cluster ${c}, through its DOP Cluster Agent` }))) : []),
         ],
         // a pushed source has nothing to ask; the others are read at the next tick (or by their pod, at its next heartbeat)
@@ -651,7 +686,7 @@ export class SourceReader {
           const now = this.o.catalogue().operatorsOf(this.o.workspace).find((x) => x.kind === 'Source' && x.name === e.name);
           if (!now || this.o.catalogue().isOff(now)) return { on: false, why: 'switched off in Settings' };
           const sp = (now.resource as Source).spec;
-          if (sp.type !== 'alertmanager' && !sp.inCluster && !sp.machines && !(operatorOf(sp.type)?.agent && sp.clusters?.length)) return { on: false, why: 'not read: only operators in the cluster core runs in can be read (inCluster: true)' };
+          if (!alertSource(sp) && !sp.inCluster && !sp.machines && !(operatorOf(sp.type)?.agent && sp.clusters?.length)) return { on: false, why: 'not read: only operators in the cluster core runs in can be read (inCluster: true)' };
           const st = this.states.get(e.name);
           if (st?.stale) return { on: true, why: st.stale, warn: true };
           return st && !st.ok ? { on: true, why: st.note ?? 'the last read failed' } : { on: true };
@@ -663,23 +698,25 @@ export class SourceReader {
     const due = changed || this.now() >= this.next;
     const machinesDue = due || this.now() >= this.nextMachines;
     // a pushed source reads nothing: each tick only says whether its pushes stopped, and forgets old resolved alerts
-    for (const s of sources) if (!s.off && pushed(s.spec)) this.pushState(s.name, s.spec.alertmanager, true);
+    for (const s of sources) if (!s.off && pushed(s.spec)) this.pushState(s.name, s.spec, true);
     // Run now: these are read in this tick whatever their interval
     const forced = new Set([...this.forced].filter((n) => sources.some((s) => s.name === n && !s.off)));
     this.forced.clear();
-    const am = sources.filter((s) => !s.off && s.spec.type === 'alertmanager' && !pushed(s.spec) && (changed || forced.has(s.name) || this.now() >= (this.amNext.get(s.name) ?? 0)));
-    const forcedRead = sources.some((s) => forced.has(s.name) && s.spec.type !== 'alertmanager');
+    const am = sources.filter((s) => !s.off && alertSource(s.spec) && !pushed(s.spec) && (changed || forced.has(s.name) || this.now() >= (this.amNext.get(s.name) ?? 0)));
+    const forcedRead = sources.some((s) => forced.has(s.name) && !alertSource(s.spec));
     if (!machinesDue && !am.length && !forcedRead) return [];
     this.seen = mark;
     const errors: string[] = [];
     const { store, workspace } = this.o;
-    for (const gone of [...this.states.keys()].filter((n) => !sources.some((s) => s.name === n && !s.off))) { this.states.delete(gone); this.remote.delete(gone); this.amNext.delete(gone); this.amHosts.delete(gone); this.amPushed.delete(gone); this.amPushAt.delete(gone); this.amUrl.delete(gone); this.listed.delete(gone); }
+    for (const gone of [...this.states.keys()].filter((n) => !sources.some((s) => s.name === n && !s.off))) { this.states.delete(gone); this.remote.delete(gone); this.amNext.delete(gone); this.amHosts.delete(gone); this.amPushed.delete(gone); this.amPushAt.delete(gone); this.amUrl.delete(gone); this.listed.delete(gone); this.ddCache.delete(gone); this.ddFails.delete(gone); }
     if (changed) {
       // an Alertmanager source that is off or gone takes its open and resolved alerts with it; filed ones stay
-      const amLive = new Set(sources.filter((s) => !s.off && s.spec.type === 'alertmanager').map((s) => s.name));
+      const amLive = new Set(sources.filter((s) => !s.off && alertSource(s.spec)).map((s) => s.name));
+      // a changed source reads afresh: no 304 on the old settings, no slow-down for old failures
+      for (const s of sources) { this.ddCache.delete(s.name); this.ddFails.delete(s.name); }
       for (const f of [...store.listFindings({ workspace, status: 'open' }), ...store.listFindings({ workspace, status: 'resolved' })]) if (f.kind === 'alert' && !amLive.has(String(f.data.source))) store.closeFinding(f.id);
     }
-    for (const s of am) await this.readAlertmanager(s.name, s.spec, errors);
+    for (const s of am) await (s.spec.type === 'datadog' ? this.readDatadog(s.name, s.spec, errors) : this.readAlertmanager(s.name, s.spec, errors));
     if (!machinesDue && !forcedRead) return errors;
     if (due) this.next = this.now() + (this.o.everyMs ?? 5 * 60_000);
     if (machinesDue) this.nextMachines = this.now() + 60_000;
@@ -688,7 +725,7 @@ export class SourceReader {
     // a source that is off or gone takes its open findings with it
     for (const f of store.listFindings({ workspace, status: 'open' })) if (f.kind === 'source' && !live.has(String(f.data.source))) store.closeFinding(f.id);
     for (const s of sources) {
-      if (s.off || s.spec.type === 'alertmanager') continue;
+      if (s.off || alertSource(s.spec)) continue;
       const op = OPERATORS.find((x) => x.type === s.spec.type);
       const go = due || forced.has(s.name);
       if (!machinesDue && !go) continue;
@@ -920,13 +957,13 @@ export class SourceReader {
    * polled one. A webhook only says what changed in its group, so a firing alert stays firing until a resolved push says
    * otherwise; alerts of other groups are not touched. match and exclude apply as when polled.
    */
-  receive(name: string, alerts: PushedAlert[]): { firing: number; resolved: number; left: number } {
+  receive(name: string, alerts: PushedAlert[], type: 'alertmanager' | 'datadog' = 'alertmanager'): { firing: number; resolved: number; left: number } {
     const e = this.o.catalogue().operatorsOf(this.o.workspace).find((x) => x.kind === 'Source' && x.name === name);
     const spec = (e?.resource as Source | undefined)?.spec;
-    if (!e || !spec || !pushed(spec)) throw new PushRefused('unknown', `no alertmanager source "${name}" with receive: true`);
+    if (!e || !spec || !pushed(spec) || spec.type !== type) throw new PushRefused('unknown', `no ${type} source "${name}" with receive: true`);
     if (this.o.catalogue().isOff(e)) throw new PushRefused('off', `source ${name} is off`);
     const now = this.now();
-    const cfg = spec.alertmanager ?? {};
+    const cfg = alertCfg(spec);
     const pass = new Set(filterAlerts(alerts.map((x) => x.alert), { ...(cfg.match ? { match: cfg.match } : {}), ...(cfg.exclude ? { exclude: cfg.exclude } : {}) }));
     const live = this.pushedAlerts(name);
     const have = this.alertFindings(name);
@@ -943,7 +980,7 @@ export class SourceReader {
     this.amPushAt.set(name, now);
     // every alert pushed is settled by code (finding, map point or left out by match/exclude); none goes to the model
     this.o.pollers?.report(`source:${name}`, { ok: true, read: alerts.length, byCode: alerts.length });
-    this.pushState(name, cfg, false);
+    this.pushState(name, spec, false);
     return { firing, resolved, left: alerts.length - firing - resolved };
   }
 
@@ -951,7 +988,8 @@ export class SourceReader {
   pushFailed(name: string, why: string): void { this.o.pollers?.report(`source:${name}`, { ok: false, error: why }); }
 
   /** The state of a pushed source: its firing alerts on the map, and stale when no push came for longer than staleAfter. */
-  private pushState(name: string, cfg: AmSpec | undefined, sweep: boolean): void {
+  private pushState(name: string, spec: Source['spec'], sweep: boolean): void {
+    const cfg = alertCfg(spec);
     const now = this.now();
     if (sweep) for (const f of this.alertFindings(name).values()) if (f.status === 'resolved' && f.data.state !== 'firing' && now - f.last > KEEP_RESOLVED_MS) this.o.store.closeFinding(f.id);
     const at = this.pushedAt(name);
@@ -959,8 +997,8 @@ export class SourceReader {
     const hosts = this.amHosts.get(name) ?? new Map<string, Seen>();
     this.amHosts.set(name, hosts);
     // stale says the pipe may be broken, not that the alerts are over: nothing is resolved for it
-    const stale = at === undefined ? 'no push yet: point the webhook of the Alertmanager at this source' : now - at > staleMs(cfg) ? `no push since ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : undefined;
-    this.states.set(name, { ok: true, at: at ?? now, objects: live.length, findings: live.length, firing: live.length, points: alertPoints(name, live, hosts, now), ...(at !== undefined ? { pushedAt: at } : {}), ...(stale ? { stale } : {}) });
+    const stale = at === undefined ? `no push yet: point the webhook of ${spec.type === 'datadog' ? 'Datadog (its Webhooks integration)' : 'the Alertmanager'} at this source` : now - at > staleMs(cfg, spec.type) ? `no push since ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : undefined;
+    this.states.set(name, { ok: true, at: at ?? now, objects: live.length, findings: live.length, firing: live.length, points: alertPoints(name, live, hosts, now, undefined, spec.type === 'datadog' ? 'datadog' : 'alertmanager'), ...(at !== undefined ? { pushedAt: at } : {}), ...(stale ? { stale } : {}) });
   }
 
   /**
@@ -990,11 +1028,45 @@ export class SourceReader {
     }
   }
 
+  /**
+   * Datadog: its monitors in Alert, Warn or No Data become findings exactly as an Alertmanager's alerts (one per monitor
+   * and group). Polite to its API: an ETag answer is asked again with If-None-Match, the rate-limit headers decide the
+   * next call when no calls are left, and failed reads slow down (twice the interval each time, at most 15 minutes).
+   * A failed read changes no finding.
+   */
+  private async readDatadog(name: string, spec: Source['spec'], errors: string[]): Promise<void> {
+    const now = this.now();
+    const cfg = spec.datadog ?? {};
+    const every = durMs(cfg.pollEvery, 60_000);
+    this.amNext.set(name, now + every);
+    const before = this.states.get(name);
+    try {
+      if (!spec.credential) throw new Error('no sign-in: set credential (a datadog-auth Credential), or receive: true for the webhook');
+      if (!this.o.datadog) throw new Error('this core has no connections to read the credential from');
+      const auth = this.o.datadog(spec.credential, `source ${name}`);
+      const r = await fetchMonitors(this.o.fetch ?? ((u, i) => fetch(u, i)), auth, { states: (cfg.states ?? []) as DatadogState[], ...(cfg.monitorTags?.length ? { monitorTags: cfg.monitorTags } : {}), cache: this.ddCache.get(name), now: () => this.now() });
+      this.ddCache.set(name, r.cache);
+      this.ddFails.delete(name);
+      if (r.waitUntil && r.waitUntil > this.now() + every) this.amNext.set(name, r.waitUntil);
+      this.applyAlerts(name, spec, r.alerts, now);
+      if (r.notModified) { const st = this.states.get(name); if (st) st.note = [st.note, 'unchanged since the last read (304)'].filter(Boolean).join('; '); }
+    } catch (e) {
+      const note = (e as Error).message;
+      const fails = (this.ddFails.get(name) ?? 0) + 1;
+      this.ddFails.set(name, fails);
+      // a rate limit names its time; any other failure waits twice as long each time, at most 15 minutes (refused keys: 15 at once)
+      const wait = e instanceof DatadogRateLimited ? Math.max(e.until - this.now(), every) : e instanceof DatadogRefused ? Math.max(every, 15 * 60_000) : Math.min(every * 2 ** (fails - 1), Math.max(every, 15 * 60_000));
+      this.amNext.set(name, this.now() + wait);
+      this.alertsFailed(name, note, now, 'datadog');
+      if (before?.note !== note) errors.push(`${name}: ${note}`);
+    }
+  }
+
   /** The firing alerts read from an Alertmanager (here or by a poller pod): findings, the map, the state. */
   private applyAlerts(name: string, spec: Source['spec'], all: Alert[], t0: number): SourceState {
     const { store, workspace } = this.o;
     const now = this.now();
-    const cfg: NonNullable<Source['spec']['alertmanager']> = spec.alertmanager ?? {};
+    const cfg = alertCfg(spec);
     const before = this.states.get(name);
     const alerts = filterAlerts(all, { ...(cfg.match ? { match: cfg.match } : {}), ...(cfg.exclude ? { exclude: cfg.exclude } : {}) });
     const have = this.alertFindings(name);
@@ -1012,7 +1084,7 @@ export class SourceReader {
     }
     const hosts = this.amHosts.get(name) ?? new Map<string, Seen>();
     this.amHosts.set(name, hosts);
-    const st: SourceState = { ok: true, at: now, objects: all.length, findings: firing.size, firing: firing.size, points: alertPoints(name, alerts, hosts, now),
+    const st: SourceState = { ok: true, at: now, objects: all.length, findings: firing.size, firing: firing.size, points: alertPoints(name, alerts, hosts, now, undefined, spec.type === 'datadog' ? 'datadog' : 'alertmanager'),
       ...(all.length > alerts.length ? { note: `${all.length - alerts.length} of ${all.length} firing alerts left out by match and exclude` } : {}) };
     this.states.set(name, st);
     if (!before || before.findings !== st.findings || !before.ok) store.audit({ actor: 'core', kind: 'source.read', data: { workspace, source: name, objects: st.objects, findings: st.findings } });
@@ -1022,16 +1094,17 @@ export class SourceReader {
   }
 
   /** A read of an Alertmanager that failed: its findings stay, the map shows it grey with the reason. */
-  private alertsFailed(name: string, note: string, t0: number): void {
+  private alertsFailed(name: string, note: string, t0: number, type?: string): void {
     const before = this.states.get(name);
-    const label = { id: `${name}:cluster:alertmanager`, name, cluster: `unread:alertmanager:${name}`, clusterLabel: `Alertmanager ${name}`, kind: 'cluster' as const, operator: 'alertmanager' as const, state: 'unread' as const };
+    const label = { id: `${name}:cluster:alertmanager`, name, cluster: `unread:alertmanager:${name}`, clusterLabel: `${alertTitle(type)} ${name}`, kind: 'cluster' as const, operator: 'alertmanager' as const, state: 'unread' as const };
     this.o.pollers?.report(`source:${name}`, { ok: false, error: note, ms: this.now() - t0 });
     this.states.set(name, { ok: false, at: this.now(), objects: 0, findings: before?.findings ?? 0, note, points: [{ ...label, facts: [['Why it is grey', note]] }] });
   }
 
   /** The machines of an SKT source as they last reported, every minute. */
   machines(source: string): Machine[] {
-    return this.o.store.listMachines(this.o.workspace, source).map((x) => ({ ...storedMachine(x.node, x.report), at: x.at, ...(this.now() - x.at > STALE_MS ? { stale: true } : {}) }));
+    const now = this.now();
+    return this.o.store.listMachines(this.o.workspace, source).map((x) => ({ ...storedMachine(x.node, x.report), at: x.at, ...(now - Math.max(x.at, this.upSince) > STALE_MS ? { stale: true } : {}) }));
   }
 
   /** SKT from the reports of its machines, and from its objects too when it also runs in this cluster (every five minutes). */
@@ -1039,6 +1112,7 @@ export class SourceReader {
     const { store, workspace } = this.o;
     const before = this.states.get(name);
     const mine = (key: string) => /:(symptoms|disabled|kept|silent)$/.test(key);
+    const t = this.now();
     try {
       const machines = this.machines(name);
       const found = machineFindings(machines);
@@ -1062,7 +1136,14 @@ export class SourceReader {
         store.upsertFinding({ ...f, workspace, kind: 'source', key, data: { ...f.data, source: name } });
       }
       // between two cluster reads only the findings of the machines are known again
-      for (const f of store.listFindings({ workspace, status: 'open' })) if (f.kind === 'source' && f.data.source === name && !keys.has(f.key) && (fresh || !spec.inCluster || mine(f.key))) store.closeFinding(f.id);
+      // a machine that reports again: its silence is resolved, not deleted, so the next silence reopens the same finding
+      // (and its ticket or draft) instead of making a new one; a resolved silence is forgotten after 30 days
+      for (const f of store.listFindings({ workspace, status: 'open' })) {
+        if (f.kind !== 'source' || f.data.source !== name || keys.has(f.key) || !(fresh || !spec.inCluster || mine(f.key))) continue;
+        if (f.key.endsWith(':silent')) store.resolveFinding(f.id, { ...f.data, state: 'resolved', resolvedAt: new Date(t).toISOString() });
+        else store.closeFinding(f.id);
+      }
+      for (const f of store.listFindings({ workspace, status: 'resolved' })) if (f.kind === 'source' && f.data.source === name && f.key.endsWith(':silent') && !keys.has(f.key) && f.last < t - KEEP_RESOLVED_MS) store.closeFinding(f.id);
       const note = cluster.note ?? (machines.length ? undefined : 'no machine has reported yet: give one a token (dop admin api machine add) and set report: in its skt-agent configuration');
       const points = [...machinePoints(name, machines), ...(spec.inCluster ? this.clusterPoints.get(name) ?? [] : []), ...unreadClusters({ name, spec })];
       const st: SourceState = { ok: true, at: this.now(), objects: cluster.objects, findings: machineFindings(machines).length + Math.max(0, cluster.findings), machines, points, ...(note ? { note } : {}) };

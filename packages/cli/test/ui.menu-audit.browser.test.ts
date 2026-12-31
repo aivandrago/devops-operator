@@ -7,7 +7,7 @@
  * DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes a screenshot of each screen (Haze) and
  * menu-audit.json (what was measured on each).
  */
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,9 @@ import { SYSTEMS, connectHref } from '@devops-operator/core';
 import { serve } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
-const HTML = readFileSync(join(import.meta.dirname, '../ui/index.html'), 'utf8');
+// the page's script (the router, drawPage, and CN_TOKEN_SYS) and every script of the page, parts included
+const HTML = readFileSync(join(import.meta.dirname, '../ui/shell.js'), 'utf8');
+const UI_JS = readdirSync(join(import.meta.dirname, '../ui')).filter((f) => f.endsWith('.js')).map((f) => readFileSync(join(import.meta.dirname, '../ui', f), 'utf8')).join('\n');
 const PW = process.env.DOP_PLAYWRIGHT;
 const SHOTS = process.env.DOP_SHOTS;
 
@@ -27,17 +29,17 @@ const ROUTES: Record<string, { menu: string } | { from: string } | { lands: stri
   // in the person's menu
   help: { menu: 'person menu: Help (and "?")' },
   // deep links: opened from a page of a menu
-  task: { from: 'Inbox → Jobs: a job row' },
+  task: { from: 'Inbox → Tasks: a task row' },
   op: { from: 'Settings → Infrastructure → Operators: an operator\'s dashboard' },
   config: { from: 'the editors of a resource, and "+ Add" (#config/new) in the Settings head' },
-  connect: { from: 'Connections: + Connect a system (every system a card on one page; #connect/other lands there)' },
-  connection: { from: 'Connections → All sign-ins: a stored connection (Edit); #connection/new… lands on #connect' },
+  connect: { from: 'Connections: + Connect a system (every system a card on one page; #connections/add/other lands there)' },
+  connection: { from: 'Connections → All sign-ins: a stored connection (Edit); #connection/new… lands on #connections/add' },
   device: { from: 'a terminal (dop login, dop tui) shows this link to confirm its sign-in' },
   invite: { from: 'Settings → Access → People: the one-time invite link' },
   // old addresses: each lands on its place in a menu
-  tasks: { lands: '#inbox/jobs (Jobs → Why tasks fail is #tasks/failures)' }, day: { lands: '#inbox/jobs' }, sources: { lands: '#connections/reads' },
+  tasks: { lands: '#inbox/tasks (Tasks → Why tasks fail is #tasks/failures)' }, day: { lands: '#inbox/tasks' }, sources: { lands: '#connections?f=reads' },
   fleet: { lands: 'Settings → Infrastructure' }, chat: { lands: '#inbox' }, health: { lands: '#settings/infrastructure/health' },
-  improve: { lands: '#inbox/findings' }, usage: { lands: '#settings/finance/spend' }, pollers: { lands: '#connections/reads/pollers' },
+  improve: { lands: '#inbox/findings' }, usage: { lands: '#settings/finance/spend' }, pollers: { lands: '#connections/pollers' },
   canvas: { lands: '#inbox (the Canvas is gone)' }, services: { lands: '#connections' }, hyperhands: { lands: '#settings/infrastructure/hyperhands' }, mcp: { lands: '#settings/access/tokens/mcp' },
 };
 /** The views the router takes, read from drawPage itself (so a new page without a menu place fails here). */
@@ -54,26 +56,26 @@ describe('the router and the menus', () => {
     expect(Object.keys(ROUTES).filter((v) => !views.includes(v)), 'ROUTES names a view the router no longer takes').toEqual([]);
   });
   it('one connect flow: the page sends a provider where core does (a system that takes a token, else its own form)', () => {
-    // the page's own copy of which providers a system takes a new token for (index.html CN_TOKEN_SYS)
+    // the page's own copy of which providers a system takes a new token for (shell.js CN_TOKEN_SYS)
     const m = /const CN_TOKEN_SYS = (\{[^}]*\});/.exec(HTML);
-    expect(m, 'CN_TOKEN_SYS in index.html').not.toBeNull();
+    expect(m, 'CN_TOKEN_SYS in shell.js').not.toBeNull();
     const page = Function(`return ${m![1]}`)() as Record<string, string>;
     expect(page).toEqual(Object.fromEntries(SYSTEMS.filter((x) => x.credential && x.provider).map((x) => [x.provider!, x.id])));
     for (const [p, sys] of Object.entries(page)) expect(connectHref(p)).toBe(`#connect/${sys}?token=${p}`);
     // the old form's addresses are gone from the page: each link goes to Connect a system
-    expect(HTML.match(/['`"]#connection\/new/g) ?? []).toEqual([]);
+    expect(UI_JS.match(/['`"]#connection\/new/g) ?? []).toEqual([]);
     expect(readFileSync(join(import.meta.dirname, '../ui/connect.js'), 'utf8').match(/#connection\/new/g) ?? []).toEqual([]);
   });
 });
 
 /** Old addresses (and their query) and where each lands now: a page of a menu. */
 const OLD: [string, RegExp][] = [
-  ['#tasks', /^#inbox\/jobs(\?|$)/], ['#day', /^#inbox\/jobs(\?|$)/], ['#sources', /^#connections\/reads$/], ['#sources/jobs', /^#inbox\/jobs(\?|$)/], ['#fleet', /^#settings\/infrastructure/],
+  ['#tasks', /^#inbox\/tasks(\?|$)/], ['#day', /^#inbox\/tasks(\?|$)/], ['#sources', /^#connections\?f=reads$/], ['#sources/jobs', /^#inbox\/tasks(\?|$)/], ['#inbox/jobs', /^#inbox\/tasks(\?|$)/], ['#inbox/jobs?view=timeline', /^#inbox\/tasks\?view=timeline/], ['#fleet', /^#settings\/infrastructure/],
   ['#chat', /^#inbox$/], ['#health', /^#settings\/infrastructure\/health$/], ['#improve', /^#inbox\/findings/], ['#usage', /^#settings\/finance\/spend$/],
-  ['#pollers', /^#connections\/reads\/pollers$/], ['#settings/infrastructure/pollers', /^#connections\/reads\/pollers$/], ['#settings/pollers', /^#connections\/reads\/pollers$/], ['#services', /^#connections$/], ['#hyperhands', /^#settings\/infrastructure\/hyperhands$/], ['#mcp', /^#settings\/access\/tokens\/mcp$/],
-  ['#settings/access/connections', /^#connections$/], ['#settings/connections', /^#connections\/sign-ins\/stored$/],
-  ['#settings/deleted', /^#settings\/workspace\/deleted$/], ['#connection/new', /^#connect$/], ['#connection/new/gitea', /^#connect\/gitea\?token=gitea$/],
-  ['#connection/new/jenkins', /^#connect\/other\/jenkins$/], ['#connect/other', /^#connect$/], ['#connection/new/github/gh-bot', /^#connect\/other\/github\/gh-bot$/],
+  ['#pollers', /^#connections\/pollers$/], ['#settings/infrastructure/pollers', /^#connections\/pollers$/], ['#settings/pollers', /^#connections\/pollers$/], ['#services', /^#connections$/], ['#hyperhands', /^#settings\/infrastructure\/hyperhands$/], ['#mcp', /^#settings\/access\/tokens\/mcp$/],
+  ['#settings/access/connections', /^#connections$/], ['#settings/connections', /^#connections\/audit\/stored$/],
+  ['#settings/deleted', /^#settings\/workspace\/deleted$/], ['#connection/new', /^#connections\/add$/], ['#connection/new/gitea', /^#connections\/add\/gitea\?token=gitea$/],
+  ['#connection/new/jenkins', /^#connections\/add\/other\/jenkins$/], ['#connections/add/other', /^#connections\/add$/], ['#connection/new/github/gh-bot', /^#connections\/add\/other\/github\/gh-bot$/],
   ['#settings/finance', /^#settings\/finance\/spend$/], ['#canvas', /^#inbox/], ['#nothing-here', /^#inbox/],
 ];
 
@@ -133,7 +135,7 @@ describe.runIf(!!PW)('every screen of the menus', () => {
       expect(await page.getAttribute('[data-set-li="access/connections"]:not([hidden]) a', 'href')).toBe('#connections');
       // Pollers is a tab of What dop reads (owner 2026-12-29): the search still finds it, leading there
       await page.fill('[data-settings-search]', 'pollers');
-      expect(await page.getAttribute('[data-set-li="infrastructure/pollers"]:not([hidden]) a', 'href')).toBe('#connections/reads/pollers');
+      expect(await page.getAttribute('[data-set-li="infrastructure/pollers"]:not([hidden]) a', 'href')).toBe('#connections/pollers');
       await page.fill('[data-settings-search]', 'theme');
       expect(await page.isVisible('[data-set-li="workspace/appearance"]')).toBe(true);
       await page.fill('[data-settings-search]', '');
@@ -156,24 +158,22 @@ describe.runIf(!!PW)('every screen of the menus', () => {
       // the screens: [name, address, what the title says, the element that is there once it is drawn]
       const TOP: [string, string, string, string][] = [
         ['inbox-needs', '#inbox/needs', 'Inbox', '[data-itab=needs][aria-selected=true]'],
-        ['inbox-jobs', '#inbox/jobs', 'Inbox', '[data-itab=jobs][aria-selected=true]'],
-        ['inbox-jobs-timeline', '#inbox/jobs?view=timeline', 'Inbox', '[data-jobs-view=timeline][aria-pressed=true]'],
+        ['inbox-jobs', '#inbox/tasks', 'Inbox', '[data-itab=tasks][aria-selected=true]'],
+        ['inbox-jobs-timeline', '#inbox/tasks?view=timeline', 'Inbox', '[data-jobs-view=timeline][aria-pressed=true]'],
         ['inbox-jobs-why-tasks-fail', '#tasks/failures', 'Inbox', '[data-jobs-view=failures][aria-pressed=true]'],
         ['inbox-findings', '#inbox/findings', 'Inbox', '[data-itab=findings][aria-selected=true]'],
         ['connections', '#connections', 'Connections', '[data-cn-view=systems].on'],
-        ['connections-sign-ins', '#connections/sign-ins', 'Connections', '[data-cn-view=sign-ins].on'],
-        ['connections-reads', '#connections/reads', 'Connections', '[data-cn-view=reads].on'],
-        ['connections-reads-pollers', '#connections/reads/pollers', 'Connections', '[data-reads-tab=pollers].on'],
-        ['connections-repositories', '#connections/repositories', 'Connections', '[data-cn-view=repositories].on'],
-        ['connections-found', '#connections/found', 'Connections', '[data-cn-view=found].on'],
+        ['connections-audit', '#connections/audit', 'Connections', '[data-cn-view=audit].on'],
+        ['connections-reads', '#connections?f=reads', 'Connections', '[data-cn-filter=reads][aria-pressed=true]'],
+        ['connections-pollers', '#connections/pollers', 'Connections', '[data-pollers-title]'],
+        ['connections-code', '#connections?f=code', 'Connections', '[data-cn-filter=code][aria-pressed=true]'],
+        ['connections-add', '#connections/add', 'Connections', '[data-cn-tab=add].on'],
         ['knowledge', '#knowledge', 'Knowledge', '[data-knowledge-tab=map][aria-selected=true]'],
         ['knowledge-tree', '#knowledge/tree', 'Knowledge', '[data-knowledge-tab=tree][aria-selected=true]'],
         ['knowledge-review', '#knowledge/review', 'Knowledge', '[data-knowledge-tab=review][aria-selected=true]'],
         ['knowledge-learned', '#knowledge/learned', 'Knowledge', 'main h1'],
         ['knowledge-transfer', '#knowledge/transfer', 'Knowledge', 'main h1'],
         ['settings', '#settings', 'Settings', '[data-set-over]'],
-        // the deep page of the one add of Connections: Connect a system, every system on it
-        ['connect', '#connect', 'Connect a system', '[data-connect-systems]'],
         ['help', '#help', 'Help', '[data-help-section]'],
       ];
       const screens: [string, string, string, string, boolean][] = [

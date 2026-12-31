@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Operator, QuotaError, ScriptedModel, Watcher, type Runner, type Script } from '../src/index.js';
 
 const T0 = Date.UTC(2026, 11, 4, 9);
@@ -30,7 +30,7 @@ const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr:
 function world() {
   const clock = { t: T0 };
   const now = () => clock.t;
-  const store = new SqliteStateStore(':memory:', { now });
+  const store = memState({ now });
   const catalogue = autoCatalogue();
   const watcher = new Watcher({ store, deps: { fetch: async () => { throw new Error('no network in this test'); } }, notify: () => {}, now });
   const make = (owner: string, model = new ScriptedModel(script)) => ({ model, op: new Operator({ store, catalogue, model, workspace: 'acme', runner, owner, watcher, now, leaseMs: 60_000 }) });

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadCatalogue, parseResources, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   AWS_AUDIENCE, CloudService, OidcIssuer, IssuerError, Pollers, audienceOf, awsTrustPolicy, checkIssuerUrl, cloudAccountYaml, cloudTemplates, gcpProviderName, signV4, thumbprint, verifyJwt,
   type AwsEndpoint, type GcpEndpoint,
@@ -333,7 +333,7 @@ afterAll(() => { srv.close(); });
 const awsAt: AwsEndpoint = (service, region) => ({ url: `${base}/aws/${service}/`, region: service === 'iam' || service === 'ce' ? 'us-east-1' : region });
 const gcpAt: GcpEndpoint = (service) => `${base}/gcp/${service}`;
 function service(opts: { issuer?: OidcIssuer | null; extra?: string } = {}) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const pollers = new Pollers({ store });
   const logs: string[] = [];
   const cat = catalogue(opts.extra);
@@ -448,7 +448,7 @@ describe('no credential is ever shown, logged or stored', () => {
 describe.runIf(!!process.env.DOP_MOTO_URL)('against moto (an AWS emulator)', () => {
   it('AssumeRoleWithWebIdentity, GetCallerIdentity and the read set work with real AWS wire formats', async () => {
     const moto = process.env.DOP_MOTO_URL!.replace(/\/$/, '');
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const cat = catalogue();
     const c = new CloudService({ workspace: 'acme', catalogue: () => cat, issuer, store, aws: (s, region) => ({ url: `${moto}/`, region: s === 'iam' || s === 'ce' ? 'us-east-1' : region }) });
     const r = await c.check('prod-aws', 'anna');

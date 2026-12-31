@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { loadCatalogue } from '@devops-operator/resources';
 import { join } from 'node:path';
 import { Operator, ScriptedModel, diagnose, routeWarning, sdkEnv, tail, type Runner, type Script } from '../src/index.js';
@@ -39,7 +39,7 @@ describe('diagnose: why a command failed', () => {
 
 describe('the loop guard', () => {
   function run(stderr: string, calls = 6) {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     let n = 0;
     const runner: Runner = async () => { n++; return { code: 254, signal: null, stdout: '', stderr, truncated: false, timedOut: false, ms: 3 }; };
     const script: Script = {

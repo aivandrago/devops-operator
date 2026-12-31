@@ -1,0 +1,18 @@
+# Core plus the knowledge worker in a pod of its own (SPEC §5.22.8), attached the way the pollers are
+# (kubernetes/pollers/): one Deployment, its own token, service account and NetworkPolicy.
+#   dop-knowledge-worker   scores new and changed knowledge items with read-only looks at the code host; core keeps
+#                          the database, the score's other grounds and every decision
+# Silent for 3 heartbeats: the items wait in core, nothing is added without a score. Scale it to 0 to stop it: new
+# items then wait under To review as before.
+#
+# Make its token first (the value never goes into these files):
+#   kubectl -n hypersurgery create secret generic dop-knowledge-worker --from-literal=token="doppl_$(openssl rand -base64 36 | tr -d '/+=')"
+# Then: kubectl apply -k kubernetes/knowledge-worker/
+# With the pollers too, apply kubernetes/pollers/ first and add knowledge-worker.yaml and core-knowledge.yaml there.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - knowledge-worker.yaml
+patches:
+  - path: core-knowledge.yaml

@@ -27,11 +27,11 @@ const capWords = (t: string) => t.charAt(0).toUpperCase() + t.slice(1).replace(/
 export function findingRule(f: Pick<Finding, 'kind' | 'key' | 'title' | 'data'>, typeOf: (source: string) => string | undefined = () => undefined): FindingRule {
   const d = f.data;
   if (str(d.checkID)) return { key: `ward:${str(d.checkID)}`, label: f.title.split(' · ')[0]!.replace(/^(Critical|High|Medium|Low|Info): /i, ''), src: 'ward' };
-  if (f.kind === 'alert' && str(d.alert)) return { key: `am:${str(d.alert)}`, label: str(d.alert), src: 'alertmanager' };
+  if (f.kind === 'alert' && str(d.alert)) return d.provider === 'datadog' ? { key: `dd:${str(d.monitorId) || str(d.alert)}`, label: str(d.alert), src: 'datadog' } : { key: `am:${str(d.alert)}`, label: str(d.alert), src: 'alertmanager' };
   if (str(d.saving)) return { key: `fo:${str(d.saving)}`, label: SAVING[str(d.saving)] ?? capWords(str(d.saving)), src: 'finops' };
   if (d.derived === 'dop' && typeof d.unpriced === 'number') return { key: 'fo:unpriced', label: 'Nodes without a price', src: 'finops' };
   if (d.derived === 'dop' && typeof d.idle === 'number' && typeof d.share === 'number') return { key: 'fo:idle', label: 'Idle capacity', src: 'finops' };
-  const src = f.kind === 'source' ? typeOf(str(d.source)) ?? 'source' : f.kind === 'alert' ? 'alertmanager' : 'devops';
+  const src = f.kind === 'source' ? typeOf(str(d.source)) ?? 'source' : f.kind === 'alert' ? (d.provider === 'datadog' ? 'datadog' : 'alertmanager') : 'devops';
   return { key: `f:${f.key}`, label: f.title, src };
 }
 

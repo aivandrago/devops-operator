@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, parseResources } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Daemon, Operator, ScriptedModel, Settings, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -25,8 +25,8 @@ spec:
 
 function world() {
   const dir = folder();
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'Plan: 0 to add, 1 to change, 0 to destroy.', stderr: '', truncated: false, timedOut: false, ms: 2 });
   const script: Script = {
     structured: {
@@ -69,11 +69,11 @@ spec: { type: subnet, clusters: [aws-prod], toolServers: [nope] }
   });
 
   it('a config.db version replaces the folder document and keeps its file for relative paths', () => {
-    const cat = loadCatalogue(EXAMPLES, { overrides: [{ kind: 'Source', workspace: 'acme', name: 'skt-staging', label: 'config.db (v1)', doc: { apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Source', metadata: { name: 'skt-staging', workspace: 'acme' }, spec: { type: 'skt', clusters: ['eks-staging'], enabled: false } } }] });
+    const cat = loadCatalogue(EXAMPLES, { overrides: [{ kind: 'Source', workspace: 'acme', name: 'skt-staging', label: 'store (v1)', doc: { apiVersion: 'dop.hypersurgery.dev/v1alpha1', kind: 'Source', metadata: { name: 'skt-staging', workspace: 'acme' }, spec: { type: 'skt', clusters: ['eks-staging'], enabled: false } } }] });
     expect(cat.ok).toBe(true);
     const e = cat.entries.filter((x) => x.name === 'skt-staging');
     expect(e).toHaveLength(1);
-    expect(e[0]).toMatchObject({ file: 'sources.yaml', source: 'config.db (v1)' });
+    expect(e[0]).toMatchObject({ file: 'sources.yaml', source: 'store (v1)' });
     expect(cat.isOff(e[0]!)).toBe(true);
   });
 });

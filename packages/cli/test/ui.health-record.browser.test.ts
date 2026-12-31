@@ -1,8 +1,8 @@
 /**
- * Settings → Health & build in the record mode on a store cluster (DOP_STORE=kurwa): the store block shows the cluster
+ * Settings → Health & build on a store cluster (DOP_STORE=kurwa): the store block shows the cluster
  * (replicas, leader, voters, lag, on how many nodes, TLS), the newest backup and turns red when it is too old; the drift
- * drawer says the resources are saved in the store (no config.db in the record mode). The health and drift answers are
- * sample data (the test core runs on SQLite). Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir>
+ * drawer says the resources are saved in the store. The health and drift answers are
+ * sample data. Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir>
  * writes health-record-dark.png, health-record-stale.png.
  */
 import { mkdtempSync } from 'node:fs';
@@ -51,7 +51,7 @@ function health(backupMin: number) {
 }
 
 describe.runIf(!!PW)('Settings → Health & build: the record mode on a store cluster', () => {
-  it('cluster row, the newest backup, red when the backup is too old; the drift drawer names the store, not config.db', async () => {
+  it('cluster row, the newest backup, red when the backup is too old; the drift drawer names the store', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -80,7 +80,7 @@ describe.runIf(!!PW)('Settings → Health & build: the record mode on a store cl
       expect(await page.getAttribute('[data-store-backup]', 'data-store-backup')).toBe('ok');
       expect(await page.textContent('[data-store-backup]')).toContain('daily backup · last good 12m ago · kurwa-cluster/20261227T120701Z · next expected in 24h');
       expect(await page.getAttribute('[data-store-record]', 'data-store-record')).toBe('ok');
-      expect(await page.textContent('[data-health-store=record]')).not.toMatch(/SQLite still|beside SQLite|state\.db/);
+      expect(await page.textContent('[data-health-store=record]')).not.toMatch(/SQLite|state\.db/);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'health-record-dark.png'), fullPage: true });
 
       // two hours is fresh for a daily backup
@@ -114,8 +114,7 @@ describe.runIf(!!PW)('Settings → Health & build: the record mode on a store cl
       await page.waitForSelector('[data-drift-drawer] [data-drift-item="Policy/default"]');
       const dd = await page.textContent('[data-drift-drawer]');
       expect(dd).toContain('saved in the store');
-      expect(dd).toContain('the record mode: no config.db');
-      expect(dd).not.toContain('saved here (config.db)');
+      expect(dd).not.toContain('config.db');
       expect(errors).toEqual([]);
     } finally {
       await b.close();

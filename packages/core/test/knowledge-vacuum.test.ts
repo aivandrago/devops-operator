@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { DEDUPE_SYSTEM, Learner, Reviewer, ScriptedModel, Vacuum, usageView, type StructuredRequest } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -29,7 +29,7 @@ function world(o: { vacuum?: string; dedupe?: (r: StructuredRequest) => unknown;
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   const clock = { t: Date.UTC(2026, 11, 19, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const know = store.knowledge('acme');
   const requests: StructuredRequest[] = [];
   const model = new ScriptedModel({ structured: { report: (r) => { requests.push(r); return r.system === DEDUPE_SYSTEM ? (o.dedupe ?? (() => ({ groups: [] })))(r) : {}; } }, costUsd: o.costUsd ?? 0.003 });

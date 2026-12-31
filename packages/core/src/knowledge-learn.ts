@@ -26,7 +26,7 @@ import { recordUsage } from './usage.js';
 import { sameWorkspace } from './profile-rename.js';
 
 export interface LearnSettings { enabled: boolean; usdPerDay: number; usdPerItem: number; minConfidence: number; model: string }
-export const LEARN_DEFAULTS: LearnSettings = { enabled: true, usdPerDay: 0.5, usdPerItem: 0.02, minConfidence: 0.8, model: 'claude-haiku-5-5' };
+export const LEARN_DEFAULTS: LearnSettings = { enabled: true, usdPerDay: 0.5, usdPerItem: 0.1, minConfidence: 0.8, model: 'claude-opus-5-6' };
 
 /** The learn settings of a profile: the Policy's `spec.context.learning`, else the Workspace's, else the defaults. */
 export function learnSettings(cat: Catalogue, workspace: string): LearnSettings {

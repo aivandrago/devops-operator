@@ -335,7 +335,7 @@ export const MCP_TOOLS: ToolDef[] = [
   },
   {
     name: 'work_update', title: 'Report progress', scope: 'work:report', tier: 'report',
-    description: `Change the status of your work item and/or add a progress line and links. ${WAITING_OWNER} Only the reporter that started an item changes it; a person may close an item that waits for them (Mark done, Not needed).`,
+    description: `Change the status of your work item and/or add a progress line and links. ${WAITING_OWNER} Only the reporter that started an item changes it; a person may close any open item from the board (Mark done, Not needed) and undo that.`,
     inputSchema: obj({
       id: { type: 'integer', minimum: 1, description: 'the id work_start answered' },
       key: { type: 'string', maxLength: 120, description: 'instead of id: the key you started it with' },
@@ -445,7 +445,7 @@ function controlTools(): ToolDef[] {
     def('approve_step', 'Approve a waiting step', 'Approve the step of a task that waits for approval, as the person, under the same Policy as the dashboard: the approvers, the two-person rule, the solo owner rule. A step on production, or one the dashboard confirms with a click or a code, is not approved here: the answer gives the link to finish it in dop.', { task, step: { type: 'string', description: 'optional: "2", "step 2" or its id; default the step that waits' } }, ['task']),
     def('reject_step', 'Reject a waiting step', 'Reject the step of a task that waits for approval, with the reason.', { task, step: { type: 'string' }, reason: { type: 'string', description: 'why, up to 1000 characters' } }, ['task', 'reason']),
     def('retry_task', 'Retry a blocked task', 'Retry the failed step of a blocked task (or check again), as the dashboard\'s Retry.', { task, step: { type: 'string' } }, ['task']),
-    def('stop_task', 'Stop a task', 'Stop a task: its running step is aborted, it ends Failed, its credentials are revoked. A stopped task does not resume; open a new one.', { task, reason: { type: 'string', description: 'why' } }, ['task']),
+    def('stop_task', 'Stop a task', 'Stop a task: its running step (or its check) is aborted, it ends Failed, its credentials are revoked. A stopped task does not resume; open a new one. Only a person stops: this works through a person\'s own sign-in (the Claude connector) after they confirm; a static MCP token is refused.', { task, reason: { type: 'string', description: 'why' } }, ['task']),
     def('run_server_check', 'Run the server check', 'Run the read-only server check (uptime, disks, memory, failed services, the last log lines) on one server over SSH.', { server: { type: 'string', description: 'the server name as dop shows it' } }, ['server']),
     def('mute_finding', 'Mute a finding', 'Mute a finding for 1, 7 or 30 days, until it changes, or forever, with the reason.', { finding: { type: 'integer', minimum: 1 }, reason: { type: 'string', maxLength: 200 }, for: { type: 'string', enum: ['1d', '7d', '30d', 'changed', 'forever'], description: 'default 7d' } }, ['finding', 'reason']),
     def('ticket_finding', 'File a ticket for a finding', 'File the finding\'s ticket in the repository dop picks for its service (W0: the Policy\'s W0 approvers).', { finding: { type: 'integer', minimum: 1 } }, ['finding']),

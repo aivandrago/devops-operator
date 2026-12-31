@@ -6,13 +6,14 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { AutoFile, Catalogue, Policy, Source, Workspace } from '@devops-operator/resources';
-import type { Finding, StateStore } from '@devops-operator/state';
+import type { Finding, OutboxDraft, StateStore } from '@devops-operator/state';
 import { findingTicketDraft } from './flowscan.js';
 import type { Filer, Tracker, TicketDraft } from './tracker.js';
 import { findingLink } from './links.js';
 import { Outbox, OutboxError, outboxPolicy } from './outbox.js';
 import { KnowledgeTree } from './knowledge.js';
 import { routeFinding, ticketOwners, type Route } from './route-findings.js';
+import { scopedMuteOf } from './finding-quick.js';
 
 const DAY = 86_400_000;
 export type Severity = 'low' | 'medium' | 'high';
@@ -47,10 +48,11 @@ export function findingSeverity(f: Pick<Finding, 'kind' | 'key' | 'figure' | 'ho
 
 /**
  * The kinds a finding counts as for a rule's `kinds`: bottleneck, theme, or source and source:<operator type>.
- * An Alertmanager alert only as source:alertmanager: a rule for every operator (`source`) does not file alerts.
+ * An Alertmanager alert only as source:alertmanager, a Datadog one as source:datadog: a rule for every operator
+ * (`source`) does not file alerts.
  */
 export function findingKinds(f: Pick<Finding, 'kind' | 'data'>, sourceType?: (name: string) => string | undefined): string[] {
-  if (f.kind === 'alert') return ['source:alertmanager'];
+  if (f.kind === 'alert') return [f.data.provider === 'datadog' ? 'source:datadog' : 'source:alertmanager'];
   if (f.kind !== 'source') return [f.kind];
   const t = sourceType?.(String(f.data.source ?? ''));
   return t ? ['source', `source:${t}`] : ['source'];
@@ -253,7 +255,8 @@ export class AutoFiler {
   /** The open findings the rule takes, most severe first, then as Improve lists them. */
   private candidates(rule: AutoFile): Finding[] {
     // a finding a person muted is never filed by the rule (SPEC §5.11.5)
-    const muted = (f: Finding) => { const m = this.o.store.getMute(this.o.workspace, f.key); return !!m && (m.until === null || m.until > this.now()); };
+    const get = (k: string) => this.o.store.getMute(this.o.workspace, k);
+    const muted = (f: Finding) => { const m = get(f.key) ?? scopedMuteOf(get, f); return !!m && (m.until === null || m.until > this.now()); };
     const all = this.o.store.listFindings({ workspace: this.o.workspace, status: 'open' }).filter((f) => autoFileMatches(f, rule, this.sourceType) && !muted(f));
     return all.map((f, i) => ({ f, i, s: RANK[findingSeverity(f)] })).sort((a, b) => b.s - a.s || a.i - b.i).map((x) => x.f);
   }
@@ -289,7 +292,7 @@ export class AutoFiler {
         if (rule && autoFileMatches(f, rule, this.sourceType)) row.taken += 1;
         m.set(k, row);
       }
-      if (rule) for (const k of rule.kinds) if (![...m.values()].some((r) => r.kind === k || (k === 'source' && r.kind.startsWith('source:') && r.kind !== 'source:alertmanager'))) m.set(k, { kind: k, open: 0, taken: 0, on: true });
+      if (rule) for (const k of rule.kinds) if (![...m.values()].some((r) => r.kind === k || (k === 'source' && r.kind.startsWith('source:') && r.kind !== 'source:alertmanager' && r.kind !== 'source:datadog'))) m.set(k, { kind: k, open: 0, taken: 0, on: true });
       return [...m.values()].sort((a, b) => Number(b.on) - Number(a.on) || b.open - a.open || a.kind.localeCompare(b.kind));
     };
     if (!found) return { on: false, why: 'no rule: the Policy has no improve.autoFile', today: 0, perDay: 0, next: [], interrupted, ...seen, sources: bySource() };
@@ -308,6 +311,19 @@ export class AutoFiler {
       tracker: { intake: rule.tracker, ...(t ? { name: t.name } : {}), ...(b.filer ? { fileIn: b.filer.fileIn } : t?.fileIn ? { fileIn: t.fileIn } : {}) },
       today: this.drafted().size, perDay, next, interrupted, ...seen, sources: bySource(rule),
     };
+  }
+
+  /**
+   * A draft of the rule whose finding is gone (what it found went away) waits for nobody: it is discarded, so the Inbox does
+   * not keep a ticket for a problem that is over. A draft whose finding is only resolved stays (out of the Inbox, see
+   * isAutoDraftMoot): when the finding opens again it is the same draft, never a second one.
+   */
+  private sweep(): void {
+    const ws = this.o.workspace;
+    for (const d of this.o.store.listOutbox({ workspace: ws, status: 'draft' })) {
+      if (!d.once.startsWith(`autofile:${ws}:`) || d.finding === undefined || this.o.store.getFinding(d.finding)) continue;
+      try { this.outbox.discard(d.id, 'auto'); } catch (e) { if (!(e instanceof OutboxError)) throw e; }
+    }
   }
 
   /** Findings the rule drafted (or filed) today: what counts against `perDay`. */
@@ -331,6 +347,7 @@ export class AutoFiler {
 
   private async pass(): Promise<AutoFileRun> {
     const out: AutoFileRun = { filed: [], drafted: [], wouldFile: [], skipped: [], failed: [] };
+    this.sweep();
     const found = autoFileRule(this.o.catalogue(), this.o.workspace);
     this.lastRule = JSON.stringify(found ?? null);
     if (!found) return out;
@@ -415,4 +432,10 @@ export interface AutoFileRun {
   /** Findings over the day's cap. */
   skipped: string[];
   failed: string[];
+}
+
+/** A ticket the rule drafted for a finding that is no longer open (resolved, gone, filed or dismissed): nothing to send now. */
+export function isAutoDraftMoot(d: Pick<OutboxDraft, 'once' | 'finding'>, finding: (id: number) => Finding | undefined): boolean {
+  if (!d.once.startsWith('autofile:') || d.finding === undefined) return false;
+  return finding(d.finding)?.status !== 'open';
 }

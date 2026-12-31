@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { STATE_SCHEMA, SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, DecisionError, Decisions, Operator, ScriptedModel, type Runner } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
 describe('decisions (SPEC §5.15): rules', () => {
   const make = (defaults: string[] = ['platform-lead']) => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     return { store, d: new Decisions({ store, workspace: 'acme', defaults: () => defaults }) };
   };
   const two = [{ label: 'Yes', recommended: true }, { label: 'No' }];
@@ -94,7 +94,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-dec-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(EXAMPLES);
   expect(catalogue.ok).toBe(true);
@@ -222,7 +222,7 @@ describe('changing a decision (owner request 2026-12-19)', () => {
   const two = [{ label: 'Yes', recommended: true }, { label: 'No' }];
   const lead = ['ann', 'platform-lead'];
   const make = () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     return { store, d: new Decisions({ store, workspace: 'acme', defaults: () => ['platform-lead'] }) };
   };
 
@@ -263,28 +263,6 @@ describe('changing a decision (owner request 2026-12-19)', () => {
       expect(() => d.answer(id, 'ann', lead, true, { text: echo }), echo).toThrow(/own words|write an answer/);
     expect(d.answer(id, 'ann', lead, true, { text: 'Цены: 500 €/мес; SLA 4 ч' })).toMatchObject({ status: 'answered', answer: { text: 'Цены: 500 €/мес; SLA 4 ч' } });
     expect(() => d.answer(id, 'ann', lead, true, { text: ctx, change: true })).toThrow(/own words/);
-  });
-
-  it('schema 21 on a state file of schema 20: decided ones get revision 1 and their outcome as history', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dop-dec-mig-'));
-    const path = join(dir, 'state.db');
-    const s1 = new SqliteStateStore(path);
-    const d1 = new Decisions({ store: s1, workspace: 'acme', defaults: () => [] });
-    const a = d1.ask('mcp:h', { title: 'a', question: 'a', options: two }).decision.id;
-    const b = d1.ask('mcp:h', { title: 'b', question: 'b', allowText: true }).decision.id;
-    const c = d1.ask('mcp:h', { title: 'c', question: 'c', options: two }).decision.id;
-    d1.answer(a, 'ann', ['ann'], true, { option: '2' });
-    d1.answer(b, 'ann', ['ann'], true, { text: 'words' });
-    d1.cancel(c, 'ann', 'later', () => undefined);
-    s1.db.exec('ALTER TABLE decisions DROP COLUMN history; ALTER TABLE decisions DROP COLUMN changed_at; ALTER TABLE decisions DROP COLUMN revision; PRAGMA user_version = 20;');
-    s1.close();
-    const s2 = new SqliteStateStore(path);
-    expect(Number((s2.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)).toBe(STATE_SCHEMA);
-    expect(s2.getDecision(a)).toMatchObject({ revision: 1, history: [{ revision: 1, action: 'answered', by: 'ann', option: '2' }] });
-    expect(s2.getDecision(b)!.history).toEqual([{ revision: 1, action: 'answered', by: 'ann', at: expect.any(Number), text: 'words' }]);
-    expect(s2.getDecision(c)).toMatchObject({ revision: 1, history: [{ action: 'cancelled', reason: 'later' }] });
-    expect(new Decisions({ store: s2, workspace: 'acme', defaults: () => [] }).answer(a, 'ann', ['ann'], true, { option: '1', change: true })).toMatchObject({ revision: 2, changedAt: expect.any(Number) });
-    s2.close();
   });
 
   it('over MCP and the API: a changed answer comes back through since and after_revision; the asker cannot change or reopen', async () => {

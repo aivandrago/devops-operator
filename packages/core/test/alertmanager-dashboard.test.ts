@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, SourceReader, alertmanagerDashboard, amUiUrl, parseWebhook } from '../src/index.js';
 
 const FIXTURE = readFileSync(join(import.meta.dirname, 'fixtures/alertmanager-alerts.json'), 'utf8');
@@ -31,7 +31,7 @@ async function world(spec: (url: string) => string) {
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => e.errors.join('; '))).toEqual([]);
   let now = Date.parse('2026-12-18T10:00:00Z');
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   const sources = new SourceReader({ store, workspace: 'acme', catalogue: () => cat, now: () => now });
   const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({ structured: {} }), workspace: 'acme', owner: 't' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));

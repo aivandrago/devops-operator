@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Agent, type Credential, type ToolServer } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { agentToolRows, allowOf, builtinSpec, levelOf, presetOf, toolsAsk, withLevel, grantRepositories, narrowRepositories } from '../src/agent-tools.js';
 import { narrowLogin } from '../src/read-tools.js';
 import { Broker, makeRedactor, type Minter } from '../src/index.js';
@@ -170,7 +170,7 @@ spec: { agent: fixer, steps: [{ id: s, do: look, tier: R }] }
     // a scope outside the credential's repositories does not read
     expect(cat.find('Agent', 'wide', 'acme')!.errors.join(' ')).toMatch(/other\/x is not in the repositories of gh-app/);
     expect(cat.find('Agent', 'fixer', 'acme')!.errors).toEqual([]);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const seen: string[][] = [];
     const app: Minter = { type: 'github-app', async mint(ctx) { seen.push(ctx.spec.repositories ?? []); return { env: { GH_TOKEN: 'ghs_x' }, secrets: ['ghs_x'], expiresAt: ctx.now() + 3_600_000 }; } };
     const broker = new Broker({ store, catalogue: cat, workspace: 'acme', keyring: { async get() { return 'root'; } }, minters: [app], redact: makeRedactor() });

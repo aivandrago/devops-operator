@@ -1,8 +1,9 @@
 /**
  * `dop operators`: Settings → Operators on the command line (SPEC §5.11.2).
- * Each switch is a new version in config.db with who, when and why; turning on a connection that was never on is W1.
+ * Each switch is a new version in the store with who, when and why; turning on a connection that was never on is W1.
  */
 import type { Io } from './commands.js';
+import { askCore, type InCore } from './core-door.js';
 import { open, parse } from './task.js';
 
 export const OPERATORS_HELP = `dop operators: switch the operators a workspace reads (Sources and Intakes)
@@ -25,7 +26,7 @@ common flags: --agents <dir> --data <dir> --ws <name>`;
 
 const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
-export async function operators(args: string[], io: Io): Promise<number> {
+export async function operators(args: string[], io: Io, o: { core?: InCore } = {}): Promise<number> {
   const [sub, ...rest] = args;
   if (sub === 'install' || sub === 'access') {
     const { OPERATORS, readerManifest, clusterReaderManifest, clusterChangesManifest, settingsChangesManifest } = await import('@devops-operator/core');
@@ -46,7 +47,8 @@ export async function operators(args: string[], io: Io): Promise<number> {
   }
   if (!['ls', 'on', 'off', 'approve', 'reject'].includes(sub ?? '')) { io.err(OPERATORS_HELP); return sub === undefined || sub === 'help' ? 0 : 2; }
   const fl = parse(rest);
-  const w = await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
+  if (!o.core) { const code = await askCore(fl.f.data ?? 'data', 'operators', args, io); if (code !== undefined) return code; }
+  const w = o.core?.w ?? await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
   if (!w) return 2;
   try {
     const list = w.settings.list();
@@ -81,19 +83,18 @@ export async function operators(args: string[], io: Io): Promise<number> {
     const hits = list.filter((o) => o.name === n && (!k || o.kind === k));
     if (!hits.length) { io.err(`no Source or Intake "${target}" in workspace ${w.ws}`); return 1; }
     if (hits.length > 1) { io.err(`"${n}" is both ${hits.map((h) => `${h.kind}/${h.name}`).join(' and ')}: say which`); return 2; }
-    const o = hits[0]!;
-    const r = w.settings.set(o.kind, o.name, sub === 'on', by, fl.f.why);
+    const hit = hits[0]!;
+    const r = w.settings.set(hit.kind, hit.name, sub === 'on', by, fl.f.why);
     if (r.status === 'proposed') {
-      io.out(`${o.kind}/${o.name} was never on with this connection: proposal #${r.id} waits for a second person${r.approvers.length ? ` (${r.approvers.join(', ')})` : ''}\n  dop operators approve ${r.id} --by <them>`);
+      io.out(`${hit.kind}/${hit.name} was never on with this connection: proposal #${r.id} waits for a second person${r.approvers.length ? ` (${r.approvers.join(', ')})` : ''}\n  dop operators approve ${r.id} --by <them>`);
     } else {
-      io.out(`${o.kind}/${o.name} is ${sub} (v${r.version})${r.resumed.length ? `; continuing ${r.resumed.join(', ')}` : ''}${sub === 'off' ? `\n  ${o.impact}` : ''}`);
+      io.out(`${hit.kind}/${hit.name} is ${sub} (v${r.version})${r.resumed.length ? `; continuing ${r.resumed.join(', ')}` : ''}${sub === 'off' ? `\n  ${hit.impact}` : ''}`);
     }
     return 0;
   } catch (e) {
     io.err((e as Error).message);
     return 1;
   } finally {
-    w.store.close();
-    w.config.close();
+    if (!o.core) { w.store.close(); w.config.close(); }
   }
 }

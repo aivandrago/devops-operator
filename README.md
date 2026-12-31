@@ -37,7 +37,7 @@ Live dashboard concept (made-up data): https://hypersurgery.dev/dop/dashboard/
 </picture>
 
 - **One core you run yourself.** It serves the dashboard, the API and the MCP server, and it is the only writer of its
-  state: tasks, approvals, the hash-chained audit and the knowledge, in SQLite files on its own volume.
+  state: tasks, approvals, the hash-chained audit and the knowledge, in dop's embedded store on its own volume.
 - **Claude does the thinking.** A coordinator triages and routes, and every ticket gets its own task agent (Claude Agent
   SDK) that plans the work and asks for commands.
 - **Code decides what runs.** The policy engine gives every command a tier: R runs, W0 runs as the Policy says, W1 waits
@@ -143,7 +143,7 @@ need in Settings ("Add from template"), or mount your own resource folder at `/o
 
 - **Several jobs or clients:** add a `Workspace` per job to the resource folder and start `serve --ws all`: the bar at the top
   switches between them, with its own colour, tickets, people and credentials. With workers, run one `serve` per job.
-- **Credentials:** Connections → All sign-ins stores them encrypted per workspace: Claude, Jira, Linear, AWS, GitHub, Bitbucket,
+- **Credentials:** Connections → Every sign-in stores them encrypted per workspace: Claude, Jira, Linear, AWS, GitHub, Bitbucket,
   git over HTTPS, Gitea (Azure, Google Cloud and Jenkins are stored, not used yet). The key is in the separate `key` volume:
   do not back it up together with `data`.
 - **Data:** the `data` volume holds the state, the config versions and the sign-in files. Remove it with `docker compose down -v`.

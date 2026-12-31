@@ -84,13 +84,13 @@ export interface ProdInputs {
   facts: { node: string; text: string }[];
   /** The SKT events of a machine since a time (machine_events). */
   machineEvents?: (source: string, node: string, since: number) => { at: number; reason: string; message: string }[];
-  /** dop's own embedded store, when it is written beside SQLite: a failure, or side-by-side reads that differed. */
-  store?: { error?: string; diffs: number; lastDiffAt?: number; cluster?: string;
+  /** dop's own store: a failure, or its backup. */
+  store?: { error?: string; cluster?: string;
     /**
      * The record mode on the store cluster: its newest backup is late (older than the warning threshold, 26 h for the
      * daily backup: a warning) or bad (older than the bad one, 50 h, or none: high).
      */
-    backup?: { why: string; lastOkAt?: number; level?: 'late' | 'bad' } };
+    backup?: { why: string; lastOkAt?: number; level?: 'late' | 'bad'; embedded?: boolean } };
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -289,7 +289,7 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
       where: sv ? `server ${sv}` : probe ? host! : cl ? `cluster ${cl}` : host ? `host ${host}` : src ? `source ${src}` : 'an alert',
       ...(sv ? { subject: subjectKey('server', sv) } : cl ? { subject: subjectKey('cluster', cl) } : {}),
       ...(Number.isFinite(since) ? { since } : {}),
-      link: sv ? `#knowledge/node/host/${enc(sv)}?tab=status` : src ? `#op/alertmanager/${enc(src)}` : '#inbox/findings',
+      link: sv ? `#knowledge/node/host/${enc(sv)}?tab=status` : src && f.data.provider !== 'datadog' ? `#op/alertmanager/${enc(src)}` : '#inbox/findings',
       finding: f.id, ...(src ? { source: src } : {}), fp: `${sev}|${str(f.data.state)}` });
   }
   // a production server whose agent is silent
@@ -336,15 +336,10 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
     out.push({ id: `skt:${s.name}:${last.at}`, kind: 'skt', env, severity: 'warning', title: `SKT rolled back: ${last.message}`.slice(0, 200), where: `server ${s.name}`,
       subject: subjectKey('server', s.name), since: last.at, link: `#knowledge/node/host/${enc(s.name)}?tab=status`, source: s.machine.source, fp: String(back.length) });
   }
-  // dop's own embedded store: it fails, or it answered a read differently from SQLite in the last 24 hours
-  if (inp.store && (inp.store.error || (inp.store.lastDiffAt && now - inp.store.lastDiffAt < 24 * HOUR))) {
+  // dop's own store fails
+  if (inp.store?.error) {
     const env = envOf('cluster', inp.store.cluster) ?? 'production';
-    if (WATCHED.has(env)) {
-      out.push(inp.store.error
-        ? { id: 'store:error', kind: 'store', env, severity: 'high', title: `dop's embedded store: ${inp.store.error}`.slice(0, 200), where: 'dop itself', link: '#settings/health', fp: 'error' }
-        : { id: 'store:diffs', kind: 'store', env, severity: 'warning', title: `dop's embedded store answered ${inp.store.diffs} side-by-side read${inp.store.diffs === 1 ? '' : 's'} differently from SQLite`, where: 'dop itself',
-          link: '#settings/health', since: inp.store.lastDiffAt!, fp: String(inp.store.diffs) });
-    }
+    if (WATCHED.has(env)) out.push({ id: 'store:error', kind: 'store', env, severity: 'high', title: `dop's store: ${inp.store.error}`.slice(0, 200), where: 'dop itself', link: '#settings/health', fp: 'error' });
   }
   // the record mode on the store cluster: the newest backup is late or bad (the gate Health shows); cleared when one is fresh
   if (inp.store?.backup && !inp.store.error) {
@@ -352,7 +347,7 @@ export function prodSignals(inp: ProdInputs, subjects: Map<string, Subject>, now
     if (WATCHED.has(env)) {
       const b = inp.store.backup;
       const bad = b.level !== 'late';
-      out.push({ id: 'store:backup', kind: 'store', env, severity: bad ? 'high' : 'warning', title: `dop's store cluster: ${b.why}`.slice(0, 200), where: 'dop itself',
+      out.push({ id: 'store:backup', kind: 'store', env, severity: bad ? 'high' : 'warning', title: `dop's ${b.embedded ? 'store' : 'store cluster'}: ${b.why}`.slice(0, 200), where: 'dop itself',
         link: '#settings/health', ...(b.lastOkAt ? { since: b.lastOkAt } : {}), fp: `${b.lastOkAt ? String(b.lastOkAt) : 'none'}${bad ? ':bad' : ''}` });
     }
   }

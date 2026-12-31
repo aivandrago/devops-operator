@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, KnowledgeView, Learner, Operator, QUICK_RUN_USD, QUICK_SYSTEM, QuickReview, Reviewer, ScriptedModel, SNOOZE_MS, groupQuestion, parseQuick, usageView, type QuickQuestion, type StructuredRequest } from '../src/index.js';
 import { makeRedactor } from '../src/redact.js';
 
@@ -28,7 +29,7 @@ function world(o: { word?: Script; costUsd?: number } = {}) {
   writeFileSync(join(dir, 'knowledge.yaml'), YAML);
   const cat = loadCatalogue(dir);
   const clock = { t: Date.UTC(2026, 11, 19, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const know = store.knowledge('acme');
   const requests: StructuredRequest[] = [];
   const model = new ScriptedModel({
@@ -44,7 +45,7 @@ function world(o: { word?: Script; costUsd?: number } = {}) {
     know.addFact({ node, text, status, source: { kind, by: kind === 'person' ? 'anna' : 'core' } as never });
   return { cat, store, know, learner, reviewer, quick, requests, clock, learned, fact, task };
 }
-const audits = (w: { store: SqliteStateStore }, kind: string) => w.store.auditRows(0, 10_000).filter((r) => r.kind === kind);
+const audits = (w: { store: RecordStateStore }, kind: string) => w.store.auditRows(0, 10_000).filter((r) => r.kind === kind);
 const q = (w: ReturnType<typeof world>, id: string): QuickQuestion => { const x = w.quick.view().questions.find((y) => y.id === id); if (!x) throw new Error(`no question ${id}`); return x; };
 
 describe('quick answers: questions by code', () => {
@@ -181,7 +182,7 @@ describe('quick answers: the wording by the small model', () => {
     w.quick.prepare('anna');
     await w.quick.settle();
     expect(w.requests.filter((r) => r.system === QUICK_SYSTEM)).toHaveLength(2); // 6 + 2
-    expect(w.requests[0]!.model).toBe('claude-haiku-5-5');
+    expect(w.requests[0]!.model).toBe('claude-opus-5-6');
     const v = w.quick.view();
     expect(v.unworded).toBe(0);
     const one = v.questions.find((x) => x.id === `F${facts[0]!.id}`)!;
@@ -199,11 +200,11 @@ describe('quick answers: the wording by the small model', () => {
   });
 
   it('a run stops at its cap; the learn budget and the kill switch stop it', async () => {
-    const w = world({ costUsd: 0.04, word: () => ({ questions: [] }) });
+    const w = world({ costUsd: 0.08, word: () => ({ questions: [] }) });
     for (let i = 0; i < 30; i++) w.fact(`Billing fact ${i}.`);
     w.quick.prepare('anna'); await w.quick.settle();
     const calls = w.requests.filter((r) => r.system === QUICK_SYSTEM).length;
-    expect(calls * 0.04).toBeLessThanOrEqual(QUICK_RUN_USD + 0.04);
+    expect(calls * 0.08).toBeLessThanOrEqual(QUICK_RUN_USD + 0.08);
     expect(calls).toBeLessThan(5);
     expect(audits(w, 'knowledge.quick.prepare').at(-1)!.data).toMatchObject({ stopped: expect.stringMatching(/budget/) });
     w.store.addDeny('workspace:acme', 'stop');

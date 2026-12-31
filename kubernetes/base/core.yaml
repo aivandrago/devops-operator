@@ -1,6 +1,6 @@
 # devops-operator core in a Kubernetes cluster (docs/install.md, "Kubernetes").
 #
-# One replica (SQLite has one writer), a non-root container with a read-only root, state on a volume claim, the
+# One replica (the store has one writer), a non-root container with a read-only root, state on a volume claim, the
 # store key from a Secret, sign-in from a Secret. Workers run as pods in hypersurgery-workers: apply
 # workers.yaml as well (kustomization.yaml takes both). Rights to read the cluster and the operators are separate:
 #   dop operators access cluster | kubectl apply -f -     pods, logs, events, deployments… (never Secrets)
@@ -38,12 +38,20 @@ spec:
   # storageClassName: <yours>; without it the cluster's default class
   resources: { requests: { storage: 5Gi } }
 ---
+# the daily copies of the store (docs/backup.md); another storage class than the data's, if you have one
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: dop-backups, namespace: hypersurgery }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 5Gi } }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: dop-core, namespace: hypersurgery, labels: { app: dop-core } }
 spec:
   replicas: 1
-  strategy: { type: Recreate }       # one writer: never two pods on one state.db
+  strategy: { type: Recreate }       # one writer: never two pods on one store
   selector: { matchLabels: { app: dop-core } }
   template:
     metadata: { labels: { app: dop-core } }
@@ -64,6 +72,8 @@ spec:
             # Sources → Systems → List (stored encrypted with the store key)
             - secretRef: { name: dop-sign-in }
           env:
+            - { name: DOP_STORE, value: kurwa-embedded }        # the whole state in the embedded store, on the data volume
+            - { name: DOP_BACKUP_DIR, value: /op/backups }      # core copies it there every day (docs/backup.md)
             - { name: DOP_STORE_KEY_FILE, value: /op/key/connections.key }
             - { name: DOP_IN_CONTAINER, value: "1" }
             # workers as pods, one per task (workers.yaml)
@@ -85,15 +95,17 @@ spec:
           livenessProbe: { httpGet: { path: /api/session, port: 8770 }, initialDelaySeconds: 20, periodSeconds: 30, failureThreshold: 4 }
           volumeMounts:
             - { name: data, mountPath: /op/data }
+            - { name: backups, mountPath: /op/backups }
             - { name: key, mountPath: /op/key, readOnly: true }
             - { name: tmp, mountPath: /tmp }
             - { name: tmp, mountPath: /home/node }
             # the image starts empty (profile main, dry-run, no agents); your own resources instead, imported into
-            # config.db on the first start:
+            # the store on the first start:
             #   kubectl -n hypersurgery create configmap dop-agents --from-file=<flat folder of .yaml files>
             # - { name: dop-agents, mountPath: /op/agents, readOnly: true }
       volumes:
         - { name: data, persistentVolumeClaim: { claimName: dop-data } }
+        - { name: backups, persistentVolumeClaim: { claimName: dop-backups } }
         - { name: key, secret: { secretName: dop-store-key, defaultMode: 0440 } }
         - { name: tmp, emptyDir: { sizeLimit: 512Mi } }
         # - { name: dop-agents, configMap: { name: dop-agents } }

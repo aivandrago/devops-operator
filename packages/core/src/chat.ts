@@ -18,7 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { decide, permissionExpired, type Decision } from '@devops-operator/policy';
 import type { Agent, Catalogue, Credential, ModelConfig, Playbook, Policy, ToolServer, Workspace } from '@devops-operator/resources';
-import type { AuditRow, ChatMessage, ChatSummary, StateStore } from '@devops-operator/state';
+import type { AuditRow, ChatMessage, ChatSummary, KnowledgeStore, StateStore } from '@devops-operator/state';
 import { findingSeverity } from './autofile.js';
 import { QuotaError, type AgentTool, type Gate, type ModelPort } from './model.js';
 import { narrowLogin, readTools, type ReadDeps } from './read-tools.js';
@@ -49,6 +49,9 @@ import type { ChatAnswers } from './chat-answers.js';
 import type { ChatBudget } from './chat-budget.js';
 import { asOf, CHAT_USD_PER_REPLY, selfKnowledge } from './chat-self.js';
 import { questionsNow } from './task-questions.js';
+import { chatKnowledgeTurn, type ChatKnowledgeTurn } from './chat-knowledge.js';
+import { recordKnowledgeUsed } from './knowledge-used.js';
+import { checkLive, liveValues, markLive, type LiveCheck, type PastSource } from './live-values.js';
 
 export interface ChatOptions {
   store: StateStore;
@@ -96,6 +99,11 @@ export interface ChatOptions {
   budget?: () => Pick<ChatBudget, 'tools' | 'decorate'> | undefined;
   /** Conversations about a node of the knowledge tree (`node:<id>`, knowledge-chat.ts): answered from what dop knows, no tools. */
   knowledge?: KnowledgeChat;
+  /**
+   * The profile's knowledge (SPEC §5.10.25): a task's chat gets the task's facts and docs, any other chat the company's,
+   * with search_knowledge and read_doc; the ids it cites are recorded (`knowledge.used`). None: no knowledge.
+   */
+  know?: KnowledgeStore;
   /** DOP_TWO_PERSON of serve: the two-person rule where the Policy does not set approvals.twoPerson (two-person.ts). */
   twoPerson?: boolean;
   /** The hosts of the stored Gitea connections: github.com/… is GitHub, one of these is Gitea (access cards). */
@@ -218,7 +226,8 @@ export function cardApproval(card: SshCard, v: CardViewer): CardApproval {
 /** Words in a conversation that sound like an approval: they never approve anything (only a card's button does). */
 const APPROVAL_WORDS = /^\s*(?:да|ага|ок|окей|давай|го|согласен|согласна|разрешаю|подтверждаю|одобряю|запускай|выполняй|можно|yes|yep|yeah|ok|okay|sure|go|go ahead|approve|approved|i approve|lgtm|do it|run it|confirm|confirmed|y)(?:[\s,.!]+(?:да|ок|давай|запускай|please|pls|go|run it|do it|approve|approved))*[\s.!)]*$/i;
 export const isApprovalWords = (q: string): boolean => q.length <= 60 && APPROVAL_WORDS.test(q);
-export type SshCardState = 'waiting' | 'approved' | 'rejected' | 'expired' | 'refused';
+/** `queued`: approved while the agent was still answering there; it runs when that answer is done. */
+export type SshCardState = 'waiting' | 'queued' | 'approved' | 'rejected' | 'expired' | 'refused';
 /** A card waits this long; then it is expired and the agent must ask again. */
 export const SSH_CARD_TTL_MS = 60 * 60_000;
 
@@ -310,6 +319,12 @@ export function parseChatContext(s: string | undefined): ChatContext {
 const contextText = (c: ChatContext) => (c.kind === 'question' ? 'question' : c.kind === 'task' ? `task:${c.key}` : c.kind === 'node' ? `node:${c.node}` : `${c.kind}:${c.id}`);
 const clip = (s: unknown, n: number) => { const t = typeof s === 'string' ? s : JSON.stringify(s) ?? ''; return t.length > n ? `${t.slice(0, n)}…` : t; };
 const MAX_HISTORY = 24_000;
+/** The knowledge tools: what they return is what the team wrote down, never a fresh reading. */
+const KNOWLEDGE_TOOLS = new Set(['search_knowledge', 'read_doc']);
+/** Tools core never runs again by itself (they write, or may): only plain reads are re-read for a live value. */
+const RERUN_NEVER = new Set([...GITEA_WRITE_TOOLS.map((n) => `gitea_${n}`), 'sql_query', 'sql_changes']);
+/** Reads core runs again by itself after one answer, at most. */
+const MAX_REREADS = 3;
 
 /** The chat only reads a fix (fix_failure): it never runs, retries or re-plans a task. */
 const READ_ONLY_OPS: AutofixOps = {
@@ -320,6 +335,14 @@ const READ_ONLY_OPS: AutofixOps = {
 export class ChatService {
   private readonly redact = makeRedactor();
   private readonly running = new Map<string, { by: string; looks: { tool: string; input: Record<string, string> }[]; ac: AbortController; done: Promise<void>; live?: { card: string; host: string; argv: string[]; text: string } }>();
+  /**
+   * A command approved while the agent was still answering in its conversation: it runs as soon as that answer is
+   * done (chat → its run, card id → who approved it). The card says "approved, runs when the answer is done" meanwhile.
+   */
+  private readonly queuedRuns = new Map<string, { by: string; done: Promise<void> }>();
+  private readonly queuedCards = new Map<string, string>();
+  /** Cards approved and being run now (card id → who approved it): never decided a second time meanwhile. */
+  private readonly deciding = new Map<string, string>();
   constructor(private readonly o: ChatOptions) {}
 
   private agent(): { name: string; spec: Agent['spec']; instructions?: string } | undefined {
@@ -597,7 +620,7 @@ export class ChatService {
     if (!a && !remember && !node && !plain && !workId) throw new ChatError(409, 'there is no agent with role: chat in this workspace yet');
     const why = remember || plain || workId ? undefined : this.o.blocked?.();
     if (why) throw new ChatError(409, why);
-    if ([...this.running.values()].some((r) => r.by === by)) throw new ChatError(409, 'the last question is still being answered');
+    if ([...this.running.values(), ...this.queuedRuns.values()].some((r) => r.by === by)) throw new ChatError(409, 'the last question is still being answered');
     if (id) this.get(id, by, false);
     const ctx = id ? undefined : contextText(this.check(parseChatContext(context)));
     if (!id && ctx !== 'question') id = this.o.store.chatAbout(this.o.workspace, by, ctx!);
@@ -707,7 +730,7 @@ export class ChatService {
 
   stop(id: string, by: string): void { this.get(id, by); this.running.get(id)?.ac.abort(); }
   /** For tests and shutdown. */
-  async idle(): Promise<void> { for (let i = 0; i < 20 && this.running.size; i++) await Promise.all([...this.running.values()].map((r) => r.done)); }
+  async idle(): Promise<void> { for (let i = 0; i < 20 && (this.running.size || this.queuedRuns.size); i++) await Promise.all([...this.running.values(), ...this.queuedRuns.values()].map((r) => r.done)); }
 
   /** A question about a node of the knowledge tree: one structured call over what dop knows; fact changes only proposed. */
   private async answerNode(chat: string, by: string, q: string, before: ChatMessage[], node: string, scope: ChatScope, run: { looks: { tool: string; input: Record<string, string> }[]; ac: AbortController }): Promise<void> {
@@ -741,7 +764,13 @@ export class ChatService {
       const answering = chat && run.person !== false ? this.o.answers?.()?.tools({ by, chat, context }) ?? [] : [];
       // propose_budget (chat-budget.ts): drafts a budget change; only the person's click applies it
       const budgeting = chat && run.person !== false ? this.o.budget?.()?.tools({ by, chat, context }) ?? [] : [];
-      const tools = [...this.tools(a.spec, by, chat, context), ...this.rememberTool(by, chat, context, run.person !== false), ...direct, ...access, ...answering, ...budgeting];
+      const reads = this.tools(a.spec, by, chat, context);
+      // the knowledge of this answer: the task's (or the company's), with search_knowledge and read_doc (chat-knowledge.ts)
+      const kn = this.knowledgeTurn(context, chat, by, q, a);
+      const tools = [...reads, ...(kn?.tools ?? []), ...this.rememberTool(by, chat, context, run.person !== false), ...direct, ...access, ...answering, ...budgeting];
+      // what this answer's tool reads returned: the only source of a live value stated as now (live-values.ts)
+      const fresh: string[] = [];
+      const rerunnable = new Set(reads.map((t) => t.name).filter((n) => !RERUN_NEVER.has(n)));
       const pol = this.policy();
       // what it can and cannot do here, generated from the tools it is given now and the settings (chat-self.ts)
       const self = selfKnowledge({ tools, usdPerReply: cap, ...(pol?.budgets ? { budgets: pol.budgets } : {}), spentToday: store.spent().day, ...(pol?.chat?.shipping ? { shipping: pol.chat.shipping } : {}), now: Date.now(), ...(pol?.hours?.tz ? { tz: pol.hours.tz } : {}) });
@@ -749,13 +778,14 @@ export class ChatService {
       const hint = access.length ? '\n\nThis is a missing right: call request_access now with the exact minimal change (a reason per item, this command as blocked). Do not explain it instead.' : '';
       const r = await this.o.model.agent({
         role: 'chat', agent: a.name, model, signal: run.ac.signal,
-        system: [SYSTEM, self, a.instructions?.trim() ? `# Instructions of this team\n\n${a.instructions.trim()}` : '', about, askTopics ? topicAsk() : ''].filter(Boolean).join('\n\n'),
+        system: [SYSTEM, self, a.instructions?.trim() ? `# Instructions of this team\n\n${a.instructions.trim()}` : '', about, kn?.text ?? '', askTopics ? topicAsk() : ''].filter(Boolean).join('\n\n'),
         // the message's id is in the prompt only with the tools that name it
         prompt: `${run.goOn ? `${run.goOn}\n\n` : ''}${this.prompt(before, q, direct.length ? run.asked : undefined)}`,
         tools: tools.map((t) => ({ ...t, run: async (i, s) => {
           run.looks.push({ tool: t.name, input: i });
           store.audit({ actor: 'chat', kind: 'chat.looked', data: { workspace, chat, by, tool: t.name, input: i } });
           const out = await t.run(i, s);
+          if (!out.isError && !KNOWLEDGE_TOOLS.has(t.name)) { fresh.push(out.text); this.lookedValues(chat, by, t.name, i, out.text); }
           return hint && t.name === 'ssh_run' && out.isError && MISSING_RIGHT.test(out.text) ? { ...out, text: `${out.text}${hint}` } : out;
         } })),
         // a command refused for a missing right: the refusal itself tells the model the card is the way
@@ -769,7 +799,10 @@ export class ChatService {
           store.setChatTags(workspace, chat, { model: t.topics });
           store.audit({ actor: 'chat', kind: 'chat.topics', data: { workspace, chat, tags: t.topics } });
         }
-        say(t.text.slice(0, 40_000) || '(no answer)');
+        // live values only by a fresh read: re-read what an earlier read of this chat returned, else a visible note
+        const live = await this.liveCheck({ answer: t.text, question: q, fresh, before, context, chat, by, kn, tools, rerunnable, gate: this.gate(a.spec), run });
+        if (kn) recordKnowledgeUsed(store, { workspace, ...(this.taskOf(context) ? { task: this.taskOf(context)! } : {}), actor: 'chat', via: 'chat', chat, text: t.text, given: kn.given, searched: kn.searched });
+        say(live.text.slice(0, 40_000) || '(no answer)', live.data ? { live: live.data } : {});
       }
       else if (r.error === 'budget' || BUDGET_HIT.test(r.text)) capped(r.usage.costUsd);
       else say(r.error === 'max-turns' ? 'I looked at too many things without reaching an answer. Ask something narrower.' : `The model stopped: ${r.text.slice(0, 500) || r.error}`, { failed: true });
@@ -790,7 +823,7 @@ export class ChatService {
     const a = this.agent();
     if (!all.length || !a || this.o.blocked?.()) return false;
     const owner = all[0]!.by;
-    const prev = this.running.get(chat)?.done ?? Promise.resolve();
+    const prev = this.queuedRuns.get(chat)?.done ?? this.running.get(chat)?.done ?? Promise.resolve();
     const run: { by: string; looks: { tool: string; input: Record<string, string> }[]; ac: AbortController; done: Promise<void> } = { by: owner, looks: [], ac: new AbortController(), done: Promise.resolve() };
     run.done = prev.catch(() => undefined).then(async () => {
       this.running.set(chat, run);
@@ -805,6 +838,91 @@ export class ChatService {
 
   /** A time as the chat is told it ("14:02 UTC" today, "Dec 28 14:02 UTC" before), in the Policy's time zone. */
   private when(at: number): string { return asOf(at, Date.now(), this.policy()?.hours?.tz ?? 'UTC'); }
+
+  /** The knowledge of one answer (chat-knowledge.ts); none for a node chat (it has its own) or without a knowledge store. */
+  private knowledgeTurn(context: string, chat: string, by: string, q: string, a: NonNullable<ReturnType<ChatService['agent']>>): ChatKnowledgeTurn | undefined {
+    const { store, workspace } = this.o;
+    if (!this.o.know || !chat) return undefined;
+    let c: ChatContext;
+    try { c = parseChatContext(context); } catch { return undefined; }
+    if (c.kind === 'node') return undefined;
+    const task = c.kind === 'task' && store.getTask(c.key)?.workspace === workspace ? c.key : undefined;
+    // the questions the task waits for rank the knowledge too: answer_task_question drafts from it (as Suggest answers)
+    const wq = task ? questionsNow(store, workspace, task) : null;
+    try {
+      return chatKnowledgeTurn({ store, cat: this.o.catalogue(), workspace, know: this.o.know, ...(task ? { task } : {}), question: q, ...(wq ? { extra: wq.questions.map((x) => x.text).join('\n') } : {}),
+        chat, by, agent: a.name, ...(a.spec.memory?.read ? { read: a.spec.memory.read } : {}), redact: this.redact });
+    } catch (e) { this.o.log?.(`chat knowledge: ${(e as Error).message}`); return undefined; }
+  }
+
+  /** The live values a read of this chat returned, kept (`chat.read`) so a later answer can read them again with the same input. */
+  private lookedValues(chat: string, by: string, tool: string, input: Record<string, string>, out: string, auto = false): void {
+    const values = [...new Set(liveValues(out).map((v) => v.text))].slice(0, 30);
+    if (values.length) this.o.store.audit({ actor: 'chat', kind: 'chat.read', data: { workspace: this.o.workspace, chat, by, tool, input, values, ...(auto ? { auto: true } : {}) } });
+  }
+
+  /** Where an old live value of this conversation may come from: step results, earlier answers, earlier reads, facts. */
+  private pastSources(context: string, chat: string, before: ChatMessage[], kn: ChatKnowledgeTurn | undefined): PastSource[] {
+    const { store, workspace } = this.o;
+    const out: PastSource[] = [];
+    const key = this.taskOf(context);
+    const plan = key ? store.getPlan(key) : undefined;
+    if (key && plan && store.getTask(key)?.workspace === workspace) {
+      for (const x of store.getSteps(key, plan.version)) if (x.result !== undefined) out.push({ text: typeof x.result === 'string' ? x.result : JSON.stringify(x.result), at: x.updated });
+    }
+    for (const m of before) if (m.role === 'agent' && !m.data?.failed) out.push({ text: m.text, at: m.at });
+    for (const r of store.auditOf(['chat.read'])) {
+      const d = r.data as { chat?: string; tool?: string; input?: Record<string, string>; values?: string[] };
+      if (d.chat === chat && d.tool && Array.isArray(d.values)) out.push({ text: d.values.join('\n'), at: r.at, read: { tool: d.tool, input: d.input ?? {} } });
+    }
+    if (kn) out.push(...kn.facts());
+    return out;
+  }
+
+  /**
+   * Live values only by a fresh read (SPEC §5.10.25, live-values.ts): a tag, a percentage, a pod count or status in the
+   * answer that no read of this answer returned is read again by core when an earlier read of this chat returned it
+   * (the same tool and input, a plain read this answer has, through the gate; no model call, so the reply's cost limit
+   * holds); what is still not supplied gets a visible note "(as of <time>, not re-read)".
+   */
+  private async liveCheck(o: { answer: string; question: string; fresh: string[]; before: ChatMessage[]; context: string; chat: string; by: string; kn: ChatKnowledgeTurn | undefined; tools: AgentTool[]; rerunnable: Set<string>; gate: Gate; run: { looks: { tool: string; input: Record<string, string> }[]; ac: AbortController } }): Promise<{ text: string; data?: Record<string, unknown> }> {
+    const { store, workspace } = this.o;
+    if (!liveValues(o.answer).length) return { text: o.answer };
+    const past = this.pastSources(o.context, o.chat, o.before, o.kn);
+    let c: LiveCheck = checkLive({ answer: o.answer, reads: o.fresh, question: o.question, past });
+    const reread: { tool: string; input: Record<string, string>; at: number; values: string[] }[] = [];
+    const tried = new Set<string>();
+    for (const x of c.stale) {
+      if (!x.read || reread.length >= MAX_REREADS || o.run.ac.signal.aborted) continue;
+      const k = JSON.stringify(x.read);
+      if (tried.has(k)) continue;
+      tried.add(k);
+      const t = o.tools.find((y) => y.name === x.read!.tool);
+      if (!t || !o.rerunnable.has(t.name)) continue;
+      const call = t.toCall?.(x.read.input);
+      if (call && o.gate(call).verdict !== 'allow') continue;
+      try {
+        o.run.looks.push({ tool: t.name, input: x.read.input });
+        store.audit({ actor: 'chat', kind: 'chat.looked', data: { workspace, chat: o.chat, by: o.by, tool: t.name, input: x.read.input, auto: 'live value' } });
+        const out = await t.run(x.read.input, o.run.ac.signal);
+        if (out.isError) continue;
+        o.fresh.push(out.text);
+        this.lookedValues(o.chat, o.by, t.name, x.read.input, out.text, true);
+        reread.push({ tool: t.name, input: x.read.input, at: Date.now(), values: [...new Set(liveValues(this.redact(out.text)).map((v) => v.text))].slice(0, 8) });
+      } catch { /* not read again: the note says so */ }
+    }
+    if (reread.length) c = checkLive({ answer: o.answer, reads: o.fresh, question: o.question, past });
+    const again = (x: LiveCheck['stale'][number]) => (x.read ? reread.find((r) => r.tool === x.read!.tool && JSON.stringify(r.input) === JSON.stringify(x.read!.input)) : undefined);
+    let text = markLive(o.answer, c.stale.map((x) => ({ ...x, ...(again(x) ? { reread: again(x)!.at } : {}) })), (at) => this.when(at));
+    if (reread.length) text += `\n\nRead again now by dop: ${reread.map((r) => `${r.tool}${Object.keys(r.input).length ? ` ${Object.values(r.input).join(' ').slice(0, 80)}` : ''} at ${this.when(r.at)}${r.values.length ? `: ${r.values.join(', ')}` : ''}`).join('; ')}.`;
+    const data = {
+      fresh: c.fresh.map((v) => v.text),
+      stale: c.stale.map((x) => ({ value: x.value.text, kind: x.value.kind, ...(x.at !== undefined ? { at: x.at } : {}), ...(again(x) ? { reread: again(x)!.at } : {}) })),
+      reread: reread.map((r) => ({ tool: r.tool, at: r.at })),
+    };
+    if (c.stale.length || reread.length) store.audit({ ...(this.taskOf(o.context) ? { task: this.taskOf(o.context)! } : {}), actor: 'chat', kind: 'chat.live', data: { workspace, chat: o.chat, by: o.by, ...data } });
+    return { text, data };
+  }
 
   /** The cost limit of one chat reply in USD: the Policy's chat.usdPerReply, else 2. */
   usdPerReply(): number { return this.policy()?.chat?.usdPerReply ?? CHAT_USD_PER_REPLY; }
@@ -869,7 +987,7 @@ export class ChatService {
       lines.unshift(s);
     }
     const head = asked !== undefined ? `Their new question (message ${asked}):` : 'Their new question:';
-    return lines.length ? `The conversation so far (each message with its time: what it says about live systems was true then, not necessarily now):\n\n${lines.join('\n\n')}\n\n${head}\n\n${q}` : asked !== undefined ? `${head}\n\n${q}` : q;
+    return lines.length ? `The conversation so far (each message with its time: what it says about live systems was true then, not necessarily now; an earlier answer's image, version, disk, memory, pod count or status is a past reading at its time, do not quote it as current):\n\n${lines.join('\n\n')}\n\n${head}\n\n${q}` : asked !== undefined ? `${head}\n\n${q}` : q;
   }
 
   /**
@@ -896,10 +1014,10 @@ export class ChatService {
       const plan = store.getPlan(t.key);
       if (plan) {
         const steps = new Map(store.getSteps(t.key, plan.version).map((x) => [x.step, x]));
-        lines.push('', `## Plan v${plan.version} (step results are what the steps saw when they ran, with their time)`, ...plan.steps.map((p) => {
+        lines.push('', `## Plan v${plan.version} (step results are past readings: what the steps saw when they ran, with their time; never quote one as current)`, ...plan.steps.map((p) => {
           const r = steps.get(p.id);
           const ap = store.getApproval(t.key, p.id, plan.version);
-          return `- ${p.id} (${p.tier}): ${r?.state ?? 'pending'}${r ? ` (as of ${this.when(r.updated)})` : ''}${ap ? `, ${ap.decision} by ${ap.by}` : ''}. ${clip(p.do, 400)}${r?.result !== undefined ? `\n  result, as of ${this.when(r.updated)} (a past reading: read it again before you state it as now): ${clip(r.result, 600)}` : ''}`;
+          return `- ${p.id} (${p.tier}): ${r?.state ?? 'pending'}${r ? ` (as of ${this.when(r.updated)})` : ''}${ap ? `, ${ap.decision} by ${ap.by}` : ''}. ${clip(p.do, 400)}${r?.result !== undefined ? `\n  result, as of ${this.when(r.updated)} (a past reading at ${this.when(r.updated)}, do not quote as current: read it again before you state it as now): ${clip(r.result, 600)}` : ''}`;
         }));
       }
       // the conversation this ticket was made from (an issue created in the chat): what was found there
@@ -1085,8 +1203,11 @@ export class ChatService {
     return msgs.filter((m) => (m.data as { ssh?: SshCard; again?: boolean } | undefined)?.ssh && !(m.data as { again?: boolean }).again).map((m) => {
       const card = (m.data as { ssh: SshCard }).ssh;
       const d = done.get(card.id);
-      const state: SshCardState = d ? d.decision : Date.now() - card.at > SSH_CARD_TTL_MS ? 'expired' : 'waiting';
-      return { card, state, ...(d?.by ? { by: d.by } : {}), at: m.at };
+      const queued = d ? undefined : this.queuedCards.get(card.id);
+      const taken = d || queued ? undefined : this.deciding.get(card.id);
+      const state: SshCardState = d ? d.decision : queued ? 'queued' : taken ? 'approved' : Date.now() - card.at > SSH_CARD_TTL_MS ? 'expired' : 'waiting';
+      const who = d?.by ?? queued ?? taken;
+      return { card, state, ...(who ? { by: who } : {}), at: m.at };
     });
   }
 
@@ -1142,7 +1263,6 @@ export class ChatService {
       else if (ap.confirm && !clicked && (opts.confirm ?? '').trim() !== ap.confirm) throw new ChatError(400, `${card.host} is production: type ${ap.confirm} to confirm`);
     } else if (!open && card.approvers.length && ![by, ...as].some((r) => card.approvers.includes(r))) throw new ChatError(403, `${by} may not decide a ${card.tier} command (${card.approvers.join(', ')} may)`);
     if (decision === 'rejected' && !comment?.trim()) throw new ChatError(400, 'a rejection needs a comment');
-    if (this.running.has(chat)) throw new ChatError(409, 'the agent is still answering in this conversation: decide when it is done');
     const owner = all[0]!.by;
     const task = this.taskOf(store.chatContext(workspace, chat) ?? 'question');
     store.audit({ ...(task ? { task } : {}), actor: by, kind: 'ssh.decided', data: { workspace, chat, card: id, decision, host: card.host, argv: card.argv, ...(comment ? { comment: this.redact(comment) } : {}), ...(ap.confirm && decision === 'approved' ? { confirmed: ap.confirm, ...(clicked ? { via: 'click' } : {}) } : {}), ...(ap.solo ? { solo: true, self: true } : !twoPerson ? openAudit(card.requester === by) : {}) } });
@@ -1156,8 +1276,11 @@ export class ChatService {
       return { chat, id, decision };
     }
     const run: { by: string; looks: { tool: string; input: Record<string, string> }[]; ac: AbortController; done: Promise<void>; live?: { card: string; host: string; argv: string[]; text: string } } = { by: owner, looks: [], ac: new AbortController(), done: Promise.resolve() };
-    this.running.set(chat, run);
-    run.done = (async () => {
+    // the agent still answers in this conversation (it went on after it asked, as the live chat of 2026-12-30 did):
+    // the approval counts now, and the command runs as soon as that answer is done (before: a 409 in a toast, and the
+    // card waited on as if nobody had pressed it)
+    const before = this.queuedRuns.get(chat)?.done ?? this.running.get(chat)?.done;
+    const go = async () => {
       const a = this.agent();
       const servers = this.servers();
       if (card.gitea) { await this.runGiteaCard(card, a, by, owner, chat, scope, run, say); return; }
@@ -1178,11 +1301,32 @@ export class ChatService {
       const before = store.chatMessages(workspace, chat);
       const q = `(core) ${by} approved your command on ${card.host} and it ran:\n\n${r.text.slice(0, 8000)}\n\nCheck the result with read-only commands, then tell the person what changed and what is next. Propose at most one more change, only if it is needed.`;
       await this.answer(chat, owner, q, before, a, run, store.chatContext(workspace, chat) ?? 'question');
-    })().catch((e) => { this.o.log?.(`chat ssh: ${(e as Error).message}`); }).finally(() => {
-      this.running.delete(chat);
-      store.audit({ actor: 'chat', kind: 'chat.answered', data: { workspace, chat } });
+    };
+    const fail = (e: unknown) => {
+      this.o.log?.(`chat ssh: ${(e as Error).message}`);
+      // never a silent end: the card says it did not run, and why
+      try { if (!store.chatMessages(workspace, chat).some((m) => (m.data as { sshDone?: string } | undefined)?.sshDone === id)) say(`Not run: ${(e as Error).message.slice(0, 500)}`, { decision: 'refused' }); } catch { /* the store is gone */ }
+    };
+    const end = () => { this.deciding.delete(id); if (this.running.get(chat) === run) this.running.delete(chat); store.audit({ actor: 'chat', kind: 'chat.answered', data: { workspace, chat } }); };
+    if (!before) {
+      this.deciding.set(id, by);
+      this.running.set(chat, run);
+      run.done = go().catch(fail).finally(end);
+      return { chat, id, decision };
+    }
+    this.queuedCards.set(id, by);
+    const q = { by: owner, done: Promise.resolve() };
+    q.done = before.catch(() => undefined).then(async () => {
+      this.queuedCards.delete(id);
+      this.deciding.set(id, by);
+      if (this.queuedRuns.get(chat) === q) this.queuedRuns.delete(chat);
+      this.running.set(chat, run);
+      await go().catch(fail).finally(end);
     });
-    return { chat, id, decision };
+    run.done = q.done;
+    this.queuedRuns.set(chat, q);
+    store.audit({ ...(task ? { task } : {}), actor: by, kind: 'chat.command.queued', data: { workspace, chat, card: id, host: card.host } });
+    return { chat, id, decision: 'queued' };
   }
 
   /** An approved gitea card: decided again now, made by the tool (its repository and input checked again), then the agent goes on. */

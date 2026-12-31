@@ -2,8 +2,9 @@
 // D: Knowledge → To review: the auto mode with its threshold and estimate, the week's chart, the waiting items by
 //    where they came from (one group per task, then the learn step, proposed facts, duplicates, vacuum, second
 //    opinion), each one line with dop's answer preselected; Accept all recommended; what dop accepted by itself, folded.
-// E: Inbox → Needs you: a task's knowledge items on that task's card; a task with only knowledge is one row; what has
-//    no task is one dashed row to To review.
+// E: Inbox → Needs you: a task's knowledge items on that task's card (it has another row there). Knowledge alone never
+//    sits in Needs you (owner 2026-12-30): the tasks with only knowledge left and what has no task are one quiet line
+//    under it, to To review filtered to those tasks (#knowledge/review?tasks=…); nothing expires.
 // F: the task page's Knowledge tab: what the task taught dop, what dop accepted from it, the facts it used, where it lands.
 // One decision is decided once: every answer goes through /api/knowledge/quick/answer (or accept-all), so it is gone
 // everywhere. Only a person signed in here answers: the server refuses API and MCP tokens.
@@ -79,6 +80,12 @@
 .kd-knh span{flex:1}
 .kd-kn .kd-i{grid-template-columns:minmax(0,1fr) auto}
 .nrow.kd-loose{border:1px dashed var(--line);background:transparent;box-shadow:none}
+.kd-left{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:8px 0 14px;padding:8px 14px;border:1px dashed var(--line);border-radius:12px;font-size:14px;color:var(--mute)}
+.kd-left b{color:var(--ink);font-weight:600}
+.kd-left .sp{flex:1;min-width:200px;overflow-wrap:anywhere}
+.kd-left .nkind{order:0}.kd-left .sp{order:1}.kd-left .btn{order:2}
+.kd-filter{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:8px 14px;border-radius:12px;background:var(--panel);border:1px solid var(--cardline);font-size:14px}
+.kd-filter .sp{flex:1;min-width:200px}
 .kd-tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:6px 0 14px}
 .kd-tabs a{padding:7px 14px;text-decoration:none;color:var(--mute);border-bottom:2px solid transparent;margin-bottom:-1px;font-size:14px}
 .kd-tabs a[aria-selected=true]{color:var(--ink);border-color:var(--pri);font-weight:600}
@@ -90,6 +97,14 @@
 .kd-side p{margin:4px 0;font-size:13px}
 .kd-pill{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;font-weight:600}
 .kd-pill.ok{background:var(--okbg);color:var(--okt)}.kd-pill.warn{background:var(--youbg);color:var(--yout)}
+.kd-sc{display:inline-block;padding:0 7px;border-radius:999px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;background:var(--sunk);color:var(--ink);border:1px solid var(--line)}
+.kd-sc.hi{background:var(--okbg);color:var(--okt);border-color:transparent}.kd-sc.lo{background:var(--youbg);color:var(--yout);border-color:transparent}
+.kd-perm{display:inline-block;padding:0 7px;border-radius:999px;font-size:12px;font-weight:600;background:var(--youbg);color:var(--yout)}
+.kd-gr{margin:4px 0 0;padding:0 0 0 16px;font-size:12.5px}.kd-gr li{margin:1px 0}.kd-gr .pt{font-variant-numeric:tabular-nums;color:var(--mute);margin-left:6px}
+.kd-gr .no{color:var(--badt)}.kd-gr .yes{color:var(--okt)}
+.kd-check{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.kd-fold li .kd-seen{font-size:12px;color:var(--mute)}
+.kd-fold .kd-foldbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 0}
 @media (max-width:760px){
   .kd-week{flex-direction:column;align-items:stretch;gap:12px}
   .kd-leg{min-width:0;flex-direction:row;flex-wrap:wrap;gap:4px 14px}
@@ -137,6 +152,44 @@
     } catch (e) { btn.disabled = false; failed(e); }
   }
   const recOf = (items) => items.filter((x) => x.rec).map((x) => ({ id: x.id, stamp: x.stamp }));
+  /** Every item of a task with its own Yes (accept) answer: "Accept all from this task", the person's answer for each. */
+  const acceptOf = (items) => items.map((x) => { const a = x.answers.find((y) => y.action === 'accept'); return a ? { id: x.id, stamp: x.stamp, answer: a.id } : null; }).filter(Boolean);
+  async function acceptPicked(btn, items, what) {
+    if (!items.length) { toast('Nothing here can be accepted as it is: answer each'); return; }
+    btn.disabled = true;
+    try {
+      const b = await api('POST', '/api/knowledge/quick/accept-all', { items });
+      lastUndo = b.decisions.length ? undoBatch(b.id) : null;
+      toast(`${what}: ${many(b.decisions.length, 'item')} accepted${b.skipped.length ? `, ${b.skipped.length} skipped (changed since)` : ''}`, lastUndo || undefined);
+      done();
+    } catch (e) { btn.disabled = false; failed(e); }
+  }
+  /** To review's address, also with its filter (?tasks=a,b): the page and its keys stay on while it is shown. */
+  const onReview = () => location.hash.split('?')[0] === '#knowledge/review';
+  const reviewTasks = () => {
+    const m = /(?:^|&)tasks=([^&]*)/.exec(location.hash.split('?')[1] || '');
+    if (!m) return null;
+    try { return new Set(m[1].split(',').filter(Boolean).map(decodeURIComponent)); } catch { return null; }
+  };
+  const reviewHref = (tasks) => `#knowledge/review${tasks && tasks.length ? `?tasks=${tasks.map(encodeURIComponent).join(',')}` : ''}`;
+
+  /** The knowledge worker's score as a small pill (SPEC §5.22.8): at or above the line green, below it amber. */
+  const pct = (v) => `${Math.round(v * 100)}`;
+  function scorePill(it, line) {
+    if (!it.score) return null;
+    const s = it.score;
+    const low = s.value < line || !!s.capped;
+    return h('span', { class: `kd-sc ${low ? 'lo' : 'hi'}`, 'data-desk-score': pct(s.value), title: `dop's score ${pct(s.value)} of 100 (the line is ${pct(line)})${s.capped ? `; held below the line: ${s.capped}` : ''}. Details: its grounds.` }, `score ${pct(s.value)}`);
+  }
+  /** The grounds of a score, one line each, with its points; and what could not be checked. */
+  function groundsList(s) {
+    const pts = (n) => (n > 0 ? `+${n}` : n < 0 ? String(n) : '');
+    return h('ul', { class: 'kd-gr', 'data-desk-grounds': String(s.grounds.length) },
+      s.grounds.filter((g) => g.points || g.ok !== undefined || g.kind === 'effect').map((g) => h('li', { 'data-ground': g.kind }, h('span', { class: g.ok === false ? 'no' : g.ok === true ? 'yes' : '' }, g.label), pts(g.points) ? h('span', { class: 'pt' }, pts(g.points)) : null)),
+      (s.unchecked || []).map((u) => h('li', { 'data-ground': 'unchecked' }, h('span', { class: 'muted' }, `not checked: ${u}`))),
+      s.capped ? h('li', { 'data-ground': 'capped' }, h('span', { class: 'no' }, `held below the line: ${s.capped}`)) : null);
+  }
+  let scoreLine = 0.5;
 
   /** One item, one line: dop's answer (or "You decide"), what it is, the answers; Details unfolds the why. */
   function itemRow(it, o = {}) {
@@ -150,11 +203,14 @@
     const lead = it.rec ? h('span', { class: `kd-rec${it.rec.action === 'reject' || it.rec.action === 'archive' ? ' drop' : ''}`, 'data-desk-rec': it.rec.id, title: `dop recommends: ${it.rec.label}` }, recWord(it.rec)) : h('span', { class: 'kd-you', 'data-desk-you': '' }, 'You decide');
     const sure = it.confidence !== null && it.confidence !== undefined ? `${Math.round(it.confidence * 100)}% sure` : '';
     const stepLink = it.step && it.origin && it.origin.kind === 'task' ? h('a', { href: taskHref(it.origin.ref), 'data-desk-step': it.step }, `step ${it.step}`) : null;
-    const meta = [o.showTask && it.origin && it.origin.kind === 'task' ? `${it.origin.ref} · ` : '', stepLink ? ['from ', stepLink, ' · '] : '', it.where ? `${it.where}` : '', sure ? ` · ${sure}` : ''];
+    const perm = it.permission ? h('span', { class: 'kd-perm', 'data-desk-person': '', title: `Always a person: ${it.permission}. Never added automatically, whatever the score.` }, 'a person decides') : null;
+    const meta = [o.showTask && it.origin && it.origin.kind === 'task' ? `${it.origin.ref} · ` : '', stepLink ? ['from ', stepLink, ' · '] : '', it.where ? `${it.where}` : '', sure ? ` · ${sure}` : '', it.score || perm ? ' ' : '', scorePill(it, scoreLine), perm ? [' ', perm] : null];
     const det = h('details', { class: 'kd-det', 'data-desk-detail': it.id },
       h('summary', {}, 'Details'),
       it.line !== it.text ? h('p', {}, it.text) : null,
       it.why ? h('p', {}, `Why: ${it.why}`) : null,
+      it.permission ? h('p', { 'data-desk-perm-why': '' }, `A person decides: ${it.permission}`) : null,
+      it.score ? h('div', {}, h('p', {}, `dop's score: ${pct(it.score.value)} of 100, checked ${ago(it.score.at)} by ${it.score.by === 'core' ? 'dop' : it.score.by}. What it rests on:`), groundsList(it.score)) : null,
       h('p', {}, h('a', { href: rvHref(it.id), 'data-desk-open': it.id }, 'Open in Details →')));
     const row = h('div', { class: 'kd-i', role: 'listitem', tabindex: '-1', 'data-desk-item': it.id, 'data-kind': it.kind, ...(it.rec ? { 'data-rec': it.rec.id } : {}) },
       o.noLead ? null : lead,
@@ -175,7 +231,7 @@
   function autoBox(v, st) {
     const on = !!v.auto.on;
     const sw = h('button', { type: 'button', role: 'switch', class: 'kd-sw', 'aria-checked': String(on), 'aria-label': 'Auto mode', 'data-desk-auto': on ? 'on' : 'off',
-      title: on ? `On (switched on by ${v.auto.by}): what dop recommends most surely is accepted at once, at most ${v.auto.perDay} a day; Undo under Accepted by dop` : 'Off: when on, what dop recommends most surely is accepted at once as your answer (the kill switch and dry-run stop it)' });
+      title: on ? `On (switched on by ${v.auto.by}): what dop recommends most surely is accepted at once, at most ${v.auto.perDay} a day; Undo under Added automatically` : 'Off: when on, what dop recommends most surely is accepted at once as your answer (the kill switch and dry-run stop it)' });
     sw.addEventListener('click', async () => {
       sw.disabled = true;
       try { await api('POST', '/api/knowledge/quick/policy', { recommended: !on }); toast(!on ? 'Auto mode on: what dop is surest of is accepted at once, with Undo' : 'Auto mode off: everything waits for you'); done(); }
@@ -229,23 +285,63 @@
     const rec = recOf(items);
     const acc = rec.length ? h('button', { type: 'button', class: 'btn pri', 'data-desk-group-accept': g.key, title: 'Each preselected answer of this group, in one batch (Undo takes it back)' }, `Accept ${rec.length}`) : null;
     if (acc) acc.addEventListener('click', () => acceptRec(acc, rec, groupTitle(g)));
+    // a task's group: accept everything it taught dop at once (a person's answer for each; one Undo)
+    const yes = g.kind === 'task' ? acceptOf(items) : [];
+    const all = yes.length ? h('button', { type: 'button', class: 'btn', 'data-desk-task-accept-all': g.ref, title: 'Yes to every item of this task, in one batch (Undo takes it back); answer one by one below instead' }, `Accept all from this task (${yes.length})`) : null;
+    if (all) all.addEventListener('click', () => acceptPicked(all, yes, `Task ${g.ref}`));
     const open = g.kind === 'task' ? h('a', { class: 'btn', href: taskHref(g.ref, 'knowledge'), 'data-desk-open-task': g.ref }, 'Open task')
       : h('a', { class: 'btn', href: rvHref(items[0].id), 'data-desk-open-group': g.key }, 'Open');
     const meta = [`${g.n}${g.rec ? ` · ${g.rec} recommended` : ' · you decide each'}`, g.kind === 'task' && g.state ? ` · ${g.state}` : ''];
     return h('section', { class: 'kd-g', 'data-desk-group': g.key, 'data-kind': g.kind, 'data-n': String(g.n), 'aria-label': groupTitle(g) },
-      h('div', { class: 'kd-gh' }, h('div', { class: 'kd-gt' }, h('b', {}, groupTitle(g)), h('span', {}, meta)), acc, open),
+      h('div', { class: 'kd-gh' }, h('div', { class: 'kd-gt' }, h('b', {}, groupTitle(g)), h('span', {}, meta)), acc, all, open),
       itemList(`g:${g.key}`, items, 5, { keys: true }));
   }
   function acceptedFold(list, title) {
     if (!list.length) return null;
+    const who = (x) => (x.who === 'policy' ? (x.score !== null && x.score !== undefined ? `your standing policy, score ${pct(x.score)}` : 'your standing policy (auto mode)') : 'the AI (learn step)');
     const row = (x) => {
-      const u = h('button', { type: 'button', class: 'btn small', 'data-desk-undo': x.ref }, 'Undo');
+      const u = h('button', { type: 'button', class: 'btn small', 'data-desk-undo': x.ref, title: 'Take it out again: it waits under To review (or is dropped, for what the learn step took in)' }, 'Undo');
       u.addEventListener('click', async () => { u.disabled = true; try { await api('POST', '/api/knowledge/quick/undo-auto', x.undo); toast(`Undone: ${clip(x.text, 50)}`); done(); } catch (e) { u.disabled = false; failed(e); } });
-      return h('li', { 'data-desk-accepted-item': x.ref }, h('span', { class: 'sp' }, x.text, h('span', { class: 'muted' }, ` · ${x.by === 'auto' ? 'auto mode' : 'learn step'}${x.confidence !== null ? `, ${Math.round(x.confidence * 100)}%` : ''} · ${ago(x.at)}`)), u);
+      const seen = x.seen
+        ? (() => { const b = h('button', { type: 'button', class: 'btn small ghost', 'data-desk-unseen': x.ref, title: `Seen by ${x.seen.by} ${ago(x.seen.at)}: mark it not yet seen again` }, 'Undo seen'); b.addEventListener('click', async () => { b.disabled = true; try { await api('POST', '/api/knowledge/quick/seen', { undo: x.ref }); done(); } catch (e) { b.disabled = false; failed(e); } }); return b; })()
+        : h('span', { class: 'kd-seen', 'data-desk-not-seen': x.ref }, 'not yet seen');
+      return h('li', { 'data-desk-accepted-item': x.ref, 'data-who': x.who || 'ai' }, h('span', { class: 'sp' }, x.text, h('span', { class: 'muted' }, ` · added by ${who(x)}${x.confidence !== null ? ` · the model ${Math.round(x.confidence * 100)}%` : ''} · ${ago(x.at)}`)), seen, u);
     };
-    const f = h('details', { class: 'kd-fold', 'data-desk-accepted': String(list.length), ...(opened.has('accepted') ? { open: '' } : {}) },
-      h('summary', {}, `${title} (${list.length}) `, h('span', {}, '· nothing to do · undo any')), h('ul', {}, list.slice(0, 200).map(row)));
+    const unseen = list.filter((x) => !x.seen).slice(0, 500);
+    const ok = unseen.length ? h('button', { type: 'button', class: 'btn small', 'data-desk-seen-all': String(unseen.length), title: 'You looked at them and they are fine: they leave "not yet seen" (each can be undone)' }, `Seen and fine (${unseen.length})`) : null;
+    if (ok) ok.addEventListener('click', async () => { ok.disabled = true; try { const r = await api('POST', '/api/knowledge/quick/seen', { refs: unseen.map((x) => x.ref) }); toast(`${many(r.seen, 'item')} marked seen and fine`); done(); } catch (e) { ok.disabled = false; failed(e); } });
+    const f = h('details', { class: 'kd-fold', 'data-desk-accepted': String(list.length), 'data-desk-unseen-n': String(unseen.length), ...(opened.has('accepted') ? { open: '' } : {}) },
+      h('summary', {}, `${title} (${list.length}) `, h('span', {}, unseen.length ? `· ${unseen.length} not yet seen · undo any` : '· all seen · undo any')),
+      ok ? h('div', { class: 'kd-foldbar' }, ok) : null,
+      h('ul', {}, list.slice(0, 200).map(row)));
     f.addEventListener('toggle', () => { if (f.open) opened.add('accepted'); else opened.delete('accepted'); });
+    return f;
+  }
+  /** Discarded automatically (SPEC §5.22.8): each with its reason and Bring back; and the disagreements dop settled, with Undo. */
+  const RULE = { duplicate: 'duplicate', contradicted: 'contradicted by a live read', 'low-score': 'low score', 'one-off': 'one-off event' };
+  function discardedFold(list, resolved, setting) {
+    const live = list.filter((x) => !x.undone), settled = (resolved || []).filter((x) => !x.undone);
+    if (!live.length && !settled.length) return null;
+    const row = (x) => {
+      const b = h('button', { type: 'button', class: 'btn small', 'data-desk-restore': x.ref, title: 'It was knowledge after all: it waits under To review again' }, 'Bring back');
+      b.addEventListener('click', async () => { b.disabled = true; try { await api('POST', '/api/knowledge/quick/restore', { decision: x.key }); toast(`Brought back: ${clip(x.text, 50)}`); done(); } catch (e) { b.disabled = false; failed(e); } });
+      // "duplicate of F12": the fact it repeats is a link
+      const link = x.link ? h('a', { href: rvHref(x.link), 'data-desk-discard-link': x.link }, x.link) : null;
+      const why = link && x.why.endsWith(x.link) ? x.why.slice(0, -x.link.length) : `${x.why}${link ? ' ' : ''}`;
+      return h('li', { 'data-desk-discarded-item': x.ref, 'data-rule': x.rule }, h('span', { class: 'sp' }, x.text, h('span', { class: 'muted' }, ` · ${why}`, link, ` · ${ago(x.at)}`)), b);
+    };
+    const srow = (x) => {
+      const b = h('button', { type: 'button', class: 'btn small', 'data-desk-unresolve': x.key, title: 'Open the disagreement again, for you to decide' }, 'Undo');
+      b.addEventListener('click', async () => { b.disabled = true; try { await api('POST', '/api/knowledge/quick/unresolve', { decision: x.key }); toast('Opened again for you'); done(); } catch (e) { b.disabled = false; failed(e); } });
+      return h('li', { 'data-desk-resolved-item': x.key, 'data-action': x.action }, h('span', { class: 'sp' }, x.question, h('span', { class: 'muted' }, ` · ${x.action === 'kept' ? 'kept' : 'corrected'}: ${x.why} · ${ago(x.at)}`)), b);
+    };
+    const rules = Object.entries(live.reduce((m, x) => ((m[x.rule] = (m[x.rule] || 0) + 1), m), {})).map(([r, n]) => `${n} ${RULE[r] || r}`).join(' · ');
+    const f = h('details', { class: 'kd-fold', 'data-desk-discarded': String(live.length), 'data-desk-resolved': String(settled.length), ...(opened.has('discarded') ? { open: '' } : {}) },
+      h('summary', {}, `Discarded automatically this week (${live.length}) `, h('span', {}, [rules ? `· ${rules}` : '', settled.length ? ` · ${settled.length} disagreements settled` : '', ' · bring back any'].join(''))),
+      setting ? h('p', { class: 'muted small', 'data-desk-discard-setting': setting.on ? 'on' : 'off' }, `Auto-discard is ${setting.on ? 'on' : 'off'}; the low-score line is ${pct(setting.below)}. Change it under Settings → Knowledge.`) : null,
+      live.length ? h('ul', {}, live.slice(0, 200).map(row)) : null,
+      settled.length ? h('div', {}, h('b', { class: 'small' }, 'Disagreements dop settled (the arbiter and a live read agree)'), h('ul', {}, settled.slice(0, 100).map(srow))) : null);
+    f.addEventListener('toggle', () => { if (f.open) opened.add('discarded'); else opened.delete('discarded'); });
     return f;
   }
   let prepared = false, rechecked = false;
@@ -255,36 +351,59 @@
     // the one number: the list's, everywhere (the tab, the menu, the tile)
     knowledgeCount = v.total; kcAt = Date.now();
     const head = h('div', { class: 'kd-head' }, h('h2', {}, 'To review ', h('span', { class: 'kd-n', 'data-desk-total': String(v.total) }, String(v.total))), autoBox(v, st));
-    const all = v.recommended ? h('button', { type: 'button', class: 'btn pri', 'data-desk-accept-all': String(v.recommended), title: 'Every preselected answer on this page, in one batch (Undo takes it back)' }, `Accept all recommended (${v.recommended})`) : null;
-    if (all) all.addEventListener('click', () => acceptRec(all, recOf(v.items), 'All recommended'));
+    // ?tasks=a,b (the Inbox's line "N finished tasks left M items to check"): only those tasks' groups, all a click away
+    const only = reviewTasks();
+    const groups = only ? v.groups.filter((g) => g.kind === 'task' && only.has(g.ref)) : v.groups;
+    const shown = only ? v.items.filter((x) => groups.some((g) => g.key === x.group)) : v.items;
+    const recN = shown.filter((x) => x.rec).length;
+    scoreLine = (v.scored && v.scored.line) || 0.5;
+    // Check all N (SPEC §5.22.8): the read-only looks again for every waiting fact; what passes is added with Undo
+    const factsN = shown.filter((x) => x.kind === 'fact').length;
+    const check = factsN ? h('button', { type: 'button', class: 'btn', 'data-desk-check-all': String(factsN), title: 'dop looks again at every waiting fact (the code host, the live build, the other facts, its settings; read only, no model). What scores at or above the line is added as your answer, with Undo; you are left only with the rest. A fact that grants a right or sets a rule always stays for you.' }, `Check all ${factsN}`) : null;
+    if (check) check.addEventListener('click', async () => {
+      check.disabled = true; check.textContent = `Checking ${factsN}…`;
+      try {
+        const r = await api('POST', '/api/knowledge/quick/check-all', {});
+        lastUndo = r.batch ? undoBatch(r.batch) : null;
+        toast(`Checked ${r.checked}: ${r.added ? `${r.added} added` : 'nothing could be added'} · ${many(r.left, 'item')} left for you`, lastUndo || undefined);
+        done();
+      } catch (e) { check.disabled = false; check.textContent = `Check all ${factsN}`; failed(e); }
+    });
+    const scoredSays = v.scored && v.scored.n ? h('span', { class: 'muted small', 'data-desk-scored': `${v.scored.n}/${v.scored.below}/${v.scored.person}` }, ` · ${v.scored.n} scored, ${v.scored.below} below the line ${pct(v.scored.line)}${v.scored.person ? `, ${v.scored.person} only a person decides` : ''}${v.scored.on ? ' · adding at or above it by itself (Settings → Knowledge)' : ''}`) : null;
+    const all = recN ? h('button', { type: 'button', class: 'btn pri', 'data-desk-accept-all': String(recN), title: 'Every preselected answer on this page, in one batch (Undo takes it back)' }, `Accept all recommended (${recN})`) : null;
+    if (all) all.addEventListener('click', () => acceptRec(all, recOf(shown), 'All recommended'));
     const byGroup = new Map(v.groups.map((g) => [g.key, []]));
     for (const it of v.items) byGroup.get(it.group).push(it);
+    const filter = only ? h('div', { class: 'kd-filter', 'data-desk-filter': String(only.size) },
+      h('span', { class: 'sp' }, shown.length ? `From ${many(groups.length, 'task')} with only knowledge left: ${many(shown.length, 'item')} to check. Nothing expires; answer each, or accept a task at once.` : 'Nothing from these tasks waits any more.'),
+      h('a', { class: 'btn small', href: '#knowledge/review', 'data-desk-show-all': String(v.total) }, `Show all ${v.total}`)) : null;
     const body = v.total
-      ? [h('div', { class: 'kd-bar' }, h('span', { 'data-desk-says': '' }, `${v.total} waiting, by where they came from.${v.recommended ? ' Recommended answers are preselected.' : ''}`), all),
-        ...v.groups.map((g) => groupCard(g, byGroup.get(g.key))),
+      ? [filter, shown.length ? h('div', { class: 'kd-bar' }, h('span', { 'data-desk-says': '' }, `${shown.length} waiting, by where they came from.${recN ? ' Recommended answers are preselected.' : ''}`, scoredSays), h('span', { class: 'kd-check' }, check, all)) : null,
+        ...groups.map((g) => groupCard(g, byGroup.get(g.key))),
         h('div', { class: 'kd-keys', 'data-desk-keys': '' }, h('kbd', {}, 'j'), ' ', h('kbd', {}, 'k'), ' move · ', h('kbd', {}, '1'), '–', h('kbd', {}, '4'), ' answer · ', h('kbd', {}, 'a'), ' the recommended one · ', h('kbd', {}, 's'), ' skip · ', h('kbd', {}, 'e'), ' edit · ', h('kbd', {}, 'u'), ' undo')]
       : [h('div', { class: 'kd-empty', 'data-desk-empty': '' }, h('h3', {}, 'Nothing waits for you.'), h('p', { class: 'muted' }, 'New items come when dop learns something below the threshold, an agent proposes a fact, or the clean-up finds a duplicate.'))];
-    shell([knowledgeTabs('review', v.total), reviewModes('list'), head, st ? weekChart(st) : null, afterSlot(), ...body,
+    // what you press most comes right after the chart; the checks after tasks (to read, at times to decide) below it (owner 2026-12-30)
+    shell([knowledgeTabs('review', v.total), reviewModes('list'), head, st ? weekChart(st) : null, ...body, afterSlot({ below: true }),
       v.snoozed ? h('p', { class: 'muted small', 'data-desk-snoozed': String(v.snoozed) }, `${many(v.snoozed, 'item')} skipped for now (back in 7 days).`) : null,
-      acceptedFold(v.accepted || [], 'Accepted by dop this week')]);
+      acceptedFold(v.accepted || [], 'Added automatically this week'), discardedFold(v.discarded || [], v.resolved, v.discard)]);
     bindKeys();
     // before asking (SPEC §5.6.19): dop looks once a visit whether docs, sources or the cluster already answer one;
     // and words the questions in plain words (the model, within the learn budget)
     if (v.wording.on && v.total && !rechecked) {
       rechecked = true;
-      api('POST', '/api/knowledge/quick/recheck', {}).then((r) => { if (r && (r.same || r.different) && location.hash === '#knowledge/review') { toast(`dop checked ${many(r.checked, 'fact')} first: ${r.same} the same (not asked)${r.different ? ` · ${r.different} different (a correction to review)` : ''}`); refresh(); } }).catch(() => null);
+      api('POST', '/api/knowledge/quick/recheck', {}).then((r) => { if (r && (r.same || r.different) && onReview()) { toast(`dop checked ${many(r.checked, 'fact')} first: ${r.same} the same (not asked)${r.different ? ` · ${r.different} different (a correction to review)` : ''}`); refresh(); } }).catch(() => null);
     }
     if (v.wording.on && v.wording.unworded && !(v.wording.run && v.wording.run.running) && !prepared) { prepared = true; api('POST', '/api/knowledge/quick/prepare', {}).then(() => poll()).catch(() => null); }
     else if (v.wording.run && v.wording.run.running) poll();
   }
-  function poll() { setTimeout(() => { if (location.hash === '#knowledge/review') refresh(true); }, 3000); }
+  function poll() { setTimeout(() => { if (onReview()) refresh(true); }, 3000); }
 
   // the keys: j/k (↓/↑) move, 1–4 answer, a the recommended answer, s skip, e edit (Details), u undo
   let keys = null;
   function bindKeys() {
     if (keys) return;
     keys = (e) => {
-      if (location.hash !== '#knowledge/review') { document.removeEventListener('keydown', keys); keys = null; return; }
+      if (!onReview()) { document.removeEventListener('keydown', keys); keys = null; return; }
       if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName) || document.activeElement?.isContentEditable) return;
       const rows = [...document.querySelectorAll('main [data-desk-item]')];
       const cur = document.activeElement && document.activeElement.closest ? document.activeElement.closest('[data-desk-item]') : null;
@@ -321,28 +440,27 @@
       h('div', { class: 'kd-knh' }, h('span', {}, `Knowledge from this task · ${t.n}${t.rec ? ` · ${t.rec} recommended` : ''}`), acc),
       h('div', { class: 'kd-list', role: 'list' }, t.items.map((it) => itemRow(it, { noLead: true }))), more);
   }
-  /** The tasks that have another row in Needs you (an approval, a question, a block…): their knowledge goes on that card. */
-  const rowTasks = (ib) => new Set([...(ib.approvals || []).map((x) => x.task), ...(ib.questions || []).map((x) => x.task), ...(ib.waitingQuestions || []).map((x) => x.task),
-    ...(ib.needsPlaybook || []).map((x) => x.task), ...(ib.blocked || []).map((x) => x.task), ...(ib.failures || []).map((x) => x.task), ...(ib.outbox || []).map((x) => x.task)].filter(Boolean));
   /**
-   * How many rows knowledge adds to Needs you: one a task whose only open thing is knowledge, one for all that has no
-   * task; a task with another row adds none (its knowledge is on that row's card). Never an item twice.
+   * Knowledge adds nothing to Needs you's number (owner 2026-12-30): an answered question leaves at
+   * once; what a task taught dop is on that task's card only when the task has another row there, and the rest is the
+   * quiet line under the list (leftLine), never a row that looks like an unanswered question.
    */
   function inboxCount(ib) {
-    const d = ib.knowledgeDesk;
-    if (!d) return ib.knowledgeQuick ? 1 : 0;
-    const busy = rowTasks(ib);
-    return d.tasks.filter((t) => !busy.has(t.task)).length + (d.other.n ? 1 : 0);
+    if (!ib.knowledgeDesk) return ib.knowledgeQuick ? 1 : 0;
+    return 0;
   }
+  /** What the last inboxRows left out of Needs you: the tasks with only knowledge left, and what has no task. */
+  let left = null;
   /**
    * Needs you with the knowledge on its tasks (owner 2026-12-29, "E"): the rows of a task with knowledge go into one
    * card with the task's header, its approvals first, then its questions, then the rest, then "Knowledge from this
-   * task"; the card stands where its first row stood (Approve above Answer, core's order). A task with only knowledge
-   * is one row (in the knowledge group, last); what has no task is one dashed row to Knowledge → To review.
+   * task"; the card stands where its first row stood (Approve above Answer, core's order). A task whose only open thing
+   * is knowledge (a done or failed task mostly) and what has no task are not rows (owner 2026-12-30): leftLine.
    */
   function inboxRows(ib, top) {
     style();
     const d = ib.knowledgeDesk;
+    left = null;
     if (!d) return top;
     const byTask = new Map(d.tasks.map((t) => [t.task, t]));
     const out = [];
@@ -367,26 +485,30 @@
         h('div', { class: 'kd-tkh' }, h('b', {}, `${job} · ${c.t.title}`), c.t.state ? h('span', { class: 'muted' }, c.t.state) : null, h('a', { class: 'btn small', href: taskHref(job) }, 'Open task')),
         c.rows.map((r) => r.el), knowledgeSection(c.t));
     }
-    // a task with only knowledge open: one row, its knowledge under it
-    for (const t of d.tasks) {
-      if (cards.has(t.task)) continue;
-      const acc = t.rec ? h('button', { type: 'button', class: 'btn pri small', 'data-desk-task-accept': t.task }, `Accept ${t.rec}`) : null;
-      if (acc) acc.addEventListener('click', () => acceptRec(acc, t.recItems, t.task));
-      const el = nrow({ key: `kt:${t.task}`, chip: 'Knowledge', title: `${t.task} · ${t.title}`, job: t.task, card: knowledgeSection(t),
-        meta: `${t.state ? `${t.state} · ` : ''}only knowledge left: ${many(t.n, 'item')} to check`, actions: [acc, h('button', { type: 'button', class: 'btn small', 'data-row-open': '' }, 'Open')], attrs: { 'data-desk-task-row': t.task } });
-      el.setAttribute('data-sec', 'knowledge'); el.setAttribute('data-n', '1'); el.setAttribute('data-need-group', 'knowledge');
-      out.push({ sec: 'knowledge', rank: 3, at: 0, el, n: 1 });
-    }
-    if (d.other.n) {
-      const P = { learn: 'from the learn step', proposed: 'proposed facts', cleanup: 'possible duplicates', vacuum: 'archive suggestions', second: 'second-opinion corrections' };
-      const parts = Object.entries(d.other.parts).map(([k, n]) => `${n} ${P[k] || k}`).join(', ');
-      const el = nrow({ key: 'knowledge', chip: 'Knowledge', title: `Not from a task: ${parts}`, attrs: { 'data-desk-loose': String(d.other.n) },
-        actions: [h('a', { class: 'btn small', href: '#knowledge/review', 'data-inbox-knowledge': String(d.other.n) }, 'Knowledge › To review')] });
-      el.classList.add('kd-loose');
-      el.setAttribute('data-sec', 'knowledge'); el.setAttribute('data-n', '1'); el.setAttribute('data-need-group', 'knowledge');
-      out.push({ sec: 'knowledge', rank: 3, at: 0, el, n: 1 });
-    }
+    left = { tasks: d.tasks.filter((t) => !cards.has(t.task)), other: d.other };
     return out;
+  }
+  const FINISHED = new Set(['Done', 'Failed']);
+  /**
+   * The one line under Needs you (owner 2026-12-30): "5 finished tasks left 11 items to check · 75 more not from a task
+   * → Knowledge review", to To review with those tasks' items (Accept all from this task, or each one); null when
+   * nothing is left. Not counted, nothing expires: an item goes when a person answers it (or skips it for 7 days).
+   */
+  function leftLine() {
+    if (!left || (!left.tasks.length && !left.other.n)) return null;
+    style();
+    const ts = left.tasks;
+    const m = ts.reduce((a, t) => a + t.n, 0);
+    const fin = ts.filter((t) => FINISHED.has(t.state)).length;
+    const who = fin === ts.length ? many(ts.length, 'finished task') : fin ? `${many(ts.length, 'task')} (${fin} finished)` : many(ts.length, 'task');
+    const words = ts.length
+      ? [h('b', {}, `${who} left ${many(m, 'item')} to check`), left.other.n ? ` · ${left.other.n} more not from a task` : '']
+      : [h('b', {}, `${many(left.other.n, 'item')} to check`), ' not from a task'];
+    const keys = ts.map((t) => t.task);
+    return h('div', { class: 'kd-left', 'data-desk-left': String(m + left.other.n), 'data-desk-left-tasks': keys.join(' '), 'data-sec': 'knowledge-left', 'data-n': '0', role: 'note',
+      title: 'Nothing here is an unanswered question: what finished tasks taught dop, to check when you have time. Nothing expires; an item goes when you answer it.' },
+      h('span', { class: 'nkind' }, 'Knowledge'), h('span', { class: 'sp' }, words),
+      h('a', { class: 'btn small', href: reviewHref(keys), 'data-desk-left-open': '' }, 'Knowledge review →'));
   }
 
   // ---------------------------------------------------------------- F: the task page's Knowledge tab
@@ -429,5 +551,5 @@
     return h('div', { class: 'kd-task', 'data-task-knowledge': key }, h('div', {}, main), h('aside', { class: 'kd-side', 'aria-label': 'What it used and where it lands' }, used, where));
   }
 
-  window.dopDesk = { view, inboxRows, inboxCount, taskTabs, taskKnowledgeTab, taskData, itemRow };
+  window.dopDesk = { view, inboxRows, inboxCount, leftLine, taskTabs, taskKnowledgeTab, taskData, itemRow };
 })();

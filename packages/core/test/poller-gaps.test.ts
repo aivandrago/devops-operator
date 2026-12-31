@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, EgressProxy, Operator, PollerHub, PollerRunner, Pollers, PushError, ScriptedModel, SourceReader, Watcher, WebhookReceiver,
   pollerEgressHosts, proxyFetch, signedDeps,
@@ -41,7 +41,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 function checksCore() {
   const clock = { t: T0 };
   const now = () => clock.t;
-  const store = new SqliteStateStore(':memory:', { now });
+  const store = memState({ now });
   store.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 't', state: 'Executing' });
   const pollers = new Pollers({ store });
   const coreCalls: string[] = [];
@@ -198,7 +198,7 @@ describe('poller egress through core\'s proxy', () => {
     const proxyUrl = `http://127.0.0.1:${proxy.address()!.port}`;
 
     let clock = T0;
-    const store = new SqliteStateStore(':memory:', { now: () => clock });
+    const store = memState({ now: () => clock });
     const took: unknown[] = [];
     const hub = new PollerHub({ mode: 'external', store, workspace: 'acme', now: () => clock, graceMs: 0, heartbeatMs: 1000, missed: 3, egress: { proxy, url: proxyUrl } });
     hub.connect({
@@ -280,7 +280,7 @@ describe('receiver: limits and replicas', () => {
     writeFileSync(join(dir, 'pushed.yaml'), `${M} Source\nmetadata: { name: pushed, workspace: acme }\nspec: { type: alertmanager, alertmanager: { receive: true } }\n`);
     const cat = loadCatalogue(dir);
     expect(cat.invalid).toEqual([]);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const pollers = new Pollers({ store });
     const sources = new SourceReader({ store, catalogue: () => cat, workspace: 'acme', pollers });
     const operator = new Operator({ store, catalogue: cat, model: new ScriptedModel(script as never), workspace: 'acme', runner, owner: 'core-1' });

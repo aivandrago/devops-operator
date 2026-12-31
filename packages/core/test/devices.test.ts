@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { profileFile } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
 import { ApiServer, ApiTokens, ApiUsers, DeviceLogins, Operator, ScriptedModel, Settings, stepAt, totp, DEVICE_ACCESS_MS, DEVICE_REQUEST_MS, DEVICE_REFRESH_MS, DEVICE_MAX_MS, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -136,8 +136,8 @@ afterEach(async () => { await api?.close(); api = undefined; });
 async function served(o: { owner?: string; people?: string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-devapi-'));
   cpSync(EXAMPLES, dir, { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   let op: Operator | undefined;
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: (c) => op?.reload(c),
     operator: { resumeSource: (n, by) => op!.resumeSource(n, by), waitingOnSources: () => op!.waitingOnSources() } });
@@ -222,7 +222,7 @@ describe('device sign-in: the API', () => {
     expect((await w.call('POST', '/api/device/token', { body: { deviceCode: 'dopc_nope' } })).status).toBe(400);
     expect((await w.call('GET', '/api/device/start')).status).toBe(405);
     await api!.close();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const dir = mkdtempSync(join(tmpdir(), 'dop-devapi-'));
     cpSync(EXAMPLES, dir, { recursive: true });
     const cat = loadCatalogue(dir);

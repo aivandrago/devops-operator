@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import type { Decision } from '@devops-operator/policy';
 import {
-  AgentSdkModel, ScriptedModel, TransitionError, canMove, gateToolCall, makeRedactor, move, runArgv, sdkEnv,
+  AgentSdkModel, ScriptedModel, UnderBookedLog, bookedCost, estimateCostUsd, TransitionError, canMove, gateToolCall, makeRedactor, move, runArgv, sdkEnv,
   type AgentTool, type Gate,
 } from '../src/index.js';
 
@@ -22,7 +22,7 @@ function cliTool(ran: string[]): AgentTool {
 
 describe('lifecycle', () => {
   const store = () => {
-    const s = new SqliteStateStore(':memory:');
+    const s = memState();
     s.upsertTask({ key: 'OPS-1', workspace: 'acme', title: 'red CI', state: 'New' });
     return s;
   };
@@ -173,5 +173,104 @@ describe('AgentSdkModel (fake SDK)', () => {
     expect(ran).toEqual(['aws s3 ls']);
     expect(res.denied).toEqual([]);
     expect(res.sessionId).toBe('s1');
+  });
+});
+
+describe('AgentSdkModel cost guard', () => {
+  /** A fake SDK whose structured call ends with the given result fields. */
+  function resultSdk(extra: Record<string, unknown>) {
+    return {
+      tool: () => ({}),
+      createSdkMcpServer: () => ({}),
+      query: () => (async function* () {
+        yield { type: 'result', subtype: 'success', structured_output: { ok: true }, ...extra };
+      })(),
+    };
+  }
+  const req = { role: 'learn', model: 'claude-opus-5-6', system: 's', prompt: 'p', schema: { type: 'object' } } as const;
+  const usage = { input_tokens: 2, output_tokens: 4, cache_read_input_tokens: 12159, cache_creation_input_tokens: 17246, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 17246 } };
+
+  it('prices opus-5-6 tokens like the SDK does', () => {
+    // The SDK reported $0.1404878 for exactly these tokens.
+    expect(estimateCostUsd('claude-opus-5-6', usage)).toBeCloseTo(0.1404878, 7);
+  });
+
+  it('books an estimate when the SDK reports no cost for a call that used tokens', async () => {
+    for (const cost of [undefined, 0]) {
+      const m = new AgentSdkModel({ sdk: resultSdk({ total_cost_usd: cost, usage }) as never });
+      const r = await m.structured(req as never);
+      expect(r.usage.costUsd).toBeGreaterThan(0.14);
+    }
+  });
+
+  it('keeps the SDK cost when it has one, and $0 when no tokens were used', async () => {
+    const m = new AgentSdkModel({ sdk: resultSdk({ total_cost_usd: 0.5, usage }) as never });
+    expect((await m.structured(req as never)).usage.costUsd).toBe(0.5);
+    const z = new AgentSdkModel({ sdk: resultSdk({ total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } }) as never });
+    expect((await z.structured(req as never)).usage.costUsd).toBe(0);
+  });
+
+  it('prices an unknown model like the dearest known one, and cache writes of unknown lifetime at the 1 h rate', () => {
+    const u = { input_tokens: 1_000_000, cache_creation_input_tokens: 1_000_000 };
+    expect(estimateCostUsd('claude-new-9', u)).toBe(estimateCostUsd('claude-opus-5-6', u));
+    expect(estimateCostUsd('claude-opus-5-6', u)).toBe(12);
+    expect(estimateCostUsd('us.anthropic.claude-haiku-5-5', { output_tokens: 1_000_000 })).toBe(0.5);
+  });
+
+  it('books the list price when the SDK books half of it, and says so', async () => {
+    const warned: string[] = [];
+    const m = new AgentSdkModel({ sdk: resultSdk({ total_cost_usd: 0.1404878 / 2, usage }) as never, warn: (l) => warned.push(l) });
+    expect((await m.structured(req as never)).usage.costUsd).toBeCloseTo(0.1404878, 7);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatch(/claude-opus-5-6 \$0\.0702439 \(list \$0\.1404878\)/);
+  });
+
+  it('says an under-booking once per model per UTC day, then only a count for the day', async () => {
+    const warned: string[] = [];
+    let now = new Date('2026-12-30T08:00:00Z');
+    const m = new AgentSdkModel({ sdk: resultSdk({ total_cost_usd: 0.1404878 / 2, usage }) as never, warn: (l) => warned.push(l), now: () => now });
+    for (let i = 0; i < 5; i++) expect((await m.structured(req as never)).usage.costUsd).toBeCloseTo(0.1404878, 7);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatch(/claude-opus-5-6 \$0\.0702439 \(list \$0\.1404878\); booking the list price/);
+    now = new Date('2026-12-30T23:59:59Z');
+    await m.structured(req as never);
+    expect(warned).toHaveLength(1);
+    // next UTC day: the count of the day before, then the full line again
+    now = new Date('2026-12-31T00:00:01Z');
+    expect((await m.structured(req as never)).usage.costUsd).toBeCloseTo(0.1404878, 7);
+    expect(warned.slice(1)).toEqual([
+      'model cost: 5 more calls of claude-opus-5-6 under-booked on 2026-12-30; each booked at the list price',
+      expect.stringMatching(/^model cost: the SDK booked claude-opus-5-6 .*once per model per UTC day/),
+    ]);
+  });
+
+  it('counts each model on its own and says a new model at once', () => {
+    const out: string[] = [];
+    const log = new UnderBookedLog((l) => out.push(l), () => new Date('2026-12-30T12:00:00Z'));
+    const opus = { model: 'claude-opus-5-6', sdk: 1, est: 2 };
+    const haiku = { model: 'claude-haiku-5-5', sdk: 0.1, est: 0.2 };
+    log.note([opus]); log.note([opus]); log.note([opus, haiku]); log.note([]);
+    expect(out).toHaveLength(2);
+    expect(out[1]).toMatch(/booked claude-haiku-5-5 \$0\.1 \(list \$0\.2\)/);
+    expect(out[1]).not.toMatch(/opus/);
+    log.flush();
+    expect(out.slice(2)).toEqual(['model cost: 2 more calls of claude-opus-5-6 under-booked on 2026-12-30; each booked at the list price']);
+    log.flush();
+    expect(out).toHaveLength(3);
+  });
+
+  it('prices each model of modelUsage on its own and names the one that answered', () => {
+    const mu = (costUSD: number, o: Record<string, number>) => ({ inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD, ...o });
+    // asked for opus-5-6, sonnet-5-5 answered: its own (lower) price is right, no warning
+    const warned: string[] = [];
+    const s = bookedCost({ type: 'result', subtype: 'success', total_cost_usd: 4, modelUsage: { 'claude-sonnet-5-5': mu(4, { outputTokens: 400_000 }) } }, 'claude-opus-5-6', (l) => warned.push(l));
+    expect(s).toEqual({ costUsd: 4, model: 'claude-sonnet-5-5' });
+    expect(warned).toEqual([]);
+    // haiku booked above list stays as booked; opus booked at half gets its list price
+    const two = bookedCost({ type: 'result', subtype: 'success', modelUsage: {
+      'claude-haiku-5-5': mu(0.65, { outputTokens: 1_000_000 }),
+      'claude-opus-5-6': mu(10, { outputTokens: 1_000_000 }),
+    } }, 'claude-opus-5-6');
+    expect(two).toEqual({ costUsd: 20.65, model: 'claude-opus-5-6' });
   });
 });

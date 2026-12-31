@@ -72,4 +72,4 @@ bell's own poll falls in or out of that window.
 | `GET /api/operators/<skt>/dashboard` | ~5 MB of history | only the 12 machines the chart shows (`historyMachines` counts all) |
 | `GET /api/prod` | ~2 MB at 5,000 problems | `?limit`; the bell reads 200 |
 | `GET /api/fleet` | ~1–1.5 MB | not paged |
-| `GET /api/tasks` | grows with history | `?limit&cursor` |
+| `GET /api/tasks` | grows with history | `?limit&cursor`; `?view=list` leaves out each task's `pins` (the lists) |

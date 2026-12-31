@@ -13,7 +13,7 @@
 .ag-q input{flex:1;min-width:220px;max-width:520px;font-size:15px;padding:9px 14px;border-radius:10px}
 .ag-q .muted{font-size:12.5px}
 /* the shelf (owner 2026-12-27): the Operators page's grid and tiles (.opgrid,
-   .optile, .opt-*: one design, drawn in index.html), plus what only an agent has: its colour by role, the state dot on
+   .optile, .opt-*: one design, drawn in app.css), plus what only an agent has: its colour by role, the state dot on
    its icon, the recipe chips, a tile hidden by the search */
 .ag-shelf>.optile[hidden]{display:none}
 [data-k=ag-task]{--g1:#A78BFA;--g2:#4F46E5;--k:#6D28D9;--kd:#C4B5FD}
@@ -157,7 +157,7 @@
   async function load(force) {
     if (!force && cache && Date.now() - cache.at < 4000) return cache;
     const soft = (e) => { if (e.message === 'sign in') throw e; return null; };
-    const [cat, tasks, svc, fl, acc, fails, oc] = await Promise.all([api('GET', '/api/catalogue'), api('GET', '/api/tasks').catch(soft), api('GET', '/api/services').catch(soft), api('GET', '/api/fleet').catch(soft), api('GET', '/api/estimates/accuracy').catch(soft), api('GET', '/api/failures?days=30').catch(soft), api('GET', '/api/oncall').catch(soft)]);
+    const [cat, tasks, svc, fl, acc, fails, oc] = await Promise.all([api('GET', '/api/catalogue'), api('GET', '/api/tasks?view=list').catch(soft), api('GET', '/api/services').catch(soft), api('GET', '/api/fleet').catch(soft), api('GET', '/api/estimates/accuracy').catch(soft), api('GET', '/api/failures?days=30').catch(soft), api('GET', '/api/oncall').catch(soft)]);
     const mine = cat.filter(here);
     const agents = one(mine.filter((e) => e.kind === 'Agent'));
     const recipes = one(mine.filter((e) => e.kind === 'Playbook'));
@@ -244,7 +244,7 @@
     l: 'M7.5 8h9A3.5 3.5 0 0 1 20 11.5v5A3.5 3.5 0 0 1 16.5 20h-9A3.5 3.5 0 0 1 4 16.5v-5A3.5 3.5 0 0 1 7.5 8zM12 8V4.5M10.5 3.5h3M9.2 13v1.6M14.8 13v1.6M2 12.5v3M22 12.5v3' };
   const OPEN_GLYPH = { l: 'M5 12h13M13 6.5l5.5 5.5-5.5 5.5' };
   const ROLE = { task: 'task agent', coordinator: 'coordinator', chat: 'chat agent', arbiter: 'arbiter' };
-  const roleWhy = (role) => `The ${role} role: ${role === 'coordinator' ? 'reads tickets and hands them out' : role === 'chat' ? 'answers questions in Chat' : role === 'arbiter' ? 'a third opinion when the second opinion disagrees with a knowledge decision; it only reads and never applies anything' : 'one kind of job'}`;
+  const roleWhy = (role) => `The ${role} role: ${role === 'coordinator' ? 'reads tickets and hands them out' : role === 'chat' ? 'answers questions in Chat' : role === 'arbiter' ? 'a third opinion when the second opinion disagrees with a knowledge decision; it only reads and never applies anything' : 'one kind of task'}`;
   /** Its state on the tile (the Operators tiles' dot and word): needs a fix, working now, failing runs, in use, idle. */
   function stateOf(d, a, r) {
     if (!a.spec || (a.errors && a.errors.length)) return { key: 'errors', cls: 'bad', dot: 'bad', word: 'Needs a fix', why: (a.errors || []).join('\n') || 'Its resource does not read' };
@@ -332,7 +332,6 @@
     q.addEventListener('keydown', (e) => { if (e.key === 'Escape' && q.value) { e.preventDefault(); e.stopPropagation(); q.value = st.q = ''; filter(); } else if (e.key === 'Enter') { const f = cards.find((c) => !c.hidden); if (f) { e.preventDefault(); location.hash = agentHref(f.dataset.agentCard); } } });
     filter();
     shell([settingsTabs('ai/agents'),
-      h('p', { class: 'sub' }, 'Each agent is a role and the problems it solves: its recipes (step by step, each step with how much it may do), the model it runs on, the access it holds and its limits. Open one to see and change it.'),
       h('div', { class: 'ag-q' }, q, count),
       h('div', { class: 'opgrid ag-shelf', 'data-agent-shelf': '' }, cards), none,
       d.unassigned.length ? unassignedBlock(d) : null,
@@ -519,7 +518,7 @@
   const ONE_KIND = new Set(['gitea', 'kubernetes', 'monitoring']);
   function noWriteLine(server, o) {
     const forge = ['gitea', 'github', 'gitlab', 'bitbucket'].includes(o.sys || '');
-    const link = o.sys ? `#connections/${encodeURIComponent(o.sys)}${o.credential ? `?credential=${encodeURIComponent(o.credential)}` : ''}` : '#connections';
+    const link = o.sys ? `#connections?open=${encodeURIComponent(o.sys)}${o.credential ? `&credential=${encodeURIComponent(o.credential)}` : ''}` : '#connections';
     return h('div', { class: 'muted ag-nowrite', 'data-tool-nowrite': server },
       'Read + write: this tool server has no write commands',
       forge && o.credential ? [' — dop opens pull requests itself with the sign-in\'s write access (', h('a', { href: link, 'data-tool-nowrite-link': o.credential }, `Connections → ${o.title || o.sys} → Sign-in → ${o.credential}`), ' → write repositories)'] : '.',
@@ -571,7 +570,7 @@
     });
     const panel = h('div', { class: 'ag-connect', 'data-agent-connect-panel': '' },
       opts.length ? h('div', { class: 'ag-add' }, h('span', { class: 'muted small' }, 'Single tools, or a credential:'), pick, verbs, connect) : null,
-      h('p', { class: 'small', 'data-agent-new-connect': '' }, 'Access to something dop has no tool for yet: ', h('a', { href: `#connect?agent=${encodeURIComponent(a.name)}` }, 'Connect a system →')));
+      h('p', { class: 'small', 'data-agent-new-connect': '' }, 'Access to something dop has no tool for yet: ', h('a', { href: `#connections/add?agent=${encodeURIComponent(a.name)}` }, 'Connect a system →')));
     // the raw editors: the agent, its jobs, the sign-ins and servers it uses, each as a form or YAML
     const usedServers = (s.tools || []).map((t) => d.tools.get(t.server)).filter(Boolean);
     const usedCreds = [...new Set([...(s.credentials || []), ...usedServers.map((t) => t.spec && t.spec.credential).filter(Boolean)])].map((n) => d.creds.find((c) => c.name === n)).filter(Boolean);
@@ -675,10 +674,10 @@
         h('div', { class: 'muted small', 'data-conn-shared': String(others.length) }, `The sign-in ${cred}'s lists`, others.length ? `, shared with ${others.join(', ')}: a change is theirs too` : '', '.',
           r.scope && r.scope.only ? ` This agent only: ${r.scope.only.join(', ')} (Advanced).` : ''));
     }
-    const hosts = lv !== 'off' && d.tools.get(r.server) && d.tools.get(r.server).spec && Array.isArray(d.tools.get(r.server).spec.hosts) ? h('div', { class: 'small', 'data-conn-hosts': '' }, 'Hosts: ', d.tools.get(r.server).spec.hosts.map((x) => (typeof x === 'string' ? x : x.host || x.name)).join(', '), sys ? [' · ', h('a', { href: `#connections/${sys}` }, 'change in Connections')] : null) : null;
+    const hosts = lv !== 'off' && d.tools.get(r.server) && d.tools.get(r.server).spec && Array.isArray(d.tools.get(r.server).spec.hosts) ? h('div', { class: 'small', 'data-conn-hosts': '' }, 'Hosts: ', d.tools.get(r.server).spec.hosts.map((x) => (typeof x === 'string' ? x : x.host || x.name)).join(', '), sys ? [' · ', h('a', { href: `#connections?open=${encodeURIComponent(sys)}` }, 'change in Connections')] : null) : null;
     const sign = r.signIn && r.signIn.state !== 'ok' ? h('div', { class: 'ag-signin', 'data-tool-signin': r.signIn.state },
       h('span', {}, r.signIn.state === 'failing' ? `The ${r.signIn.label} sign-in fails${r.signIn.reason ? `: ${r.signIn.reason}` : ''} → ` : `Needs a ${r.signIn.label} sign-in → `),
-      h('a', { class: 'btn small', href: `#connect${sys ? `/${sys}` : ''}?agent=${encodeURIComponent(a.name)}`, 'data-tool-signin-connect': r.server }, sys ? `Connect ${r.signIn.label}` : 'Connect a system')) : null;
+      h('a', { class: 'btn small', href: `#connections/add${sys ? `/${sys}` : ''}?agent=${encodeURIComponent(a.name)}`, 'data-tool-signin-connect': r.server }, sys ? `Connect ${r.signIn.label}` : 'Connect a system')) : null;
     // a proposal that waits (Approve here, Withdraw) and a server without writes say so as on Connections → Tools
     const pend = r.pending ? pendingLine(a.name, r.server, r.pending, r.level, () => refresh(), { add: r.builtin && r.pending.level === 'off' }) : null;
     const nowrite = !r.write.length && r.read.length && (lv !== 'off' || r.writeIn) ? noWriteLine(r.server, { sys, type: r.type, title: r.signIn ? r.signIn.label : r.title, credential: r.signIn ? r.signIn.credential : null, writeIn: r.writeIn }) : null;
@@ -686,7 +685,7 @@
       h('div', { class: 'ag-th' },
         h('span', { class: `ag-tdot ${lv === 'off' ? '' : 'on'}`, 'aria-hidden': 'true' }),
         h('div', { class: 'sp' }, h('div', { class: 'ag-tn' }, h('b', {}, r.title), r.builtin ? h('span', { class: 'ag-store', title: 'dop\'s own: Save adds it to this profile' }, 'built in') : null),
-          h('div', { class: 'small', 'data-tool-line': '' }, r.line, sys && !r.builtin ? [' · ', h('a', { href: `#connections/${sys}`, 'data-tool-connection': sys }, 'in Connections →')] : null)),
+          h('div', { class: 'small', 'data-tool-line': '' }, r.line, sys && !r.builtin ? [' · ', h('a', { href: `#connections?open=${encodeURIComponent(sys)}`, 'data-tool-connection': sys }, 'in Connections →')] : null)),
         sw),
       what, nowrite, repos, hosts, sign, pend);
   }
@@ -717,7 +716,7 @@
     const via = srcs.filter((x) => reaches(x, labelsNow));
     const from = h('div', { class: 'ag-from', 'data-job-sources': p.name }, h('b', {}, 'Gets tickets from: '),
       via.length ? via.map((x, i) => {
-        const un = h('button', { class: 'btn small', 'data-route-remove': `${x.id}>${p.name}`, title: `takes the labels ${x.labels.join(', ')} out of this job's labels (saved with the page)` }, 'Unroute');
+        const un = h('button', { class: 'btn small', 'data-route-remove': `${x.id}>${p.name}`, title: `takes the labels ${x.labels.join(', ')} out of this task's labels (saved with the page)` }, 'Unroute');
         un.addEventListener('click', () => set('labels', labelsNow.filter((l) => !x.labels.includes(l)), m.labels || []));
         return h('span', { class: 'ag-src', 'data-job-source': x.id }, i ? ' · ' : null, h('a', { href: x.href || cfgHref(x.e) }, x.what), h('span', { class: 'muted' }, ` (labels ${x.labels.filter((l) => labelsNow.includes(l)).join(', ')})`), ' ', un);
       }) : h('span', { class: 'muted' }, 'no intake by labels (triage may still pick it by its words)'));
@@ -754,9 +753,9 @@
   async function newJob(a) {
     const list = await api('GET', '/api/templates').catch((e) => { if (e.message === 'sign in') throw e; return { templates: [] }; });
     const pbs = (list.templates || []).filter((t) => t.kind === 'Playbook' && (t.inputs || []).some((i) => i.name === 'agent'));
-    const sel = h('select', { 'aria-label': 'New job from', 'data-job-template': '' }, h('option', { value: '' }, 'From a template…'), pbs.map((t) => h('option', { value: t.id }, t.title)));
+    const sel = h('select', { 'aria-label': 'New task from', 'data-job-template': '' }, h('option', { value: '' }, 'From a template…'), pbs.map((t) => h('option', { value: t.id }, t.title)));
     sel.addEventListener('change', () => { if (sel.value) location.hash = `#config/new/t/${encodeURIComponent(sel.value)}?agent=${encodeURIComponent(a.name)}`; });
-    return h('div', { class: 'ag-add', 'data-job-new': a.name }, h('span', { class: 'small' }, '+ New job:'), sel,
+    return h('div', { class: 'ag-add', 'data-job-new': a.name }, h('span', { class: 'small' }, '+ New task:'), sel,
       h('a', { class: 'btn', href: `#config/new/blank/Playbook?agent=${encodeURIComponent(a.name)}`, 'data-add-problem': a.name }, 'Blank'));
   }
 
@@ -877,28 +876,28 @@
       blk('access', 'slate', `Connections (${on.filter((r) => (dr.tools.get(r.server) || { level: pageLevel(r) }).level !== 'off').length})`,
         h('p', { class: 'sub' }, 'Systems it may use. Each is one row: Off, Read, Write (also the writes that run as your policy says, W0) or W1-ask (also the writes that wait for a person each time). The repositories are what it may read and open pull requests in. ', grants && grants.you ? 'Saved, a change is in force at once (you may approve it yourself).' : `Giving more access waits for Approve${grants && grants.why ? ` (${grants.why})` : ''}; taking away is at once.`),
         h('div', { class: 'ag-tools', 'data-agent-tools-list': '' }, on.length ? on.map((r) => connRow(d, a, r, dr, changed)) : h('div', { class: 'empty' }, 'No connection yet.')),
-        h('div', { class: 'ag-add' }, off.length ? add : null, h('span', { class: 'small', 'data-agent-connect-system': '' }, 'Not listed? ', h('a', { href: `#connect?agent=${encodeURIComponent(a.name)}` }, 'Connect a system →')))),
-      blk('problems', 'indigo', `Jobs (${rs.length})`,
-        h('p', { class: 'sub' }, 'What it does and where the tickets come from. Each job is a playbook: a kind of ticket and the steps for it. A ticket of an intake or of auto-filing reaches a job when one of its labels is in the job\'s labels (triage also reads the job\'s words). R only reads; W0 makes small changes; W1 waits for a person when it runs.'),
-        h('div', { class: 'ag-rows', 'data-agent-problems': '' }, rs.length ? rs.map((p) => jobRow(d, a, p, dr, changed, srcs)) : h('div', { class: 'empty' }, 'No job yet.')),
+        h('div', { class: 'ag-add' }, off.length ? add : null, h('span', { class: 'small', 'data-agent-connect-system': '' }, 'Not listed? ', h('a', { href: `#connections/add?agent=${encodeURIComponent(a.name)}` }, 'Connect a system →')))),
+      blk('problems', 'indigo', `Tasks (${rs.length})`,
+        h('p', { class: 'sub' }, 'What it does and where the tickets come from. Each task is a playbook: a kind of ticket and the steps for it. A ticket of an intake or of auto-filing reaches a task when one of its labels is in the task\'s labels (triage also reads the task\'s words). R only reads; W0 makes small changes; W1 waits for a person when it runs.'),
+        h('div', { class: 'ag-rows', 'data-agent-problems': '' }, rs.length ? rs.map((p) => jobRow(d, a, p, dr, changed, srcs)) : h('div', { class: 'empty' }, 'No task yet.')),
         unroutedLine(rs, dr, changed, srcs),
         job),
       ...saveBar(d, a, dr, rows, grants)];
   }
 
-  /** Under Jobs: the intakes and auto-filing that reach none of its jobs, each with "Route to job…" (into the draft). */
+  /** Under Tasks: the intakes and auto-filing that reach none of its tasks, each with "Route to task…" (into the draft). */
   function unroutedLine(rs, dr, changed, srcs) {
-    if (!srcs.length) return h('div', { class: 'ag-unrouted small', 'data-agent-unrouted': '' }, 'No intake or auto-filing rule yet. ', h('a', { href: '#connections/reads' }, 'What dop reads →'));
+    if (!srcs.length) return h('div', { class: 'ag-unrouted small', 'data-agent-unrouted': '' }, 'No intake or auto-filing rule yet. ', h('a', { href: '#connections?f=reads' }, 'Tickets & alerts →'));
     const left = srcs.filter((x) => !rs.some((p) => reaches(x, jobLabels(dr, p))));
     return h('div', { class: 'ag-unrouted small', 'data-agent-unrouted': String(left.length) }, h('b', {}, 'Unrouted sources: '),
       left.length ? left.map((x, i) => {
-        const why = !x.labels.length ? 'it has no labels to match by' : !rs.length ? 'no job yet' : `adds the labels ${x.labels.join(', ')} to the job's labels (saved with the page)`;
-        const pick = h('select', { 'aria-label': `Route ${x.what} to a job`, 'data-route-pick': x.id, title: why, disabled: !x.labels.length || !rs.length ? '' : null },
-          h('option', { value: '' }, 'Route to job…'), rs.map((p) => h('option', { value: p.name }, recipeTitle(p))));
+        const why = !x.labels.length ? 'it has no labels to match by' : !rs.length ? 'no task yet' : `adds the labels ${x.labels.join(', ')} to the task's labels (saved with the page)`;
+        const pick = h('select', { 'aria-label': `Route ${x.what} to a task`, 'data-route-pick': x.id, title: why, disabled: !x.labels.length || !rs.length ? '' : null },
+          h('option', { value: '' }, 'Route to task…'), rs.map((p) => h('option', { value: p.name }, recipeTitle(p))));
         pick.addEventListener('change', () => { const p = rs.find((y) => y.name === pick.value); if (!p) return; setJob(dr, p, 'labels', [...new Set([...jobLabels(dr, p), ...x.labels])], (p.spec && p.spec.match && p.spec.match.labels) || [], changed); });
         return h('span', { class: 'ag-src', 'data-unrouted-source': x.id }, i ? ' · ' : null, h('a', { href: x.href || cfgHref(x.e) }, x.what), h('span', { class: 'muted' }, ` (${x.labels.length ? `labels ${x.labels.join(', ')}` : 'no labels'}${x.how ? ` · ${x.how}` : ''})`), ' ', pick);
-      }) : h('span', { class: 'muted' }, 'none: every intake reaches a job. '),
-      ' ', h('a', { href: '#connections/reads', 'data-agent-reads': '' }, 'What dop reads →'));
+      }) : h('span', { class: 'muted' }, 'none: every intake reaches a task. '),
+      ' ', h('a', { href: '#connections?f=reads', 'data-agent-reads': '' }, 'Tickets & alerts →'));
   }
 
   /** A version's why without a local file path ("imported from /tmp/…/agents/x.yaml" → "imported from the resource folder"). */

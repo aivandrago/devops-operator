@@ -49,7 +49,9 @@ async function world() {
   // one blocked before its plan (it takes a playbook here), one that ended Failed (it gets a follow-up)
   const open = await blocked('Read only: why does the checkout of acme/dop at master hold the project\'s first commit?');
   const ended = await blocked('Something is odd with the nightly export');
-  await call('POST', `/api/tasks/${ended}/stop`, { reason: 'stopped from the dashboard' });
+  // only a person stops (SPEC §5.13): the token signs in as the dashboard does
+  const cookie = (await fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })).headers.get('set-cookie')!.split(';')[0]!;
+  await fetch(`${url}/api/tasks/${ended}/stop`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-DOP': '1' }, body: JSON.stringify({ reason: 'stopped from the dashboard' }) });
   return { url, token, open, ended, call, stop: async () => { ac.abort(); await done; } };
 }
 

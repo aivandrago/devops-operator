@@ -155,7 +155,7 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
       ['#fleet/server/web-1', '#knowledge/node/host/web-1?tab=status', '[data-knode-panel=status] [data-server-page=web-1]'],
       ['#fleet/server/web-1?tab=facts', '#knowledge/node/host/web-1?tab=facts', '[data-knode-bare], [data-knode]'],
       ['#fleet/cluster/eu-1', '#knowledge/node/cluster/eu-1?tab=status', '[data-knode-panel=status] [data-cluster-page=eu-1]'],
-      ['#fleet/findings?sort=rising', '#inbox/findings?sort=rising', '[data-findings], [data-pattern-tiles]'],
+      ['#fleet/findings?sort=rising', '#inbox/findings?sort=rising', '[data-findings], [data-fd-views]'],
       ['#settings/infrastructure/clouds', '#settings/infrastructure/servers?kind=cloud', '[data-infra-kind=cloud][aria-pressed=true]'],
     ] as const) {
       await page.goto(`${w.url}/${from}`);
@@ -205,7 +205,7 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
     expect(await page.getAttribute('[data-place="server:web-1"] [data-place-findings]', 'href')).toBe('#inbox/findings?q=web-1');
     expect(await page.getAttribute('[data-place="server:web-1"] [data-place-link]', 'href')).toBe('#knowledge/node/host/web-1?tab=status');
     expect(await page.getAttribute('[data-place="cluster:eu-1"] [data-place-link]', 'href')).toBe('#knowledge/node/cluster/eu-1?tab=status');
-    expect(await page.getAttribute('[data-infra-add=server]', 'href')).toBe('#connect/ssh');
+    expect(await page.getAttribute('[data-infra-add=server]', 'href')).toBe('#connections/add/ssh');
     await shot(page, 'settings-servers-1440');
     await page.click('[data-infra-kind=cluster]');
     expect(await places()).toEqual(['cluster:eu-1']);
@@ -235,7 +235,9 @@ describe.runIf(!!PW)('Fleet folded into Settings → Infrastructure and the Stat
     expect(await page.textContent('[data-set-title]')).toBe('Servers & clusters');
     expect(await page.textContent('tr[data-cloud="aws-prod"]')).toContain('17 EC2 instances');
     expect(await page.locator('tr[data-cloud="aws-prod"] [data-cloud-check]').count()).toBe(1);
-    expect(await page.getAttribute('[data-infra-signins]', 'href')).toBe('#connections/sign-ins/cloud');
+    // no intro sentence (owner 2026-12-30): only a small link to the map in the head
+    expect(await page.locator('[data-infra-sub]').count()).toBe(0);
+    expect(await page.getAttribute('[data-set-meta] [data-infra-map]', 'href')).toBe('#knowledge/map');
     expect(await page.isVisible('.phd [data-infra-add=cloud]')).toBe(true);
     await shot(page, 'settings-clouds-1440');
     expect(errors).toEqual([]);

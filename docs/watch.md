@@ -2,7 +2,7 @@
 
 Coding agents (Claude Code today; others through the same adapter interface) work on your machines, not in dop's
 workers. `dop watch` follows what they do and ships it, as metadata, to the log of a **work item** on dop's board
-"Our development". In the dashboard, Inbox → Jobs → the item shows its progress Timeline and, under it, a live
+"Our development". In the dashboard, Inbox → Tasks → the item shows its progress Timeline and, under it, a live
 **Terminal**: each command an agent runs, its exit status, the agent's own short notes, and the steps it reports.
 
 No model is called: `dop watch` is plain code, and so is dop's side.
@@ -85,7 +85,7 @@ dop watch install [--system] [--now] [--name N] -- <watch arguments…>
 
 ## Messages from people
 
-What a person writes in the chat of a work item (Inbox → Jobs → the item → Job chat) goes to the agent working on it.
+What a person writes in the chat of a work item (Inbox → Tasks → the item → Task chat) goes to the agent working on it.
 With `--inbox FILE`, `dop watch claude` asks dop every 30 seconds for new messages on the items it ships to and appends
 them to the file as JSON lines `{ "item", "id", "at", "by", "text" }`, for the agent or the person coordinating the
 agents to read (`tail -f`). A message is a note: in dop it approves, answers and decides nothing; decisions and

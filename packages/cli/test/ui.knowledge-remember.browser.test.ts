@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ChatMemory, ChatService, KnowledgeView, Operator, ScriptedModel } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 import { ddPick } from './dd.js';
 
@@ -32,7 +32,7 @@ function world() {
   ].join('\n---\n'));
   const cat = loadCatalogue(join(dir, 'agents'));
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const k = store.knowledge('acme');
   for (const h of ['build-1', 'store-2']) k.upsertLearned({ kind: 'node', type: 'host', name: h, title: h, node: `host:${h}`, status: 'accepted', confidence: 0.9, source: { kind: 'task', ref: 'OPS-1', title: 'Disk full on the build host', at: Date.now() }, by: 'learn' });
   const model = new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'Three retries, then the job fails.' }) });

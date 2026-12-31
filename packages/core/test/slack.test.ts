@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   Operator, ScriptedModel, SlackError, SlackGroups, SlackThreads, SlackWeb, SocketMode, handleAction, isStopReply,
   type Envelope, type Runner, type Script, type SlackFetch, type WsLike,
@@ -104,12 +104,12 @@ describe('task threads', () => {
     const s = fakeSlack();
     const web = new SlackWeb(async () => 'xoxb', { fetch: s.f });
     const card = { key: 'PLAT-7', title: 'bump terraform <aws>', state: 'Planned' };
-    const t1 = new SlackThreads(web, 'C_DEVOPS', new SqliteStateStore(':memory:'));
+    const t1 = new SlackThreads(web, 'C_DEVOPS', memState());
     const ts = await t1.thread(card);
     expect(await t1.reply(card, 'PLAT-7:plan:v1', 'Plan v1: 3 steps')).toBe('posted');
     expect(await t1.reply(card, 'PLAT-7:plan:v1', 'Plan v1: 3 steps')).toBe('already');
 
-    const t2 = new SlackThreads(web, 'C_DEVOPS', new SqliteStateStore(':memory:')); // restart: nothing in memory or store
+    const t2 = new SlackThreads(web, 'C_DEVOPS', memState()); // restart: nothing in memory or store
     expect(await t2.thread(card)).toBe(ts);
     expect(await t2.reply(card, 'PLAT-7:plan:v1', 'Plan v1: 3 steps')).toBe('already');
     expect(s.msgs.filter((m) => !m.thread_ts)).toHaveLength(1);
@@ -120,7 +120,7 @@ describe('task threads', () => {
 
   it('approval buttons carry task, step and plan version; stop asks to confirm', async () => {
     const s = fakeSlack();
-    const t = new SlackThreads(new SlackWeb(async () => 'xoxb', { fetch: s.f }), 'C1', new SqliteStateStore(':memory:'));
+    const t = new SlackThreads(new SlackWeb(async () => 'xoxb', { fetch: s.f }), 'C1', memState());
     await t.askApproval({ key: 'PLAT-8', title: 't', state: 'AwaitingApproval' }, { step: 'apply', planVersion: 2, tier: 'W1', what: 'terraform apply', approvers: ['platform-lead'], fourEyes: true });
     const blocks = s.calls.filter((c) => c.method === 'chat.postMessage').at(-1)!.args.blocks as { type: string; elements?: { action_id: string; value: string; confirm?: unknown }[] }[];
     const els = blocks.find((b) => b.type === 'actions')!.elements!;
@@ -158,7 +158,7 @@ describe('buttons and stop with the operator', () => {
   it('approve only through an approver group; the person is recorded; four eyes compares people', async () => {
     const s = fakeSlack();
     const groups = new SlackGroups(new SlackWeb(async () => 'xoxb', { fetch: s.f }));
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const op = new Operator({ store, catalogue: autoCatalogue(), model: new ScriptedModel(script('prod')), workspace: 'acme', runner, owner: 'core-1' });
     op.intake({ key: 'PLAT-9', title: 'prod change', requester: 'slack:U_LEAD' });
     const out = await op.run('PLAT-9');
@@ -178,7 +178,7 @@ describe('buttons and stop with the operator', () => {
   });
 
   it('stop aborts the running step, ends the task Failed and records who stopped it', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const model = new ScriptedModel(script('dev'));
     let started!: () => void;
     const running = new Promise<void>((r) => { started = r; });

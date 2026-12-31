@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ChatService, GITEA_TOOLS, GITEA_WRITE_TOOLS, giteaTools, provider, ScriptedModel, type AgentRequest } from '../src/index.js';
 import { makeRedactor } from '../src/redact.js';
 
@@ -111,7 +111,7 @@ describe('granting Gitea', () => {
     const used: string[] = [];
     const s = server({ '/repos/acme/infra/pulls': [] });
     const model = new ScriptedModel({ structured: {}, agent: (r) => { req = r; return { calls: [{ tool: 'gitea_pulls', input: { repo: 'acme/infra' } }, { tool: 'gitea_issues', input: { repo: 'acme/infra' } }], text: 'ok' }; } });
-    const chat = new ChatService({ store: new SqliteStateStore(':memory:'), workspace: 'acme', catalogue: () => cat, model, reads: { gitea: (c, f) => { used.push(`${c} ${f}`); return { url: 'https://git.example.com', token: TOKEN, repositories: ['acme/infra'] }; }, giteaFetch: s.f } });
+    const chat = new ChatService({ store: memState(), workspace: 'acme', catalogue: () => cat, model, reads: { gitea: (c, f) => { used.push(`${c} ${f}`); return { url: 'https://git.example.com', token: TOKEN, repositories: ['acme/infra'] }; }, giteaFetch: s.f } });
     chat.ask('anna', 'open pull requests?'); await chat.idle();
     expect(req!.tools.map((t) => t.name)).toContain('gitea_pulls');
     expect(used).toEqual(['gitea ToolServer gitea']);
@@ -243,7 +243,7 @@ describe('granting Gitea writes', () => {
 
   it('in the chat a write is an approval card; approved, it is made, and the agent is told', async () => {
     const cat = agents(CRED('  repositories: [acme/*]\n  writeRepositories: [acme/sandbox]\n'), SERVER('    - { name: issue_state, tier: W1 }\n'), true, '[pulls, issue_state]');
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const calls: string[] = [];
     const f = async (url: string, init: RequestInit = {}) => { calls.push(`${init.method ?? 'GET'} ${url.slice(API.length)}`); return new Response(JSON.stringify({ state: 'closed' })); };
     let n = 0;
@@ -270,7 +270,7 @@ describe('granting Gitea writes', () => {
     for (const [cat, offered] of [[agents(CRED('  repositories: [acme/*]\n  writeRepositories: [acme/sandbox]\n'), SERVER('    - { name: comment, tier: W0 }\n'), false, '[pulls, comment]'), true], [agents(CRED('  repositories: [acme/*]\n  writeRepositories: [acme/sandbox]\n'), SERVER('    - { name: comment, tier: W0 }\n'), true), false]] as const) {
       let req: AgentRequest | undefined;
       const model = new ScriptedModel({ structured: {}, agent: (r) => { req = r; return { calls: [{ tool: 'gitea_comment', input: { repo: 'acme/sandbox', number: '5', body: 'hi' } }], text: 'ok' }; } });
-      const chat = new ChatService({ store: new SqliteStateStore(':memory:'), workspace: 'acme', catalogue: () => cat, model, reads: { gitea: () => ({ url: 'https://git.example.com', token: TOKEN, repositories: ['acme/*'], writeRepositories: ['acme/sandbox'] }), giteaFetch: f } });
+      const chat = new ChatService({ store: memState(), workspace: 'acme', catalogue: () => cat, model, reads: { gitea: () => ({ url: 'https://git.example.com', token: TOKEN, repositories: ['acme/*'], writeRepositories: ['acme/sandbox'] }), giteaFetch: f } });
       const { id } = chat.ask('anna', 'comment on #5');
       await chat.idle();
       expect(req!.tools.some((t) => t.name === 'gitea_comment')).toBe(offered);

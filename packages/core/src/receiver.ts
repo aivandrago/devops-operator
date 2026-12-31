@@ -1,6 +1,7 @@
 /**
  * `dop server receiver`: the public webhook surface on its own (SPEC §11.1.1). It takes only
- * `POST /api/sources/<name>/alertmanager` and forwards it to core's internal API, with the source's own token beside its
+ * `POST /api/sources/<name>/alertmanager` (and `/datadog`, Datadog's Webhooks integration; `/jira`, a Jira intake's
+ * webhook, signed by Jira with X-Hub-Signature) and forwards it to core's internal API, with the source's own token beside its
  * poller token; core checks both exactly as on its own path. It keeps nothing, opens no database and has no dashboard:
  * the address Alertmanagers reach is not the address people sign in at.
  *
@@ -51,9 +52,22 @@ export interface WebhookReceiverOptions {
   log?: (s: string) => void;
   limits?: ReceiverLimits;
   now?: () => number;
+  /** This replica's name (HOSTNAME in Kubernetes and compose), for its heartbeat. */
+  pod?: string;
+  version?: string;
+  /**
+   * A heartbeat to core this often (default 15 s when `pod` is given, else none; 0: none): core shows the receivers on
+   * Health (SPEC §5.22.3).
+   */
+  heartbeatMs?: number;
+  /**
+   * Core refused this receiver's own token (not a source's): a retry does not change it, so the process ends
+   * (SPEC §5.22.7, fail safe). Called once.
+   */
+  onRefused?: (why: string) => void;
 }
 
-const PATH = /^\/api\/sources\/([a-z0-9][a-z0-9-]{0,62})\/alertmanager$/;
+const PATH = /^\/api\/sources\/([a-z0-9][a-z0-9-]{0,62})\/(alertmanager|datadog|jira)$/;
 
 export class WebhookReceiver {
   private server?: http.Server;
@@ -61,6 +75,11 @@ export class WebhookReceiver {
   private readonly buckets = new Map<string, TokenBucket>();
   private readonly perSource: { perSec: number; burst: number };
   readonly maxBytes: number;
+  private beatTimer?: NodeJS.Timeout;
+  /** Core refused this receiver's own token: it forwards nothing more and its readiness fails. */
+  refused?: string;
+  /** Core answered the heartbeat: undefined before the first, false when this core knows no receiver heartbeat. */
+  beating?: boolean;
   constructor(private readonly o: WebhookReceiverOptions) {
     const g = o.limits?.global ?? RECEIVER_DEFAULTS.global;
     this.perSource = o.limits?.perSource ?? RECEIVER_DEFAULTS.perSource;
@@ -95,11 +114,11 @@ export class WebhookReceiver {
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (url.pathname === '/healthz' && req.method === 'GET') return this.reply(res, 200, '{"ok":true}');
+    if (url.pathname === '/healthz' && req.method === 'GET') return this.refused ? this.reply(res, 503, JSON.stringify({ ok: false, error: this.refused })) : this.reply(res, 200, '{"ok":true}');
     if (url.pathname === '/robots.txt') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('User-agent: *\nDisallow: /\n'); return; }
     const m = PATH.exec(url.pathname);
     if (!m) return this.reply(res, 404, '{"error":"not found"}');
-    if (req.method !== 'POST') return this.reply(res, 405, '{"error":"POST the webhook of the Alertmanager"}', { Allow: 'POST' });
+    if (req.method !== 'POST') return this.reply(res, 405, '{"error":"POST the webhook of the Alertmanager, of Datadog or of Jira"}', { Allow: 'POST' });
     // the limits come first: a flood is refused here, before core reads a byte of it
     // a refused webhook takes no token from either bucket
     const now = this.now();
@@ -108,10 +127,14 @@ export class WebhookReceiver {
     if (forOne) return this.tooMany(req, res, forOne, `webhooks for source ${m[1]}`);
     const forAll = this.global.wait(now);
     if (forAll) return this.tooMany(req, res, forAll, 'webhooks for all sources');
+    if (this.refused) { req.resume(); return this.reply(res, 502, '{"error":"core is not reachable"}'); }
     one.take();
     this.global.take();
     const auth = req.headers.authorization ?? '';
-    if (!/^Bearer\s+\S/i.test(auth)) return this.reply(res, 401, '{"error":"the token of this source is needed"}', { 'WWW-Authenticate': 'Bearer' });
+    // Jira signs its webhook (X-Hub-Signature) and sends no token; core checks the signature over the same bytes
+    const sigH = req.headers['x-hub-signature'] ?? req.headers['x-hub-signature-256'];
+    const sig = m[2] === 'jira' && typeof sigH === 'string' ? sigH : '';
+    if (!/^Bearer\s+\S/i.test(auth) && !sig) return this.reply(res, 401, `{"error":"${m[2] === 'jira' ? 'a webhook signed with the intake\'s webhook secret is needed' : 'the token of this source is needed'}"}`, { 'WWW-Authenticate': 'Bearer' });
     if (Number(req.headers['content-length'] ?? 0) > this.maxBytes) return this.tooLarge(res);
     const parts: Buffer[] = [];
     let n = 0;
@@ -122,13 +145,15 @@ export class WebhookReceiver {
     }
     const f = this.o.fetch ?? ((u, i) => fetch(u, i));
     try {
-      const r = await f(`${this.o.core.replace(/\/+$/, '')}/api/internal/receiver/sources/${m[1]}/alertmanager`, {
+      const r = await f(`${this.o.core.replace(/\/+$/, '')}/api/internal/receiver/sources/${m[1]}/${m[2]}`, {
         method: 'POST', body: Buffer.concat(parts), signal: AbortSignal.timeout(20_000),
-        headers: { Authorization: `Bearer ${this.o.token}`, 'X-DOP-Source-Authorization': auth, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${this.o.token}`, 'X-DOP-Source-Authorization': auth, ...(sig ? { 'X-DOP-Source-Signature': sig } : {}), 'Content-Type': 'application/json' },
       });
       const text = await r.text();
-      // a refusal of the receiver's own token is core's business, not the sender's: the sender sees a plain 502
-      if (r.status === 401 && !text.includes('source')) { this.o.log?.('core refused the receiver token'); return this.reply(res, 502, '{"error":"core is not reachable"}'); }
+      // a refusal of the receiver's own token is core's business, not the sender's: the sender sees a plain 502, and the
+      // receiver stops (a retry does not change a refused token)
+      if (ownRefusal(r.status, text)) { this.refuse(`core refused the receiver token: HTTP ${r.status}`); return this.reply(res, 502, '{"error":"core is not reachable"}'); }
+      if (r.status === 401 && !text.includes('source')) { this.o.log?.('core refused a forward with HTTP 401'); return this.reply(res, 502, '{"error":"core is not reachable"}'); }
       return this.reply(res, r.status, text, r.status === 401 ? { 'WWW-Authenticate': 'Bearer' } : r.status === 429 ? { 'Retry-After': '5' } : {});
     } catch (e) {
       this.o.log?.(`core: ${(e as Error).message}`);
@@ -146,6 +171,41 @@ export class WebhookReceiver {
     this.reply(res, 413, JSON.stringify({ error: `body too large: at most ${this.maxBytes} bytes` }), { Connection: 'close' });
   }
 
+  private refuse(why: string): void {
+    if (this.refused) return;
+    this.refused = why;
+    this.o.log?.(`${why}: the receiver stops (make a token with the receiver role: dop admin api token add-poller <name> --no-pollers --receiver)`);
+    this.stopBeat();
+    this.o.onRefused?.(why);
+  }
+
+  /**
+   * One heartbeat (SPEC §5.22.3): core keeps this replica's last call for Health. A refused token ends the receiver; a
+   * core that does not know the heartbeat (an older one) changes nothing else; every other answer is tried again at the
+   * next beat.
+   */
+  async beat(): Promise<void> {
+    if (this.refused) return;
+    const f = this.o.fetch ?? ((u, i) => fetch(u, i));
+    try {
+      const r = await f(`${this.o.core.replace(/\/+$/, '')}/api/internal/receiver/beat`, {
+        method: 'POST', signal: AbortSignal.timeout(10_000),
+        body: Buffer.from(JSON.stringify({ pod: this.o.pod ?? 'receiver', ...(this.o.version ? { version: this.o.version } : {}) })),
+        headers: { Authorization: `Bearer ${this.o.token}`, 'Content-Type': 'application/json' },
+      });
+      const text = await r.text();
+      if (r.status >= 200 && r.status < 300) { this.beating = true; return; }
+      if (r.status === 401 || r.status === 403) return this.refuse(`core refused the receiver token: HTTP ${r.status} ${text.slice(0, 200)}`);
+      // an older core, or one still starting: said once, asked again at the next beat; webhooks go on as before
+      if (r.status === 404 || r.status === 405) { if (this.beating !== false) this.o.log?.('core takes no receiver heartbeat (an older core, or it is starting): webhooks are forwarded as before'); this.beating = false; return; }
+      this.o.log?.(`core: heartbeat HTTP ${r.status}`);
+    } catch (e) {
+      this.o.log?.(`core: heartbeat: ${(e as Error).message}`);
+    }
+  }
+
+  private stopBeat(): void { if (this.beatTimer) { clearInterval(this.beatTimer); this.beatTimer = undefined; } }
+
   async listen(port: number, host = '127.0.0.1'): Promise<net.AddressInfo> {
     const server = http.createServer((req, res) => { this.handle(req, res).catch(() => { if (!res.headersSent) this.reply(res, 500, '{"error":"internal error"}'); else res.end(); }); });
     // a sender that dribbles its headers or body is cut off
@@ -153,8 +213,50 @@ export class WebhookReceiver {
     server.requestTimeout = 30_000;
     this.server = server;
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => resolve()); });
+    const every = this.o.heartbeatMs ?? (this.o.pod ? 15_000 : 0);
+    if (every > 0) {
+      void this.beat();
+      this.beatTimer = setInterval(() => { void this.beat(); }, every);
+      this.beatTimer.unref();
+    }
     return server.address() as net.AddressInfo;
   }
 
-  async close(): Promise<void> { await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r())); }
+  async close(): Promise<void> { this.stopBeat(); await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r())); }
+}
+
+/**
+ * Core refused the receiver's own token (not the source's): the 401 of the poller-token check, or the 403 of a token
+ * without the receiver role, by core's own words, so that no sender's bad signature or token can end a receiver.
+ */
+function ownRefusal(status: number, text: string): boolean {
+  if (status === 401) return text.includes('a poller token is needed');
+  return status === 403 && /token \S+ may not forward webhooks \(add-poller/.test(text);
+}
+
+/** The receivers core has heard from (SPEC §5.22.3): their heartbeats, in memory, for Health. */
+export class ReceiverSeen {
+  private readonly seen = new Map<string, { pod: string; token: string; first: number; at: number; version?: string }>();
+  constructor(private readonly o: { heartbeatMs?: number; missed?: number; now?: () => number } = {}) {}
+  get heartbeatMs(): number { return this.o.heartbeatMs ?? 15_000; }
+  get missed(): number { return this.o.missed ?? 3; }
+  private now(): number { return (this.o.now ?? Date.now)(); }
+
+  beat(token: string, body: Record<string, unknown>): { ok: true; heartbeatMs: number } {
+    const pod = typeof body.pod === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(body.pod) ? body.pod : undefined;
+    if (!pod) throw Object.assign(new Error('pod: the name of the receiver (letters, digits, . _ -)'), { status: 400 });
+    const now = this.now();
+    // replicas gone for a day are forgotten; at most 50 are kept
+    for (const [k, v] of this.seen) if (now - v.at > 86_400_000) this.seen.delete(k);
+    if (!this.seen.has(pod) && this.seen.size >= 50) this.seen.delete([...this.seen.entries()].sort((a, b) => a[1].at - b[1].at)[0]![0]);
+    const old = this.seen.get(pod);
+    const version = typeof body.version === 'string' ? body.version.slice(0, 40) : undefined;
+    this.seen.set(pod, { pod, token, first: old?.first ?? now, at: now, ...(version ? { version } : {}) });
+    return { ok: true, heartbeatMs: this.heartbeatMs };
+  }
+
+  list(): { pod: string; token: string; first: number; at: number; silent: boolean; version?: string }[] {
+    const now = this.now();
+    return [...this.seen.values()].map((r) => ({ ...r, silent: now - r.at > this.heartbeatMs * this.missed })).sort((a, b) => a.first - b.first || a.pod.localeCompare(b.pod));
+  }
 }

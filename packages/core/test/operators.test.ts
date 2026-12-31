@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { OPERATORS, pointsOf, readerManifest, SourceReader, type KubeApi } from '../src/index.js';
 
 const src = (type: string, more = '') => `---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: ${type}-cluster, workspace: acme }\nspec: { type: ${type}, inCluster: true${more} }\n`;
@@ -35,7 +35,7 @@ function cluster(o: Record<string, object[] | number>) {
 const rule = (name: string, types: string[], activations = 0) => ({ metadata: { name, namespace: 'shop' }, status: { findings: types.map((type) => ({ type, severity: 'warning', message: '' })), quality: { activations } } });
 
 function reader(c: ReturnType<typeof cat>, kube?: KubeApi) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   let now = 1_000_000;
   let current = c;
   const r = new SourceReader({ store, catalogue: () => current, workspace: 'acme', now: () => now, ...(kube ? { kube } : {}) });

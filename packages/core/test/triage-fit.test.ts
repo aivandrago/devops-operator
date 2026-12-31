@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type PlanStep } from '@devops-operator/state';
+import { type PlanStep } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, Broker, Daemon, Operator, ScriptedModel, WorkerPool, makeRedactor,
   type ContainerSpec, type DockerPort, type ExecRequest, type KeyringPort, type Minter, type Script, type SlackThreads, type Tracker, type TriageAnswer, autoOutbox, jargonIn } from '../src/index.js';
@@ -86,7 +87,7 @@ const triaged = (playbook: string, over: Partial<TriageAnswer> = {}): TriageAnsw
 const planned = (req: { schema: object }) => ({ steps: (req.schema as { properties: { steps: { items: { properties: { id: { enum: string[] } } } } } }).properties.steps.items.properties.id.enum.map((id) => ({ id, detail: id })), risks: [], rollback: 'nothing' });
 
 function world(o: { cat?: Catalogue; pick?: string; agent?: Script['agent']; slack?: boolean } = {}) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const offered: string[][] = [];
   const script: Script = {
     structured: {
@@ -202,7 +203,7 @@ class FakeDocker implements DockerPort {
 
 /** p6 in dry-run with workers and a broker whose GitHub minter fails, as without a keyring bridge. */
 function brokenCredentials() {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const keyring: KeyringPort = { async get() { return 'root'; } };
   let ghWorks = false;
   const aws: Minter = { type: 'aws-sts', async mint(ctx) { return { env: { AWS_ACCESS_KEY_ID: 'ASI\x41TASK000000000001' }, secrets: [], expiresAt: ctx.now() + 3_600_000 }; } };
@@ -293,7 +294,7 @@ spec:
 
 describe('the approval notice on the ticket (SPEC §7.2)', () => {
   async function comments(outbox: 'default' | 'auto', slack = false) {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const model = new ScriptedModel({ structured: { triage: () => triaged('p6-terraform-change', { environment: 'staging', inputs: [{ name: 'repo', value: 'acme/infra' }, { name: 'environment', value: 'staging' }, { name: 'change', value: 'x' }] }), plan: planned, report: () => ({ outcome: 'done', summary: 'ok', links: [] }) } });
     const op = new Operator({ store, catalogue: loadCatalogue(EXAMPLES), model, workspace: 'acme', owner: 't', runner: async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 }) });
     op.intake({ key: 'PLAT-2', title: 'Resize' }, 'jira:platform-jira');
@@ -327,7 +328,7 @@ describe('an intake\'s default environment holds when a task is planned again', 
   });
 
   it('planning a triaged task without an environment takes the default the intake has now', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const op = new Operator({ store, catalogue: catalogue(), model: new ScriptedModel(answer()), workspace: 'acme', owner: 't' });
     op.intake({ key: 'PLAT-3', title: 'the VPN drops' }, 'jira:platform-jira');
     await op.triage('PLAT-3');
@@ -339,7 +340,7 @@ describe('an intake\'s default environment holds when a task is planned again', 
   });
 
   it('a retried task without an environment takes it too; one that has an environment keeps it', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     let blocked = true;
     const model = new ScriptedModel({ ...answer(), agent: (req) => (req.prompt.includes('Plan step read') ? (blocked ? { calls: [], text: 'x', outcome: 'blocked', reason: 'cannot read' } : { calls: [], text: 'read' }) : { calls: [{ tool: 'ticket_comment', input: { text: 'q' } }], text: 'ok' }) });
     const op = new Operator({ store, catalogue: catalogue(), model, workspace: 'acme', owner: 't' });
@@ -352,7 +353,7 @@ describe('an intake\'s default environment holds when a task is planned again', 
     expect(store.getTask('PLAT-4')!.env).toBe('staging');
 
     // named by the ticket: never replaced
-    const s2 = new SqliteStateStore(':memory:');
+    const s2 = memState();
     const op2 = new Operator({ store: s2, catalogue: catalogue({ jiraEnv: 'staging' }), model: new ScriptedModel(answer('prod')), workspace: 'acme', owner: 't' });
     op2.intake({ key: 'PLAT-5', title: 'x' }, 'jira:platform-jira');
     await op2.triage('PLAT-5');

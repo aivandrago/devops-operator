@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ChatIssues, ChatService, GiteaIssues, Operator, Outbox, ScriptedModel, unreadReason, type AgentRequest, type GiteaHttp, type SoloState, type Tracker } from '../src/index.js';
 
 const LOGIN = JSON.stringify({ url: 'https://git.example.com', token: 'c'.repeat(40) });
@@ -44,7 +44,7 @@ function world(o: { tier?: 'W1'; writes?: boolean; dashboard?: boolean; trackers
   appendFileSync(join(dir, 'credentials.yaml'), '\n---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Credential\nmetadata: { name: gitea-write, workspace: acme }\nspec: { type: gitea-token, source: { store: gitea-write }, repositories: ["acme/infra", "tools/*"] }\n');
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const prompts: string[] = [];
   const model = new ScriptedModel({ agent: CHAT_AGENT, structured: { chat: (r) => {
     prompts.push(r.prompt);

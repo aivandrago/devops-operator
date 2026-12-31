@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { decideChange } from '@devops-operator/policy';
 import { loadCatalogue, type Changes } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ChatService, Operator, ScriptedModel, clusterChangesManifest, configTier, rolloutState, type KubeApi } from '../src/index.js';
 
 const NOW = Date.parse('2026-12-17T13:00:00Z');
@@ -70,7 +70,7 @@ function world(o: { autonomy?: 'dry-run' | 'auto'; changes?: boolean; lag?: numb
   o.edit?.(dir);
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const c = fakeCluster(o);
   const model = new ScriptedModel({ structured: {} });
   let clock = NOW;

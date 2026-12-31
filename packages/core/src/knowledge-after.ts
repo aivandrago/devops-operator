@@ -32,7 +32,7 @@
  */
 import type { Catalogue, Policy, Workspace } from '@devops-operator/resources';
 import { KnowledgeError, type Fact, type ItemSnap, type KnowledgeStore, type StateStore } from '@devops-operator/state';
-import { KnowledgeTree, serviceNode, taskService } from './knowledge.js';
+import { KnowledgeTree, serviceNode, taskNode, taskService } from './knowledge.js';
 import type { ModelPort, Usage } from './model.js';
 import { makeRedactor } from './redact.js';
 import { recordUsage } from './usage.js';
@@ -40,7 +40,7 @@ import { sameWorkspace } from './profile-rename.js';
 import { SeatError, isSeat } from './seats.js';
 
 export interface AfterSettings { on: boolean; model: string; usdPerCheck: number; usdPerDay: number; staleDays: number }
-export const AFTER_DEFAULTS: AfterSettings = { on: true, model: 'claude-haiku-5-5', usdPerCheck: 0.02, usdPerDay: 1, staleDays: 90 };
+export const AFTER_DEFAULTS: AfterSettings = { on: true, model: 'claude-opus-5-6', usdPerCheck: 0.35, usdPerDay: 1, staleDays: 90 };
 
 /** The settings of a profile: the Policy's `spec.context.recheck`, else the Workspace's, else the defaults. */
 export function afterSettings(cat: Catalogue, workspace: string): AfterSettings {
@@ -457,14 +457,15 @@ export class AfterTask {
       // unsure: one read-only look each (at most 5), then a second small call decides with what they read
       if (unsure.length) await this.settle(key, unsure, c.changes, labels, res, s);
       // new facts: proposals on a node the task touched
-      const companies = [...tree.nodes.values()].filter((n) => n.kind === 'company');
       for (const n of (a.new ?? []).slice(0, 6)) {
         const text = String(n.text ?? '').replace(/\s+/g, ' ').trim();
         const refs = refsOf(n.evidence, labels);
         const conf = typeof n.confidence === 'number' ? Math.max(0, Math.min(1, n.confidence)) : 0;
         if (!text || !refs.length || conf < 0.4 || this.redact(text) !== text || text.length > 500 || LOGGY.test(text)) continue;
         const about = String(n.about ?? '').trim();
-        const node = about && tree.has(about) ? about : c.nodes[0] ?? (companies.length === 1 ? companies[0]!.id : undefined);
+        // a task that touched no node of the tree keeps what it taught on its own node: never the company's, which every
+        // task below it would get (SPEC §5.22.8: a task-specific note reached every task)
+        const node = about && tree.has(about) ? about : c.nodes[0] ?? taskNode(key);
         if (!node || this.o.know.duplicateOf(node, text)) continue;
         res.items.push({ verdict: 'new', text, node, confidence: Math.round(conf * 100) / 100, evidence: refs.map((r) => labels.get(r)!) });
       }

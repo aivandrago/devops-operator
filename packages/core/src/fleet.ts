@@ -223,7 +223,7 @@ export function fleetClusters(sources: FleetSourceIn[], servers: FleetServer[] =
     if (had) { had.read ||= read; if (!had.read && note && !had.note) had.note = note; return; }
     c.operators.push({ source: s.name, type: s.type, read, ...(note && !read ? { note } : {}) });
   };
-  for (const s of sources.filter((x) => x.enabled && x.type !== 'alertmanager')) {
+  for (const s of sources.filter((x) => x.enabled && x.type !== 'alertmanager' && x.type !== 'datadog')) {
     const pts = s.state?.points ?? [];
     for (const p of pts) {
       // the own cluster, or another one read through its DOP Cluster Agent (FinOps, Ward)

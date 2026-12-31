@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, DEDUPE_SYSTEM, KnowledgeView, Learner, Operator, Reviewer, ScriptedModel, parseDraft, parseGroups, usageView, wordDiff, type StructuredRequest } from '../src/index.js';
 import { makeRedactor } from '../src/redact.js';
 
@@ -29,7 +29,7 @@ function world(o: { draft?: Script; dedupe?: Script; costUsd?: number } = {}) {
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   const clock = { t: Date.UTC(2026, 11, 19, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const know = store.knowledge('acme');
   const requests: StructuredRequest[] = [];
   const model = new ScriptedModel({
@@ -88,8 +88,8 @@ describe('review help: drafts', () => {
     const d2 = v.items.find((x) => x.ref === `F${agent.id}`)!.draft!;
     expect(d2).toMatchObject({ verdict: 'accept', fields: [{ value: 'Billing deploys run on Mondays only.', status: 'filled', sources: [expect.stringMatching(/^fact F\d+/)] }, { value: 'service:billing' }] });
     expect(d2.sources[0]!.label).toMatch(/^fact F/);
-    // the learn step's small model and cap; the spend is stage "learn"
-    expect(w.requests.every((r) => r.model === 'claude-haiku-5-5' && r.maxBudgetUsd === 0.02)).toBe(true);
+    // the learn step's model and cap; the spend is stage "learn"
+    expect(w.requests.every((r) => r.model === 'claude-opus-5-6' && r.maxBudgetUsd === 0.1)).toBe(true);
     expect(usageView(w.store, { days: 1 }).stages.find((s) => s.stage === 'learn')!.calls).toBe(w.requests.length);
     expect(w.store.auditOf(['knowledge.review.fill']).at(-1)!.data).toMatchObject({ drafted: 2 });
     // Accept: the draft's text goes in, confirmed; the draft is gone
@@ -106,13 +106,13 @@ describe('review help: drafts', () => {
   });
 
   it('a run stops at its budget, and the kill switch stops drafts', async () => {
-    const w = world({ costUsd: 0.02 });
+    const w = world({ costUsd: 0.06 });
     for (let i = 0; i < 14; i++) w.fact(`Billing fact number ${i} about queues.`);
     w.reviewer.fill('anna');
     await w.reviewer.settle();
     const f = w.reviewer.view().fill!;
     expect(f.stopped).toMatch(/budget of this run/);
-    expect(f.spent).toBeLessThanOrEqual(0.2);
+    expect(f.spent).toBeLessThanOrEqual(0.4);
     w.store.addDeny('workspace:acme', 'stop');
     await expect(w.reviewer.draft('anna', 'F1')).rejects.toThrow(/kill switch/);
   });

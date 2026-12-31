@@ -2,12 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { memConnections, memState } from '../../state/test/stores.js';
 import { ConnectionService, Pollers, SourceReader, alertFinding, fetchAlerts, filterAlerts, findingTicketDraft, hostOf, parseAlerts, provider, safeLink, severityOf, splitFields } from '../src/index.js';
 
 const FIXTURE = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures/alertmanager-alerts.json'), 'utf8')) as Record<string, unknown>[];
@@ -48,7 +47,7 @@ const ok = (c: ReturnType<typeof cat>) => { expect(c.invalid.map((e) => `${e.nam
 
 function reader(c: ReturnType<typeof cat>, auth?: (n: string) => { url: string; user?: string; password?: string; token?: string }) {
   let now = Date.parse('2026-12-18T10:00:00Z');
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   let current = c;
   const r = new SourceReader({ store, catalogue: () => current, workspace: 'acme', now: () => now, ...(auth ? { alertmanager: auth } : {}) });
   const mine = (status: 'open' | 'resolved' | 'ticketed' | 'dismissed' = 'open') => store.listFindings({ workspace: 'acme', status }).filter((f) => f.kind === 'alert');
@@ -204,7 +203,7 @@ describe('Alertmanager alerts', () => {
   it('each source is a row on the Pollers page: every alert read is settled by code; a failed read is its error', async () => {
     const am = await fakeAm();
     let now = Date.parse('2026-12-18T10:00:00Z');
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const pollers = new Pollers({ store, now: () => now });
     const r = new SourceReader({ store, catalogue: () => ok(cat(source(`{ type: alertmanager, alertmanager: { url: "${am.url}", pollEvery: 2m } }`))), workspace: 'acme', now: () => now, pollers });
     await r.tick();
@@ -243,9 +242,9 @@ describe('Alertmanager alerts', () => {
     expect(splitFields(p, { url: 'http://am.example.com' })).toEqual({ public: { url: 'http://am.example.com' }, secret: {} });
 
     const catalogue = ok(cat(CRED, source('{ type: alertmanager, credential: am }')));
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const key = randomBytes(32);
-    const s = new ConnectionService({ connections: new ConnectionStore(new DatabaseSync(':memory:'), 'acme', () => key), store, workspace: 'acme', catalogue: () => catalogue });
+    const s = new ConnectionService({ connections: memConnections('acme', () => key), store, workspace: 'acme', catalogue: () => catalogue });
     s.save({ name: 'alertmanager', provider: 'alertmanager', fields: { url: am.url, user: 'reader', password: 'pw-123456' } }, 'anna', ['platform-lead']);
     expect(await s.check('alertmanager', 'anna')).toEqual({ ok: true, note: 'Alertmanager 0.28.1, cluster ready' });
     expect(am.asked[0]).toEqual({ method: 'GET', path: '/am/api/v2/status', auth: `Basic ${Buffer.from('reader:pw-123456').toString('base64')}` });

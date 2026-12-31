@@ -1,11 +1,10 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { memConnections, memState } from '../../state/test/stores.js';
 import { Broker, ConnectionService, PROVIDERS, bitbucketToken, gitHttps, githubToken, makeRedactor, mergeGrant, provider, splitFields } from '../src/index.js';
 
 const M = 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind:';
@@ -48,11 +47,11 @@ function world(more = '', base = YAML) {
   const catalogue = loadCatalogue(dir);
   expect(catalogue.invalid.map((e) => `${e.name}: ${e.errors.join()}`)).toEqual([]);
   const key = randomBytes(32);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const asked: { url: string; init?: RequestInit }[] = [];
   let answer = () => new Response(JSON.stringify({ data: { viewer: { name: 'Anna', email: 'a@acme.test' }, organization: { name: 'Acme' } } }));
   const s = new ConnectionService({
-    connections: new ConnectionStore(new DatabaseSync(':memory:'), 'acme', () => key), store, workspace: 'acme', catalogue: () => catalogue,
+    connections: memConnections('acme', () => key), store, workspace: 'acme', catalogue: () => catalogue,
     fetch: async (url, init) => { asked.push({ url, ...(init ? { init } : {}) }); return answer(); },
   });
   return { s, store, catalogue, asked, set: (f: typeof answer) => { answer = f; } };
@@ -174,7 +173,7 @@ spec: { type: gitea-token, source: { store: gitea }, repositories: ["acme/*", ac
     const lin = provider('linear')!;
     expect(() => splitFields(lin, {})).toThrow();
     expect(() => splitFields(lin, { token: 'lin_api_x', tokn: 'oops' })).toThrow();
-    expect(new Set(PROVIDERS.map((p) => p.id))).toEqual(new Set(['aws', 'azure', 'gcloud', 'jira', 'linear', 'slack', 'github', 'github-app', 'bitbucket', 'git', 'gitea', 'claude', 'model-endpoint', 'jenkins', 'alertmanager', 'ssh', 'database', 'prometheus', 'loki', 'grafana']));
+    expect(new Set(PROVIDERS.map((p) => p.id))).toEqual(new Set(['aws', 'azure', 'gcloud', 'jira', 'linear', 'slack', 'github', 'github-app', 'bitbucket', 'git', 'gitea', 'claude', 'model-endpoint', 'jenkins', 'alertmanager', 'datadog', 'ssh', 'database', 'prometheus', 'loki', 'grafana', 'webhook-secret', 'jira-oauth-app', 'slack-oauth-app']));
     const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     expect(splitFields(provider('github-app')!, { appId: '42', privateKey: pem }).secret.privateKey).toContain('PRIVATE KEY');
     expect(() => splitFields(provider('github-app')!, { appId: '42', privateKey: 'nope' })).toThrow();

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ChatService, Operator, ScriptedModel, WorkBoard, type Runner } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -17,7 +17,7 @@ const GH = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
 describe('work log: rules', () => {
   const make = () => {
     let t = 1_000_000;
-    const store = new SqliteStateStore(':memory:', { now: () => t });
+    const store = memState({ now: () => t });
     return { store, tick: (ms: number) => { t += ms; }, now: () => t, w: new WorkBoard({ store, workspace: 'acme', now: () => t }) };
   };
 
@@ -101,7 +101,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-worklog-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(EXAMPLES);
   const op = new Operator({ store, catalogue, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: 'ok' }), costUsd: 0 }), workspace: 'acme', runner, owner: 'work-log-test' });
@@ -167,7 +167,7 @@ describe('work log over MCP, the API and the event stream', () => {
 
 describe('messages to the reporter of a work item (SPEC §5.16.2)', () => {
   it('a person writes in the item\'s chat: stored on the item (history, Terminal, audit), no model call, nothing approved; the reporter reads it', async () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     let calls = 0;
     const model = new ScriptedModel({ structured: {}, agent: () => { calls++; return { calls: [], text: 'model answer' }; } });
     // no chat agent in this catalogue: a work item's chat still takes the message

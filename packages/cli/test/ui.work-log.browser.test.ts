@@ -61,9 +61,9 @@ describe.skipIf(!PW)('work item Terminal', () => {
       page.on('pageerror', (e) => errors.push(e.message));
       page.context().setDefaultTimeout(60_000);
       await page.goto(`${base}/`);
-      // the list beside the session (#inbox/jobs opens the expanded list until the person folds it)
+      // the list beside the session (#inbox/tasks opens the expanded list until the person folds it)
       await page.evaluate(() => { localStorage.setItem('dop-theme', 'dark'); localStorage.setItem('dop-jobs-f', 'ours'); localStorage.setItem('dop-jobs-fold', '1'); });
-      await page.goto(`${base}/#inbox/jobs`);
+      await page.goto(`${base}/#inbox/tasks`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector(`[data-job-row="work-${id}"]`);
@@ -142,7 +142,7 @@ describe.skipIf(!PW)('work item Terminal', () => {
       expect(box!.width).toBeGreaterThan(300);
       expect(box!.x + box!.width).toBeLessThanOrEqual(390);
       if (SHOTS) { await page.locator(`[data-term="${id}"]`).scrollIntoViewIfNeeded(); await page.waitForTimeout(200); await page.screenshot({ path: join(SHOTS, 'work-terminal-390-dusk.png') }); }
-      await page.goto(`${base}/#inbox/jobs`);
+      await page.goto(`${base}/#inbox/tasks`);
       await page.waitForSelector(row);
       if (SHOTS) { await page.waitForTimeout(200); await page.screenshot({ path: join(SHOTS, 'work-jobs-list-390-dusk.png') }); }
       await page.setViewportSize({ width: 1440, height: 900 });

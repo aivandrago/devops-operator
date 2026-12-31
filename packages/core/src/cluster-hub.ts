@@ -8,13 +8,16 @@
  *   (it registers a session key for 24 h), `poll` and `report` with the session key. Time ± 5 min, a nonce once.
  * - Queries: `kube(name)` is a KubeApi whose GETs go to the agent; core checks the path with the same allow-list the
  *   agent has, waits at most 20 s, and audits every query (`cluster.query`, `cluster.refused`).
- * - State: `clusters.json` (600) next to the profile's state; the last inventory and events of each cluster in
- *   `clusters/<name>.json` (600). Nothing secret is in them: public keys, hashes of codes, the redacted picture.
+ * - State: in the profile's store (StateStore listClusters / putCluster, schema 29): one record per cluster (each change
+ *   of the list with its audit row in the same transaction, fenced by the writer lease) and the last inventory and
+ *   events of each (written at most once a minute per cluster). Nothing secret is in them: public keys, hashes of
+ *   codes, the redacted picture. The files of builds before (`clusters.json`, `clusters/<name>.json` beside the
+ *   profile) are taken in once by the writer at its start and kept, renamed `*.imported-<date>` (importFiles).
  */
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomInt, timingSafeEqual, verify } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { KnowledgeStore } from '@devops-operator/state';
+import type { KnowledgeStore, StateStore } from '@devops-operator/state';
 import type { KubeApi } from './k8s.js';
 import { makeRedactor } from './redact.js';
 
@@ -31,7 +34,7 @@ export const CLUSTER_NAME = /^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$/;
 const NS = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const SYSTEM_NS = new Set(['kube-system', 'kube-public', 'kube-node-lease', 'local-path-storage', AGENT_NS]);
 
-export const DEFAULT_AGENT_IMAGE = 'registry.hypersurgery.dev/public/dop-cluster-agent:0.1.1';
+export const DEFAULT_AGENT_IMAGE = 'registry.hypersurgery.dev/public/dop-cluster-agent:0.1.2';
 
 // ------------------------------------------------------------------ the allow-list (the agent's, internal/agent/allow.go)
 interface Res { group: string; version: string; plural: string; namespaced: boolean }
@@ -116,6 +119,8 @@ export function agentManifest(m: ManifestInput): string {
       { apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata: meta('dop-cluster-agent-read', ns), rules: rules.namespaced },
       { apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: meta('dop-cluster-agent-read', ns), roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: 'dop-cluster-agent-read' }, subjects: [sa] },
     ]),
+    // the agent only dials out (to dop and its own API server): nothing connects to it (SPEC §5.22.7)
+    { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: meta('dop-cluster-agent-no-ingress', AGENT_NS), spec: { podSelector: {}, policyTypes: ['Ingress'] } },
     { apiVersion: 'v1', kind: 'Secret', metadata: meta('dop-cluster-agent-identity', AGENT_NS), type: 'Opaque', stringData: { cluster: m.cluster, identity: m.identity, url: m.url } },
     {
       apiVersion: 'apps/v1', kind: 'Deployment', metadata: meta('dop-cluster-agent', AGENT_NS),
@@ -195,14 +200,30 @@ export interface ClusterView {
 }
 
 export class ClusterError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  /** `code`: a word the agent acts on; `refused` (403) is a definite no that a retry cannot change (SPEC §5.10.16). */
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
+
+/**
+ * The agent's identity is refused for good: the cluster is not known here, or the identity key does not verify on
+ * hello. 403 with code `refused`; the agent (0.1.2+) ends itself on it. Clock skew, a nonce twice, a session key
+ * dop no longer knows stay 401: those a retry or a new hello fixes.
+ */
+export const CLUSTER_REFUSED = 'refused';
 
 interface Pending { id: string; path: string; at: number; resolve: (r: AgentResult) => void; timer: NodeJS.Timeout }
 export interface AgentResult { id: string; answer?: { status: number; type?: string; body: string; truncated?: boolean }; refused?: string; error?: string; ms?: number }
 
+/** What the hub uses of the profile's store. */
+export type ClusterStore = Pick<StateStore, 'listClusters' | 'putCluster' | 'getClusterPicture' | 'putClusterPicture' | 'importClusters'>;
+
+/** How often the last picture of one cluster is written at most (it is kept in memory in between, and at close). */
+export const CLUSTER_PICTURE_MS = 60_000;
+
 export interface ClusterHubOptions {
-  /** clusters.json; the inventories go to clusters/ beside it. */
+  /** Where the clusters are kept: the profile's store. */
+  store: ClusterStore;
+  /** clusters.json of the builds before, beside the profile (the pictures in clusters/ beside it): taken in once. */
   path: string;
   workspace: string;
   audit: (actor: string, kind: string, data: Record<string, unknown>) => void;
@@ -239,30 +260,102 @@ export class ClusterHub {
   private readonly installs = new Map<string, number[]>();
   private readonly rotate = new Set<string>();
   private savedSeen = 0;
+  private readonly picSaved = new Map<string, number>();
+  private readonly picDirty = new Set<string>();
   private readonly redact = makeRedactor();
 
   constructor(private readonly o: ClusterHubOptions) {
-    if (existsSync(o.path)) this.list = JSON.parse(readFileSync(o.path, 'utf8')) as ClusterRecord[];
+    this.list = this.importFiles() ?? this.stored();
+  }
+
+  private stored(): ClusterRecord[] { return this.o.store.listClusters(this.o.workspace).map((r) => JSON.parse(r.record) as ClusterRecord); }
+  private log(s: string): void { this.o.log?.(s); }
+
+  /**
+   * The files of the builds before into the store, once: when clusters.json is there and the store has no cluster of
+   * this profile, all of it (clusters and pictures) in one transaction with its audit row; then the files are renamed
+   * (`clusters.json.imported-<date>`, `clusters.imported-<date>/`, read only) and kept. Only the writer holding its
+   * lease does it; a reader, or a writer whose lease is lost on the way, changes nothing and leaves the files, and
+   * reads the clusters from the file while the store has none. A store that has clusters already: its copy stands.
+   * Answers the list to use when it is not the store's.
+   */
+  private importFiles(): ClusterRecord[] | undefined {
+    const file = this.o.path;
+    if (!existsSync(file)) return undefined;
+    let list: ClusterRecord[];
+    try {
+      const v = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+      if (!Array.isArray(v) || !v.every((c) => c && typeof c === 'object' && typeof c.id === 'string' && typeof c.name === 'string')) throw new Error('not a list of clusters');
+      list = v as ClusterRecord[];
+    } catch (e) {
+      this.log(`clusters: ${file} cannot be read (${(e as Error).message}); not taken into the store, left as it is`);
+      return undefined;
+    }
+    const dir = join(dirname(file), 'clusters');
+    const pictures: { name: string; picture: string }[] = [];
+    for (const n of existsSync(dir) ? readdirSync(dir) : []) {
+      const name = n.replace(/\.json$/, '');
+      if (name === n || !CLUSTER_NAME.test(name)) continue;
+      try { const t = readFileSync(join(dir, n), 'utf8'); JSON.parse(t); pictures.push({ name, picture: t }); } catch { /* a broken picture: the next report makes it again */ }
+    }
+    let got: 'imported' | 'had' | 'reader';
+    try {
+      got = this.o.store.importClusters(this.o.workspace, list.map((c) => ({ id: c.id, name: c.name, created: Number(c.created) || 0, record: JSON.stringify(c) })), pictures,
+        { actor: 'core', kind: 'cluster.imported', data: { from: 'clusters.json', clusters: list.length, live: list.filter((c) => !c.removed).length, pictures: pictures.length } });
+    } catch (e) {
+      this.log(`clusters: ${file} was not taken into the store (${(e as Error).message}); the files stay, the next start tries again`);
+      return this.stored().length ? undefined : list;
+    }
+    if (got === 'reader') return this.stored().length ? undefined : list;
+    const day = new Date((this.o.now ?? Date.now)()).toISOString().slice(0, 10);
+    const keep = (from: string) => {
+      let to = `${from}.imported-${day}`;
+      if (existsSync(to)) to = `${to}-${(this.o.now ?? Date.now)()}`;
+      renameSync(from, to);
+      return to;
+    };
+    const kept = keep(file);
+    try { chmodSync(kept, 0o400); } catch { /* read only where the file system allows it */ }
+    if (existsSync(dir)) keep(dir);
+    this.log(got === 'imported' ? `clusters: ${list.length} cluster(s) and ${pictures.length} picture(s) taken into the store from ${file}; the file is kept as ${kept}` : `clusters: the store has the clusters already; ${file} is kept as ${kept}`);
+    return undefined;
   }
 
   private get now(): number { return (this.o.now ?? Date.now)(); }
   private get image(): string { return this.o.image || DEFAULT_AGENT_IMAGE; }
 
-  private write(path: string, data: unknown): void {
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
+  /**
+   * One cluster's record into the store, with the audit row of the change in the same transaction (fenced by the
+   * writer lease). Refused (a reader, a lost lease, the store away): the list is read again from the store and the
+   * error goes to the caller.
+   */
+  private save(c: ClusterRecord, audit?: { actor: string; kind: string; data: Record<string, unknown> }): void {
+    try {
+      this.o.store.putCluster(this.o.workspace, { id: c.id, name: c.name, created: c.created, record: JSON.stringify(c) }, audit);
+    } catch (e) {
+      try { const again = this.stored(); if (again.length) this.list = again; } catch { /* the store away: the memory stays */ }
+      throw e;
+    }
   }
-  private save(): void { this.write(this.o.path, this.list); }
-  private invPath(name: string): string { return join(dirname(this.o.path), 'clusters', `${name}.json`); }
+  /** A write of status only (last seen, an identity that came into use): refused, it is logged, the call goes on. */
+  private saveQuiet(c: ClusterRecord, audit?: { actor: string; kind: string; data: Record<string, unknown> }): void {
+    try { this.save(c, audit); } catch (e) { this.log(`cluster ${c.name}: not written to the store: ${(e as Error).message}`); }
+  }
+  private savePicture(name: string, force = false): void {
+    if (!this.picDirty.has(name)) return;
+    if (!force && this.now - (this.picSaved.get(name) ?? 0) < CLUSTER_PICTURE_MS) return;
+    const x = this.invOf(name);
+    try {
+      this.o.store.putClusterPicture(this.o.workspace, name, JSON.stringify({ inventory: x.inventory, events: x.events, learnedHash: x.learnedHash }));
+      this.picDirty.delete(name);
+      this.picSaved.set(name, this.now);
+    } catch (e) { this.log(`cluster ${name}: its picture was not written to the store: ${(e as Error).message}`); }
+  }
   private invOf(name: string) {
     let x = this.inv.get(name);
     if (!x) {
       x = { events: [] };
-      const p = this.invPath(name);
-      if (existsSync(p)) { try { Object.assign(x, JSON.parse(readFileSync(p, 'utf8'))); } catch { /* a broken file: start over */ } }
+      try { const t = this.o.store.getClusterPicture(this.o.workspace, name); if (t) Object.assign(x, JSON.parse(t)); } catch { /* a broken picture: start over */ }
       this.inv.set(name, x);
     }
     return x;
@@ -325,8 +418,7 @@ export class ClusterHub {
     } else c.namespaces = ns;
     if (url) c.url = url.replace(/\/+$/, ''); else delete c.url;
     c.code = { hash: sha(code), until };
-    this.save();
-    this.o.audit(by, 'cluster.code', { cluster: name, namespaces: ns, until: new Date(until).toISOString(), replaces: !!c.identity, ...(c.url ? { url: c.url } : {}) });
+    this.save(c, { actor: by, kind: 'cluster.code', data: { cluster: name, namespaces: ns, until: new Date(until).toISOString(), replaces: !!c.identity, ...(c.url ? { url: c.url } : {}) } });
     return { name, code, until };
   }
 
@@ -345,15 +437,14 @@ export class ClusterHub {
       this.o.audit('cluster-agent', 'cluster.refused', { why: 'unknown or used code', from });
       throw new ClusterError(410, 'this code is unknown or was used already: make a new one with dop cluster add <name>');
     }
-    if (c.code.until < this.now) { delete c.code; this.save(); throw new ClusterError(410, 'this code has expired: make a new one with dop cluster add <name>'); }
+    if (c.code.until < this.now) { delete c.code; this.saveQuiet(c); throw new ClusterError(410, 'this code has expired: make a new one with dop cluster add <name>'); }
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
     const seed = (privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).subarray(-32);
     if (c.identity) c.oldIdentity = c.identity;
     c.identity = b64u(publicKey.export({ format: 'der', type: 'spki' }) as Buffer);
     c.installedAt = this.now;
     delete c.code;
-    this.save();
-    this.o.audit('cluster-agent', 'cluster.installed', { cluster: c.name, from, namespaces: c.namespaces, key: sha(c.identity).slice(0, 16) });
+    this.save(c, { actor: 'cluster-agent', kind: 'cluster.installed', data: { cluster: c.name, from, namespaces: c.namespaces, key: sha(c.identity).slice(0, 16) } });
     return agentManifest({ cluster: c.id, name: c.name, identity: b64u(seed), url: c.url ?? url, image: this.image, namespaces: c.namespaces });
   }
 
@@ -363,10 +454,9 @@ export class ClusterHub {
     if (!c) throw new ClusterError(404, `no cluster ${name}`);
     c.removed = this.now; c.removedBy = by;
     delete c.session; delete c.code;
-    this.save();
+    this.save(c, { actor: by, kind: 'cluster.removed', data: { cluster: name } });
     this.waiters.get(c.id)?.();
     for (const p of [...this.pending.values()].filter((x) => x.id.startsWith(`${c.id}:`))) { clearTimeout(p.timer); this.pending.delete(p.id); p.resolve({ id: p.id, error: 'the cluster was removed' }); }
-    this.o.audit(by, 'cluster.removed', { cluster: name });
   }
 
   /** Make the agent register a new session key at its next poll. */
@@ -379,13 +469,13 @@ export class ClusterHub {
   }
 
   // ---------------------------------------------------------------- signed agent calls
-  /** Checks the signature of an agent call; answers the record, or throws (401, 410). */
+  /** Checks the signature of an agent call; answers the record, or throws (401 retry, 403 `refused` for good, 410 removed). */
   verify(call: 'hello' | 'poll' | 'report', headers: Record<string, string | string[] | undefined>, body: Buffer): ClusterRecord {
     const hv = (k: string) => { const v = headers[k]; return typeof v === 'string' ? v : undefined; };
     const id = hv('x-dca-cluster'), kind = hv('x-dca-key'), at = hv('x-dca-time'), nonce = hv('x-dca-nonce'), sig = hv('x-dca-sig');
     if (!id || !kind || !at || !nonce || !sig) throw new ClusterError(401, 'an agent call is signed (X-DCA-Cluster, -Key, -Time, -Nonce, -Sig)');
     const c = this.list.find((x) => x.id === id);
-    if (!c) throw new ClusterError(401, 'unknown cluster');
+    if (!c) throw new ClusterError(403, 'unknown cluster: this dop does not know the cluster id of the agent', CLUSTER_REFUSED);
     if (c.removed) throw new ClusterError(410, 'this cluster was removed in dop');
     const t = Number(at);
     if (!Number.isFinite(t) || Math.abs(this.now - t) > SKEW_MS) throw new ClusterError(401, 'the time of the call is more than 5 minutes off');
@@ -401,7 +491,7 @@ export class ClusterHub {
         if (!k) continue;
         if (verify(null, text, createPublicKey({ key: Buffer.from(k, 'base64url'), format: 'der', type: 'spki' }), s)) {
           ok = true;
-          if (k === c.identity && c.oldIdentity) { delete c.oldIdentity; this.o.audit('cluster-agent', 'cluster.key', { cluster: c.name, change: 'new identity in use, the old one ended' }); }
+          if (k === c.identity && c.oldIdentity) { delete c.oldIdentity; this.saveQuiet(c, { actor: 'cluster-agent', kind: 'cluster.key', data: { cluster: c.name, change: 'new identity in use, the old one ended' } }); }
           break;
         }
       }
@@ -410,7 +500,12 @@ export class ClusterHub {
       if (!c.session || c.session.until < this.now) throw new ClusterError(401, 'no session key: say hello');
       ok = verify(null, text, rawKey(c.session.key), s);
     }
-    if (!ok) { this.o.audit('cluster-agent', 'cluster.refused', { cluster: c.name, why: `bad signature on ${call}` }); throw new ClusterError(401, 'the signature does not verify'); }
+    if (!ok) {
+      this.o.audit('cluster-agent', 'cluster.refused', { cluster: c.name, why: `bad signature on ${call}` });
+      // a bad identity signature is a revoked or foreign identity; a bad session signature is fixed by a new hello
+      if (call === 'hello') throw new ClusterError(403, 'the signature does not verify with the identity of this cluster', CLUSTER_REFUSED);
+      throw new ClusterError(401, 'the signature does not verify');
+    }
     this.nonces.set(`${id}:${nonce}`, this.now + 2 * SKEW_MS);
     return c;
   }
@@ -420,7 +515,7 @@ export class ClusterHub {
     c.lastSeen = this.now;
     if (was === 'silent') this.o.audit('cluster-agent', 'cluster.connected', { cluster: c.name, again: true });
     // lastSeen alone is written at most once a minute
-    if (this.now - this.savedSeen > 60_000) { this.savedSeen = this.now; this.save(); }
+    if (this.now - this.savedSeen > 60_000) { this.savedSeen = this.now; this.saveQuiet(c); }
   }
 
   hello(c: ClusterRecord, b: Record<string, unknown>): { name: string; sessionUntil: number; inventorySec: number; eventsSec: number } {
@@ -437,9 +532,8 @@ export class ClusterHub {
     if (platform) c.platform = platform;
     this.rotate.delete(c.id);
     c.lastSeen = this.now;
-    this.save();
+    this.save(c, { actor: 'cluster-agent', kind: 'cluster.key', data: { cluster: c.name, change: 'session key', key: sha(key).slice(0, 16) } });
     if (first) this.o.audit('cluster-agent', 'cluster.connected', { cluster: c.name, agent: c.agent, kubernetes: c.kubernetes, namespaces: c.namespaces });
-    this.o.audit('cluster-agent', 'cluster.key', { cluster: c.name, change: 'session key', key: sha(key).slice(0, 16) });
     return { name: c.name, sessionUntil: c.session.until, inventorySec: 60, eventsSec: 15 };
   }
 
@@ -486,7 +580,7 @@ export class ClusterHub {
       x.events = [...byUid.values()].sort((a, z) => z.at.localeCompare(a.at)).slice(0, MAX_EVENTS);
       changed = true;
     }
-    if (changed) this.write(this.invPath(c.name), { inventory: x.inventory, events: x.events, learnedHash: x.learnedHash });
+    if (changed) { this.picDirty.add(c.name); this.savePicture(c.name); }
     for (const r of Array.isArray(b.results) ? (b.results as AgentResult[]) : []) {
       if (!r || typeof r.id !== 'string') continue;
       const p = this.pending.get(r.id);
@@ -617,8 +711,9 @@ export class ClusterHub {
     });
   }
 
-  /** Ends the waiting polls and queries (the server stops). */
+  /** Ends the waiting polls and queries (the server stops); the pictures not written yet go to the store. */
   close(): void {
+    for (const n of [...this.picDirty]) this.savePicture(n, true);
     for (const w of [...this.waiters.values()]) w();
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.resolve({ id: p.id, error: 'dop is stopping' }); }
     this.pending.clear();

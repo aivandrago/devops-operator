@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, WorkBoard, keyMatches, searchQuery, wordsIn } from '../src/index.js';
 
 describe('search queries', () => {
@@ -47,7 +47,7 @@ describe('GET /api/tasks?q= and /api/work?q=', () => {
   async function world() {
     const now = Date.parse('2026-12-29T10:00:00Z');
     const c = loadCatalogue(join(import.meta.dirname, '../../../examples/agents'));
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const op = new Operator({ store, catalogue: c, model: new ScriptedModel({ structured: {} }), workspace: 'acme', owner: 't', now: () => now } as ConstructorParameters<typeof Operator>[0]);
     store.upsertTask({ key: 'OPS-4', workspace: 'acme', title: 'Restart the payment worker', state: 'Done' });
     store.upsertTask({ key: 'OPS-41', workspace: 'acme', title: 'Rotate the bastion key', state: 'Failed' });

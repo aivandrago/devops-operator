@@ -1,11 +1,10 @@
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { memConnections, memState } from '../../state/test/stores.js';
 import { ConnectionService, Daemon, GiteaIssues, Operator, ScriptedModel, giteaTracker, type GiteaHttp, type Runner, type Script, autoOutbox } from '../src/index.js';
 
 const TOKEN = 'b'.repeat(40);
@@ -199,9 +198,9 @@ describe('Gitea intake through the daemon', () => {
     const { g, f, said } = fakeGitea();
     // the example playbook works with GitHub tools: a Gitea ticket gets it only because the intake pins it
     const cat = catalogue(`${INTAKE}  playbooks: [p6-terraform-change]\n`);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const key = randomBytes(32);
-    const cs = new ConnectionService({ connections: new ConnectionStore(new DatabaseSync(':memory:'), 'acme', () => key), store, workspace: 'acme', catalogue: () => cat });
+    const cs = new ConnectionService({ connections: memConnections('acme', () => key), store, workspace: 'acme', catalogue: () => cat });
     const trackers = () => cs.trackers(f);
     expect(trackers().filter((t) => t.enabled!())).toEqual([]);          // no connection yet: not polled
     cs.save({ name: 'gitea-write', provider: 'gitea', fields: { url: 'https://git.example.com', token: TOKEN } }, 'platform-lead');
@@ -236,9 +235,9 @@ describe('Gitea intake through the daemon', () => {
     const { g, f } = fakeGitea();
     g.issues.push({ number: 10, title: 'Second change', body: 'in dev', user: { login: 'anna' }, labels: [{ name: 'devops' }], state: 'open' });
     const cat = catalogue(`${INTAKE}  playbooks: [p6-terraform-change]\n`);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const key = randomBytes(32);
-    const cs = new ConnectionService({ connections: new ConnectionStore(new DatabaseSync(':memory:'), 'acme', () => key), store, workspace: 'acme', catalogue: () => cat });
+    const cs = new ConnectionService({ connections: memConnections('acme', () => key), store, workspace: 'acme', catalogue: () => cat });
     cs.save({ name: 'gitea-write', provider: 'gitea', fields: { url: 'https://git.example.com', token: TOKEN } }, 'platform-lead');
     let now = Date.now();
     const operator = new Operator({ store, catalogue: cat, model: new ScriptedModel(script), workspace: 'acme', runner, owner: 'core-1' });

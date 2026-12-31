@@ -81,7 +81,7 @@ spec:
   # timeout: 120s
 ```
 
-A key: Connections → All sign-ins → **Own model endpoint** (name e.g. `vllm-key`), then a Credential
+A key: Connections → Every sign-in → **Own model endpoint** (name e.g. `vllm-key`), then a Credential
 `{ type: model-api }` of the same name (examples/own-model/vllm.yaml). Plain http with a key is accepted only to a host
 of your own network (a compose or cluster service name, a private address); otherwise use https.
 
@@ -100,12 +100,12 @@ spec:
   models:
     localOnly: false
     routes:                                    # the first model that answers is used
-      learn:        [local/qwen2.5:7b-instruct, claude-haiku-5-5]
-      wording:      [local/qwen2.5:7b-instruct, claude-haiku-5-5]
+      learn:        [local/qwen2.5:7b-instruct, claude-opus-5-6]
+      wording:      [local/qwen2.5:7b-instruct, claude-opus-5-6]
       review:       [local/qwen2.5:7b-instruct]
       slack-sort:   [local/qwen2.5:7b-instruct]
-      "playbook:red-ci":    [claude-sonnet-5-5]
-      "agent:cluster-chat": [local/qwen2.5:32b-instruct, claude-sonnet-5-5]
+      "playbook:red-ci":    [claude-opus-5-6]
+      "agent:cluster-chat": [local/qwen2.5:32b-instruct, claude-opus-5-6]
 ```
 
 The keys, most specific first: `playbook:<name>`, `agent:<name>`, the use, then `*` for everything else. Uses:
@@ -118,7 +118,7 @@ Without a route the model the caller names is used (the Agent's ModelConfig, `sp
 ```yaml
 kind: ModelConfig
 metadata: { name: local-small, workspace: acme }
-spec: { model: local/qwen2.5:7b-instruct, fallback: [claude-haiku-5-5] }
+spec: { model: local/qwen2.5:7b-instruct, fallback: [claude-opus-5-6] }
 ```
 
 Rules the router keeps:

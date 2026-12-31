@@ -61,7 +61,7 @@ describe.runIf(!!PW)('Agents: tools as switches', () => {
       // the MCP server has no sign-in: the row links to Connect a system for GitHub and this agent; no access is made here
       await addConn('gh-mcp');
       expect(await page.textContent(`${row('gh-mcp')} [data-tool-signin=missing]`)).toContain('Needs a GitHub sign-in');
-      expect(await page.getAttribute(`${row('gh-mcp')} [data-tool-signin-connect]`, 'href')).toBe('#connect/github?agent=fixer');
+      expect(await page.getAttribute(`${row('gh-mcp')} [data-tool-signin-connect]`, 'href')).toBe('#connections/add/github?agent=fixer');
       expect(await page.textContent(`${row('gh-mcp')} [data-tool-signin-connect]`)).toBe('Connect GitHub');
       expect(await page.locator('[data-tool-signin-machine], [data-tool-signin-token]').count()).toBe(0);
       await page.click('[data-agent-discard]');
@@ -71,7 +71,7 @@ describe.runIf(!!PW)('Agents: tools as switches', () => {
       // Read: picked, nothing typed; Save says it is one proposal (more access) and makes exactly that
       await addConn('gh-tools');
       expect(await page.textContent(`${row('gh-tools')} [data-tool-line]`)).toBe('GitHub CLI: read pull requests, issues, CI runs and logs · in Connections →');
-      expect(await page.getAttribute(`${row('gh-tools')} [data-tool-connection]`, 'href')).toBe('#connections/github');
+      expect(await page.getAttribute(`${row('gh-tools')} [data-tool-connection]`, 'href')).toBe('#connections?open=github');
       expect(await page.getAttribute(`${row('gh-tools')} [data-tool-level=read]`, 'aria-pressed')).toBe('true');
       expect(await saveNote('W1')).toContain('One proposal: more access waits for Approve');
       await shot('agent-tools-1440-haze');
@@ -141,7 +141,7 @@ describe.runIf(!!PW)('Agents: tools as switches', () => {
       await page.waitForSelector('.toast.on >> text=waits for approval');
       ps = await proposals();
       expect(await pendingOf('reviewer', 'gh-mcp')).toMatchObject({ level: 'custom', allow: ['get_*'] });
-      expect(await page.getAttribute('[data-agent-new-connect] a', 'href')).toBe('#connect?agent=reviewer');
+      expect(await page.getAttribute('[data-agent-new-connect] a', 'href')).toBe('#connections/add?agent=reviewer');
       for (const p of ps.filter((x) => x.name === 'reviewer')) await post(`/api/settings/proposals/${p.id}/reject`, { comment: 'test only' });
 
       // the tiles say which tools at which level

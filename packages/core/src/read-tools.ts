@@ -1,4 +1,4 @@
-/** The tools core runs itself, for an agent: the ToolServers of type kubernetes, gitea, postgres, mysql, sqlite and monitoring that it was granted. */
+/** The tools core runs itself, for an agent: the ToolServers of type kubernetes, gitea, postgres, mysql and monitoring that it was granted. */
 import type { Decision } from '@devops-operator/policy';
 import { globMatch, type Agent, type ToolServer } from '@devops-operator/resources';
 import { GITEA_WRITE_TOOLS, giteaTools, type GiteaFetch, type GiteaLogin } from './gitea.js';

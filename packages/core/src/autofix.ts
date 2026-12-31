@@ -21,17 +21,19 @@
  */
 import type { Agent, Catalogue, Playbook, Policy, Workspace } from '@devops-operator/resources';
 import type { StateStore, Task } from '@devops-operator/state';
+import { auditKinds } from './audit-scan.js';
 import { CATEGORY_LABEL, type FailureAnalyzer, type FailureCategory, type TaskFailure } from './failures.js';
 import type { ModelPort, Usage } from './model.js';
 import { makeRedactor } from './redact.js';
 import { recordUsage } from './usage.js';
+import { closedTasks, type TaskClosed } from './task-close.js';
 
 /** The day of the week the daily brief says last week's failures (owner 2026-12-28: Monday), or off. */
 export type WeeklyDay = 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday' | 'off';
 export const WEEK_DAYS: WeeklyDay[] = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 export interface AutofixSettings { on: boolean; retry: boolean; usdPerDay: number; usdPerFix: number; model: string; weekly: WeeklyDay }
 /** Owner 2026-12-28: up to $3 a day, $0.05 a fix; the weekly line on Mondays. */
-export const AUTOFIX_DEFAULTS: AutofixSettings = { on: true, retry: true, usdPerDay: 3, usdPerFix: 0.05, model: 'claude-haiku-5-5', weekly: 'monday' };
+export const AUTOFIX_DEFAULTS: AutofixSettings = { on: true, retry: true, usdPerDay: 3, usdPerFix: 0.15, model: 'claude-opus-5-6', weekly: 'monday' };
 
 /** The autofix settings of a profile: the Policy's `spec.context.autofix`, else the Workspace's, else the defaults. */
 export function autofixSettings(cat: Catalogue, workspace: string): AutofixSettings {
@@ -188,6 +190,22 @@ export interface FailureItem {
   old: boolean;
   /** The re-run's state, when it was run again as a new task. */
   rerunState?: string;
+  /** A person closed the task (obsolete, done another way, a duplicate, won't do): resolved, under Closed. */
+  closed?: TaskClosed;
+  /** Who stopped it, when someone did (resolved: "stopped by lee"), whatever it blocked on before. */
+  stoppedBy?: string;
+}
+
+/**
+ * Who stopped a failed task, when someone did: a plain stop (its cause) or a stop after it blocked for another reason
+ * (the stop is in `also`). A stop ends the failure: the person decided, there is nothing left for dop to fix.
+ */
+export function stoppedBy(f: TaskFailure): string | undefined {
+  if (!f.ended || f.ended.by === AUTOFIX_ACTOR) return undefined;
+  // the stop a Close made of a blocked task (task-close.ts): the close resolves it, and after its Undo it is open again
+  if (/^closed: /.test(f.ended.reason)) return undefined;
+  const stop = (f.category === 'human' && f.code === 'stopped') || f.also.some((a) => a.category === 'human' && a.code === 'stopped');
+  return stop ? f.ended.by : undefined;
 }
 
 /**
@@ -262,7 +280,8 @@ export class AutoFixer {
 
   /** Every fix row of this profile, oldest first. */
   private rows(): FixPlan[] {
-    return this.store.auditOf(['task.autofix']).map((r) => r.data as FixPlan & { workspace?: string }).filter((d) => (d.workspace ?? this.o.workspace) === this.o.workspace);
+    // from the kind cache of the audit (the rows written since the last call): a list of tasks asks for it per task
+    return auditKinds(this.store).of(['task.autofix']).map((r) => r.data as FixPlan & { workspace?: string }).filter((d) => (d.workspace ?? this.o.workspace) === this.o.workspace);
   }
   /** The newest fix of each task. */
   fixes(): Map<string, FixPlan> {
@@ -709,6 +728,7 @@ export class AutoFixer {
     const week = this.now - 7 * DAY;
     const stored = this.o.failures.stored();
     const fixes = this.fixes();
+    const closed = closedTasks(this.store, this.o.workspace);
     const items: FailureItem[] = [];
     const seen = new Set<string>();
     for (const t of this.store.listTasks({ workspace: this.o.workspace, states: ['Failed', 'Blocked'] })) {
@@ -719,9 +739,11 @@ export class AutoFixer {
       const fx0 = fixes.get(t.key);
       const fx = fx0 && (fx0.failureAt === f.updated || fx0.rerun) ? fx0 : null;
       const re = fx?.rerun ? this.store.getTask(fx.rerun) : undefined;
-      const resolved = fx?.status === 'dismissed' || (f.category === 'human' && f.code === 'stopped') || re?.state === 'Done';
+      const cl = closed.get(t.key);
+      const by = t.state === 'Failed' ? stoppedBy(f) : undefined;
+      const resolved = fx?.status === 'dismissed' || !!by || re?.state === 'Done' || !!cl;
       const old = !resolved && t.state === 'Failed' && t.updated < week;
-      items.push({ task: t.key, title: t.title, state: t.state, failure: f, fix: fx, resolved, old, open: !resolved && !old, ...(re ? { rerunState: re.state } : {}) });
+      items.push({ task: t.key, title: t.title, state: t.state, failure: f, fix: fx, resolved, old, open: !resolved && !old, ...(re ? { rerunState: re.state } : {}), ...(by ? { stoppedBy: by } : {}), ...(cl ? { closed: cl } : {}) });
     }
     // fixed: dop or a person ran it again and it went on (no longer failed or blocked), in the last week
     for (const [k, fx] of fixes) {

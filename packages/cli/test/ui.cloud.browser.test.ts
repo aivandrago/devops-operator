@@ -117,8 +117,8 @@ describe.runIf(!!PW)('Settings → Cloud accounts, in the browser', () => {
         await page.goto(`${w.url}/#settings/cloud`);
         await page.waitForSelector('[data-cloud-account=prod-aws]');
         // the old address lands on Connections → All sign-ins → Keyless / cloud (owner 2026-12-28)
-        await page.waitForFunction(() => location.hash === '#connections/sign-ins/cloud');
-        expect(await page.getAttribute('[data-cn-view=sign-ins]', 'aria-pressed')).toBe('true');
+        await page.waitForFunction(() => location.hash === '#connections/audit/cloud');
+        expect(await page.getAttribute('[data-cn-view=audit]', 'aria-pressed')).toBe('true');
         expect(await page.getAttribute('[data-cred-filter=cloud]', 'aria-pressed')).toBe('true');
         // the issuer: its address, discovery, JWKS and both keys (current signs, next is published ahead)
         expect(await page.textContent('[data-cloud-issuer]')).toContain('https://dop.example.com/.well-known/jwks.json');
@@ -177,7 +177,7 @@ describe.runIf(!!PW)('Settings → Cloud accounts, in the browser', () => {
         if (SHOTS) await page.screenshot({ path: join(SHOTS, `infra-clouds-${width}.png`), fullPage: true });
 
         // What dop reads: both as feeds with the poller's $0 pill
-        await page.goto(`${w.url}/#connections/reads`);
+        await page.goto(`${w.url}/#connections?f=reads`);
         await page.waitForSelector('[data-cloud-feed=prod-aws]');
         expect(await page.locator('[data-kind=CloudAccount] [data-cloud-feed]').count()).toBe(2);
         if (SHOTS) { await page.locator('[data-kind=CloudAccount]').scrollIntoViewIfNeeded(); await page.screenshot({ path: join(SHOTS, `sources-cloud-${width}.png`) }); }

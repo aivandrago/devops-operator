@@ -3,8 +3,9 @@
 #
 #   REGISTRY=<host>/<org> VERSION=0.1.0 hack/publish-images.sh <checkout> [core|toolbox|db-runner ...]
 #
-# Runs on a machine with Docker (no buildx needed: the classic builder, one architecture, amd64 by default:
-# ARCH=arm64 for the other). The registry login comes from REGISTRY_USER and a token on stdin, into a Docker config
+# Runs on a machine with Docker, one architecture, amd64 by default: ARCH=arm64 for the other. The core image needs
+# BuildKit (Docker 23+, buildx: its npm cache is a cache mount) and is built for linux/$ARCH; the others keep the
+# classic builder. The registry login comes from REGISTRY_USER and a token on stdin, into a Docker config
 # made for this run and deleted after it: nothing is left on the machine.
 #   printf %s "$TOKEN" | REGISTRY=… REGISTRY_USER=… VERSION=… hack/publish-images.sh .
 # Tags: <version> and <short commit>. The digests go to stdout as "<image>@sha256:…" lines, and to
@@ -33,7 +34,8 @@ for x in "${WHICH[@]}"; do
     *) echo "unknown image $x" >&2; exit 2 ;;
   esac
   ref=$REGISTRY/$name
-  DOCKER_BUILDKIT=0 docker build -q --pull -f "$SRC/$file" \
+  bk=0; plat=(); [ "$x" = core ] && { bk=1; plat=(--platform "linux/$ARCH"); }
+  DOCKER_BUILDKIT=$bk docker build -q --pull "${plat[@]}" -f "$SRC/$file" \
     --build-arg TARGETARCH="$ARCH" --build-arg VERSION="$VERSION" --build-arg DOP_VERSION="$VERSION" --build-arg DOP_COMMIT="$COMMIT" --build-arg DOP_BUILD_DATE="$DATE" \
     -t "$ref:$VERSION" -t "$ref:$COMMIT" "$ctx" >/dev/null
   via=$PUSH/$name

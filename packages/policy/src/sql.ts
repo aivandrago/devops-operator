@@ -10,15 +10,15 @@
  *   OUTFILE, functions that read server files or run programs, SET ROLE and SESSION AUTHORIZATION, transaction
  *   control (core holds the transaction), session settings, dynamic SQL (EXECUTE, PREPARE), untrusted languages and
  *   superuser grants, client meta-commands (a backslash outside a string, mysql client commands), MySQL executable
- *   comments, sqlite ATTACH and extensions, DROP DATABASE and DROP SCHEMA … CASCADE on production, and several
+ *   comments, ATTACH, DROP DATABASE and DROP SCHEMA … CASCADE on production, and several
  *   statements in one call unless all of them read.
  *
  * The tokenizer knows each dialect's comments (nested in PostgreSQL, `#` and the `-- ` rule of MySQL), strings
- * (doubled quotes, E'…' escapes, MySQL backslash escapes), dollar quoting, quoted identifiers ("", ``, []) and `;`.
+ * (doubled quotes, E'…' escapes, MySQL backslash escapes), dollar quoting, quoted identifiers ("", ``) and `;`.
  * It is strict: an unterminated string, identifier or comment is an error, never a guess.
  */
 
-export type SqlDialect = 'postgres' | 'mysql' | 'sqlite';
+export type SqlDialect = 'postgres' | 'mysql';
 export type SqlTier = 'R' | 'W1' | 'never';
 
 export interface SqlToken {
@@ -120,13 +120,6 @@ export function tokenizeSql(sql: string, dialect: SqlDialect): SqlToken[] {
       i = end;
       continue;
     }
-    if (c === '[' && dialect === 'sqlite') {
-      const end = sql.indexOf(']', i + 1);
-      if (end < 0) throw new SqlSyntaxError('an unterminated [identifier]');
-      push('qident', sql.slice(i + 1, end), i, end + 1);
-      i = end + 1;
-      continue;
-    }
     if (c === '$' && dialect === 'postgres') {
       if (d !== undefined && /[0-9]/.test(d)) { let j = i + 1; while (j < n && /[0-9]/.test(sql[j]!)) j++; push('punct', sql.slice(i, j), i, j); i = j; continue; }
       const m = /^\$([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/.exec(sql.slice(i, i + 130));
@@ -164,7 +157,6 @@ const NEVER_FUNCS: Record<SqlDialect, string[]> = {
   postgres: ['pg_read_file', 'pg_read_binary_file', 'pg_ls_dir', 'pg_stat_file', 'pg_file_write', 'pg_file_rename', 'pg_file_unlink', 'pg_file_sync', 'pg_logdir_ls',
     'lo_import', 'lo_export', 'dblink', 'dblink_exec', 'dblink_connect', 'dblink_connect_u', 'dblink_send_query', 'dblink_open', 'pg_promote'],
   mysql: ['load_file', 'sys_exec', 'sys_eval', 'sys_get', 'sys_set'],
-  sqlite: ['load_extension', 'readfile', 'writefile', 'edit', 'fts3_tokenizer', 'zipfile', 'lsdir'],
 };
 /** Functions that change state even inside a SELECT. */
 const WRITE_FUNCS: Record<SqlDialect, (string | RegExp)[]> = {
@@ -173,7 +165,6 @@ const WRITE_FUNCS: Record<SqlDialect, (string | RegExp)[]> = {
     'pg_wal_replay_pause', 'pg_wal_replay_resume', 'pg_log_backend_memory_contexts', 'pg_import_system_collations', 'pg_sequence_last_value',
     /^pg_advisory/, /^pg_try_advisory/, /^pg_stat_reset/, /^pg_stat_statements_reset/, /^pg_replication_origin_/, /^pg_create_/, /^pg_drop_/, /^pg_copy_/],
   mysql: ['get_lock', 'release_lock', 'release_all_locks', 'master_pos_wait', 'source_pos_wait'],
-  sqlite: [],
 };
 /** Statement words that write when they appear anywhere in a read (a data-modifying CTE, SELECT … FOR UPDATE). */
 const WRITE_WORDS = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE', 'UPSERT', 'CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT', 'REVOKE', 'COPY', 'LOCK', 'CALL']);
@@ -189,9 +180,6 @@ const MYSQL_CLIENT = new Set(['DELIMITER', 'SOURCE', 'SYSTEM', 'PAGER', 'NOPAGER
 const UNTRUSTED_LANGS = /^(c|internal|plpythonu|plpython2u|plpython3u|plperlu|pltclu|plsh|plr|plv8u|pljavau)$/i;
 const UNTRUSTED_EXTS = /^(plpythonu|plpython2u|plpython3u|plperlu|pltclu|plsh|adminpack|file_fdw|dblink|postgres_fdw|lo|pg_execute_server_program|untrusted|plr)$/i;
 const SERVER_FILE_ROLES = /^(pg_execute_server_program|pg_read_server_files|pg_write_server_files)$/i;
-const PRAGMA_READ = new Set(['table_info', 'table_xinfo', 'index_list', 'index_info', 'index_xinfo', 'foreign_key_list', 'foreign_key_check', 'integrity_check', 'quick_check', 'table_list',
-  'database_list', 'page_count', 'page_size', 'freelist_count', 'user_version', 'schema_version', 'application_id', 'compile_options', 'journal_mode', 'encoding', 'collation_list',
-  'function_list', 'module_list', 'pragma_list', 'auto_vacuum', 'cache_size', 'foreign_keys', 'max_page_count', 'synchronous', 'data_version']);
 /** PostgreSQL statements that cannot run inside a transaction block (no rollback, no bound). */
 const PG_NO_TXN = (w: string[]): boolean => w[0] === 'VACUUM' || (w[0] === 'CREATE' && (w[1] === 'DATABASE' || w[1] === 'TABLESPACE')) || (w[0] === 'DROP' && (w[1] === 'DATABASE' || w[1] === 'TABLESPACE'))
   || ((w[0] === 'CREATE' || w[0] === 'DROP' || w[0] === 'REINDEX') && w.includes('CONCURRENTLY')) || (w[0] === 'CLUSTER' && w.length === 1) || (w[0] === 'ALTER' && w[1] === 'DATABASE' && w.includes('TABLESPACE'));
@@ -211,7 +199,7 @@ function calls(tk: SqlToken[]): string[] {
 
 /** Never, whatever the statement: what reaches past the database or past core's hold on the session. */
 function anywhereNever(tk: SqlToken[], c: Ctx): Omit<SqlStatement, 'text'> | undefined {
-  if (c.dialect !== 'sqlite' && tk.some((t) => t.t === 'punct' && t.v === '\\')) return never('meta-command', 'a backslash outside a string: client meta-commands (\\! and others) are refused');
+  if (tk.some((t) => t.t === 'punct' && t.v === '\\')) return never('meta-command', 'a backslash outside a string: client meta-commands (\\! and others) are refused');
   for (const f of calls(tk)) if (NEVER_FUNCS[c.dialect].includes(f)) return never(`function ${f}`, `${f}() reads server files, reaches another server or runs a program`);
   const w = tk.filter((t) => t.t === 'word').map((t) => t.up);
   const seq = (...s: string[]) => w.some((_, i) => s.every((x, k) => w[i + k] === x));
@@ -255,7 +243,6 @@ function classifyOne(tk: SqlToken[], c: Ctx): Omit<SqlStatement, 'text'> {
   const w = tk.filter((t) => t.t === 'word').map((t) => t.up);
   const w0 = first.t === 'word' ? first.up : first.v;
   if (c.dialect === 'mysql' && first.t === 'word' && MYSQL_CLIENT.has(w0)) return never(`client command ${first.v}`, `"${first.v}" is a command of the mysql client, not SQL`);
-  if (c.dialect === 'sqlite' && first.v === '.') return never('dot-command', 'sqlite3 dot-commands are refused');
   if (TXN.has(w0) || (w0 === 'PREPARE' && w[1] === 'TRANSACTION')) return never(w0, 'core holds the transaction: give the statement alone');
   if (w0 === 'SET' || w0 === 'RESET') return never(w0, 'each call is its own session and core sets it up: session settings are refused');
   if (w0 === 'EXECUTE' || w0 === 'PREPARE' || w0 === 'DEALLOCATE') return never(w0, 'dynamic SQL hides the statement that runs: write it out');
@@ -316,11 +303,6 @@ function classifyOne(tk: SqlToken[], c: Ctx): Omit<SqlStatement, 'text'> {
     if (!analyze) return read(`EXPLAIN ${x.kind}`, 'shows the plan only, runs nothing');
     return x.tier === 'R' ? read(`EXPLAIN ANALYZE ${x.kind}`, 'runs a read') : write(`EXPLAIN ANALYZE ${x.kind}`, `EXPLAIN ANALYZE runs the ${x.kind}`, { dml: x.dml });
   }
-  if (w0 === 'PRAGMA' && c.dialect === 'sqlite') {
-    const name = (tk.find((t, i) => i > 0 && (t.t === 'word' || t.t === 'qident') && tk[i + 1]?.v !== '.')?.v ?? '').toLowerCase();
-    if (tk.some((t) => t.v === '=')) return write(`PRAGMA ${name}`, 'sets a pragma');
-    return PRAGMA_READ.has(name) ? read(`PRAGMA ${name}`) : write(`PRAGMA ${name}`, 'a pragma that may change the database');
-  }
   if (w0 === 'COPY') {
     if (c.dialect !== 'postgres') return write('COPY', 'not recognised: a person reads it');
     if (w.includes('FROM') && !w.slice(0, w.indexOf('FROM')).includes('SELECT')) return never('COPY FROM', w.includes('STDIN') ? 'COPY FROM STDIN needs data core does not have: use INSERT' : 'COPY FROM a file reads the database server\'s files');
@@ -333,7 +315,7 @@ function classifyOne(tk: SqlToken[], c: Ctx): Omit<SqlStatement, 'text'> {
   if (DML.has(w0)) return write(w0, 'changes rows', { dml: true });
   if (DDL.has(w0)) {
     const kind = w0 === 'CREATE' || w0 === 'ALTER' || w0 === 'DROP' ? [w0, ...w.slice(1).filter((x) => !/^(OR|REPLACE|UNIQUE|TEMP|TEMPORARY|IF|NOT|EXISTS|CONCURRENTLY|GLOBAL|LOCAL|UNLOGGED|MATERIALIZED|RECURSIVE|DEFINER|SQL|SECURITY|ALGORITHM|TRUSTED|PROCEDURAL)$/.test(x)).slice(0, 1)].join(' ') : w0;
-    const transactional = c.dialect === 'mysql' ? false : c.dialect === 'postgres' ? !PG_NO_TXN(w) : w0 !== 'VACUUM';
+    const transactional = c.dialect === 'postgres' && !PG_NO_TXN(w);
     const why = w0 === 'DO' ? 'runs a code block: a person reads all of it' : w0 === 'CALL' ? 'runs a procedure' : `${kind} changes the database`;
     return write(kind, transactional ? why : `${why}; it runs outside a transaction and cannot be rolled back`, { transactional });
   }

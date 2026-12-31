@@ -570,7 +570,7 @@ export class App {
   }
 
   private async taskRows(): Promise<Row[]> {
-    const list = await this.remote.call<any[]>('GET', '/api/tasks');
+    const list = await this.remote.call<any[]>('GET', '/api/tasks?view=list');
     const p = this.p;
     const act = list.filter((t) => ACTIVE.includes(t.state)).sort((a, b) => b.updated - a.updated);
     const ended = list.filter((t) => !ACTIVE.includes(t.state)).sort((a, b) => b.updated - a.updated).slice(0, 100);

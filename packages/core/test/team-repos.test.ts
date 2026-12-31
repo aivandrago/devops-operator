@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { addLearned, assembleKnowledge, assembleSkills, DocsSync, MemoryProposer, memoryTarget, type VcsWriter, KnowledgeTree, memoryChunks, parseSkill, scopesOf, skillBudget, teamRepos, type DocsFile, type DocsHost } from '../src/index.js';
 
 // SPEC §5.20.4: a team's memory and skills live in its repository, .dop/memory/ and .dop/skills/
@@ -89,7 +89,7 @@ describe('team memory and skills in the team repository', () => {
     expect(teamRepos(w.cat, 'acme', w.tree, { maxFiles: 10, maxFileKb: 64 }).map((t) => [t.spec.repo, t.key, t.roles.join('+')])).toEqual([
       ['acme/platform', '.dop:org:platform', 'tickets+knowledge+skills'], ['acme/handbook', '.dop:org:acme-co', 'knowledge'],
     ]);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     const files: Record<string, Record<string, string>> = {
       'acme/platform': {
@@ -137,7 +137,7 @@ describe('team memory and skills in the team repository', () => {
 
   it('learned facts: a pull request to the nearest owner\'s writable knowledge repository, one per day; others stay in dop', async () => {
     const w = world();
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const k = store.knowledge('acme');
     expect(memoryTarget(w.cat, 'acme', w.tree, 'service:billing')).toEqual({ repo: 'acme/platform', credential: 'gitea', owner: 'org:platform' });
     expect(memoryTarget(w.cat, 'acme', w.tree, 'org:acme-co')).toBeUndefined();   // the handbook is not in writeRepositories

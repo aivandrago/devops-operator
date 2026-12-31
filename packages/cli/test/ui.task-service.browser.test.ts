@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ApiUsers, ChatDirect, ChatService, KnowledgeView, Operator, ScriptedModel, Settings, stepAt, totp, type AgentRequest } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -34,8 +34,8 @@ function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-ui-tsvc-'));
   cpSync(EXAMPLES, join(dir, 'agents'), { recursive: true });
   writeFileSync(join(dir, 'agents', 'knowledge.yaml'), TREE);
-  const store = new SqliteStateStore(':memory:');
-  const settings = new Settings({ config: new ConfigStore(':memory:'), store, workspace: 'acme', load: (overrides) => loadCatalogue(join(dir, 'agents'), { overrides }) });
+  const store = memState();
+  const settings = new Settings({ config: memConfig(), store, workspace: 'acme', load: (overrides) => loadCatalogue(join(dir, 'agents'), { overrides }) });
   const cat = settings.catalogue;
   expect(cat.invalid).toEqual([]);
   const know = store.knowledge('acme');

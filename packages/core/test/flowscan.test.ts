@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { findingTicketDraft, flowScan } from '../src/index.js';
 
 const H = 3_600_000;
@@ -7,7 +7,7 @@ const DAY = 24 * H;
 
 function world() {
   let now = Date.UTC(2026, 11, 1, 8, 0);
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   return { store, at: (t: number) => { now = t; }, get now() { return now; } };
 }
 

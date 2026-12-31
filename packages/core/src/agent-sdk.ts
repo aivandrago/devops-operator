@@ -76,9 +76,13 @@ export interface AgentSdkOptions {
   route?: ClaudeRoute;
   cwd?: string;
   pathToClaudeCodeExecutable?: string;
+  /** Where a cost the SDK books below list price is reported (once per model per UTC day); default console.warn. */
+  warn?: (line: string) => void;
+  /** The clock for that once-a-day rule; for tests. */
+  now?: () => Date;
 }
 
-interface ResultLike {
+export interface ResultLike {
   type: 'result';
   subtype: string;
   is_error?: boolean;
@@ -89,12 +93,141 @@ interface ResultLike {
   structured_output?: unknown;
   api_error_status?: number | null;
   errors?: string[];
-  usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+  usage?: SdkUsage;
+  /** Per model that answered: its tokens and the SDK's cost. */
+  modelUsage?: Record<string, ModelUsageLike>;
 }
 
-function usageOf(r: ResultLike | undefined, model: string): Usage {
+export interface ModelUsageLike {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  cacheCreationEphemeral5mInputTokens?: number;
+  cacheCreationEphemeral1hInputTokens?: number;
+  costUSD?: number;
+}
+
+export interface SdkUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number };
+}
+
+/** USD per million tokens. */
+interface Price { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number }
+
+/**
+ * List prices the bundled Claude Code reports for these models (read back from its own cost figures). Used only when
+ * the SDK returns no cost for a call that did use tokens, e.g. a model newer than the SDK's price table: a cost of $0
+ * would let every dop budget and cap pass forever.
+ */
+const FALLBACK_PRICES: Record<string, Price> = {
+  'claude-opus-5-6': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4 },
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite5m: 0.125, cacheWrite1h: 0.2 },
+};
+/** A model not in the table is priced like the dearest one, so a cap trips early rather than never. */
+const UNKNOWN_PRICE: Price = FALLBACK_PRICES['claude-opus-5-6']!;
+
+/** A model id without its context suffix, cloud prefix or version date: claude-opus-5-6 for us.anthropic.claude-opus-5-6-v1. */
+export function baseModelId(model: string): string {
+  return model.replace(/\[1m\]$/, '').replace(/^(us|eu|apac|global)\.anthropic\./, '').replace(/(-v\d+(:\d+)?|@\d{8}|-\d{8})$/, '');
+}
+
+function priceOf(model: string): Price {
+  return FALLBACK_PRICES[baseModelId(model)] ?? UNKNOWN_PRICE;
+}
+
+/** Cost of a call from its token counts. Cache writes of unknown lifetime are priced at the 1 h rate (the dearer one). */
+export function estimateCostUsd(model: string, u: SdkUsage | undefined): number {
+  if (!u) return 0;
+  const p = priceOf(model);
+  const write = u.cache_creation_input_tokens ?? 0;
+  const w5 = Math.min(write, u.cache_creation?.ephemeral_5m_input_tokens ?? 0);
+  const w1 = write - w5;
+  const usd = ((u.input_tokens ?? 0) * p.input + (u.output_tokens ?? 0) * p.output + (u.cache_read_input_tokens ?? 0) * p.cacheRead
+    + w5 * p.cacheWrite5m + w1 * p.cacheWrite1h) / 1_000_000;
+  return Math.round(usd * 1e8) / 1e8;
+}
+
+const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
+const tokensOf = (u: SdkUsage | undefined): number =>
+  (u?.input_tokens ?? 0) + (u?.output_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
+
+/** A model whose cost the SDK booked under 0.9x list for one call. */
+export interface UnderBooked { model: string; sdk: number; est: number }
+
+const underBookedLine = (low: UnderBooked[]): string =>
+  `model cost: the SDK booked ${low.map((p) => `${p.model} $${p.sdk} (list $${p.est})`).join(', ')}; booking the list price`;
+
+/**
+ * Keeps the under-booking report short: the full line once per model per UTC day, then only a count, said once when
+ * the day is over (at the first report of the next day). On the subscription route the SDK books every call at a
+ * fraction of list, so a line per call would flood the log. Only the log is throttled; every call is still booked at
+ * list price.
+ */
+export class UnderBookedLog {
+  private day = '';
+  private readonly seen = new Set<string>();
+  private readonly more = new Map<string, number>();
+
+  constructor(private readonly out: (line: string) => void, private readonly now: () => Date = () => new Date()) {}
+
+  note(low: UnderBooked[]): void {
+    const day = this.now().toISOString().slice(0, 10);
+    if (day !== this.day) { this.flush(); this.day = day; }
+    const fresh = low.filter((p) => !this.seen.has(p.model));
+    for (const p of low) {
+      if (this.seen.has(p.model)) this.more.set(p.model, (this.more.get(p.model) ?? 0) + 1);
+      else this.seen.add(p.model);
+    }
+    if (fresh.length) this.out(`${underBookedLine(fresh)} (said once per model per UTC day)`);
+  }
+
+  /** Says the counts of the day so far and starts over. */
+  flush(): void {
+    for (const [m, n] of this.more) this.out(`model cost: ${n} more call${n === 1 ? '' : 's'} of ${m} under-booked on ${this.day}; each booked at the list price`);
+    this.more.clear();
+    this.seen.clear();
+  }
+}
+
+// one per process for the default console.warn, so several model instances do not each say it again
+let consoleLog: UnderBookedLog | undefined;
+
+/**
+ * What a call costs: per model that answered (the result's modelUsage), the SDK's figure or the list price of its
+ * tokens, whichever is higher; without modelUsage the same for the whole call and the model asked for. Never $0 for a
+ * call that used tokens, never below list price. A figure under 0.9x list is reported once per call.
+ */
+export function bookedCost(r: ResultLike | undefined, model: string, warn?: (line: string, low: UnderBooked[]) => void): { costUsd: number; model: string } {
+  const per = r?.modelUsage && Object.keys(r.modelUsage).length ? r.modelUsage : undefined;
+  const parts: UnderBooked[] = per
+    ? Object.entries(per).map(([m, v]) => {
+      const write = v.cacheCreationInputTokens ?? (v.cacheCreationEphemeral5mInputTokens ?? 0) + (v.cacheCreationEphemeral1hInputTokens ?? 0);
+      return { model: m, sdk: num(v.costUSD), est: estimateCostUsd(m, {
+        input_tokens: v.inputTokens, output_tokens: v.outputTokens, cache_read_input_tokens: v.cacheReadInputTokens,
+        cache_creation_input_tokens: write, cache_creation: { ephemeral_5m_input_tokens: v.cacheCreationEphemeral5mInputTokens ?? 0, ephemeral_1h_input_tokens: v.cacheCreationEphemeral1hInputTokens ?? 0 },
+      }) };
+    })
+    : [{ model, sdk: num(r?.total_cost_usd), est: tokensOf(r?.usage) > 0 ? estimateCostUsd(model, r?.usage) : 0 }];
+  const low = parts.filter((p) => p.est > 0 && p.sdk < 0.9 * p.est);
+  if (low.length && warn) warn(underBookedLine(low), low);
+  const booked = parts.map((p) => ({ ...p, usd: Math.max(p.sdk, p.est) }));
+  const costUsd = Math.round(booked.reduce((a, p) => a + p.usd, 0) * 1e8) / 1e8;
+  // the model that really answered (the dearest one when several did), else the one asked for
+  const top = per ? booked.reduce((a, p) => (p.usd > a.usd ? p : a)).model : model;
+  return { costUsd, model: top };
+}
+
+function usageOf(r: ResultLike | undefined, model: string, warn?: (line: string, low: UnderBooked[]) => void): Usage {
   const u = r?.usage;
-  return { costUsd: r?.total_cost_usd ?? 0, inputTokens: u?.input_tokens, outputTokens: u?.output_tokens, cacheReadTokens: u?.cache_read_input_tokens, cacheWriteTokens: u?.cache_creation_input_tokens, model };
+  const c = bookedCost(r, model, warn);
+  return { costUsd: c.costUsd, inputTokens: u?.input_tokens, outputTokens: u?.output_tokens, cacheReadTokens: u?.cache_read_input_tokens, cacheWriteTokens: u?.cache_creation_input_tokens, model: c.model };
 }
 
 function zodShape(tool: AgentTool): Record<string, z.ZodTypeAny> {
@@ -121,6 +254,15 @@ export function gateToolCall(tools: AgentTool[], gate: Gate, toolName: string, i
 
 export class AgentSdkModel implements ModelPort {
   constructor(private readonly opts: AgentSdkOptions = {}) {}
+
+  private underBooked?: UnderBookedLog;
+
+  private readonly warn = (_line: string, low: UnderBooked[]): void => {
+    this.underBooked ??= this.opts.warn || this.opts.now
+      ? new UnderBookedLog(this.opts.warn ?? ((l) => console.warn(l)), this.opts.now)
+      : (consoleLog ??= new UnderBookedLog((l) => console.warn(l)));
+    this.underBooked.note(low);
+  };
 
   private async sdk(): Promise<Sdk> {
     return this.opts.sdk ?? (await import('@anthropic-ai/claude-agent-sdk'));
@@ -165,7 +307,7 @@ export class AgentSdkModel implements ModelPort {
     }
     return {
       value: r.structured_output as T,
-      usage: usageOf(r, req.model),
+      usage: usageOf(r, req.model, this.warn),
     };
   }
 
@@ -204,7 +346,7 @@ export class AgentSdkModel implements ModelPort {
     // turns): that result is the answer, its subtype says why; only a throw without one is an error
     try {
       for await (const m of query({
-        prompt: req.prompt,
+        prompt: req.resume && req.resumePrompt ? req.resumePrompt : req.prompt,
         options: {
           ...this.base(),
           model: req.model,
@@ -230,6 +372,20 @@ export class AgentSdkModel implements ModelPort {
                 ],
               },
             ],
+            // a person's message to the running step: given to the model with its next request, after the tool results
+            ...(req.inbox ? {
+              PostToolBatch: [
+                {
+                  hooks: [
+                    async () => {
+                      let text: string | undefined;
+                      try { text = req.inbox!(); } catch { text = undefined; }
+                      return text ? { hookSpecificOutput: { hookEventName: 'PostToolBatch' as const, additionalContext: text } } : {};
+                    },
+                  ],
+                },
+              ],
+            } : {}),
           },
           // second gate
           canUseTool: async (toolName: string, input: Record<string, unknown>) => {
@@ -249,9 +405,9 @@ export class AgentSdkModel implements ModelPort {
     } catch (e) {
       if (!result || result.subtype === 'success') throw e;
     }
-    if (abort.signal.aborted) return { ok: false, text: '', usage: usageOf(result, req.model), denied, error: 'aborted' };
+    if (abort.signal.aborted) return { ok: false, text: '', usage: usageOf(result, req.model, this.warn), denied, error: 'aborted' };
     const r = AgentSdkModel.finish(result);
-    const usage = usageOf(r, req.model);
+    const usage = usageOf(r, req.model, this.warn);
     const base = { usage, denied, ...(r.session_id ? { sessionId: r.session_id } : {}), ...(r.num_turns !== undefined ? { turns: r.num_turns } : {}) };
     if (r.subtype === 'success' && !r.is_error) return { ok: true, text: r.result ?? '', ...base };
     const error = r.subtype === 'error_max_turns' ? 'max-turns' : r.subtype === 'error_max_budget_usd' ? 'budget' : 'execution';

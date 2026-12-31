@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, Settings, agentToolRows, stepAt, totp } from '../src/index.js';
 
 const PROFILE = (policyMore = '') => `apiVersion: dop.hypersurgery.dev/v1alpha1
@@ -68,8 +68,8 @@ spec:
 function world(policyMore = '') {
   const dir = mkdtempSync(join(tmpdir(), 'dop-tool-direct-'));
   writeFileSync(join(dir, 'all.yaml'), PROFILE(policyMore));
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   let op: Operator | undefined;
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: (c) => op?.reload(c) });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);

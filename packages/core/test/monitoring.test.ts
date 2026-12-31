@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ChatService, MonitoringService, ScriptedModel, alertFinding, blockedAddress, exprOfGenerator, limitsProblem, nodeHttp, parseAlerts, provider, relatedQueries, splitFields, timeOf,
   type AgentRequest, type MonConnection, type MonLogin,
@@ -80,7 +80,7 @@ const agentSpec = (cat: ReturnType<typeof catalogue>) => (cat.find('Agent', 'ask
 
 function service(o: { logins?: Record<string, MonLogin & { provider?: MonConnection['provider'] }>; now?: () => number } = {}) {
   const logins = o.logins ?? { prom: { url: base, provider: 'prometheus' } };
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const cat = catalogue();
   const m = new MonitoringService({
     store, workspace: 'acme', catalogue: () => cat, redact: makeRedactor(), ...(o.now ? { now: o.now } : {}),
@@ -203,7 +203,7 @@ describe('agents and evidence', () => {
     // a server that names other connections gives nothing
     const narrow = catalogue(SERVER('  monitoring: { connections: [other] }\n'));
     expect(narrow.ok).toBe(true);
-    const narrowed = new MonitoringService({ store: new SqliteStateStore(':memory:'), workspace: 'acme', catalogue: () => narrow, redact: makeRedactor(), source: { list: () => [{ name: 'prom', provider: 'prometheus', url: base }], login: () => ({ url: base }) } });
+    const narrowed = new MonitoringService({ store: memState(), workspace: 'acme', catalogue: () => narrow, redact: makeRedactor(), source: { list: () => [{ name: 'prom', provider: 'prometheus', url: base }], login: () => ({ url: base }) } });
     expect(narrowed.tools(agent)).toEqual([]);
     // a monitoring server takes no address or credential, and only reads
     expect(catalogue(SERVER().replace('  type: monitoring\n', '  type: monitoring\n  url: https://x.example\n')).invalid.flatMap((e) => e.errors).join()).toContain('takes no credential, address or image');

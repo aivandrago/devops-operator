@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSchedule, NightAction } from '@devops-operator/resources';
-import { SqliteStateStore, type PlanStep } from '@devops-operator/state';
+import { type PlanStep } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { OnCall, matchNightAction, nightActionProblems, type OnSignal } from '../src/index.js';
 
 const MIN = 60_000;
@@ -18,7 +19,7 @@ const NOON = Date.parse('2027-01-13T11:00:00Z');
 function world(o: { at?: number; schedule?: AgentSchedule; nightActions?: NightAction[]; sendOk?: boolean } = {}) {
   let t = o.at ?? NIGHT;
   const now = () => t;
-  const store = new SqliteStateStore(':memory:', { now });
+  const store = memState({ now });
   let signals: OnSignal[] = [];
   const sent: { channel: string; to: string; text: string }[] = [];
   const incidents: OnSignal[] = [];

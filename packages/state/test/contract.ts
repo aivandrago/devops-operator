@@ -1,5 +1,5 @@
 /**
- * The StateStore contract: every implementation (SQLite now, PostgreSQL later) must pass these.
+ * The StateStore contract: every implementation (the embedded store, the store cluster) must pass these.
  * `make` gets a fake clock; the store must read time only from it.
  */
 import { describe, expect, it } from 'vitest';
@@ -209,6 +209,52 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(lines).toHaveLength(6);
       expect(JSON.parse(lines[5]!)).toMatchObject({ seq: 6, actor: 'ui', task: null });
     });
+
+    it('auditAt: the rows of these seqs in one read, oldest first, once each; seqs the chain lacks are left out', () => {
+      const { s } = fresh();
+      for (let i = 0; i < 2600; i++) s.audit({ ...(i % 4 ? {} : { task: 'PLAT-1' }), actor: 'core', kind: 'k', data: { i } });
+      const all = s.auditRows(1, 3000);
+      const want = [1, 5, 9, 1201, 2599, 2600];
+      expect(s.auditAt!([2600, 9, 1, 5, 5, 1201, 2599, 2601, 0]).map((r) => r.seq)).toEqual(want);
+      expect(s.auditAt!(want)).toEqual(want.map((x) => all[x - 1]));
+      expect(s.auditAt!([])).toEqual([]);
+    }, 30_000); // 2,600 synced writes: 2.5 s on three replicas alone, more beside other test files
+
+    it('auditOf read again after new rows: the same rows as the chain says, by kind, task and time, a clock that stepped back too', () => {
+      const { s, clock } = fresh();
+      const want = (kinds: string[], o: { sinceMs?: number; task?: string } = {}) => s.auditRows(1, 10_000)
+        .filter((r) => kinds.includes(r.kind) && r.at >= (o.sinceMs ?? 0) && (!o.task || r.task === o.task)).map((r) => r.seq);
+      const of = (kinds: string[], o: { sinceMs?: number; task?: string } = {}) => s.auditOf(kinds, o).map((r) => r.seq);
+      const t0 = clock.t;
+      const write = (n: number) => { for (let i = 0; i < n; i++) { clock.t += 1000; s.audit({ ...(i % 3 ? { task: `T-${i % 2}` } : {}), actor: 'core', kind: ['a', 'b', 'c'][i % 3]!, data: { i } }); } };
+      const calls: [string[], { sinceMs?: number; task?: string }][] = [[['a'], {}], [['a', 'b'], {}], [['b'], { task: 'T-1' }], [['a', 'c'], { task: 'T-0' }], [['c'], { sinceMs: t0 + 5000 }], [['zz'], {}]];
+      write(30);
+      for (const [k, o] of calls) expect(of(k, o), JSON.stringify([k, o])).toEqual(want(k, o));
+      write(30);
+      // the clock steps back: rows newer by seq, older by time (sinceMs filters on the time, not the order)
+      clock.t -= 50_000;
+      write(9);
+      for (const [k, o] of calls) expect(of(k, o), JSON.stringify([k, o])).toEqual(want(k, o));
+      expect(of(['a'], { sinceMs: t0 + 20_000 })).toEqual(want(['a'], { sinceMs: t0 + 20_000 }));
+    });
+
+    it('the newest session and work log seqs, and the heads after a seq, follow every append', () => {
+      const { s } = fresh();
+      withTask(s);
+      expect(s.sessionHeads(s.lastSessionSeq())).toEqual([]);
+      const w = s.addWork({ workspace: 'acme', key: 'k', title: 't', links: [], status: 'running', createdBy: 'bot' } as never).item.id;
+      for (let i = 0; i < 3; i++) {
+        const before = s.lastSessionSeq(), logBefore = s.lastWorkLogSeq();
+        expect(s.sessionHeads(before)).toEqual([]);
+        expect(s.workLogHeads(logBefore)).toEqual([]);
+        const e = s.appendSession({ task: 'PLAT-1', workspace: 'acme', kind: 'out', step: 's1', stream: 'stdout', text: `line ${i}` });
+        const l = s.appendWorkLog(w, [{ at: 1, stream: 'stdout', text: `log ${i}` }], { lines: 100, bytes: 100_000 });
+        expect(s.lastSessionSeq()).toBe(e.seq);
+        expect(s.sessionHeads(before)).toEqual([{ task: 'PLAT-1', seq: e.seq }]);
+        expect(s.lastWorkLogSeq()).toBe(l.last);
+        expect(s.workLogHeads(logBefore)).toEqual([{ item: w, seq: l.last }]);
+      }
+    });
   });
 
   describe(`${name}: quota, tags, checkpoints, sweep`, () => {
@@ -235,6 +281,12 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       expect(s.spent('A').task).toBeCloseTo(0.85);
       expect(s.spent().day).toBeCloseTo(0.1);
       expect(() => s.addSpend('A', -1)).toThrow(StateError);
+      // a day gone by (a correction): its task total grows, today does not
+      const yesterday = new Date(clock.t - DAY).toISOString().slice(0, 10);
+      s.addSpend('A', 2, yesterday);
+      expect(s.spent('A').task).toBeCloseTo(2.85);
+      expect(s.spent().day).toBeCloseTo(0.1);
+      expect(() => s.addSpend('A', 1, '2026-1-1')).toThrow(StateError);
     });
 
     it('watches: due order, backoff, one ending only, filters', () => {
@@ -346,6 +398,35 @@ export function stateStoreContract(name: string, make: (clock: Clock) => StateSt
       clock.t += 1001;
       expect(s.sweep()).toBe(2);
       expect(s.getCheckpoint('A')).toBeUndefined();
+    });
+  });
+
+  describe(`${name}: clusters of the DOP Cluster Agent`, () => {
+    it('a cluster is written by id with its audit row in the same write; listed oldest first, per workspace', () => {
+      const { s, clock } = fresh();
+      s.putCluster('acme', { id: 'c_b', name: 'stage', created: 20, record: '{"name":"stage"}' }, { actor: 'anna', kind: 'cluster.code', data: { cluster: 'stage' } });
+      s.putCluster('acme', { id: 'c_a', name: 'prod', created: 10, record: '{"name":"prod"}' });
+      s.putCluster('other', { id: 'c_c', name: 'prod', created: 5, record: '{}' });
+      clock.t += 1000;
+      s.putCluster('acme', { id: 'c_b', name: 'stage', created: 99, record: '{"name":"stage","removed":1}' }, { actor: 'anna', kind: 'cluster.removed', data: { cluster: 'stage' } });
+      expect(s.listClusters('acme').map((c) => [c.id, c.created, c.record])).toEqual([['c_a', 10, '{"name":"prod"}'], ['c_b', 20, '{"name":"stage","removed":1}']]);
+      expect(s.listClusters('acme')[1]!.updated).toBe(clock.t);
+      expect(s.auditRows().map((r) => r.kind)).toEqual(['cluster.code', 'cluster.removed']);
+      expect(s.verifyAudit().ok).toBe(true);
+    });
+
+    it('pictures by name; the import is one write, only into a workspace with no cluster', () => {
+      const { s } = fresh();
+      expect(s.getClusterPicture('acme', 'prod')).toBeUndefined();
+      s.putClusterPicture('acme', 'prod', '{"events":[]}');
+      s.putClusterPicture('acme', 'prod', '{"events":[1]}');
+      expect(s.getClusterPicture('acme', 'prod')).toBe('{"events":[1]}');
+      const audit = { actor: 'core', kind: 'cluster.imported', data: { clusters: 1 } };
+      expect(s.importClusters('acme', [{ id: 'c_1', name: 'prod', created: 1, record: '{"name":"prod"}' }], [{ name: 'prod', picture: '{"events":[2]}' }], audit)).toBe('imported');
+      expect(s.importClusters('acme', [{ id: 'c_2', name: 'other', created: 2, record: '{}' }], [], audit)).toBe('had');
+      expect(s.listClusters('acme').map((c) => c.name)).toEqual(['prod']);
+      expect(s.getClusterPicture('acme', 'prod')).toBe('{"events":[2]}');
+      expect(s.auditRows().map((r) => r.kind)).toEqual(['cluster.imported']);
     });
   });
 }

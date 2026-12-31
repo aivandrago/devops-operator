@@ -29,7 +29,7 @@ export const ARBITER_AGENT = 'knowledge-arbiter';
 /** It counts as "2 of 3 agree" only this surely. */
 export const ARBITER_MIN = 0.75;
 /** At most this much for one run over all that wait. */
-export const ARBITER_RUN_USD = 0.2;
+export const ARBITER_RUN_USD = 0.6;
 const PER_CALL = 4;
 const DAY = 86_400_000;
 

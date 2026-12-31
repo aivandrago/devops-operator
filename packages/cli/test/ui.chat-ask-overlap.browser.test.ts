@@ -156,6 +156,8 @@ describe.skipIf(!PW)('the chat column with dop\'s questions and a conversation i
   /** The checks of one place: no overlap, the order by time, the card whole; at the bottom the answer is on screen. */
   const check = async (page: Page, panel: string, where: string) => {
     await page.waitForSelector(`${panel} [data-chat-notes] [data-asked="PLAT-7"]`);
+    // dop drafts the answers by itself when the card shows: measured once its draft (or why not) is in
+    await page.waitForSelector(`${panel} [data-asked="PLAT-7"] [data-asked-cost], ${panel} [data-asked="PLAT-7"] [data-asked-error]`);
     await page.waitForFunction((sel) => document.querySelectorAll(`${sel} [data-msg]`).length >= 10, panel);
     await page.waitForTimeout(300);
     const l = await layout(page, panel);
@@ -166,11 +168,16 @@ describe.skipIf(!PW)('the chat column with dop\'s questions and a conversation i
     expect(l.cardScrolls, `${where}: the card has no scroll of its own`).toBe(false);
     expect(l.composer, `${where}: the composer`).toBe('ok');
     // the card in view: the answer box and its button are visible and on top
+    // (with dop's draft in, each open question has its line under its box: the card is taller than one screen of the
+    // column, so the last box and the button are each brought into view and found on top)
+    await page.locator(`${panel} [data-asked-answer]`).last().scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    const t = await layout(page, panel);
     await page.locator(`${panel} [data-asked-send]`).scrollIntoViewIfNeeded();
     await page.waitForTimeout(200);
     const v = await layout(page, panel);
-    expect([v.textarea, v.send], where).toEqual(['ok', 'ok']);
-    expect(v.overlaps, where).toEqual([]);
+    expect([t.textarea, v.send], where).toEqual(['ok', 'ok']);
+    expect([...t.overlaps, ...v.overlaps], where).toEqual([]);
     for (const q of QUESTIONS) expect(await page.textContent(`${panel} [data-asked="PLAT-7"]`)).toContain(q);
     return l;
   };
@@ -198,7 +205,7 @@ describe.skipIf(!PW)('the chat column with dop\'s questions and a conversation i
   it('Inbox → Jobs at 1440×900, day and dusk: the card between the messages, nothing overlaps, the sticky bar', async () => {
     for (const theme of ['dark', 'light']) {
       const page = await fresh(1440, 900, theme);
-      await page.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+      await page.goto(`${w.url}/#inbox/tasks/PLAT-7`);
       await page.waitForSelector('[data-job-detail="PLAT-7"] [data-job-asked]');
       // as it opens: at the bottom, the latest messages (the shot comes first, so a failing run still shows it)
       await tenMessages(page, '[data-chatpanel]');
@@ -223,7 +230,7 @@ describe.skipIf(!PW)('the chat column with dop\'s questions and a conversation i
 
   it('a phone at 390×844: the sheet, nothing overlaps, the answer is reachable, and answering works', async () => {
     const page = await fresh(390, 844);
-    await page.goto(`${w.url}/#inbox/jobs/PLAT-7`);
+    await page.goto(`${w.url}/#inbox/tasks/PLAT-7`);
     await page.waitForSelector('[data-job-detail="PLAT-7"]');
     await page.click('[data-chat-sheet]');
     const panel = '[data-chatpanel].open';

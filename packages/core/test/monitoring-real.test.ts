@@ -3,7 +3,7 @@
  * that scrapes itself; skipped otherwise.
  */
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { MonitoringService, provider } from '../src/index.js';
 import { makeRedactor } from '../src/redact.js';
 import { loadCatalogue } from '@devops-operator/resources';
@@ -13,7 +13,7 @@ const URL_ = process.env.DOP_PROMETHEUS_URL;
 
 describe.runIf(!!URL_)('a real Prometheus', () => {
   const cat = loadCatalogue(join(import.meta.dirname, '../../../examples/agents'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const m = new MonitoringService({ store, workspace: 'acme', catalogue: () => cat, redact: makeRedactor(), source: { list: () => [{ name: 'prom', provider: 'prometheus', url: URL_! }], login: () => ({ url: URL_!, maxRange: '1d' }) } });
 
   it('the connection test, an instant query, a range, a bad query, and before/after evidence of its own series', async () => {

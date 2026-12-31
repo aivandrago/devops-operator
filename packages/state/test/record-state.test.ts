@@ -1,13 +1,12 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdtempSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RecordProfile, RecordStateStore, SqliteStateStore, backupGate, storeAway, exportRows, openProfileState, rowsDigest, type KurwaStore, type StateStore } from '../src/index.js';
-import { openSqlite } from '../src/sqlite-load.js';
-import { stateStoreContract, type Clock } from './contract.js';
+import { RecordProfile, RecordStateStore, backupGate, storeAway, openProfileState, type KurwaStore, type StateStore } from '../src/index.js';
+import { stateStoreContract } from './contract.js';
 
-// The record mode (ADR 0001 §2.3): the StateStore contract and the SQLite store's own cases on the record, on the
+// The record mode (ADR 0001 §2.3): the StateStore contract and the record's own cases, on the
 // embedded store (DOP_KURWA_ADDON) and on a real cluster of three kurwa-server processes (DOP_TEST_KURWA_SERVER).
 const ADDON = process.env.DOP_KURWA_ADDON;
 const BIN = process.env.DOP_TEST_KURWA_SERVER;
@@ -164,7 +163,7 @@ describe.skipIf(!ON_CLUSTER)('record on the cluster: the whole cluster stalls (e
   }, 90_000);
 });
 
-// ---------------------------------------------------------------- the SQLite store's own cases, on the record
+// ---------------------------------------------------------------- the record's own cases
 describe.skipIf(!ADDON)('record specifics (embedded store)', () => {
   const open = (dir: string, more: Record<string, string> = {}, now?: () => number) => openProfileState(dir, 'acme', { env: embedded(more), ...(now ? { now } : {}), ...quiet }) as RecordStateStore;
 
@@ -244,6 +243,56 @@ describe.skipIf(!ADDON)('record specifics (embedded store)', () => {
     s.close();
   });
 
+  it('the writer\'s copies (audit by kind, poller rings, newest seqs): what the store holds, also after a lapse, a write behind its back and a reload', () => {
+    const s = open(tmp());
+    const p = s.profile as RecordProfile & { leaseHeld(): boolean };
+    const held = p.leaseHeld.bind(p);
+    // the same call read from the store itself (as a writer without its lease, or a reader, reads it)
+    const fromStore = <T>(f: () => T): T => { p.leaseHeld = () => false; try { return f(); } finally { p.leaseHeld = held; } };
+    const same = <T>(f: () => T) => expect(f()).toEqual(fromStore(f));
+    s.upsertTask({ key: 'T-1', workspace: 'acme', title: 't', state: 'New' });
+    const checks = () => {
+      same(() => s.auditOf(['a']));
+      same(() => s.auditOf(['a', 'b']));
+      same(() => s.auditOf(['b'], { task: 'T-1' }));
+      same(() => s.pollerRuns('c1'));
+      same(() => s.lastSessionSeq());
+      same(() => s.sessionHeads(0));
+    };
+    for (let i = 0; i < 6; i++) { s.audit({ actor: 'x', kind: i % 2 ? 'a' : 'b', ...(i % 3 ? { task: 'T-1' } : {}), data: { i } }); s.addPollerRun({ component: 'c1', ok: true, read: i }); }
+    s.appendSession({ task: 'T-1', workspace: 'acme', kind: 'out', step: 's', stream: 'stdout', text: 'x' });
+    checks();
+    // read through the copies, so no round trip: the same answers after more writes of this writer
+    const kv = s.profile.kv;
+    const trips = () => (kv as { roundTrips?: number }).roundTrips;
+    const calls = trips() ?? 0;
+    s.auditOf(['a']); s.auditOf(['b'], { task: 'T-1' }); s.pollerRuns('c1'); s.sessionHeads(s.lastSessionSeq());
+    if (trips() !== undefined) expect(trips()! - calls).toBe(0);
+    for (let i = 0; i < 3; i++) { s.audit({ actor: 'x', kind: 'a', task: 'T-1', data: { more: i } }); s.addPollerRun({ component: 'c1', ok: false, error: 'e', read: 0 }); }
+    checks();
+    // the lease lapsed and another writer wrote meanwhile (straight into the store): this one reads the store, not its copies
+    p.leaseHeld = () => false;
+    const at = s.auditRows(1, 1000).at(-1)!;
+    const ta = s.profile.rows.t('audit');
+    const n = ta.normalize({ seq: at.seq + 1, at: at.at + 1, task: null, actor: 'other', kind: 'a', data: '{"other":true}', prev: at.hash, hash: 'f'.repeat(64) }, { fill: true });
+    kv.txn!([{ put: ta.coll, record: { id: at.seq + 1, body: n.body, fields: n.fields } }]);
+    expect(s.auditOf(['a']).some((r) => (r.data as { other?: boolean }).other)).toBe(true);
+    // the lease taken again: the record is read again (a new epoch), and the copies with it
+    p.leaseHeld = held;
+    s.profile.rows.open();
+    expect(s.auditOf(['a']).some((r) => (r.data as { other?: boolean }).other)).toBe(true);
+    checks();
+    // a table changed by anything but this writer's own commits (a failed condition reloads it): the copy is dropped
+    const runs = s.pollerRuns('c1');
+    const pr = s.profile.rows.t('poller_run');
+    const ids = pr.rangeIds('component', { prefix: ['c1'] });
+    kv.txn!([{ delete: pr.coll, id: ids[0]! }]);
+    pr.gen++;
+    expect(s.pollerRuns('c1')).toHaveLength(runs.length - 1);
+    checks();
+    s.close();
+  });
+
   it('a second process beside the writer reads a picture and writes nothing', () => {
     const dir = tmp();
     const w = open(dir);
@@ -257,7 +306,7 @@ describe.skipIf(!ADDON)('record specifics (embedded store)', () => {
   });
 
   it('refuses to start without a backup unless accepted; the gate reads lastOk', () => {
-    expect(() => openProfileState(tmp(), 'acme', { env: embedded({ DOP_STORE_RECORD_NO_BACKUP: '' }), ...quiet })).toThrow(/no backup of its own/);
+    expect(() => openProfileState(tmp(), 'acme', { env: embedded({ DOP_STORE_RECORD_NO_BACKUP: '' }), ...quiet })).toThrow(/set DOP_BACKUP_DIR to a folder/);
     const now = 10 * 3_600_000;
     expect(backupGate({ lastBackup: { ok: true, at: now - 30 * 60_000, target: 'x' } }, {}, now)).toMatchObject({ ok: true, lastOkAt: now - 30 * 60_000 });
     expect(backupGate({ lastBackup: { ok: false, at: now - 60_000, lastOkAt: now - 90 * 60_000 } }, {}, now)).toMatchObject({ ok: true, lastOkAt: now - 90 * 60_000 });
@@ -332,107 +381,3 @@ describe.skipIf(!ADDON)('record specifics (embedded store)', () => {
     s.close();
   });
 });
-
-// ---------------------------------------------------------------- the record is the rows layout: export-sqlite gives SQLite's file
-/** Many writes of every area, at fixed times: the same calls on SQLite and on the record must leave the same rows. */
-export function scenario(s: StateStore, clock: Clock, tag: string): void {
-  const step = () => { clock.t += 1000; };
-  s.markSeen('jira', `${tag}:c1`, 50_000); step();
-  s.markPosted(`${tag}:post`); step();
-  s.upsertTask({ key: `${tag}-1`, workspace: 'acme', title: 'resize', state: 'Planned', requester: 'anna', pins: { a: '1' } }); step();
-  s.upsertTask({ key: `${tag}-2`, workspace: 'acme', title: 'other', state: 'New' }); step();
-  s.setTaskState(`${tag}-1`, 'Executing'); step();
-  s.taskTimeMove(`${tag}-1`, 'Planned', 'Executing'); step();
-  s.setTaskEstimate(`${tag}-1`, { minutes: 5 } as never, 'db'); step();
-  const p = s.addPlan(`${tag}-1`, [{ id: 's1', tier: 'W0', title: 'a' } as never, { id: 's2', tier: 'W1', title: 'b' } as never]); step();
-  s.setStep({ task: `${tag}-1`, step: 's1', planVersion: p.version, tier: 'W0', state: 'done', result: { ok: 1 } }); step();
-  s.approve({ task: `${tag}-1`, step: 's2', planVersion: p.version, decision: 'approved', by: 'ben', comment: 'go' }); step();
-  const c = s.claimStep(`${tag}-1/s2`, 'w1', 60_000); step();
-  s.completeStep(`${tag}-1/s2`, 'w1', c.fence, true, { pr: 1 }); step();
-  s.addDeny(`${tag}:deny`, 'no'); step();
-  for (let i = 0; i < 3; i++) { s.audit({ actor: 'core', kind: 'k', task: `${tag}-1`, data: { i, f: 1.5 } }); step(); }
-  s.takeQuota(`${tag}:q`, 1, 10, 0.5); step();
-  s.tagTask(`${tag}-1`, 'db'); step();
-  s.setCheckpoint(`${tag}-1`, '/x', 'h', 10_000); step();
-  s.addSpend(`${tag}-1`, 0.1); s.addSpend(`${tag}-1`, 0.2); step();
-  const w = s.addWatch({ task: `${tag}-1`, kind: 'http', spec: { u: 1 }, deadline: clock.t + 100_000 }); step();
-  s.updateWatch(w.id, { attempt: true, result: { r: 1 } }); step();
-  const l = s.addLease({ task: `${tag}-1`, workspace: 'acme', credential: 'c', type: 'pg', expires: clock.t + 5000 }); step();
-  s.endLease(l.id, 'revoked', 'n'); step();
-  const ask = s.addAsk({ workspace: 'acme', channel: 'C1', thread: `${tag}t`, ts: '1', user: 'u', groups: ['g'], text: 'hi' }).ask; step();
-  s.addAsk({ workspace: 'acme', channel: 'C1', thread: `${tag}t`, ts: '2', user: 'u', groups: ['g'], text: 'hi again' }); step();
-  s.setAskDraft(ask.id, { text: 'd' } as never); step();
-  const f = s.upsertFinding({ workspace: 'acme', key: `${tag}:f`, kind: 'alert', title: 'f', figure: 3, data: { a: 1 }, proposal: 'p', hours: 2.5 }).finding; step();
-  s.upsertFinding({ workspace: 'acme', key: `${tag}:f`, kind: 'alert', title: 'f2', figure: 4, data: { a: 2 }, proposal: 'p', hours: null }); step();
-  s.dismissFinding(f.id, 'anna'); step();
-  s.muteFinding({ workspace: 'acme', key: `${tag}:m`, reason: 'r', by: 'b', at: clock.t, until: null, mode: 'forever' } as never); step();
-  s.setFindingLink('acme', `${tag}:f`, 'b', { ticket: 'T-1', state: 'open' } as never); step();
-  const m = s.addChatMessage({ workspace: 'acme', chat: `${tag}c`, by: 'anna', role: 'person', text: 'q', data: { x: 1 } }); step();
-  s.setChatContext('acme', `${tag}c`, 'anna', `task:${tag}-1`); s.markChatSeen('acme', `${tag}c`, m.id); step();
-  s.setChatTags('acme', `${tag}c`, { text: ['a'] }); step();
-  s.putMachineReport({ workspace: 'acme', source: 'skt', node: 'n1', report: { a: 1 }, improvement: 0.25, events: [{ at: clock.t, reason: 'r', message: 'm' }, { at: clock.t, reason: 'r', message: 'm' }] }); step();
-  const d = s.addDecision({ workspace: 'acme', once: `${tag}d`, title: 't', question: 'q', options: [{ id: 'a', label: 'A' }], allowText: true, urgency: 'normal', answerers: ['anna'], createdBy: 'bot', tags: ['x'] } as never).decision; step();
-  s.answerDecision(d.id, { by: 'anna', option: 'a' }); step();
-  s.answerDecision(d.id, { by: 'anna', text: 'changed' }, { change: true }); step();
-  const wi = s.addWork({ workspace: 'acme', key: `${tag}w`, title: 'w', links: [{ kind: 'pr', url: 'u', label: 'l' }], status: 'running', createdBy: 'bot', progress: 'p' } as never).item; step();
-  s.updateWork(wi.id, { by: 'bot', status: 'done', progress: 'fin' } as never); step();
-  s.appendWorkLog(wi.id, [{ at: clock.t, stream: 'out', text: 'line 1' }, { at: clock.t, stream: 'err', text: 'line 2' }, { at: clock.t, stream: 'out', text: 'line 3' }] as never, { lines: 2, bytes: 1_000_000 }); step();
-  s.addWorkMessage(wi.id, 'anna', 'hello'); step();
-  const o = s.addOutbox({ workspace: 'acme', once: `${tag}o`, target: 'jira', where: { via: 'comment', source: 'j', label: 'L' }, kind: 'summary', task: `${tag}-1`, facts: { a: 1 }, text: 'x', lang: 'en', source: 'template', author: 'r' } as never).draft; step();
-  s.claimOutbox(o.id); s.settleOutbox(o.id, { status: 'sent', by: 'a', text: 'x' }); step();
-  for (let i = 0; i < 4; i++) { s.appendSession({ task: `${tag}-1`, workspace: 'acme', kind: i === 0 ? 'step' : 'out', step: 's1', text: 'x'.repeat(40), ...(i === 0 ? { data: { phase: 'start', agent: 'claude' } } : { stream: 'stdout' }) } as never, { maxBytes: 100 }); step(); }
-  s.endSession(`${tag}-1`, 'ok'); step();
-  for (let i = 0; i < 3; i++) { s.addPollerRun({ component: `${tag}:jira`, ok: i !== 1, ms: 12.4, read: 3, byCode: 1, ...(i === 1 ? { error: 'x' } : {}) } as never); step(); }
-  s.reopenPlanStep(`${tag}-1/s2`); step();
-  s.withdrawApproval(`${tag}-1`, 's2', p.version); step();
-  s.removeDeny(`${tag}:deny`); step();
-  clock.t += 200_000;
-  s.sweep();
-}
-
-describe.skipIf(!ADDON)('the record is the rows layout of the double write', () => {
-  it('the copy of the double write is read as the record; writes on both leave the same rows; export-sqlite gives them back', async () => {
-    const dir = tmp();
-    const clock = { t: 1_700_000_000_000 };
-    // 1. SQLite with the parts rows of the double write: the copy in <profile>/kurwa
-    const dual = new SqliteStateStore(join(dir, 'acme', 'state.db'), { env: { DOP_STORE: 'kurwa-dual', DOP_STORE_DUAL: 'rows', DOP_KURWA_ADDON: ADDON! }, now: () => clock.t, ...quiet });
-    scenario(dual, clock, 'A');
-    dual.close();
-    // a plain copy of the file goes on with SQLite alone (the double write off: its triggers removed)
-    const sqlDir = tmp();
-    cpSync(join(dir, 'acme', 'state.db'), join(sqlDir, 'state.db'));
-    const before = rowsDigest(openSqlite(join(dir, 'acme', 'state.db')));
-    // 2. the record mode reads that copy
-    const clock2 = { t: clock.t };
-    const rec = openProfileState(dir, 'acme', { env: embedded(), now: () => clock2.t, ...quiet }) as RecordStateStore;
-    const sql = new SqliteStateStore(join(sqlDir, 'state.db'), { env: {}, now: () => clock2.t });
-    for (const [a, b] of [[rec, sql]] as const) {
-      expect(a.listTasks({ workspace: 'acme' })).toEqual(b.listTasks({ workspace: 'acme' }));
-      expect(a.auditTail(10)).toEqual(b.auditTail(10));
-      expect(a.verifyAudit()).toEqual(b.verifyAudit());
-      expect(a.listFindings({ workspace: 'acme' })).toEqual(b.listFindings({ workspace: 'acme' }));
-      expect(a.sessionEvents('A-1')).toEqual(b.sessionEvents('A-1'));
-      expect(a.workLog(1)).toEqual(b.workLog(1));
-      expect(a.pollerRuns('A:jira')).toEqual(b.pollerRuns('A:jira'));
-      expect(a.spent('A-1')).toEqual(b.spent('A-1'));
-    }
-    const kv = rec.profile.kv as KurwaStore;
-    const out1 = join(tmp(), 'export1.db');
-    await exportRows(kv, 'row', out1);
-    expect(rowsDigest(openSqlite(out1))).toEqual(before);
-    // 3. the same calls on both
-    scenario(rec, clock2, 'B');
-    rec.close();
-    const clockS = { t: clock.t };
-    const sql2 = new SqliteStateStore(join(sqlDir, 'state.db'), { env: {}, now: () => clockS.t });
-    scenario(sql2, clockS, 'B');
-    sql2.close();
-    sql.close();
-    const recAgain = RecordProfile.open(join(dir, 'acme'), embedded(), { readOnly: true });
-    const out2 = join(tmp(), 'export2.db');
-    await exportRows(recAgain.kv, 'row', out2);
-    recAgain.release();
-    expect(rowsDigest(openSqlite(out2))).toEqual(rowsDigest(openSqlite(join(sqlDir, 'state.db'))));
-  }, 60_000);
-});
-

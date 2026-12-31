@@ -1,7 +1,7 @@
 /**
  * Settings → Operators (SPEC §5.11.2): one switch per `Source` and per `Intake` of a workspace.
  *
- * - Every switch is a new version in config.db with who, when and why; the folder's YAML is never written.
+ * - Every switch is a new version in the store with who, when and why; the folder's YAML is never written.
  * - Off narrows access and needs nobody else. On is a normal save when this exact connection was on before;
  *   a connection that was never on is W1: it is proposed and counts when a second person approves it.
  * - The catalogue in force is rebuilt after every change, and tasks that waited for a source continue.
@@ -19,10 +19,10 @@ export interface SettingsOptions {
   config: ConfigStoreApi;
   store: StateStore;
   workspace: string;
-  /** The resource folder with these config.db versions laid over it. */
+  /** The resource folder with these stored versions laid over it. */
   load: (overrides: Override[], opts?: { folder?: boolean }) => Catalogue;
   /**
-   * Import the folder into an empty config.db once (SPEC §5.10.6): from then on config.db is the source of truth and
+   * Import the folder into an empty config once (SPEC §5.10.6): from then on the store is the source of truth and
    * the folder only holds the files resources point at. Without it the folder stays the base layer.
    */
   importFolder?: { from: string };
@@ -43,7 +43,7 @@ export interface ResourceRow {
   kind: string;
   name: string;
   workspace: string | null;
-  /** The folder file, or "config.db (vN)" when a saved version is in force. */
+  /** The folder file, or "store (vN)" when a saved version is in force. */
   origin: string;
   status: string;
   errors: string[];
@@ -97,7 +97,7 @@ export interface OperatorSwitch {
   tools: string[];
   /** Tasks that wait for it to be on again. */
   waiting: string[];
-  /** The config.db version in force, when it was switched here (absent: as in the folder). */
+  /** The stored version in force, when it was switched here (absent: as in the folder). */
   changed?: { version: number; by: string; at: number; why: string };
   /** A W1 proposal to turn it on, waiting for a second person. */
   pending?: { id: number; by: string; at: number; why: string };
@@ -135,7 +135,7 @@ export class Settings {
     this.cat = this.load(this.overrides());
   }
 
-  /** True once the folder was imported: config.db alone says what is in force. */
+  /** True once the folder was imported: the store alone says what is in force. */
   get storeMode(): boolean { return this.o.config.meta('imported') !== undefined; }
 
   private load(overrides: Override[]): Catalogue {
@@ -143,7 +143,7 @@ export class Settings {
   }
 
   /**
-   * Import the folder: every resource the store has no version of yet becomes v1, then config.db is the source of
+   * Import the folder: every resource the store has no version of yet becomes v1, then the store is the source of
    * truth. Also for a store that only had switches before (`config import`).
    */
   importFolder(from: string): number {
@@ -208,13 +208,13 @@ export class Settings {
     return { version: v.version };
   }
 
-  /** The catalogue in force: the folder with config.db's running versions over it. */
+  /** The catalogue in force: the folder with the store's running versions over it. */
   get catalogue(): Catalogue { return this.cat; }
 
   private overrides(extra?: ConfigVersion | ConfigVersion[]): Override[] {
     const more = extra === undefined ? [] : Array.isArray(extra) ? extra : [extra];
     const rows = this.o.config.running().filter((r) => !more.some((x) => r.kind === x.kind && r.workspace === x.workspace && r.name === x.name));
-    return [...rows, ...more].map((r) => ({ kind: r.kind, workspace: r.workspace || undefined, name: r.name, doc: r.doc, label: `config.db (v${r.version})`, ...(r.file ? { file: r.file } : {}) }));
+    return [...rows, ...more].map((r) => ({ kind: r.kind, workspace: r.workspace || undefined, name: r.name, doc: r.doc, label: `store (v${r.version})`, ...(r.file ? { file: r.file } : {}) }));
   }
 
   private entry(kind: OperatorKind, name: string): Entry {

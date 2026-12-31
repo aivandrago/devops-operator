@@ -11,7 +11,8 @@
 | Linear | `packages/core/test/linear-contract.test.ts` | the GraphQL schema still has our fields and filters, a client-chosen comment id is taken once, label rights |
 | GitHub App | `packages/core/test/github-app-contract.test.ts` | the App JWT is accepted, a token for named repositories only, the token is revoked |
 
-Run the contract tests with the rest: `npm test`.
+Run the contract tests with the rest: `npm test`. The first run fetches the store module the tests run on
+(`hack/store-module.json`, its checksum checked) into `node_modules`; `DOP_KURWA_ADDON` names another one.
 
 ## Before every run
 
@@ -32,7 +33,7 @@ perl -0pi -e 's/(metadata: \{ name: default \}\nspec:\n)/$1  autonomy: assisted\
 ```
 
 - Do the service's **Resources** step next, before any other command: the first command that opens the workspace
-  copies the folder into its `config.db`, and later edits of the folder no longer count.
+  copies the folder into its store, and later edits of the folder no longer count.
 - `--by tester` is who the audit records; use your own name.
 - Secrets are typed at a hidden prompt or piped. Never put them on the command line or in a file of the checkout.
 - Every script ends with **Cleanup**. Do it even when a step fails.
@@ -108,7 +109,7 @@ dop server serve --listen 127.0.0.1:18770 --no-auth --as tester --roles platform
 5. Stop `serve` (Ctrl-C), then:
 
 ```sh
-dop admin audit export "$IT/data/acme/state.db" | grep -E '"kind":"(slack.sorted|ask.replied)"'
+dop admin audit export "$IT/data/acme" | grep -E '"kind":"(slack.sorted|ask.replied)"'
 ```
 
 Expected: a `slack.sorted` line with `"messages":1` or more and `"byModel":0`, and one `ask.replied`.
@@ -184,7 +185,7 @@ dop server serve --listen 127.0.0.1:18770 --no-auth --as tester --roles platform
 6. Stop `serve`, then:
 
 ```sh
-dop admin audit export "$IT/data/acme/state.db" | grep -E '"kind":"(outbox.sent|outbox.failed|ticket.comment)"'
+dop admin audit export "$IT/data/acme" | grep -E '"kind":"(outbox.sent|outbox.failed|ticket.comment)"'
 ```
 
 Expected: one `outbox.sent`, no `outbox.failed`, and a `ticket.comment` with your text
@@ -243,7 +244,7 @@ Start `serve` as in the Jira script, then:
 3. Comment on the issue as yourself and wait a poll (`query Said`).
 4. Optional, as in the Jira script: when the task is Done, the issue moves to Done (`issueUpdate` with the team's
    state id).
-5. `dop admin audit export "$IT/data/acme/state.db" | grep -E '"kind":"(outbox.sent|outbox.failed|ticket.comment)"'`:
+5. `dop admin audit export "$IT/data/acme" | grep -E '"kind":"(outbox.sent|outbox.failed|ticket.comment)"'`:
    one `outbox.sent`, no `outbox.failed`, a `ticket.comment` with your text.
 
 **Cleanup.**
@@ -294,7 +295,7 @@ dop server serve --listen 127.0.0.1:18770 --no-auth --as tester --roles platform
 At start, `serve` test-mints every credential it can and revokes the token at once. Stop it after a minute, then:
 
 ```sh
-dop admin audit export "$IT/data/acme/state.db" | grep -E '"kind":"cred.probe"' | grep '"credential":"gh-app"'
+dop admin audit export "$IT/data/acme" | grep -E '"kind":"cred.probe"' | grep '"credential":"gh-app"'
 ```
 
 Expected: `"ok":true` and `"checked":"mint"`. Behind it: a listing token with `metadata: read`,

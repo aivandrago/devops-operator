@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { FindingFiler, LinearClient, commentId, linearFilter, linearTracker } from '../src/index.js';
 
 const res = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
@@ -87,7 +87,7 @@ describe('Linear intake', () => {
     expect(l.s.filed[2]!.labelIds).toBeUndefined();
 
     // the filer audits what happened to the labels with the ticket
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const fd = store.upsertFinding({ workspace: 'acme', kind: 'bottleneck', key: 'approval-wait', title: 'Approvals wait', figure: 3, data: {}, proposal: 'p', hours: 1 }).finding;
     const r = await new FindingFiler(store).file(fd, { filer: t.filer!({ labels: ['cost-review'] })!, source: 'linear:ops', draft: { summary: 's', description: 'd' }, actor: 'core', auto: true });
     expect(r).toMatchObject({ ok: true, ticket: 'ENG-14' });

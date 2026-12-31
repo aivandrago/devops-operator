@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, StateError } from '@devops-operator/state';
+import { StateError } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Operator, QuotaError, ScriptedModel, type Runner, type Script, type TriageAnswer } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -50,7 +51,7 @@ const script = (over: Partial<Script> = {}): Script => ({
 });
 
 function setup(opts: { autonomy?: 'auto' | 'assisted'; script?: Script } = {}) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const ran: string[][] = [];
   const runner: Runner = async (argv) => { ran.push(argv); return { code: 0, signal: null, stdout: 'Plan: 0 to add, 1 to change, 0 to destroy.', stderr: '', truncated: false, timedOut: false, ms: 5 }; };
   const model = new ScriptedModel(opts.script ?? script());

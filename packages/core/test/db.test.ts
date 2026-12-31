@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ChatService, DbService, MASK, ScriptedModel, maskTable, parseBatch, parseCsv, readCommand, readTables, sensitiveColumn, tableText, targetOf, writeCommand,
   type AgentRequest, type ClientResult, type ClientRun, type DbLogin,
@@ -27,14 +27,6 @@ apiVersion: dop.hypersurgery.dev/v1alpha1
 kind: Credential
 metadata: { name: orders-login, workspace: acme }
 spec: { type: db-login, source: { store: orders-login } }
----
-apiVersion: dop.hypersurgery.dev/v1alpha1
-kind: ToolServer
-metadata: { name: fixtures, workspace: acme }
-spec:
-  type: sqlite
-  db: { file: repo/data/app.db, production: false }
-  tools: [{ name: read, tier: R }]
 `;
 
 /** The examples with a postgres server granted to the chat agent, autonomy assisted, the host in the egress. */
@@ -47,7 +39,7 @@ function folder(edit: (d: string) => void = () => {}): string {
   const pol = join(dir, 'policy.yaml');
   writeFileSync(pol, readFileSync(pol, 'utf8').replace('  wip: 3\n', '  wip: 3\n  autonomy: assisted\n'));
   const ag = join(dir, 'agents/cluster-chat.yaml');
-  writeFileSync(ag, readFileSync(ag, 'utf8').replace('  limits:', '    - server: orders-db\n      allow: ["(read|write)"]\n    - server: fixtures\n      allow: [read]\n  limits:'));
+  writeFileSync(ag, readFileSync(ag, 'utf8').replace('  limits:', '    - server: orders-db\n      allow: ["(read|write)"]\n  limits:'));
   edit(dir);
   return dir;
 }
@@ -74,7 +66,7 @@ function fakePsql() {
 function world(o: { edit?: (d: string) => void; solo?: boolean; resolve?: string[] } = {}) {
   let cat: Catalogue = loadCatalogue(folder(o.edit));
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const psql = fakePsql();
   const db = new DbService({ store, workspace: 'acme', catalogue: () => cat, login: () => LOGIN, exec: psql.exec, resolve: async () => o.resolve ?? ['192.0.2.10'] });
   const agent = (cat.find('Agent', 'cluster-chat', 'acme')!.resource as { spec: never }).spec;
@@ -105,7 +97,6 @@ describe('database output', () => {
 describe('database commands', () => {
   const pg = targetOf({ type: 'postgres', db: { host: 'db.example.com', database: 'shop' }, tools: [{ name: 'read', tier: 'R' }] } as never);
   const my = targetOf({ type: 'mysql', db: { host: 'db.example.com', database: 'shop', tls: 'require' }, tools: [{ name: 'read', tier: 'R' }] } as never);
-  const lite = targetOf({ type: 'sqlite', db: { file: 'repo/app.db' }, tools: [{ name: 'read', tier: 'R' }] } as never);
 
   it('a read: read-only transaction, the read-only user, the password only in the environment, SQL as -c (no meta-commands)', () => {
     const r = readCommand(pg, LOGIN, ['SELECT 1', 'SELECT 2'], 'm-1');
@@ -119,8 +110,6 @@ describe('database commands', () => {
     expect(m.argv[1]).toBe('--no-defaults');
     expect(m.stdin).toBe('START TRANSACTION READ ONLY;\nSELECT 1\n;\nROLLBACK;\n');
     expect(m.env).toEqual({ MYSQL_PWD: 'ro-Secret-pw-2' });
-    const s = readCommand(lite, undefined, ['SELECT 1'], 'm-1', '/work/repo/app.db');
-    expect(s.argv).toEqual(['sqlite3', '-safe', '-bail', '-batch', '-csv', '-header', '-cmd', '.timeout 5000', '-readonly', '/work/repo/app.db', 'SELECT 1\n;']);
   });
 
   it('a write: the writing user, a DO block that counts and raises above the bound, a dry run that always rolls back', () => {
@@ -130,15 +119,12 @@ describe('database commands', () => {
     expect(w.env.PGOPTIONS).not.toContain('read_only');
     const block = w.argv.at(-1)!;
     expect(block).toMatch(/^DO \$dop_[0-9a-f]{12}\$ DECLARE n bigint; BEGIN EXECUTE \$dop_[0-9a-f]{12}\$UPDATE orders SET status = 'paid' WHERE id IN \(7, 8\)\$dop_[0-9a-f]{12}\$; GET DIAGNOSTICS n = ROW_COUNT; IF n > 2 THEN RAISE EXCEPTION/);
-    expect(writeCommand(pg, LOGIN, st, null, undefined, true).argv.at(-1)).toContain("RAISE EXCEPTION 'dop-dry-run: %', n;");
+    expect(writeCommand(pg, LOGIN, st, null, true).argv.at(-1)).toContain("RAISE EXCEPTION 'dop-dry-run: %', n;");
     // outside a transaction: as it is
     expect(writeCommand(pg, LOGIN, { text: 'VACUUM orders', dml: false, transactional: false }, null).argv.slice(-2)).toEqual(['-c', 'VACUUM orders']);
     const m = writeCommand(my, LOGIN, st, 2);
     expect(m.stdin).toMatch(/^CREATE TEMPORARY TABLE dop_bound_[0-9a-f]+ \(k INT PRIMARY KEY\);\nSTART TRANSACTION;\nUPDATE orders .*\n;\nSET @dop_n = ROW_COUNT\(\);\nSELECT @dop_n AS dop_rows;\nINSERT INTO dop_bound_[0-9a-f]+ VALUES \(0\), \(IF\(@dop_n <= 2, 1, 0\)\);\nCOMMIT;\n$/);
     expect(writeCommand(my, LOGIN, { text: 'CREATE INDEX i ON t (a)', dml: false, transactional: false }, null).stdin).toBe('CREATE INDEX i ON t (a)\n;\nSELECT ROW_COUNT() AS dop_rows;\n');
-    const s = writeCommand(lite, undefined, { text: 'DELETE FROM t WHERE a = 1', dml: true, transactional: true }, 1, '/work/repo/app.db');
-    expect(s.argv).not.toContain('-readonly');
-    expect(s.argv.at(-1)).toMatch(/^CREATE TEMP TABLE dop_bound_\w+ \(k INTEGER PRIMARY KEY\);\nBEGIN;\nDELETE FROM t WHERE a = 1\n;\nSELECT changes\(\) AS dop_rows;\nINSERT INTO dop_bound_\w+ VALUES \(0\), \(CASE WHEN changes\(\) <= 1 THEN 1 ELSE 0 END\);\nCOMMIT;$/);
   });
 });
 
@@ -165,8 +151,6 @@ describe('sql_query', () => {
     const w = world({ edit: (d) => { const p = join(d, 'workspaces.yaml'); writeFileSync(p, readFileSync(p, 'utf8').replace(', "db.example.com"]', ']')); } });
     expect((await w.q({ sql: 'SELECT 1' })).text).toContain('db.example.com is not in the egress allow-list');
     expect((await world().q({ server: 'cluster', sql: 'SELECT 1' })).text).toContain('is not a database ToolServer');
-    // sqlite: the file is in the task's checkout, read only while its worker runs
-    expect((await world().q({ server: 'fixtures', sql: 'SELECT 1' })).text).toContain('only while the task\'s worker runs');
   });
 
   it('a change becomes a proposal with an estimate and a bound; nothing writes until a second person approves; core runs it once', async () => {
@@ -249,7 +233,7 @@ describe('sql_query in the chat', () => {
   it('a question about a task: the read runs, the change is a card in the conversation (and the task\'s)', async () => {
     const dir = folder();
     const cat = loadCatalogue(dir);
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const psql = fakePsql();
     const db = new DbService({ store, workspace: 'acme', catalogue: () => cat, login: () => LOGIN, exec: psql.exec, resolve: async () => ['192.0.2.10'] });
     let req: AgentRequest | undefined;

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, AskSuggester, OPEN_MARK, Operator, type AgentRequest, type AgentTool, type AskSuggestOptions, type Gate, type ModelPort } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -89,7 +89,7 @@ function world(plan: (req: AgentRequest, seen: Seen) => Plan, opts: Partial<AskS
   writeFileSync(join(dir, 'asks.yaml'), YAML);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   store.upsertTask({ key: 'PLAT-7', workspace: 'acme', title: 'Find what fills the disk on the build pool and add runbook_url', state: 'Clarifying', playbook: 'p6-terraform-change', env: 'staging', requester: 'lee' });
   store.audit({ task: 'PLAT-7', actor: 'intake', kind: 'ticket', data: { title: 'Disk on the build pool', body: `The pool is full again. The bot token is ${TOKEN} and password: ${PASSWORD} for the box.` } });
@@ -117,9 +117,10 @@ describe('Suggest answers', () => {
   it('answers each question with its sources; what is not known stays open; a numbered draft; the audit has no answer', async () => {
     const w = world(good);
     const r = await w.sg.suggest('lee', 'PLAT-7');
-    expect(r.model).toBe('claude-haiku-5-5'); // the small model of the learn step: the cheap tier
+    expect(r.model).toBe('claude-opus-5-6'); // no chat model given here: the model of the learn step
     expect(w.seen.reqs[0]!.use).toBe('suggest');
-    expect(w.seen.reqs[0]!.maxBudgetUsd).toBe(0.05);
+    expect(w.seen.reqs[0]!.maxBudgetUsd).toBe(0.5); // askUsd, below the chat's $2 a reply
+    expect(w.seen.reqs[0]!.system).toContain('"Yes" or "No" first');
     expect(r.answers.map((a) => a.status)).toEqual(['proposed', 'proposed', 'proposed', 'open']);
     expect(r.answers[0]!.sources).toEqual([{ ref: expect.stringMatching(/^R\d+$/), kind: 'resource', label: 'ToolServer build-hosts ssh rules' }]);
     expect(r.answers[1]!.sources).toEqual([{ ref: 'G1', kind: 'file', label: 'acme/ops alerts/disk.yml' }]);
@@ -143,7 +144,7 @@ describe('Suggest answers', () => {
     // the audit: who, the model, the cost, the sources; never an answer
     const row = w.store.auditOf(['ask.suggested'], { task: 'PLAT-7' }).at(-1)!;
     expect(row.actor).toBe('lee');
-    expect(row.data).toMatchObject({ model: 'claude-haiku-5-5', costUsd: 0.012, questions: 4, proposed: 3, open: 1, suggestion: r.id, looked: 1 });
+    expect(row.data).toMatchObject({ model: 'claude-opus-5-6', costUsd: 0.012, questions: 4, proposed: 3, open: 1, suggestion: r.id, looked: 1 });
     expect((row.data as { sources: string[] }).sources).toContain('G1 acme/ops alerts/disk.yml');
     expect(JSON.stringify(row.data)).not.toContain('wiki.example.com');
     // the spend is counted on the task (budgets see it)
@@ -221,10 +222,37 @@ describe('Suggest answers', () => {
     await w.sg.suggest('anna', 'PLAT-7'); // per person
     // the model stops at its cost limit before answering: a plain error, recorded
     const cap = world(() => ({ ok: false }));
-    await expect(cap.sg.suggest('lee', 'PLAT-7')).rejects.toMatchObject({ status: 409, message: 'it reached its cost limit ($0.05) before answering' });
-    expect(cap.store.auditOf(['ask.suggested'], { task: 'PLAT-7' }).at(-1)!.data).toMatchObject({ failed: 'it reached its cost limit ($0.05) before answering' });
+    await expect(cap.sg.suggest('lee', 'PLAT-7')).rejects.toMatchObject({ status: 409, message: 'it reached its cost limit ($0.50) before answering' });
+    expect(cap.store.auditOf(['ask.suggested'], { task: 'PLAT-7' }).at(-1)!.data).toMatchObject({ failed: 'it reached its cost limit ($0.50) before answering' });
     const err = world(() => ({ error: new Error('overloaded') }));
     await expect(err.sg.suggest('lee', 'PLAT-7')).rejects.toMatchObject({ status: 409, message: 'the model could not be asked: overloaded' });
+  });
+
+  it('by itself when the card shows: drafted once and cached; a press drafts again; the switch and the chat\'s model and cap', async () => {
+    const w = world(good, { chatModel: () => 'claude-sonnet-5-5', usdPerReply: () => 0.1 });
+    const a = await w.sg.suggest('lee', 'PLAT-7', { auto: true });
+    expect(a).toMatchObject({ auto: true, cached: false, model: 'claude-sonnet-5-5' });
+    expect(w.seen.reqs[0]!.maxBudgetUsd).toBe(0.1); // the chat's cap per reply, lower than askUsd
+    const b = await w.sg.suggest('anna', 'PLAT-7', { auto: true });
+    expect(b).toMatchObject({ id: a.id, cached: true });
+    expect(w.sg.cachedClarify('PLAT-7')).toMatchObject({ id: a.id, cached: true });
+    expect(w.seen.reqs).toHaveLength(1);
+    const c = await w.sg.suggest('lee', 'PLAT-7');
+    expect(c.id).not.toBe(a.id);
+    expect(w.seen.reqs).toHaveLength(2);
+    expect(w.store.auditOf(['ask.suggested'], { task: 'PLAT-7' }).map((x) => (x.data as { auto: boolean }).auto)).toEqual([true, false]);
+    // nothing was sent
+    expect(w.store.auditOf(['ticket.comment'], { task: 'PLAT-7' })).toEqual([]);
+    // the person's switch off: no auto draft (the button still drafts)
+    const fresh = world(good);
+    fresh.sg.set('maria', false);
+    await expect(fresh.sg.suggest('maria', 'PLAT-7', { auto: true })).rejects.toMatchObject({ status: 409 });
+    expect(fresh.seen.reqs).toHaveLength(0);
+    await fresh.sg.suggest('maria', 'PLAT-7');
+    expect(fresh.seen.reqs).toHaveLength(1);
+    // a new round of questions: the old draft is not shown
+    w.store.audit({ task: 'PLAT-7', actor: 'core', kind: 'question', data: { questions: ['Which host?'] } });
+    expect(w.sg.cachedClarify('PLAT-7')).toBeNull();
   });
 
   it('records whether the answer sent was the draft, unchanged or edited (never the text)', async () => {
@@ -259,16 +287,22 @@ describe('the API', () => {
       return { status: r.status, body: await r.json() as Record<string, any> };
     };
     // the task view says whether the button shows: for a person yes, for a token no
-    expect((await call('GET', '/api/tasks/PLAT-7', { cookie })).body.asked.suggest).toEqual({ show: true, on: true, why: null, model: 'claude-haiku-5-5', usd: 0.05 });
+    expect((await call('GET', '/api/tasks/PLAT-7', { cookie })).body.asked.suggest).toEqual({ show: true, on: true, auto: true, why: null, autoWhy: null, model: 'claude-opus-5-6', usd: 0.5 });
     expect((await call('GET', '/api/tasks/PLAT-7', { token: lee })).body.asked.suggest).toMatchObject({ show: false, on: false });
     const t = await call('POST', '/api/tasks/PLAT-7/answer/suggest', { token: lee, body: {} });
     expect(t.status).toBe(403);
     expect(w.seen.reqs).toEqual([]);
     const r = await call('POST', '/api/tasks/PLAT-7/answer/suggest', { cookie, body: {} });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body).toMatchObject({ task: 'PLAT-7', model: 'claude-haiku-5-5', costUsd: 0.012 });
+    expect(r.body).toMatchObject({ task: 'PLAT-7', model: 'claude-opus-5-6', costUsd: 0.012 });
     expect(r.body.answers).toHaveLength(4);
     expect((await call('POST', '/api/tasks/NOPE-1/answer/suggest', { cookie, body: {} })).status).toBe(404);
+    // the next view of the task has the draft on the card: a redraw makes no request and no model call
+    expect((await call('GET', '/api/tasks/PLAT-7', { cookie })).body.asked.suggestion).toMatchObject({ id: r.body.id, cached: true });
+    expect((await call('GET', '/api/tasks/PLAT-7', { token: lee })).body.asked.suggestion).toBeUndefined();
+    const again = await call('POST', '/api/tasks/PLAT-7/answer/suggest', { cookie, body: { auto: true } });
+    expect(again.body).toMatchObject({ id: r.body.id, cached: true });
+    expect(w.seen.reqs).toHaveLength(1);
     // nothing was sent: the person sends the edited draft, and its use is recorded
     expect(w.store.auditOf(['ticket.comment'], { task: 'PLAT-7' })).toEqual([]);
     const sent = await call('POST', '/api/tasks/PLAT-7/answer', { cookie, body: { text: r.body.draft.replace(OPEN_MARK, 'Only decide it.'), suggestion: r.body.id } });

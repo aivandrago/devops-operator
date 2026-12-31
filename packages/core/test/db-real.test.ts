@@ -5,22 +5,19 @@
  *   DOP_TEST_DB_NETWORK=<name>    the Docker network the runner joins, where the databases are
  *   DOP_TEST_PG=<host>:<port>     a PostgreSQL whose user postgres has the password in DOP_TEST_PG_PASSWORD
  *   DOP_TEST_MYSQL=<host>:<port>  a MySQL or MariaDB whose root has the password in DOP_TEST_MYSQL_PASSWORD
- *   DOP_TEST_SQLITE=1             sqlite3 is installed here (sqlite runs in the task's worker, not in the runner)
  * Each sets up its own tables and users, checks that reads cannot write (the read-only transaction, whatever the
  * user may do), that a change runs only after the approval, and that more rows than approved roll back.
  */
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { DbRunner, DbService, DockerApi, readCommand, readTables, rowsOf, targetOf, writeCommand, type ClientResult, type ClientRun, type DbExec, type DbLogin } from '../src/index.js';
 
 const PG = process.env.DOP_TEST_PG;
 const MY = process.env.DOP_TEST_MYSQL;
-const LITE = process.env.DOP_TEST_SQLITE === '1';
 const IMAGE = process.env.DOP_TEST_DB_RUNNER;
 /** MySQL 8 signs in with caching_sha2_password: over TLS (require) when the client has no RSA key exchange. */
 const MY_TLS = (process.env.DOP_TEST_MYSQL_TLS ?? 'disable') as 'disable' | 'require';
@@ -34,20 +31,6 @@ afterAll(() => {
   const s = [...times].sort((a, b) => a - b);
   console.log(`db runner: ${s.length} calls, median ${s[Math.floor(s.length / 2)]} ms, p90 ${s[Math.floor(s.length * 0.9)]} ms, max ${s.at(-1)} ms`);
 });
-
-/** sqlite3 here, as a process: what the task's worker does with it. */
-function local(r: ClientRun): Promise<ClientResult> {
-  return new Promise((resolve) => {
-    const [file, ...args] = r.argv;
-    const c = spawn(file!, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    c.stdout.on('data', (b: Buffer) => { stdout += b.toString('utf8'); });
-    c.stderr.on('data', (b: Buffer) => { stderr += b.toString('utf8'); });
-    c.on('close', (code) => resolve({ code, stdout, stderr, truncated: false, timedOut: false }));
-    c.stdin.end(r.stdin ?? '');
-  });
-}
 
 function catalogue(type: 'postgres' | 'mysql', host: string, port: number, database: string, tls = 'disable') {
   const dir = mkdtempSync(join(tmpdir(), 'dop-dbreal-'));
@@ -95,7 +78,7 @@ spec: { role: task, model: m, instructions: dba.md, tools: [{ server: db, allow:
 /** Proposal → approval by a second person → the run; the counts read before and after. */
 async function lifecycle(type: 'postgres' | 'mysql', host: string, port: number, login: DbLogin, admin: (sql: string) => Promise<void>, count: (where: string) => Promise<number>) {
   const cat = catalogue(type, host, port, 'shop', type === 'mysql' ? MY_TLS : 'disable');
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const db = new DbService({ store, workspace: 'acme', catalogue: () => cat, login: () => login, exec: timed, resolve: async () => [host] });
   const agent = (cat.find('Agent', 'dba', 'acme')!.resource as { spec: never }).spec;
   const q = (sql: string, expectRows?: string) => db.tools(agent, { by: 'anna', task: 'T-1' })[0]!.run({ server: 'db', sql, why: 'test', ...(expectRows ? { expectRows } : {}) }, new AbortController().signal);
@@ -160,7 +143,7 @@ describe.runIf(!!PG && !!IMAGE)('PostgreSQL (real, in the db-runner)', () => {
     const s2 = await as(su, 'CREATE TABLE evil (a int)', false);
     expect(s2.stderr).toContain('read-only transaction');
     // a dry run never keeps a row
-    const dry = await run(writeCommand(t, su, { text: "DELETE FROM orders WHERE status = 'paid'", dml: true, transactional: true }, null, undefined, true));
+    const dry = await run(writeCommand(t, su, { text: "DELETE FROM orders WHERE status = 'paid'", dml: true, transactional: true }, null, true));
     expect(rowsOf('postgres', dry)).toBe(2);
     expect(await count("status = 'paid'")).toBe(2);
     await lifecycle('postgres', host, Number(port), { user: 'dop_rw', password: 'rw-pw-1', readUser: 'dop_ro', readPassword: 'ro-pw-1' }, admin, count);
@@ -189,31 +172,4 @@ describe.runIf(!!MY && !!IMAGE)('MySQL or MariaDB (real, in the db-runner)', () 
     expect(sb.stdout).not.toContain('hi');
     await lifecycle('mysql', host, Number(port), { user: 'dop_rw', password: 'rw-pw-1', readUser: 'dop_ro', readPassword: 'ro-pw-1' }, (s) => admin(s), count);
   }, 120_000);
-});
-
-describe.runIf(LITE)('sqlite (real)', () => {
-  it('-readonly refuses writes; a change within its bound commits, above it rolls back', async () => {
-    const file = join(mkdtempSync(join(tmpdir(), 'dop-lite-')), 'app.db');
-    const t = targetOf({ type: 'sqlite', db: { file: 'x.db' }, tools: [] } as never);
-    const exec = (sql: string) => local({ argv: ['sqlite3', '-bail', file, sql], env: {} });
-    expect((await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT); INSERT INTO orders VALUES (1, 'stuck'), (2, 'stuck'), (3, 'paid');")).code).toBe(0);
-    const n = async (where: string) => Number(readTables('sqlite', (await local(readCommand(t, undefined, [`SELECT count(*) AS n FROM orders WHERE ${where}`], 'm', file))).stdout, 'm')[0]!.rows[0]![0]);
-    const ro = await local(readCommand(t, undefined, ["UPDATE orders SET status = 'x'"], 'm', file));
-    expect(ro.code).not.toBe(0);
-    expect(ro.stderr).toMatch(/readonly/i);
-    expect(await n("status = 'x'")).toBe(0);
-    const att = await local(readCommand(t, undefined, ["ATTACH DATABASE '/tmp/other.db' AS o"], 'm', file));
-    expect(att.code).not.toBe(0); // -safe
-    const dry = await local(writeCommand(t, undefined, { text: "UPDATE orders SET status = 'paid' WHERE status = 'stuck'", dml: true, transactional: true }, null, file, true));
-    expect(rowsOf('sqlite', dry)).toBe(2);
-    expect(await n("status = 'stuck'")).toBe(2);
-    const over = await local(writeCommand(t, undefined, { text: "UPDATE orders SET status = 'late'", dml: true, transactional: true }, 2, file));
-    expect(over.code).not.toBe(0);
-    expect(rowsOf('sqlite', over)).toBe(3);
-    expect(await n("status = 'late'")).toBe(0);
-    const ok = await local(writeCommand(t, undefined, { text: "UPDATE orders SET status = 'paid' WHERE status = 'stuck'", dml: true, transactional: true }, 2, file));
-    expect(ok.code, ok.stderr).toBe(0);
-    expect(rowsOf('sqlite', ok)).toBe(2);
-    expect(await n("status = 'paid'")).toBe(3);
-  });
 });

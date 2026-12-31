@@ -1,11 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, ConnectionStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memConnections, memState } from '../../state/test/stores.js';
 import { ConnectionService, KnowledgeTree, Settings, repositoriesView } from '../src/index.js';
 
 // SPEC §5.20: one gitea Intake per server lists its repositories; each runs as an intake of its own
@@ -69,10 +68,10 @@ function world() {
   const catalogue = loadCatalogue(d);
   expect(catalogue.invalid.map((e) => `${e.name}: ${e.errors.join()}`)).toEqual([]);
   const key = randomBytes(32);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const asked: string[] = [];
   const s = new ConnectionService({
-    connections: new ConnectionStore(new DatabaseSync(':memory:'), 'acme', () => key), store, workspace: 'acme', catalogue: () => catalogue,
+    connections: memConnections('acme', () => key), store, workspace: 'acme', catalogue: () => catalogue,
     fetch: async (url) => {
       asked.push(String(url));
       const page = Number(new URL(String(url)).searchParams.get('page'));
@@ -117,7 +116,7 @@ describe('one gitea connection, many repositories', () => {
       docs: [{ service: 'billing', repo: 'gitea:acme/billing', at: 5, ok: true, commit: 'abcdef1234567890' }, { service: 'billing', repo: 'gitea:acme/sandbox', at: 9, ok: false, errors: ['HTTP 404'] }],
       polls: [{ id: 'intake:gitea:gitea-ops', last: { at: 7, ok: true, error: null } }, { id: 'intake:gitea:gitea-sandbox', last: { at: 8, ok: true, error: null } }],
     });
-    expect(v.connections).toEqual([{ name: 'gitea', shared: false, credential: 'gitea', repos: 3, single: false }]);
+    expect(v.connections).toEqual([{ name: 'gitea', host: 'gitea', shared: false, credential: 'gitea', repos: 3, single: false }]);
     const row = (r: string) => v.repos.find((x) => x.repo === r)!;
     expect(v.repos.map((x) => [x.repo, x.roles.join('+'), x.owner.node ?? null, x.owner.how, x.access])).toEqual([
       ['acme/billing', 'knowledge', 'service:billing', 'service', 'read'],
@@ -165,7 +164,7 @@ describe('one gitea connection, many repositories', () => {
 
   it('switching one repository off writes its entry in the one document', () => {
     const d = dir();
-    const settings = new Settings({ config: new ConfigStore(':memory:'), store: new SqliteStateStore(':memory:'), workspace: 'acme', load: (overrides) => loadCatalogue(d, { overrides }) });
+    const settings = new Settings({ config: memConfig(), store: memState(), workspace: 'acme', load: (overrides) => loadCatalogue(d, { overrides }) });
     expect(settings.list().filter((x) => x.kind === 'Intake').map((x) => [x.name, x.enabled])).toEqual([['gitea-ops', true], ['gitea-sandbox', true]]);
     expect(settings.set('Intake', 'gitea-sandbox', false, 'anna').status).toBe('running');
     const doc = settings.catalogue.entries.find((e) => e.kind === 'Intake' && e.name === 'gitea')!;

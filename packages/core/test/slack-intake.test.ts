@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { SlackIntake, SlackWeb, type SlackClassifier, type SlackFetch, type SlackMessage } from '../src/index.js';
 
 const BOT = 'U_BOT';
@@ -26,7 +26,7 @@ function fakeSlack() {
 
 function setup(over: { channels?: 'auto' | string[]; classifier?: SlackClassifier } = {}) {
   const s = fakeSlack();
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   store.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 'bump terraform', state: 'Executing' });
   const intake = new SlackIntake({
     web: new SlackWeb(async () => 'xoxb', { fetch: s.f }), store, workspace: 'acme', botUserId: BOT,

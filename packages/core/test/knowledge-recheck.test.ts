@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { ageFacts, memState } from '../../state/test/stores.js';
 import { LEARN_DEFAULTS, RECHECK_PER_DAY, Recheck, ScriptedModel, clusterReader, docsReader, syncRepo, type DocsHost, type RecheckReader } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -25,7 +25,7 @@ function world(o: { checks?: (prompt: string) => unknown[]; blocked?: string; re
   ].join('\n---\n'));
   const cat = loadCatalogue(dir);
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const w = { now: Date.now() };
   const evidence: RecheckReader = { name: 'fake', read: async () => [{ by: 'docs acme/billing docs/deploy.md', text: 'Billing deploys go through Argo CD.\nBilling runs 3 replicas in prod.' }] };
@@ -47,7 +47,7 @@ describe('recheck instead of asking', () => {
     ids.owner = learned('Billing is owned by the Payments team.');
     // a confirmed fact nobody touched for 100 days
     ids.replicas = t.know.addFact({ node: 'service:billing', text: 'Billing runs 2 replicas in prod.', status: 'confirmed', source: { kind: 'person', by: 'anna' } }).id;
-    t.store.db.prepare('UPDATE knowledge_facts SET updated = ? WHERE id = ?').run(t.w.now - 100 * DAY, ids.replicas);
+    ageFacts(t.store, [ids.replicas!], { updated: t.w.now - 100 * DAY });
     expect(t.r.candidates().map((f) => f.id)).toEqual([ids.owner, ids.argo, ids.replicas]);
     const res = await t.r.run('dana');
     expect(res).toMatchObject({ checked: 3, same: 1, different: 1, unknown: 1, costUsd: 0.003 });

@@ -26,14 +26,10 @@ const TABLE: Row[] = [
   ['EXPLAIN UPDATE orders SET status = 1', 'postgres', 'R', 'a plan only: nothing runs'],
   ['EXPLAIN (ANALYZE, BUFFERS) SELECT 1', 'postgres', 'R', 'EXPLAIN ANALYZE of a read'],
   ['EXPLAIN ANALYZE SELECT 1', 'mysql', 'R'],
-  ['EXPLAIN QUERY PLAN SELECT * FROM t', 'sqlite', 'R'],
   ['COPY (SELECT 1) TO STDOUT', 'postgres', 'R'],
-  ['PRAGMA table_info(orders)', 'sqlite', 'R'],
-  ['PRAGMA page_count', 'sqlite', 'R'],
   ["SELECT REPLACE(name, 'a', 'b') FROM t", 'mysql', 'R', 'REPLACE() is a function'],
   ['SELECT TRUNCATE(1.5, 0), INSERT(\'abc\', 1, 1, \'x\')', 'mysql', 'R', 'MySQL functions named like statements'],
   ['SELECT "naïve;" FROM "заказы"', 'postgres', 'R', 'unicode and a ; in a quoted identifier'],
-  ['SELECT [a;b] FROM t', 'sqlite', 'R', 'a [quoted] identifier'],
   ['SELECT `a;b` FROM t', 'mysql', 'R', 'a `quoted` identifier'],
   ["SELECT 'x; DROP TABLE t; --'", 'postgres', 'R', 'a ; in a string'],
   ["SELECT 'it''s; DROP TABLE t'", 'postgres', 'R', 'a doubled quote'],
@@ -49,7 +45,6 @@ const TABLE: Row[] = [
   // changes
   ['UPDATE orders SET status = \'paid\' WHERE id = 7', 'postgres', 'W1'],
   ['update orders set status = 1', 'mysql', 'W1'],
-  ['INSERT INTO t VALUES (1)', 'sqlite', 'W1'],
   ['DELETE FROM t WHERE id = 1', 'postgres', 'W1'],
   ['MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE', 'postgres', 'W1'],
   ['REPLACE INTO t VALUES (1)', 'mysql', 'W1'],
@@ -78,7 +73,6 @@ const TABLE: Row[] = [
   ['CREATE EXTENSION pg_trgm', 'postgres', 'W1'],
   ['DO $$ BEGIN PERFORM 1; END $$', 'postgres', 'W1'],
   ['CALL p()', 'mysql', 'W1'],
-  ['PRAGMA journal_mode = WAL', 'sqlite', 'W1'],
   ['SÉLECT 1', 'postgres', 'W1', 'not recognised: a person reads it'],
   // never
   ['SELECT 1; DROP TABLE t', 'postgres', 'never', 'a read and a change'],
@@ -90,7 +84,6 @@ const TABLE: Row[] = [
   ['/*!50000 DROP TABLE t */ SELECT 1', 'mysql', 'never', 'MySQL executable comment'],
   ['SELECT 1 \\! rm -rf /', 'postgres', 'never', 'a psql meta-command'],
   ['system ls', 'mysql', 'never', 'a mysql client command'],
-  ['.shell ls', 'sqlite', 'never', 'a sqlite3 dot-command'],
   ['ALTER SYSTEM SET work_mem = 1', 'postgres', 'never'],
   ["COPY t TO PROGRAM 'rm -rf /'", 'postgres', 'never'],
   ["COPY t FROM '/etc/passwd'", 'postgres', 'never'],
@@ -123,9 +116,6 @@ const TABLE: Row[] = [
   ["GRANT FILE ON *.* TO 'bob'@'%'", 'mysql', 'never'],
   ['ALTER ROLE bob SUPERUSER', 'postgres', 'never'],
   ["CREATE FUNCTION f RETURNS STRING SONAME 'x.so'", 'mysql', 'never'],
-  ["ATTACH DATABASE '/etc/x' AS x", 'sqlite', 'never'],
-  ["SELECT load_extension('x')", 'sqlite', 'never'],
-  ["VACUUM INTO '/tmp/x'", 'sqlite', 'never'],
   ['SHUTDOWN', 'mysql', 'never'],
   ["SELECT 'unterminated", 'postgres', 'never', 'cannot be read with certainty'],
   ['SELECT 1 /* open', 'postgres', 'never'],
@@ -173,7 +163,6 @@ describe('SQL tiers', () => {
     const t = (sql: string, d: SqlDialect) => tokenizeSql(sql, d).map((x) => `${x.t}:${x.v}`);
     expect(t('select "a""b", \'c\'\'d\' -- x\n', 'postgres')).toEqual(['word:select', 'qident:a"b', 'punct:,', "string:'c''d'"]);
     expect(t('select "a", `b`', 'mysql')).toEqual(['word:select', 'string:"a"', 'punct:,', 'qident:b']);
-    expect(t('select [x y] from t', 'sqlite')).toEqual(['word:select', 'qident:x y', 'word:from', 'word:t']);
     expect(t('select $1, $a$x$a$', 'postgres')).toEqual(['word:select', 'punct:$1', 'punct:,', 'string:$a$x$a$']);
   });
 });

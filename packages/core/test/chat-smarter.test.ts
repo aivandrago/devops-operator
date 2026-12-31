@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type Policy } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { decide } from '@devops-operator/policy';
 import {
   ApiServer, ApiTokens, ApiUsers, CHAT_TOOLS, ChatAnswers, ChatBudget, ChatService, DEFAULT_SHIPPING, Operator, ScriptedModel, Settings, accessSettings, asOf, raiseTaskBudget, recordUsage,
@@ -85,8 +85,8 @@ async function world(o: { reply?: Reply; policy?: string } = {}) {
   cpSync(join(import.meta.dirname, '../../../examples/agents'), dir, { recursive: true });
   writeFileSync(join(dir, 'tree.yaml'), TREE);
   writeFileSync(join(dir, 'policy.yaml'), readFileSync(join(dir, 'policy.yaml'), 'utf8').replace('  hours: { tz: Europe/Berlin, W1: "09:00-19:00 Mon-Fri" }\n', `  hours: { tz: UTC, W1: "09:00-19:00 Mon-Fri" }\n${o.policy ?? ''}`));
-  const store = new SqliteStateStore(':memory:', { now: () => Date.now() });
-  const settings = new Settings({ config: new ConfigStore(':memory:'), store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
+  const store = memState({ now: () => Date.now() });
+  const settings = new Settings({ config: memConfig(), store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
   expect(settings.catalogue.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
   const reqs: AgentRequest[] = [];
   const scripted = new ScriptedModel({
@@ -183,7 +183,8 @@ describe('the cost of a reply', () => {
     expect(last.maxBudgetUsd).toBe(2);
     expect(last.prompt).toMatch(/^\(core\) Your last reply to this question stopped at its cost limit \(\$2\.00\)[\s\S]*pressed Continue[\s\S]*new question:\n\nand the memory\?$/);
     const after = w.chat.get(id, 'anna').messages;
-    expect(after.at(-1)!.text).toBe('The disk is at 62%.');
+    // no read of this reply returned 62%: core marks it (live values only by a fresh read, chat-knowledge.test.ts)
+    expect(after.at(-1)!.text).toBe('The disk is at 62% (not read in this answer).');
     expect(after.find((x) => x.id === m.id)!.data).toMatchObject({ cappedNow: { continued: true, open: false } });
     expect((await w.post('/api/chat/continue', { chat: id, message: m.id })).status).toBe(409);
     expect(w.store.auditOf(['chat.continued'])).toHaveLength(1);
@@ -210,7 +211,7 @@ describe('facts: read now, or say when they were read', () => {
     const { id } = w.chat.ask('anna', 'which image is live?', undefined, 'task:MCP-14'); await w.chat.idle();
     const s = sys[0]!;
     expect(s).toMatch(/- look \(R\): done \(as of Dec \d+ 14:02 UTC|- look \(R\): done \(as of 14:02 UTC/);
-    expect(s).toMatch(/result, as of (Dec \d+ )?14:02 UTC \(a past reading: read it again before you state it as now\): .*dop:256818f/);
+    expect(s).toMatch(/result, as of (Dec \d+ )?14:02 UTC \(a past reading at (Dec \d+ )?14:02 UTC, do not quote as current: read it again before you state it as now\): .*dop:256818f/);
     expect(s).toContain('read it now with your tools');
     expect(s).toMatch(/When the two differ, the reading of now wins/);
     expect(live).toContain('a70a6a3');

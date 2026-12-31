@@ -6,7 +6,7 @@
  * host helper: the --send command with Copy, a dropped scan.json, the findings with Propose (FAKE home only).
  * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes screenshots (1440 and 390, dusk).
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,8 +63,8 @@ describe.runIf(!!PW)('"new …" forms and discover by --send, in the browser', (
 
         // every system on one page (Connect a system): a drawn mark on each card, the whole text in the tip; the ones
         // stored as a connection open their form, a system with a token step its flow
-        await page.goto(`${w.url}/#connect/other`);
-        await page.waitForFunction(() => location.hash === '#connect');
+        await page.goto(`${w.url}/#connections/add/other`);
+        await page.waitForFunction(() => location.hash === '#connections/add');
         await page.waitForSelector('[data-provider=jenkins]');
         const tiles = await page.$$eval('[data-connect-card]', (els) => els.map((e) => ({ id: (e as HTMLElement).dataset.connectCard, mark: e.querySelector('.cn-mark')!.getAttribute('data-mark'), svg: !!e.querySelector('.cn-mark svg'), tip: e.querySelector('.cn-pmain')!.getAttribute('title'), href: e.querySelector('.cn-pmain')!.getAttribute('href') })));
         expect(tiles.length).toBeGreaterThan(20);
@@ -78,7 +78,7 @@ describe.runIf(!!PW)('"new …" forms and discover by --send, in the browser', (
         await shot(page, 'connection-new', width);
 
         // the connection form: short things short, long things wide
-        await page.goto(`${w.url}/#connect/other/prometheus`);
+        await page.goto(`${w.url}/#connections/add/other/prometheus`);
         await page.waitForSelector('#connsave');
         const pf = await page.$$eval('.card.form label[data-size]', (els) => els.map((e) => ({ size: (e as HTMLElement).dataset.size, field: (e.querySelector('[data-field]') as HTMLElement).dataset.field, w: Math.round((e.querySelector('[data-field]') as HTMLElement).getBoundingClientRect().width) })));
         const by = (f: string) => pf.find((x) => x.field === f)!;
@@ -140,7 +140,8 @@ describe.runIf(!!PW)('"new …" forms and discover by --send, in the browser', (
         await page.close();
       }
 
-      // discover on a dop without a host helper: the command, a dropped scan, the findings, Propose
+      // discover on a dop without a host helper: nothing suggested (Add starts with the catalogue; the scan block is gone,
+      // owner 2026-12-30); a scan sent through the API (as dop discover --send does): the findings, Propose
       const root = join(w.dir, 'host');
       fakeHome(root);
       const out: string[] = [];
@@ -153,14 +154,15 @@ describe.runIf(!!PW)('"new …" forms and discover by --send, in the browser', (
         await signIn(page, w);
         if (SHOTS) await page.addStyleTag({ content: '#toast{display:none!important}' });
         await page.goto(`${w.url}/#sources/discover`);
-        await page.waitForSelector('[data-disc-upload]');
-        expect(await page.textContent('[data-disc-cmd]')).toBe(`dop discover --send ${w.url}`);
-        expect(await page.locator('[data-disc-copy]').count()).toBe(1);
+        await page.waitForSelector('[data-cn-catalogue]');
+        expect(await page.locator('[data-cn-suggested], [data-disc-upload], [data-disc-cmd]').count()).toBe(0);
         expect(await fits(page)).toBe(true);
         await shot(page, 'sources-discover', width);
-        await page.setInputFiles('[data-disc-file]', file);
-        await page.waitForSelector('[data-disc-finding="aws:profile:prod-admin"]', { state: 'attached' });
-        expect(await page.locator('[data-disc-again]').count()).toBe(1);
+        const up = await page.request.post(`${w.url}/api/discover/upload`, { data: { scan: JSON.parse(readFileSync(file, 'utf8')) }, headers: { 'X-DOP': '1' } });
+        expect(up.status()).toBe(200);
+        await page.reload();
+        await page.waitForSelector('[data-cn-suggested] [data-disc-finding="aws:profile:prod-admin"]', { state: 'attached' });
+        expect(await page.locator('[data-disc-again]').count()).toBe(0);
         expect(await page.locator('[data-disc-forget]').count()).toBe(1);
         expect(await page.locator('[data-disc-mem-off]').count()).toBe(1);
         expect(await page.locator('[data-disc-hostonly]').count()).toBeGreaterThan(0);
@@ -174,7 +176,7 @@ describe.runIf(!!PW)('"new …" forms and discover by --send, in the browser', (
           await page.click('[data-disc-propose]');
           await page.waitForFunction(() => document.querySelector('[data-disc-summary]')?.textContent?.includes('compared with'));
           await page.click('[data-disc-forget]');
-          await page.waitForSelector('[data-disc-upload]');
+          await page.waitForSelector('[data-cn-suggested]', { state: 'detached' });
         }
         await page.close();
       }

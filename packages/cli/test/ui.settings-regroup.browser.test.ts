@@ -81,7 +81,7 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       expect(await page.$$eval('[data-settings-side] li:not([hidden]) [data-set-item^="workspace/"]', (xs) => xs.map((x) => x.getAttribute('data-set-item')))).toEqual(['workspace/profiles', 'workspace/deleted']);
       // the old addresses land
       // the sign-ins are Connections → All sign-ins now (owner 2026-12-28)
-      for (const [from, to] of [['access/sign-ins', '#connections/sign-ins'], ['access/sign-ins/cloud', '#connections/sign-ins/cloud'], ['access/cloud', '#connections/sign-ins/cloud'], ['access/credentials', '#connections/sign-ins']] as const) {
+      for (const [from, to] of [['access/sign-ins', '#connections/audit'], ['access/sign-ins/cloud', '#connections/audit/cloud'], ['access/cloud', '#connections/audit/cloud'], ['access/credentials', '#connections/audit']] as const) {
         await page.goto(`${w.url}/#settings/${from}`);
         await page.waitForFunction((t) => location.hash === t, to);
       }
@@ -98,11 +98,13 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       await page.goto(`${w.url}/#settings/access/permissions`);
       await page.waitForSelector('[data-perm-people] a[href="#settings/access/people"]');
       // Credentials (Sign-ins until 2026-12-26): dop → others, two kinds with their badges; every credential says who uses it or that nobody does
-      await page.goto(`${w.url}/#connections/sign-ins`);
+      await page.goto(`${w.url}/#connections/audit/cloud`);
       await page.waitForSelector('[data-sign-group=cloud]');
       expect(await page.getAttribute('[data-direction]', 'data-direction')).toBe('out');
-      expect(await page.textContent('[data-sign-group=keys] [data-sign-badge]')).toBe('stored secret');
       expect(await page.textContent('[data-sign-group=cloud] [data-sign-badge]')).toBe('keyless');
+      await page.goto(`${w.url}/#connections/audit/keys`);
+      await page.waitForSelector('[data-sign-group=keys]');
+      expect(await page.textContent('[data-sign-group=keys] [data-sign-badge]')).toBe('stored secret');
       const creds = await page.locator('[data-sign-group=keys] tr[data-res^="Credential/"]').count();
       expect(creds).toBeGreaterThan(0);
       expect(await page.locator('[data-sign-group=keys] [data-cred-used]').count()).toBe(creds);
@@ -124,7 +126,7 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       expect(await page.inputValue('[data-ft-label]')).toBe('ci-red');
       expect(await page.isChecked('[data-ft-from=theme]')).toBe(true);
       expect(await page.isChecked('[data-ft-from=source]')).toBe(true);
-      expect(await page.textContent('[data-ft-week]')).toContain('Last 7 days: 0 tickets. Right now this would create 0.');
+      expect(await page.textContent('[data-ft-week]')).toBe('Last 7 days: 0 tickets · now: 0');
       const words = (await page.textContent('.sg-main'))!;
       for (const w of ['improve.autoFile', 'Policy default', 'dry-run', 'autonomy', 'triage']) expect(words).not.toContain(w);
       await shot(page, 'findings-tickets-on-1440-dusk');
@@ -145,7 +147,7 @@ describe.runIf(!!PW)('Settings regrouped', () => {
       await page.route('**/api/findings?limit=1', (r) => r.fulfill({ json: { findings: [], autoFile: { on: false, why: 'no rule', today: 0, perDay: 0, next: [], interrupted: [], week: 0, sources: [] } } }));
       await page.reload();
       await page.waitForSelector('[data-ft-card=off]');
-      expect(await page.textContent('[data-ft-state]')).toBe('Off: findings only show in the Inbox.');
+      expect(await page.textContent('[data-ft-state]')).toBe('Off · findings only show in the Inbox');
       expect(await page.isVisible('[data-ft-fields]')).toBe(false);
       await shot(page, 'findings-tickets-off-1440-dusk');
       await page.unroute('**/api/findings?limit=1');

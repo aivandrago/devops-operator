@@ -274,6 +274,31 @@ export class WorkerPool {
     return m[1];
   }
 
+  /**
+   * The sha256 of every file under a folder of the work folder, by its path in that folder (not .git, node_modules):
+   * what core compares with the checkout it made, to keep the agent's edits when the worker goes (#365 follow-up).
+   */
+  async sumFiles(task: string, rel: string): Promise<Map<string, string>> {
+    const id = await this.ensure(task);
+    const script = `${INSIDE}; cd -- "$p" || exit 3; find . \\( -name .git -o -name node_modules \\) -prune -o -type f -print0 | xargs -0 -r sha256sum --`;
+    const r = await this.o.docker.exec(id, { argv: ['/bin/sh', '-c', script, 'sums', workPath(rel)], user: this.o.user ?? '10001:10001' });
+    if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot read ${rel}`);
+    const out = new Map<string, string>();
+    for (const line of r.stdout.toString('utf8').split('\n')) {
+      const m = /^\\?([0-9a-f]{64}) [ *]\.\/(.+)$/.exec(line);
+      if (m) out.set(m[2]!, m[1]!);
+    }
+    return out;
+  }
+
+  /** Remove files of a folder of the work folder (the ones an agent had deleted, put back as they were). */
+  async removeWork(task: string, rel: string, paths: string[]): Promise<void> {
+    if (!paths.length) return;
+    const id = await this.ensure(task);
+    const r = await this.o.docker.exec(id, { argv: ['rm', '-f', '--', ...paths.map((x) => workPath(`${rel}/${x}`))], user: this.o.user ?? '10001:10001' });
+    if (r.code !== 0) throw new Error(r.stderr.toString('utf8').trim() || `cannot remove files of ${rel}`);
+  }
+
   /** Remove credential files written for one command (a grant core delivered for that exec only). */
   async removeFiles(task: string, rels: string[]): Promise<void> {
     if (!rels.length || !this.ids.has(task)) return;

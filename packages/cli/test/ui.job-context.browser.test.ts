@@ -1,6 +1,6 @@
 /**
  * The Context of a job (owner 2026-12-22): what each model call of a task gets from the knowledge, inside the job's
- * session (#inbox/jobs/<task>/context), grouped by the node each item sits on under its path, every place, fact and
+ * session (#inbox/tasks/<task>/context), grouped by the node each item sits on under its path, every place, fact and
  * doc chunk a link into Knowledge, and Back returning to the Context as it was. The old #knowledge/preview/<task>
  * lands there. Sample data only; the scripted model never leaves the machine.
  */
@@ -134,7 +134,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
       await page.goto(`${base}/#knowledge/preview/PAY-12`);
       await page.fill('input[aria-label="API token"]', token);
       await page.click('button:has-text("Sign in")');
-      await page.waitForFunction(() => location.hash === '#inbox/jobs/PAY-12/context');
+      await page.waitForFunction(() => location.hash === '#inbox/tasks/PAY-12/context');
       await page.waitForSelector('[data-job-context="PAY-12"] [data-cx-item]');
       expect(await page.getAttribute('[data-job-view=context]', 'aria-current')).toBe('page');
       expect(await page.locator('[data-job-row="PAY-12"].on').count()).toBe(1);
@@ -143,7 +143,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
       // grouped by where it came from: each group under its path, company first, the place itself marked
       const cx = '[data-job-context="PAY-12"]';
       // what the screen is for, in one line; what was given (recorded) apart from what it would get now
-      expect(await page.textContent(`${cx} [data-cx-purpose]`)).toContain('What dop knew when it worked on this job');
+      expect(await page.textContent(`${cx} [data-cx-purpose]`)).toContain('What dop knew when it worked on this task');
       await page.waitForSelector(`${cx} [data-cx-recorded-line="same"], ${cx} [data-cx-recorded-line="differs"]`, { timeout: 30_000 });
       expect(await page.locator(`${cx} [data-cx-gap]`).count()).toBe(0); // billing has facts of its own
       const inn = `${cx} [data-cx-in]`; // what goes in (the fold below holds what did not fit, grouped the same way)
@@ -216,7 +216,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
       expect(await hash(page)).toBe('#knowledge/node/team/payments');
       await page.goBack();
       await page.waitForSelector(`${cx} [data-cx-excluded][open]`);
-      expect(await hash(page)).toBe('#inbox/jobs/PAY-12/context?ex=1');
+      expect(await hash(page)).toBe('#inbox/tasks/PAY-12/context?ex=1');
       await page.waitForSelector(`${cx}[data-cx-restored]`);
       expect(Math.abs(await page.evaluate(() => scrollY) - y0)).toBeLessThanOrEqual(2);
 
@@ -245,7 +245,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
       // another call: its own address; Back to the first
       await page.click(`${cx} [data-cx-call="plan"]`);
       await page.waitForSelector(`${cx} [data-cx-call="plan"][aria-pressed=true]`);
-      expect(await hash(page)).toBe('#inbox/jobs/PAY-12/context?call=plan&ex=1');
+      expect(await hash(page)).toBe('#inbox/tasks/PAY-12/context?call=plan&ex=1');
       // a call shows only what differs from what every call gets
       expect(await page.getAttribute(`${cx} [data-cx-diff]`, 'data-cx-diff')).toMatch(/^\+\d+\/-\d+$/);
       await page.goBack();
@@ -265,7 +265,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
       await page.waitForFunction((id) => document.querySelector(`[data-job-context] [data-cx-in] [data-cx-item="F${id}"]`)?.getAttribute('data-cx-why') === 'always', own.id, { timeout: 15_000 });
 
       // nothing specific known (no service here): a gap card; a fact added right there
-      await page.goto(`${base}/#inbox/jobs/OPS-3/context`);
+      await page.goto(`${base}/#inbox/tasks/OPS-3/context`);
       await page.waitForSelector('[data-job-context="OPS-3"] [data-cx-gap]');
       await page.click('[data-job-context="OPS-3"] [data-cx-gap-add]');
       await page.fill('[data-job-context="OPS-3"] [data-cx-gap-text]', 'Bound roles with wildcards are reviewed by the platform team.');
@@ -275,7 +275,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
 
       // a service nothing is known about: Ask a person, the question prefilled and editable, to its owners; no model
       const led = '[data-job-context="LED-1"]';
-      await page.goto(`${base}/#inbox/jobs/LED-1/context`);
+      await page.goto(`${base}/#inbox/tasks/LED-1/context`);
       await page.waitForSelector(`${led} [data-cx-gap]`);
       await page.click(`${led} [data-cx-gap-ask]`);
       expect(await page.inputValue(`${led} [data-cx-ask-text]`)).toBe('What should dop know about Ledger for: Close the ledger month?');
@@ -291,7 +291,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
       const qid = await qa.getAttribute('data-question');
       expect(await page.textContent(`[data-question="${qid}"] .vb`)).toBe('platform-lead asks maria');
       // and in the job's chat
-      await page.goto(`${base}/#inbox/jobs/LED-1`);
+      await page.goto(`${base}/#inbox/tasks/LED-1`);
       await page.waitForSelector(`[data-job-detail="LED-1"] [data-question="${qid}"]`, { state: 'attached', timeout: 15_000 });
       await page.goto(`${base}/#inbox/needs`);
       const qrow = page.locator(`[data-needs-top] .nrow[data-key="q:${qid}"]`);
@@ -306,12 +306,12 @@ describe.skipIf(!PW)('the Context of a job', () => {
       const done = `[data-q-result="${qid}"] [data-q-saved]:not([data-q-saved=""]), [data-question-answered="${qid}"] [data-q-saved]:not([data-q-saved=""])`;
       await page.waitForSelector(done, { state: 'attached', timeout: 15_000 });
       expect(await page.locator(done).first().textContent()).toContain('on Ledger');
-      await page.goto(`${base}/#inbox/jobs/PAY-12/context`);
+      await page.goto(`${base}/#inbox/tasks/PAY-12/context`);
       await page.waitForSelector(`${cx} [data-cx-item]`);
       // the Session view is one click away, and back
       await page.click('[data-job-view=session]');
       await page.waitForSelector('[data-job-detail="PAY-12"] [data-job-timeline]');
-      expect(await hash(page)).toBe('#inbox/jobs/PAY-12');
+      expect(await hash(page)).toBe('#inbox/tasks/PAY-12');
       await page.click('[data-job-view=context]');
       await page.waitForSelector(`${cx} [data-cx-item]`);
 
@@ -320,7 +320,7 @@ describe.skipIf(!PW)('the Context of a job', () => {
       phone.on('pageerror', (e) => errors.push(e.message));
       await phone.goto(`${base}/`);
       await phone.evaluate(() => localStorage.setItem('dop-theme', 'dark'));
-      await phone.goto(`${base}/#inbox/jobs/PAY-12/context`);
+      await phone.goto(`${base}/#inbox/tasks/PAY-12/context`);
       await phone.fill('input[aria-label="API token"]', token);
       await phone.click('button:has-text("Sign in")');
       await phone.waitForSelector(`${cx} [data-cx-item]`);

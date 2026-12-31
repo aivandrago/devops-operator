@@ -63,7 +63,7 @@ describe('Settings → Profiles: start from a template', () => {
     const template = { id: 'profile-github', rules: 'rules-sandbox', model: 'model-subscription', org: true, inputs: { codeConnection: 'gh-bot', repositories: ['acme/app'] }, orgInputs: { company: 'acme', companyTitle: 'ACME' } };
     const plan = await call(t.anna, 'POST', '/api/profiles/plan', { name: 'gh', title: 'GitHub work', template });
     expect(plan.status, plan.body.error).toBe(200);
-    expect((plan.body.profile as Item[]).map((i) => `${i.kind}/${i.name}`)).toEqual(['Workspace/gh', 'Policy/default', 'ModelConfig/sonnet']);
+    expect((plan.body.profile as Item[]).map((i) => `${i.kind}/${i.name}`)).toEqual(['Workspace/gh', 'Policy/default', 'ModelConfig/opus']);
     const items = (plan.body.pack as { items: Item[] }).items;
     expect(items.find((i) => i.kind === 'Credential' && i.name === 'github')).toMatchObject({ action: 'create', why: [] });
     expect(items.filter((i) => i.kind === 'Agent').every((i) => i.action === 'propose')).toBe(true);
@@ -98,7 +98,7 @@ describe('Settings → Profiles: start from a template', () => {
     expect(Object.values(pol.doc.spec.environments).every((e) => e.W0 === 'auto')).toBe(true);
     expect(pol.doc.spec.approvers.W1).toEqual(['platform-lead']);
     const ws = (await call(t.anna, 'GET', '/w/gh/api/config/resources/Workspace/gh')).body as { doc: { spec: { model: string; policy: string } } };
-    expect(ws.doc.spec).toMatchObject({ model: 'sonnet', policy: 'default' });
+    expect(ws.doc.spec).toMatchObject({ model: 'opus', policy: 'default' });
     // the pack: the credential is in force at once; the agents granted it are proposals by anna; what uses them waits
     const props = (await call(t.anna, 'GET', '/w/gh/api/config/proposals')).body as unknown as { id: number; kind: string; name: string; by: string }[];
     expect(props.map((x) => `${x.kind}/${x.name}:${x.by}`)).toEqual(expect.arrayContaining(['Agent/ci-fixer:anna', 'Agent/release-manager:anna']));

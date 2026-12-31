@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, costsOf, infraCost, Operator, OPERATORS, readerManifest, ScriptedModel, securityOf, SourceReader, unseen, type KubeApi } from '../src/index.js';
 
 // ------------------------------------------------------------------ sample objects, as the operators write them
@@ -81,7 +81,7 @@ function agents(map: Record<string, ReturnType<typeof cluster> | 'silent'>) {
 }
 
 function reader(c: ReturnType<typeof cat>, o: { kube?: KubeApi; clusters?: ReturnType<typeof agents>['hub']; own?: string } = {}) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   let now = Date.parse('2026-12-20T15:00:00Z');
   const know = store.knowledge('acme');
   const r = new SourceReader({ store, catalogue: () => c, workspace: 'acme', now: () => now, know: () => know, ...(o.kube ? { kube: o.kube } : {}), ...(o.clusters ? { clusters: o.clusters } : {}), ...(o.own ? { ownCluster: o.own } : {}) });
@@ -220,7 +220,7 @@ describe('Ward Operator as a source', () => {
   it('a remote-only source keeps its findings when the source is read again, and a cluster removed from it takes its findings', async () => {
     const pool = cluster({ securityreports: [securityReport(80, { high: 1 })], securityfindings: [securityFinding('rb-1', 'high', 1)] });
     let c = cat(src('ward', 'ward', ', clusters: [pool]'));
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     let now = 1_000_000;
     const r = new SourceReader({ store, catalogue: () => c, workspace: 'acme', now: () => now, clusters: agents({ pool }).hub });
     await r.tick();
@@ -259,7 +259,7 @@ describe('the API: costs, the Inbox security section, seen and the fix task, Fle
     const c = cat(src('sec', 'ward', ', inCluster: true, clusters: [pool]'), src('cost', 'finops', ', inCluster: true, clusters: [pool]'));
     const dir = mkdtempSync(join(tmpdir(), 'dop-fw-api-'));
     let now = Date.parse('2026-12-20T15:00:00Z');
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const sources = new SourceReader({ store, catalogue: () => c, workspace: 'acme', now: () => now, kube: cluster(own).kube, clusters: agents({ pool }).hub, ownCluster: 'dop' });
     const op = new Operator({ store, catalogue: c, model: new ScriptedModel({ structured: {} }), workspace: 'acme', owner: 't' });
     const tokens = new ApiTokens(join(dir, 'api-tokens.json'));

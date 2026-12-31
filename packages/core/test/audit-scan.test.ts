@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { AuditKindCache, AuditTaskIndex, auditKinds, auditSince, auditTop } from '../src/audit-scan.js';
 
 function store(n: number, step = 60_000) {
   let now = Date.UTC(2026, 11, 1);
-  const s = new SqliteStateStore(':memory:', { now: () => now });
+  const s = memState({ now: () => now });
   for (let i = 1; i <= n; i++) { now += step; s.audit({ task: `T-${i % 7}`, actor: 'core', kind: i % 3 ? 'task.state' : 'run', data: { i } }); }
   return { s, now: () => now, at: (t: number) => { now = t; } };
 }
 
 describe('audit reads without a full scan', () => {
   it('auditTop: the newest seq, 0 when empty, for any length', () => {
-    expect(auditTop(new SqliteStateStore(':memory:'))).toBe(0);
+    expect(auditTop(memState())).toBe(0);
     for (const n of [1, 2, 3, 7, 8, 9, 1000, 1025]) expect(auditTop(store(n).s)).toBe(n);
   });
 
@@ -22,7 +23,7 @@ describe('audit reads without a full scan', () => {
       const want = s.auditRows(1, 1_000_000).filter((r) => r.at >= since).map((r) => r.seq);
       expect([...auditSince(s, since)].map((r) => r.seq)).toEqual(want);
     }
-    expect([...auditSince(new SqliteStateStore(':memory:'), 0)]).toEqual([]);
+    expect([...auditSince(memState(), 0)]).toEqual([]);
   });
 
   it('auditSince reads few rows: bisection, then only the window', () => {
@@ -59,16 +60,8 @@ describe('audit reads without a full scan', () => {
     same(['run']); same(['other']); same(['run', 'task.state'], w.now() - 120_000);
     expect(c.of(['run']).at(-1)?.data).toEqual({ late: true });
     (c as unknown as { store: unknown }).store = store(20).s;
-    const fresh = (c as unknown as { store: SqliteStateStore }).store;
+    const fresh = (c as unknown as { store: RecordStateStore }).store;
     expect(c.of(['run'])).toEqual(fresh.auditOf(['run']));
     expect(auditKinds(w.s)).toBe(auditKinds(w.s));
-  });
-
-  it('the audit table has an index by kind, made without a new schema version', () => {
-    const s = new SqliteStateStore(':memory:');
-    const db = (s as unknown as { db: { prepare(q: string): { all(): { name: string }[]; get(): Record<string, number> } } }).db;
-    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'audit'").all().map((r) => r.name)).toContain('audit_kind');
-    const plan = JSON.stringify(db.prepare("EXPLAIN QUERY PLAN SELECT * FROM audit WHERE kind IN ('a', 'b') AND at >= 0 ORDER BY seq").all());
-    expect(plan).toContain('audit_kind');
   });
 });

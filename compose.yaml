@@ -18,6 +18,8 @@ services:
     environment:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       DOP_MODEL: ${DOP_MODEL:-claude}
+      DOP_STORE: kurwa-embedded           # the whole state in the embedded store, in the data volume
+      DOP_BACKUP_DIR: /op/backups         # core copies it there every day (docs/backup.md)
       DOP_STORE_KEY_FILE: /op/key/connections.key
       # sign-in token (32+ characters, e.g. `openssl rand -base64 48`); empty: made at each start, see `docker compose logs core`
       DOP_TOKEN: ${DOP_TOKEN:-}
@@ -26,9 +28,10 @@ services:
     ports:
       - "127.0.0.1:8770:8770"   # the host only; put TLS in front before anyone else reaches it
     volumes:
-      - data:/op/data                       # state.db, config.db, sign-in files
+      - data:/op/data                       # a store per profile, the profile registry
+      - backups:/op/backups                 # the daily copies of the stores
       - key:/op/key                         # the key of the stored connections: never in one backup with data
-      # - ./my-agents:/op/agents:ro         # your resources (imported into config.db on the first start)
+      # - ./my-agents:/op/agents:ro         # your resources (imported into the store on the first start)
     read_only: true
     tmpfs:
       - /tmp
@@ -44,4 +47,5 @@ services:
 
 volumes:
   data: {}
+  backups: {}
   key: {}

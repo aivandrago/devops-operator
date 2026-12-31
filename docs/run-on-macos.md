@@ -143,7 +143,7 @@ What happens:
 
 **What to check afterwards:**
 - In the ticket's history (the task page, or `dop task show SBX-1 $D`), every command shows its server, tier and exit
-  code. `dop admin audit verify <state.db>` checks the audit's hash chain.
+  code. `dop admin audit verify <data>/<profile>` checks the audit's hash chain.
 - No token appears anywhere.
 - `docker ps -a --filter label=devops-operator.workspace` is empty after the ticket ends.
 

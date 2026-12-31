@@ -8,7 +8,7 @@ you do not set up every connection by hand.
 refers to the sign-in your own CLI already has, and that CLI hands out a short-lived credential when a step needs it.
 No secret value is copied into dop's state, shown on a page, written to a log or put into the knowledge store.
 
-## 1. See what would be found (no network, $0)
+## 1. See what would be found ($0)
 
 ```sh
 dop discover            # what this machine is signed in to: names only
@@ -53,16 +53,17 @@ What is read, and only that:
 | ssh | `~/.ssh/config` | host names, addresses, users, jumps; never a key |
 | docker | `~/.docker/config.json` | registries and the name of the credential store |
 | git | `~/.gitconfig` | your name and e-mail |
-| Claude Code | `~/.claude.json`, each known project's `.mcp.json` | MCP servers, global and per project |
+| Claude Code | `~/.claude.json`, each known project's `.mcp.json` (and the `.mcp.json` of the folder `dop discover` runs in) | MCP servers, global and per project; the names of claude.ai connectors it connected once |
+| Claude Code | `claude mcp list`, run as you (§5a) | claude.ai connectors, plugin servers and servers of other scopes: name, transport, host |
 | Claude Code | `~/.claude/settings.json`, `<project>/.claude/settings.json` | permissions allow / ask / deny |
 | Claude Code | `~/.claude/CLAUDE.md`, `<project>/CLAUDE.md`, `~/.claude/projects/*/memory/*.md` | instructions and memory notes (§5) |
 
 Never mounted: `~/.ssh` keys, `~/.claude/.credentials.json`, Claude transcripts (`*.jsonl`), browser profiles, the
 Azure token cache, anything else of your home folder.
 
-## 3. Connections → Found on this machine: "Found on this machine"
+## 3. Connections → Add: "Suggested from this machine"
 
-Open **Connections → Found on this machine** (`#connections/found`). The findings are grouped (clouds,
+Open **Connections → Add → Suggested from this machine** (`#connections/add`). The findings are grouped (clouds,
 Kubernetes, code hosting, trackers, SSH, registries, Claude Code), names only, each with what it would propose.
 
 Warnings:
@@ -73,16 +74,35 @@ Warnings:
   every use needs an approved step. Nothing asks the cloud: the warning is by name only.
 - **⚠ Secret in a file**: a token in plain text, e.g. in the `env` of an MCP server in `~/.claude.json`. Default:
   **reference this file and key** (read at use time, never into dop's state). Or **move it to dop's secret store**: you
-  paste it into Connections → All sign-ins, then remove it from the file. dop never reads the value into its state itself.
+  paste it into Connections → Every sign-in, then remove it from the file. dop never reads the value into its state itself.
 - **⚠ Keychain only**: `gh` (or Docker, jira-cli…) keeps the token in the system keychain, which a container cannot
   reach. Action: **sign in inside dop once** (a connection), or switch the CLI to its own file
   (`gh auth login --insecure-storage`).
 - **OAuth**: an MCP server Claude Code signed in to with OAuth (Atlassian, Slack, Linear…): that sign-in stays in Claude
   Code; sign in again in dop.
+- **claude.ai sign-in**: a claude.ai connector (§5a): its sign-in is held by claude.ai, so dop cannot reuse it; the
+  action is dop's own connection of that system.
 
 Tick what you want and **Propose**. Every ticked item becomes a **proposal** of the usual approval path (Inbox → Needs
 you, Settings): nothing is in force until a person approves it, and discover never approves anything. Safe items are
 ticked by default; admin-looking, keychain-only, Docker-run and federation items are not.
+
+**Propose all (N)**, at the top of the list, proposes every finding that can be proposed in one go, so nothing has to
+be ticked one by one. A confirm first says what goes: "N will be proposed: X safe, Y admin-looking (each use waits for
+a person), Z skipped", and lists each skipped item with its one action. What each finding becomes:
+
+- **safe**: as when ticked;
+- **admin-looking**: proposed with `mintTier: W1`, every use needs an approved step;
+- **secret in a file**: the default, **reference this file and key**;
+- **skipped**, with why and what to do: keychain-only sign-ins (sign in inside dop once), OAuth MCP sign-ins that stay
+  in Claude Code (sign in again in dop), MCP servers that run a Docker image and cloud accounts by federation (check
+  them, then tick them), credentials by reference in a scan sent from another machine (they need dop there), and
+  findings with nothing to propose whose warning names an action.
+
+It is the same Propose: one request with all the picks, one proposal per resource (permission rules merged into one
+Policy proposal), the scan marked as seen. What is in force already or has a proposal waiting is left out, so a second
+click proposes nothing. Nothing is approved: the page then says "N proposals wait in Inbox → Needs you" with the
+link. **Select all / none** ticks or clears the same set for the whole list, and each group has its own.
 
 **Scan again** compares with the scan you marked as seen (proposing marks it, or **Mark as seen**): each finding shows
 **new** or **changed**, and what is gone is listed. What dop has from a gone item stays until you remove it.
@@ -126,6 +146,46 @@ If your SSO session has expired, the step stops with the CLI's own words ("sign 
   as its image. `npx`/`uvx` need a toolbox image that has Node or uv.
 - **env with secrets** → a `host-config` Credential with `tool: file` (§4), or your own connection.
 
+## 5a. claude.ai connectors
+
+The MCP servers you connect in claude.ai (Settings → Connectors: Slack, Atlassian, Datadog, Google Drive…) are synced
+into Claude Code for the account you are signed in with; `claude mcp list` shows them as `claude.ai Slack`,
+`claude.ai Atlassian`… They are in no file of yours: their sign-in (OAuth) is held by claude.ai, not on this machine.
+Discover therefore asks Claude Code itself:
+
+- dop on your machine (`dop local up --native`, where core is the host helper) and `dop discover` run
+  `claude mcp list` **as you**, with a time limit (45 s), at most once in 10 minutes, in an **empty temporary
+  folder**: an untrusted folder, so Claude Code starts none of your stdio servers there and reads no project file. Claude
+  Code checks each http server it lists (that is its own network traffic, not dop's). `DOP_CLAUDE_MCP_LIST=off` leaves
+  it out.
+- Kept: the name, the transport, the host of the address (the address itself only when it has no query string), never
+  a stdio server's command line (its arguments can hold a value) and never the words after a failure.
+- Never read for it: `~/.claude/.credentials.json`, the keychain, transcripts. Claude Code reads its own sign-in, as it
+  does when you run it.
+- In the host helper container (`up --discover`) there is no Claude Code: the connector names come from
+  `~/.claude.json` (`claudeAiMcpEverConnected`, the connectors Claude Code connected once), without their hosts.
+
+Each connector is a **claude.ai connector** item under *Claude Code: claude.ai connectors*: its name, what it is, and
+that its sign-in stays in claude.ai (dop cannot reuse it). Nothing is proposed from it; its one action is dop's own
+connection of that system, which opens the Connect form for a new sign-in:
+
+| connector | in dop |
+|---|---|
+| Slack | **Connect Slack in dop**: dop's Slack connection (asks in its channels, replies a person sends) |
+| Atlassian (Jira, Confluence) | **Connect Jira in dop**: dop's Jira connection with an Atlassian API token (tickets that match a query) |
+| Linear, GitHub, GitLab, Bitbucket, Gitea | that system's connection |
+| Datadog, Google Drive, Gmail… | "dop has no … connection yet (not supported yet)"; no action |
+| DOP Operator | dop itself (its MCP server, reached from claude.ai): nothing to connect |
+
+The site or workspace is not known from claude.ai, so the form asks for it. **Propose all** lists each connector with an
+action as skipped, "its sign-in stays in claude.ai: sign in in dop", with that action; one without an action (not
+supported yet) is not listed.
+
+The same list also finds MCP servers no known file holds: a Claude Code **plugin's** servers (`plugin:<plugin>:<name>`,
+shown as `<name> (plugin <plugin>)`) and servers of another scope. An http one is proposed like the others (§5, with the
+OAuth warning where it signs in with OAuth); a stdio one is listed only (add it as a tool server if agents need it).
+A server the files have already is not listed twice.
+
 ## 6. Permissions
 
 Claude Code's `Bash(...)` rules become dop permission rules (SPEC §5.10.17), as one proposal on the profile's Policy:
@@ -158,10 +218,9 @@ dop discover --send                               # to the last signed-in dop (o
 ```
 
 `--send` runs the same scan as `dop discover` (in dop's image with the client build, with only the known config files,
-read-only, no network) and makes one POST to that dop as you. Connections → **Found on this machine** there shows the
-findings with the same Propose; the page offers the command with a Copy button when no scan is there yet. Without the
-`dop` CLI signed in: `dop discover --json > scan.json`, then drop the file on that page (the browser reads only the
-file you drop).
+read-only, no network) and makes one POST to that dop as you. Connections → **Add** → **Suggested from this machine** there shows the
+findings with the same Propose. Until a scan is sent, a dop on a server has nothing to suggest and Add starts with the
+catalogue (no scan block on the page since 2026-12-30; the API, `POST /api/discover/upload`, stays).
 
 What arrives is cleaned again on the server: the groups, kinds and warnings discover knows, bounded sizes, links inside
 the dashboard only, the four kinds discover proposes. A finding with anything that looks like a secret value is

@@ -93,18 +93,14 @@ strictest rules, and no agent, tool server, playbook, intake, source or credenti
       command: ["server", "serve", "--listen", "0.0.0.0:8770", "--model", "${DOP_MODEL:-claude}", "--agents", "/app/examples/agents"]
   ```
 
-  Their saved settings stay in `config.db`. An agent that used the example tool server `kagent-prod-k8s` keeps it
+  Their saved settings stay in the profile's store. An agent that used the example tool server `kagent-prod-k8s` keeps it
   there until you delete it in Settings; the examples no longer have it.
 
 ## Downgrades
 
-Not supported. A database written by a newer version is refused by an older one, with both schema versions in the
-message:
-
-```
-data/acme/state.db was written by a newer version of devops-operator (state schema 20; this build knows up to 19).
-Downgrades are not supported: run the newer image again, or restore a backup taken with this version.
-```
+Not supported. A store written by a newer version is refused by an older one, with both schema versions in the
+message.
+Run the newer image again, or restore a backup taken with the older version.
 
 To go back: stop core, restore the backup taken before the upgrade with the older image, start it. Versions before
 0.1.0 do not have this check.

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, ApiUsers, CLAUDE_REDIRECTS, ChatIssues, ChatService, Confirmations, GiteaIssues, OAuthStore, OPEN_TEXT, Operator, Outbox, ScriptedModel, addAsk, getAsk, makeRedactor, matchStep, move, matchTask, redirectAllowed, redirectMatches, refuseSeat, stepAt, totp, unreadReason, type GiteaHttp, type Runner, type Script } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -49,7 +49,7 @@ function fakeGitea() {
 
 async function world(o: { env?: string; people?: Record<string, string[]>; soloOwner?: string; issues?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-oauth-'));
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const runner: Runner = async () => ({ code: 0, signal: null, stdout: 'ok', stderr: '', truncated: false, timedOut: false, ms: 1 });
   const catalogue = loadCatalogue(EXAMPLES);
   expect(catalogue.ok).toBe(true);

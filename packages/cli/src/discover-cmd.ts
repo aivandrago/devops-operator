@@ -21,8 +21,9 @@ import { localUp } from './local-kit.js';
 export const DISCOVER_HELP = `usage:
   dop discover [--print] [--json] [--cli] [--send [<context|address>]] [--paths <ids>] [--add-path <path>] [--home <dir>]
       what this machine is signed in to: gh, gcloud, aws, kubectl, bkt, jira-cli, glab, az, doctl, ssh hosts,
-      docker registries, git, Claude Code (MCP servers, permissions, CLAUDE.md, memory). Names only: no value of a
-      token, key or password is read into the output. No network, no model.
+      docker registries, git, Claude Code (MCP servers, claude.ai connectors, permissions, CLAUDE.md, memory). Names
+      only: no value of a token, key or password is read into the output. No model; the one program that may reach
+      the network is \`claude mcp list\` (Claude Code checks its servers; DOP_CLAUDE_MCP_LIST=off leaves it out).
       --print   the read-only mounts \`up --discover\` would make (nothing else of your home folder)
       --send    the scan's names to the dop you signed in to (dop login), e.g. one in a cluster that cannot see
                 this machine; then Connections → Found on this machine there. The only network call: that one POST
@@ -73,7 +74,11 @@ export async function discover(args: string[], io: Io, deps: { send?: typeof sen
   const layout = { root: f.root, home: f.home };
   if (sent.send && (f.print || f.json)) { io.err('dop discover: --send sends the scan itself; leave out --print and --json'); return 2; }
   if (f.print) return printMounts(layout, { ...(f.only ? { only: f.only } : {}), extra: f.extra, json: f.json }, io);
-  const d = core.scanHost(layout);
+  // Claude Code itself (on this machine, as you): claude.ai connectors and servers no known file holds; names only
+  const askClaude = !f.root && process.env.DOP_CLAUDE_MCP_LIST !== 'off' && (!f.only || f.only.includes('claude'));
+  const mcpList = askClaude ? await core.runMcpList({ exec: deps.cliExec ?? core.cliExec, home: f.home, path: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    env: Object.fromEntries(['USER', 'LOGNAME', 'CLAUDE_CONFIG_DIR'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))) }) : undefined;
+  const d = core.scanHost(layout, Date.now(), { ...(mcpList ? { mcpList } : {}), ...(!f.root ? { cwd: process.cwd() } : {}) });
   const only = f.only;
   const findings = only ? d.findings.filter((x) => only.some((o) => x.id.startsWith(`${o === 'kube' ? 'kube' : o}:`) || (o === 'claude' && x.tool === 'claude'))) : d.findings;
   if (sent.send) return (deps.send ?? sendScan)({ ...d, findings }, sent.send.target, io, tc.context ? { context: tc.context } : {});

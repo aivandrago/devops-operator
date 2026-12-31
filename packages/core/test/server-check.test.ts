@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type PermissionRule, type Policy, type ToolServer } from '@devops-operator/resources';
 import { STARTER_PERMISSIONS } from '@devops-operator/policy';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, checkPlan, generateSshKey, parseDf, parseDfInodes, parseDockerDf, parseFree, parseUptime, stepAt, totp,
   type SshRunRequest, type SshRunResult, type SshRunner,
@@ -137,7 +137,7 @@ describe('what a check may run', () => {
     const { cat } = catalogue(STARTER_PERMISSIONS);
     expect(checkPlan({ ...specs(cat), names: ['mail-9'], workspace: 'acme' })).toMatchObject({ can: false, reason: 'no-ssh', why: expect.stringMatching(/^no SSH access to this server/) });
     expect(checkPlan({ ...specs(cat), names: ['new-1'], workspace: 'acme' })).toMatchObject({ can: false, reason: 'no-ssh', why: expect.stringContaining('not pinned') });
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     store.addDeny('workspace:acme', 'the kill switch');
     expect(checkPlan({ ...specs(cat), names: ['web-1'], workspace: 'acme', isDenied: (k) => store.isDenied(k) })).toMatchObject({ can: false, reason: 'stopped', why: expect.stringContaining('the kill switch') });
   });
@@ -149,7 +149,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 
 async function served(rules: readonly PermissionRule[] | undefined = STARTER_PERMISSIONS, o: { noDocker?: boolean } = {}) {
   const { dir, cat } = catalogue(rules);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const fake = fakeRunner(o);
   const key = generateSshKey().privateKey;
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));

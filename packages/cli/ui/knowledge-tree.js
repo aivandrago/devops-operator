@@ -10,6 +10,7 @@
 // is open, the search and Tree/Map are in the address; a click, a bulk fold and Tree/Map are steps of their own, keys
 // and single folds change the address in place (as the review desk's j/k). The scroll of the tree is kept with the
 // history entry by nav (data-nav-scroll), so Back and Forward find the tree as it was.
+// Above the tree: the Overview's numbers, the same row of the same size (knowledgeTiles; owner 2026-12-30, 12-31).
 // A big tree (past 80 nodes) folds every node with more than 12 below it until it is opened (as #213 did).
 // Uses the page's helpers (h, ico, api, shell, route, knowledgeTabs, factForm, knodeBody, …), read when it runs.
 (() => {
@@ -98,7 +99,7 @@ main:has(.kt-split[data-push]){padding-right:var(--ktpush,28px)}
 .kt-deps a{color:var(--ink2);text-decoration:underline;text-decoration-color:var(--kt-line)}
 .kt-deps a:hover{color:var(--ink)}
 .kt-none{padding:14px;color:var(--ink2)}
-/* the drawer: the chat drawer's place, width, edge, shadow and slide (index.html .sidechat.drawer) */
+/* the drawer: the chat drawer's place, width, edge, shadow and slide (app.css .sidechat.drawer) */
 .kt-pane{position:fixed;top:var(--toph,52px);right:0;bottom:0;width:min(var(--ktdw),100vw);box-sizing:border-box;margin:0;z-index:6;display:flex;flex-direction:column;background:var(--bg);border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(0,0,0,.12);visibility:hidden;transform:translateX(105%);transition:transform .18s,visibility .18s}
 /* visible at once when it opens (a field in it can take the focus right away), hidden only once it slid out */
 .kt-pane.open{visibility:visible;transform:none;transition:transform .18s,visibility 0s}
@@ -203,7 +204,7 @@ main:has(.kt-split[data-push]){padding-right:var(--ktpush,28px)}
     const x = q.get('x') || '';
     return { sel: arg.startsWith('tree/') ? arg.slice(5) : '', x: /^(all|0|[1-9])$/.test(x) ? x : '', open: new Set(split(q.get('open'))), shut: new Set(split(q.get('shut'))),
       find: q.get('find') || '', only: q.get('only') === '1', show: q.get('show') === 'map' ? 'map' : 'tree', add: q.get('add') === '1',
-      // the tab of the node beside the tree and a section of its facts (index.html knodeWant reads them)
+      // the tab of the node beside the tree and a section of its facts (knowledge.js knodeWant reads them)
       tab: q.get('tab') || '', sec: q.get('sec') || '' };
   }
   function hrefOf(st) {
@@ -753,7 +754,9 @@ main:has(.kt-split[data-push]){padding-right:var(--ktpush,28px)}
 
   /** Knowledge → Tree. Drawn once; later visits of the same page (Back, Forward, live news, an action) change it in place. */
   async function view(tab) {
-    const [v, gaps] = await Promise.all([api('GET', '/api/knowledge'), api('GET', '/api/knowledge/gaps').catch(() => null), loadKnowledgeCount()]);
+    // the stats row of the Overview (the same tiles and the same reads, owner 2026-12-30); its gaps are the tree's too
+    const [v, ks] = await Promise.all([api('GET', '/api/knowledge'), knowledgeStatsData()]);
+    const gaps = ks.gaps;
     // the address as it is now (keys, folds and the search change it in place while the data loads)
     const st = readState();
     if (!v.nodes.length) {
@@ -789,12 +792,19 @@ main:has(.kt-split[data-push]){padding-right:var(--ktpush,28px)}
     const tabOnly = mounted && !!prev && bare(prev) === bare(st) && (prev.tab !== st.tab || prev.sec !== st.sec);
     const key = `${S.sig}|${bare(S.st)}`;
     if (!mounted || key !== S.drawn || showWas !== st.show) draw();
+    // the Overview's numbers in one low row above the tree; drawn anew in place only when they changed
+    const ksig = JSON.stringify([knowledgeCount, ks.per, ks.gaps && [ks.gaps.open, ks.gaps.total], ks.imp && ks.imp.cloud && ks.imp.cloud.map((t) => [t.key, t.count]),
+      ks.learned && [(ks.learned.recent || []).length, (ks.learned.review || []).length], v.nodes.filter((n) => n.kind === 'service').map((n) => [n.id, n.total.confirmed])]);
+    if (mounted && S.stats && S.stats.isConnected && ksig !== S.ksig) { const next = knowledgeStats(v, ks); S.stats.replaceWith(next); S.stats = next; }
+    S.ksig = ksig;
     if (!mounted) {
       S.h2 = h('h2', { 'data-tone': 'slate', 'data-blk': 'tree' }, 'The tree');
-      shell([knowledgeTabs('tree', v.proposed.length),
-        h('p', { class: 'sub kt-intro' }, `What the team knows, on a tree: company → department → team → service → repository, environment, cloud account. Every fact and every document chunk sits on one node. A step of a task gets the facts and docs of its service, the always-given facts above it and the best hits of the services it depends on, up to ${v.budget} tokens (`, h('a', { href: '#settings/finance/spend' }, 'the budget'), ').'),
-        S.h2, S.root,
-        v.scratch.length ? h('p', { class: 'muted' }, `Task scratchpads: ${v.scratch.map((s) => s.node.slice(5)).join(', ')}`) : null]);
+      S.stats = knowledgeStats(v, ks);
+      shell([knowledgeTabs('tree', v.proposed.length), S.stats,
+        // the budget is a live setting: a chip that opens where it is set (owner 2026-12-30); what the tree is, is in Help → Knowledge
+        h('div', { class: 'row kt-intro', 'data-kt-head': '' }, h('a', { class: 'pill', href: '#settings/finance/spend', 'data-kt-budget': String(v.budget), title: 'What a task step gets from the tree at most; set in Spend & budget' }, `Budget ${v.budget} tokens`)),
+        // a task's scratchpad is on its own page (Context, "its scratchpad"), not listed here (owner 2026-12-30)
+        S.h2, S.root]);
       drawRowsSum();
     }
     // the node again after an action on the page (the same address drawn again, not by itself) or when the tree changed;

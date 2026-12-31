@@ -32,7 +32,7 @@ type Agent struct {
 	sessionStart time.Time
 }
 
-// Run works until ctx ends or dop removes the cluster.
+// Run works until ctx ends, dop removes the cluster (ErrRemoved) or refuses its identity (*IdentityRefused).
 func (a *Agent) Run(ctx context.Context) error {
 	a.wake = make(chan struct{}, 1)
 	a.seen = map[string]string{}
@@ -41,7 +41,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		err := a.session(ctx)
-		if errors.Is(err, ErrRemoved) {
+		var refused *IdentityRefused
+		if errors.Is(err, ErrRemoved) || errors.As(err, &refused) {
 			a.Log.Print(err)
 			return err
 		}

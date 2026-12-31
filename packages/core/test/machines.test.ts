@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, SourceReader, parseMachineReport } from '../src/index.js';
 
 const src = (more = '') => `---\napiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Source\nmetadata: { name: servers, workspace: acme }\nspec: { type: skt, machines: true${more} }\n`;
@@ -32,7 +32,7 @@ afterEach(async () => { await api?.close(); api = undefined; });
 async function world(doc?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-mapi-'));
   let now = Date.parse('2026-12-17T21:30:00Z');
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   const catalogue = cat(doc);
   const op = new Operator({ store, catalogue, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: '' }), costUsd: 0 }), workspace: 'acme', runner: async () => ({ code: 0, signal: null, stdout: '', stderr: '', truncated: false, timedOut: false, ms: 1 }), owner: 't' });
   const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
@@ -102,7 +102,7 @@ describe('skt-agent reports of plain machines', () => {
     w.later(60_000); await w.sources.tick();
     expect(open()).toEqual(['SKT made web-1 better: net.core.somaxconn (+99%)']);
     w.later(4 * 60_000); await w.sources.tick();
-    expect(open()).toEqual(['SKT made web-1 better: net.core.somaxconn (+99%)', 'web-1 has sent no SKT report since 2026-12-17 21:31 UTC']);
+    expect(open()).toEqual(['SKT made web-1 better: net.core.somaxconn (+99%)', 'web-1 sends no SKT reports']);
     expect(w.sources.state('servers')!.machines![0]!.stale).toBe(true);
   });
 

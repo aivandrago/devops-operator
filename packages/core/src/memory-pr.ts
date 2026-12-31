@@ -97,7 +97,9 @@ export class MemoryProposer {
       for (const g of this.plan()) {
         try {
           const w = this.o.writer(g.target.credential);
-          const base = (await w.defaultBranch?.(g.target.repo)) ?? 'main';
+          // the default branch the host reports: never a name core assumes
+          if (!w.defaultBranch) throw new Error(`the writer of ${g.target.credential} cannot read the default branch of ${g.target.repo}`);
+          const base = await w.defaultBranch(g.target.repo);
           const branch = `dop/memory/${date}`;
           // the day's branch may hold earlier facts of today: add to what is there
           const old = (await w.readFile(g.target.repo, branch, LEARNED_FILE).catch(() => undefined)) ?? (await w.readFile(g.target.repo, base, LEARNED_FILE));

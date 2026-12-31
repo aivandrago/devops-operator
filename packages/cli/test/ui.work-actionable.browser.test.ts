@@ -103,7 +103,7 @@ describe.skipIf(!PW)('work waiting for you: actionable where it is shown', () =>
       expect(await page.locator('[data-needs-top] [data-sec=decisions]').count()).toBe(1);
       expect(await page.locator('[data-needs-top] [data-key="work:9002"], [data-needs-top] [data-key="work:9001"]').count()).toBe(0);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'work-needs-you-1440-dusk.png'), fullPage: true });
-      await page.click('[data-itab=jobs]');
+      await page.click('[data-itab=tasks]');
       await job(page, 9001);
       await page.waitForSelector('[data-work="9001"] [data-proposal-approve="67"]');
       // the proposal: Approve right on the item
@@ -125,14 +125,15 @@ describe.skipIf(!PW)('work waiting for you: actionable where it is shown', () =>
       expect(await page.textContent(`[data-work="${site}"] [data-work-ref="decision:${dec}"]`)).toBe(`D-${dec} answered`);
       // Not needed, with a comment kept in the history
       await job(page, rev);
-      await page.click(`[data-work="${rev}"] [data-work-not-needed="${rev}"]`);
-      await page.fill(`[data-work-why="${rev}"]`, 'reviewed in the meeting');
-      await page.click(`[data-work-not-needed-confirm="${rev}"]`);
+      // on the item's page the close buttons are in its header, beside the status (owner 2026-12-30)
+      await page.click(`[data-job-detail="work-${rev}"] [data-work-closer-at=head] [data-work-mark-nn="${rev}"]`);
+      await page.fill(`[data-work-mark-why="${rev}"]`, 'reviewed in the meeting');
+      await page.click(`[data-work-mark-nn-confirm="${rev}"]`);
       await page.waitForSelector(`[data-work="${rev}"][data-work-status=done]`);
       expect(await page.textContent(`[data-work="${rev}"] [data-work-progress]`)).toBe('Not needed by ann: reviewed in the meeting');
       // Mark done
       await job(page, old);
-      await page.click(`[data-work="${old}"] [data-work-done="${old}"]`);
+      await page.click(`[data-job-detail="work-${old}"] [data-work-closer-at=head] [data-work-mark-done="${old}"]`);
       await page.waitForSelector(`[data-work="${old}"][data-work-status=done]`);
       await job(page, site);
       await page.click(`[data-work="${site}"] [data-work-close="${site}"]`);
@@ -149,7 +150,7 @@ describe.skipIf(!PW)('work waiting for you: actionable where it is shown', () =>
       const phone = await page.context().newPage();
       phone.on('pageerror', (e) => errors.push(e.message));
       await phone.setViewportSize({ width: 390, height: 844 });
-      await phone.goto(`${base}/#inbox/jobs/work-9001`);
+      await phone.goto(`${base}/#inbox/tasks/work-9001`);
       await phone.waitForSelector('[data-work="9001"] [data-proposal-approve="67"]');
       await phone.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
       await phone.waitForTimeout(200);

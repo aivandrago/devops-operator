@@ -85,7 +85,7 @@ describe.runIf(!!PW)('templates in the browser', () => {
       await page.waitForSelector('[data-org-inputs] [data-input=company]');
       await page.waitForSelector('[data-profile-plan] [data-plan-item="OrgUnit/acme"][data-action=create]');
       await page.waitForSelector('[data-profile-plan] [data-next="gh-bot"]');
-      expect(await page.getAttribute('[data-profile-plan] [data-next="gh-bot"] a', 'href')).toBe('/w/gh/#connect/other/github/gh-bot');
+      expect(await page.getAttribute('[data-profile-plan] [data-next="gh-bot"] a', 'href')).toBe('/w/gh/#connections/add/other/github/gh-bot');
       expect(await page.textContent('[data-profile-plan]')).toContain('With the profile (approved together with it)');
       expect(await page.locator('[data-profile-plan] [data-plan-item="Policy/default"]').count()).toBe(1);
       // a wrong input is marked at its field
@@ -120,7 +120,7 @@ describe.runIf(!!PW)('templates in the browser', () => {
       // the next step opens the connection form of the new profile with the name the credential expects (the old
       // address of the form lands on the same place: its card on Connect a system)
       await page.goto(`${w.url}/w/gh/#connection/new/github/gh-bot`);
-      await page.waitForFunction(() => location.hash === '#connect/other/github/gh-bot');
+      await page.waitForFunction(() => location.hash === '#connections/add/other/github/gh-bot');
       await page.waitForSelector('[data-field=name]');
       expect(await page.inputValue('[data-field=name]')).toBe('gh-bot');
       await shot(page, 'profile-template-connect');

@@ -1,22 +1,22 @@
 /**
- * StateStore in the record mode (ADR docs/adr/0001-store-record.md §2.3): every method of SqliteStateStore (sqlite.ts)
- * with the same results, on the profile's record in the store (record-db.ts) and no SQLite. Each method that writes is
- * one store transaction; what SQLite decided by reading inside BEGIN IMMEDIATE is decided here by reading the one
+ * StateStore in the record mode (ADR docs/adr/0001-store-record.md §2.3): every method
+ * on the profile's record in the store (record-db.ts). Each method that writes is
+ * one store transaction; what must be decided by reading first is decided by reading the one
  * writer's memory (or the store) inside `tx`, whose conditions make the decision hold at the commit.
  *
- * Read the SQL of sqlite.ts beside each method: the order of rows, the NULL handling and the counts follow it.
  */
 import { canonicalJson, sha256 } from './hash.js';
 import { KnowledgeStore } from './knowledge.js';
 import { cmp, type RecTable, type RecordDb, type Row, type Tx } from './record-db.js';
 import type { RecordProfile } from './record-profile.js';
+import { AuditKinds, PollerRings } from './record-caches.js';
 import { GENESIS_HASH, auditRowHash } from './record-util.js';
 import {
   StateError, TTL,
   type Approval, type AuditInput, type AuditRow, type AuditVerify, type ClaimResult, type Plan, type PlanStep,
   type Ask, type AskDraft, type OutboxDraft, type OutboxInput, type OutboxStatus, type Finding, type FindingInput, type FindingMute, type FindingLink, type ChatMessage, type ChatSummary, type ChatTags, type FindingStatus, type AskReply, type AskStatus, type Lease, type LeaseStatus, type PollerBucket, type PollerRunInput, type PollerRunRow, type PollerStats, type SessionEvent, type SessionEventInput, type SessionSummary, type StateStore, type StepRecord, type Task, type TaskState, type TaskTimes, type TaskEstimateRecord, type Watch, type WatchStatus,
   type DecisionRecord, type DecisionEvent, type DecisionInput, type DecisionStatus, type StoreHealthView, type StoreMetricsView,
-  type WorkItem, type WorkInput, type WorkChange, type WorkEvent, type WorkLink, type WorkStatus, type WorkLogInput, type WorkLogLine, type WorkLogStream, type WorkMessage, WORK_FINISHED, mergeLinks,
+  type WorkItem, type WorkInput, type WorkChange, type WorkEvent, type WorkLink, type WorkStatus, type WorkLogInput, type WorkLogLine, type WorkLogStream, type WorkMessage, type ClusterRow, WORK_FINISHED, mergeLinks,
 } from './store.js';
 
 const QUARTER = 15 * 60_000;
@@ -57,6 +57,19 @@ export class RecordStateStore implements StateStore {
   }
 
   private t(name: string): RecTable { return this.db.t(name); }
+  /**
+   * The writer's copies (record-caches.ts), or undefined where they must not be used: a reader, a lease not held now,
+   * inside a transaction (its reads see staged rows), a transaction's outcome not known yet.
+   */
+  /**
+   * The largest id of a table keyed by an integer, when this writer knows it for sure (record-caches.ts rules: lease
+   * held, no transaction open or unsure): its own commits set it, the open read it.
+   */
+  private newestKnown(t: RecTable): number | undefined { return t.def.id !== 'hash' && this.kept() ? t.maxId : undefined; }
+  private kept(): Derived | undefined {
+    if (this.profile.readOnly || !this.profile.leaseHeld() || this.db.inTx || !this.db.settled) return undefined;
+    return this.sh;
+  }
   private tx<T>(fn: (w: Tx) => T): T { return this.db.tx(fn); }
 
   // ------------------------------------------------------------------ dedup
@@ -364,14 +377,16 @@ export class RecordStateStore implements StateStore {
       const row: AuditRow = { ...base, hash: auditRowHash(base) };
       w.insert(t, { seq: row.seq, at: row.at, task: row.task, actor: row.actor, kind: row.kind, data: canonicalJson(row.data), prev: row.prev, hash: row.hash });
       if (this.sh.chainOn) w.extra.push({ chain: 'audit', row: { at: row.at, ...(row.task ? { task: row.task } : {}), actor: row.actor, kind: row.kind, data: canonicalJson(row.data) } });
-      w.after.push(() => { const d = this.sh; d.head = { seq: row.seq, hash: row.hash }; this.tailPush(d, row); });
+      const gen = t.gen;
+      w.after.push(() => { const d = this.sh; d.head = { seq: row.seq, hash: row.hash }; this.tailPush(d, row); d.kinds?.committed(t, row, gen); });
       return row;
     });
   }
 
   /** The last TAIL audit rows (read once, then each new one appended); undefined in a reader (it would go stale). */
   private auditTailRows(d: Derived): AuditRow[] | undefined {
-    if (this.profile.readOnly) return undefined;
+    // a lease that lapsed: another writer may have written meanwhile (noticed only at this one's next write)
+    if (this.profile.readOnly || !this.profile.leaseHeld()) return undefined;
     if (!d.tail) {
       const h = this.auditHead(d).seq;
       d.tail = h ? this.auditSeqRead(Math.max(1, h - TAIL + 1), h) : [];
@@ -461,6 +476,21 @@ export class RecordStateStore implements StateStore {
     return this.auditSeq(from, Math.min(h, from + limit - 1));
   }
 
+  auditAt(seqs: readonly number[]): AuditRow[] {
+    const h = this.auditHead().seq;
+    const ids = [...new Set(seqs)].filter((x) => Number.isInteger(x) && x > 0 && x <= h).sort((a, b) => a - b);
+    if (!ids.length) return [];
+    // the newest rows are in memory; the others in one call per 1000 (ids are the seqs)
+    const tail = this.auditTailRows(this.sh);
+    const first = tail && tail.length ? tail[0]!.seq : Infinity;
+    const out: AuditRow[] = [];
+    const cold = ids.filter((x) => x < first);
+    const t = this.t('audit');
+    for (let i = 0; i < cold.length; i += 1000) for (const b of this.db.kv.getBodies(t.coll, cold.slice(i, i + 1000))) out.push(this.toAudit(t.decode(b)));
+    for (const x of ids) if (x >= first) { const r = tail![x - first]; if (r && r.seq === x) out.push(r); }
+    return out.sort((a, b) => a.seq - b.seq);
+  }
+
   auditOf(kinds: string[], o: { sinceMs?: number; task?: string } = {}): AuditRow[] {
     if (!kinds.length) return [];
     const t = this.t('audit');
@@ -469,6 +499,15 @@ export class RecordStateStore implements StateStore {
     if (!o.task) {
       const tail = this.tailSince(since);
       if (tail) return tail.filter((r) => ks.has(r.kind));
+    }
+    // the writer's rows by kind (record-caches.ts): read once per kind, then appended as they are committed; a task's
+    // rows of some kinds are taken from them too (a page asks the same kinds for every task it shows)
+    const d = this.kept();
+    const kept = d ? (d.kinds ??= new AuditKinds()).get(t, ks, (k) => t.range('kind', { prefix: [k] }).map((r) => this.toAudit(r))) : undefined;
+    if (kept) {
+      const out: AuditRow[] = [];
+      for (const l of kept.values()) for (const r of l) if (r.at >= since && (!o.task || r.task === o.task)) out.push(r);
+      return kept.size > 1 ? out.sort((a, b) => a.seq - b.seq) : out;
     }
     const rows = o.task
       ? t.range('task', { prefix: [o.task] }).filter((r) => ks.has(String(r.kind)))
@@ -559,10 +598,11 @@ export class RecordStateStore implements StateStore {
   // ------------------------------------------------------------------ spend (model cost, SPEC §5.4)
   private day(): string { return new Date(this.now()).toISOString().slice(0, 10); }
 
-  addSpend(task: string, usd: number): void {
+  addSpend(task: string, usd: number, onDay?: string): void {
     if (!(usd >= 0) || !Number.isFinite(usd)) throw new StateError(`bad spend ${usd}`, 'invalid');
+    if (onDay !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(onDay)) throw new StateError(`bad spend day ${onDay}`, 'invalid');
     const t = this.t('spend');
-    const day = this.day();
+    const day = onDay ?? this.day();
     this.tx((w) => {
       const r = t.get(task, day);
       if (r) w.update(t, r, { usd: Number(r.usd) + usd }); else w.insert(t, { task, day, usd });
@@ -719,6 +759,11 @@ export class RecordStateStore implements StateStore {
   resolveFinding(id: number, data: Record<string, unknown>): Finding | undefined {
     const t = this.t('findings');
     const r = this.tx((w) => { const cur = t.getId(id); return cur ? w.update(t, cur, { data: JSON.stringify(data), status: cur.status === 'open' ? 'resolved' : cur.status }) : undefined; });
+    return r ? this.toFinding(r) : undefined;
+  }
+
+  reopenFinding(id: number, data: Record<string, unknown>): Finding | undefined {
+    const r = this.findingStep(id, (c) => c.status === 'resolved', () => ({ data: JSON.stringify(data), status: 'open' }));
     return r ? this.toFinding(r) : undefined;
   }
 
@@ -1199,6 +1244,8 @@ export class RecordStateStore implements StateStore {
 
   workLogHeads(after: number): { item: number; seq: number }[] {
     const t = this.t('work_log');
+    // the event stream asks twice a second: nothing written since (the writer knows its largest id) costs no call
+    if (this.newestKnown(t) !== undefined && after >= t.maxId) return [];
     const ids = t.rangeIds('seq', { gte: after + 1 });
     const m = new Map<number, number>();
     for (let i = 0; i < ids.length; i += 1000) {
@@ -1209,6 +1256,8 @@ export class RecordStateStore implements StateStore {
   }
 
   lastWorkLogSeq(): number {
+    const t = this.t('work_log');
+    if (this.newestKnown(t) !== undefined) return t.maxId;
     return this.t('work_log').rangeIds('seq', { desc: true, limit: 1 })[0] ?? 0;
   }
 
@@ -1286,6 +1335,11 @@ export class RecordStateStore implements StateStore {
       : s.status === 'draft'
         ? this.outboxStep(id, (c) => c.status === 'sending', () => ({ status: 'draft', error: s.error.slice(0, 500), updated: now }))
         : this.outboxStep(id, (c) => c.status === 'draft', () => ({ status: 'discarded', discarded_by: s.by, updated: now }));
+    return r ? this.toOutbox(r) : undefined;
+  }
+
+  reopenOutbox(id: number): OutboxDraft | undefined {
+    const r = this.outboxStep(id, (c) => c.status === 'discarded', () => ({ status: 'draft', discarded_by: null, updated: this.now() }));
     return r ? this.toOutbox(r) : undefined;
   }
 
@@ -1426,6 +1480,7 @@ export class RecordStateStore implements StateStore {
 
   sessionHeads(after: number): { task: string; seq: number }[] {
     const t = this.t('session_events');
+    if (this.newestKnown(t) !== undefined && after >= t.maxId) return [];
     const ids = t.rangeIds('seq', { gte: after + 1 });
     const m = new Map<string, number>();
     for (let i = 0; i < ids.length; i += 1000) {
@@ -1436,6 +1491,8 @@ export class RecordStateStore implements StateStore {
   }
 
   lastSessionSeq(): number {
+    const t = this.t('session_events');
+    if (this.newestKnown(t) !== undefined) return t.maxId;
     return this.t('session_events').rangeIds('seq', { desc: true, limit: 1 })[0] ?? 0;
   }
 
@@ -1472,6 +1529,8 @@ export class RecordStateStore implements StateStore {
       const nr = w.insert(pr, { component: r.component, at, ms: r.ms === undefined ? null : Math.max(0, Math.round(r.ms)), ok: r.ok ? 1 : 0, error, read, by_code: byCode, by_model: byModel, run: runs });
       const ids = [...pr.rangeIds('component', { prefix: [r.component] }), lastInsert(nr)].sort((a, b) => b - a);
       for (const id of ids.slice(POLLER_RUNS)) w.delete(pr, id);
+      const gen = pr.gen;
+      w.after.push(() => this.sh.runs?.committed(pr, r.component, { at, ...(nr.ms === null ? {} : { ms: Number(nr.ms) }), ok: r.ok, ...(error ? { error } : {}), read, byCode, byModel, run: runs === 1 }, gen));
     });
   }
 
@@ -1491,6 +1550,12 @@ export class RecordStateStore implements StateStore {
 
   pollerRuns(component: string, limit = POLLER_RUNS): PollerRunRow[] {
     const n = Math.min(limit, POLLER_RUNS);
+    // the writer's ring of each component (record-caches.ts): read once, then each committed run put first
+    const d = this.kept();
+    if (d) return (d.runs ??= new PollerRings(POLLER_RUNS)).get(this.t('poller_run'), component, () => this.pollerRunsRead(component, POLLER_RUNS)).slice(0, Math.max(0, n)).map((r) => ({ ...r }));
+    return this.pollerRunsRead(component, n);
+  }
+  private pollerRunsRead(component: string, n: number): PollerRunRow[] {
     const t = this.t('poller_run');
     const ids = t.rangeIds('component', { prefix: [component], desc: true, limit: Math.max(0, n) });
     const rows = ids.length ? this.db.kv.getBodies(t.coll, ids).map((b) => t.decode(b)) : [];
@@ -1521,6 +1586,61 @@ export class RecordStateStore implements StateStore {
         last: { at: Number(l.last_at), ok: Number(l.last_ok) === 1, read: Number(l.last_read), ...(l.last_error ? { error: String(l.last_error) } : {}) },
       };
     });
+  }
+
+  // ------------------------------------------------------------------ clusters of the DOP Cluster Agent (SPEC §5.10.16)
+  listClusters(workspace: string): ClusterRow[] {
+    return this.t('clusters').where((r) => r.workspace === workspace).sort(by((r) => r.created, (r) => r.id)).map((r) => this.toCluster(r));
+  }
+
+  putCluster(workspace: string, c: Omit<ClusterRow, 'workspace' | 'updated'>, audit?: AuditInput): void {
+    const t = this.t('clusters');
+    this.tx((w) => {
+      const r = t.get(workspace, c.id);
+      const v = { name: c.name, record: c.record, updated: this.now() };
+      if (r) w.update(t, r, v); else w.insert(t, { workspace, id: c.id, created: c.created, ...v });
+      // one audit row a transaction: the chain's head moves at the commit
+      if (audit) this.audit(audit);
+    });
+  }
+
+  getClusterPicture(workspace: string, name: string): string | undefined {
+    const r = this.t('cluster_pictures').get(workspace, name);
+    return r ? String(r.picture) : undefined;
+  }
+
+  putClusterPicture(workspace: string, name: string, picture: string): void {
+    const t = this.t('cluster_pictures');
+    this.tx((w) => {
+      const r = t.get(workspace, name);
+      const v = { picture, updated: this.now() };
+      if (r) w.update(t, r, v); else w.insert(t, { workspace, name, ...v });
+    });
+  }
+
+  importClusters(workspace: string, clusters: Omit<ClusterRow, 'workspace' | 'updated'>[], pictures: { name: string; picture: string }[], audit: AuditInput): 'imported' | 'had' | 'reader' {
+    // only the writer, holding its lease now; the transaction is fenced as every write (a lease lost meanwhile: nothing)
+    if (this.profile.readOnly || !this.profile.leaseHeld()) return 'reader';
+    const t = this.t('clusters'), tp = this.t('cluster_pictures');
+    return this.tx((w) => {
+      if (t.where((r) => r.workspace === workspace).length) return 'had' as const;
+      const now = this.now();
+      for (const c of clusters) {
+        const r = t.get(workspace, c.id);
+        const v = { name: c.name, created: c.created, record: c.record, updated: now };
+        if (r) w.update(t, r, v); else w.insert(t, { workspace, id: c.id, ...v });
+      }
+      for (const p of pictures) {
+        const r = tp.get(workspace, p.name);
+        if (r) w.update(tp, r, { picture: p.picture, updated: now }); else w.insert(tp, { workspace, name: p.name, picture: p.picture, updated: now });
+      }
+      this.audit(audit);
+      return 'imported' as const;
+    });
+  }
+
+  private toCluster(r: Row): ClusterRow {
+    return { workspace: String(r.workspace), id: String(r.id), name: String(r.name), created: Number(r.created), record: String(r.record), updated: Number(r.updated) };
   }
 
   // ------------------------------------------------------------------ housekeeping
@@ -1556,17 +1676,12 @@ export class RecordStateStore implements StateStore {
 
   /** Health: the record mode (backend, lease, backup, transactions, tables). */
   storeHealth(): StoreHealthView {
-    return { ...this.profile.health(), auditChain: this.sh.chainOn } as unknown as StoreHealthView;
+    return { ...this.profile.health(), auditChain: this.sh.chainOn };
   }
   /** The store's page and its card in the record mode: Health's numbers, a status, the whole cluster view. */
   storeMetrics(): StoreMetricsView { return this.profile.metrics(); }
   /** Where the store cluster's pods run (core's look at DOP_STORE_CLUSTER_PODS): shown in Health. */
   setStorePlacement(p: { pods: number; ready: number; nodes: number; error?: string }): void { this.profile.placement = p; }
-
-  /** There is no state.db to copy in the record mode: the copy is the record's export (dop admin store export-sqlite). */
-  backup(_path: string): void {
-    throw new StateError('the record mode keeps no state.db: take a copy with dop admin store export-sqlite (the cluster is backed up on its own)', 'invalid');
-  }
 
   private closed = false;
   close(): void {
@@ -1582,5 +1697,5 @@ export function registerRecordKnowledge(f: (p: RecordProfile, workspace: string,
 
 /** How many of the newest audit rows a writer keeps in memory. */
 const TAIL = 2000;
-interface Derived { epoch: number; chainOn: boolean; head?: { seq: number; hash: string }; tail?: AuditRow[]; monotone?: boolean; logIdx: Map<number, [number, number][]>; outIdx: Map<string, [number, number][]> }
+interface Derived { epoch: number; chainOn: boolean; head?: { seq: number; hash: string }; tail?: AuditRow[]; monotone?: boolean; logIdx: Map<number, [number, number][]>; outIdx: Map<string, [number, number][]>; kinds?: AuditKinds; runs?: PollerRings }
 const derived = new WeakMap<RecordDb, Derived>();

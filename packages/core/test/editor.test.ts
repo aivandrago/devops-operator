@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, toYaml } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Operator, ScriptedModel, Settings, changesFor, configTier, lineDiff } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -11,8 +11,8 @@ const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 function world(secrets?: (item: string) => boolean) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-editor-'));
   cpSync(EXAMPLES, dir, { recursive: true });
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   let op: Operator | undefined;
   const settings = new Settings({
     config, store, workspace: 'acme',
@@ -93,7 +93,7 @@ describe('the resource editor', () => {
     expect(c.diff.filter((l) => l.op !== ' ').map((l) => l.op + l.text.trim())).toEqual(['-title: Terraform change (bump, variable, resize)', '+title: Terraform change, reviewed']);
     expect(settings.save({ yaml: c.yaml! }, 'anna', 'clearer title')).toMatchObject({ status: 'running', version: 1 });
     expect((settings.catalogue.find('Playbook', 'p6-terraform-change')!.resource!.spec as { title: string }).title).toBe('Terraform change, reviewed');
-    expect(settings.resource('Playbook', 'p6-terraform-change')).toMatchObject({ origin: 'config.db (v1)', history: [{ version: 1, by: 'anna', why: 'clearer title', status: 'running' }] });
+    expect(settings.resource('Playbook', 'p6-terraform-change')).toMatchObject({ origin: 'store (v1)', history: [{ version: 1, by: 'anna', why: 'clearer title', status: 'running' }] });
     expect(store.auditRows(0, 100).find((r) => r.kind === 'config.saved')).toMatchObject({ actor: 'anna', data: { kind: 'Playbook', changes: ['spec.title changed'] } });
     expect(() => settings.save({ doc: docOf(settings, 'Playbook', 'p6-terraform-change') }, 'anna')).toThrow('nothing changed');
   });
@@ -183,7 +183,7 @@ describe('the resource editor', () => {
     const yaml = 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: ToolServer\nmetadata: { name: new-mcp, workspace: acme }\nspec:\n  type: mcp-http\n  url: https://mcp.example.com/mcp\n  tools:\n    - { name: "get_*", tier: R }\n';
     expect(settings.check({ yaml })).toMatchObject({ ok: true, isNew: true, tier: 'now', changes: ['new ToolServer new-mcp'] });
     expect(settings.save({ yaml }, 'anna').status).toBe('running');
-    expect(settings.resources().find((r) => r.name === 'new-mcp')).toMatchObject({ origin: 'config.db (v1)', status: 'Ready', workspace: 'acme' });
+    expect(settings.resources().find((r) => r.name === 'new-mcp')).toMatchObject({ origin: 'store (v1)', status: 'Ready', workspace: 'acme' });
 
     const p = docOf(settings, 'Playbook', 'p6-terraform-change');
     p.spec.title = 'v1';

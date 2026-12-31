@@ -46,7 +46,7 @@ describe.runIf(!!PW)('Run now of a poller', () => {
       await page.waitForSelector('[data-profile-switcher] .psw-btn');
 
       // the Pollers tab: the flow scan can be run; Slack is pushed, so it has no button
-      await page.goto(`${w.url}/#connections/reads/pollers`);
+      await page.goto(`${w.url}/#connections/pollers`);
       const scan = '[data-pollers] [data-poller="scan:flow"]';
       await page.waitForSelector(`${scan} [data-run-now="scan:flow"]`);
       expect(await page.locator('[data-pollers] [data-poller^="slack:"] [data-run-now]').count()).toBe(0);
@@ -68,13 +68,13 @@ describe.runIf(!!PW)('Run now of a poller', () => {
       expect(await page.textContent(`${scan} [data-run-result]`)).toMatch(/was asked to run \d+ s ago: once in 30 s, again in \d+ s/);
 
       // the poller's page: Last run, Next look and Run now; a watch kind with nothing waiting says why it cannot run
-      await page.goto(`${w.url}/#connections/reads/pollers/${encodeURIComponent('scan:flow')}`);
+      await page.goto(`${w.url}/#connections/pollers/${encodeURIComponent('scan:flow')}`);
       await page.waitForSelector('[data-poller-page="scan:flow"]');
       await page.waitForSelector('[data-run-now-dd] [data-run-now]');
       expect(await page.textContent('[data-run-now-dd] [data-run-result]')).toMatch(/once in 30 s/);   // the state stays while the page changes
       expect(await page.textContent('dl [data-next-look]')).toMatch(/^\d\d:\d\d$/);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'poller-page-1440.png'), fullPage: false });
-      await page.goto(`${w.url}/#connections/reads/pollers/${encodeURIComponent('watch:http')}`);
+      await page.goto(`${w.url}/#connections/pollers/${encodeURIComponent('watch:http')}`);
       await page.waitForSelector('[data-run-now-dd] [data-run-why]');
       expect(await page.textContent('[data-run-now-dd]')).toContain('Not available: nothing of this kind waits');
 
@@ -98,7 +98,7 @@ describe.runIf(!!PW)('Run now of a poller', () => {
         j.runs = lookAt && Date.now() >= lookAt ? [{ component: 'intake:jira:platform-jira', ok: true, read: 3, byCode: 2, byModel: 1, at: lookAt, ms: 420, run: true }] : [];
         await r.fulfill({ json: j });
       });
-      await page.goto(`${w.url}/#connections/reads`);
+      await page.goto(`${w.url}/#connections?f=reads`);
       const feed = '[data-feed="Intake/platform-jira"]';
       await page.waitForSelector(`${feed} [data-feed-head]`);
       if ((await page.getAttribute(`${feed} [data-feed-head]`, 'aria-expanded')) !== 'true') await page.click(`${feed} [data-feed-head]`);
@@ -112,12 +112,12 @@ describe.runIf(!!PW)('Run now of a poller', () => {
 
       // 390 px: the row's button and its result fit
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${w.url}/#connections/reads/pollers/${encodeURIComponent('intake:jira:platform-jira')}`);
+      await page.goto(`${w.url}/#connections/pollers/${encodeURIComponent('intake:jira:platform-jira')}`);
       await page.waitForSelector('[data-run-now-dd] [data-run-result=done]');
       const box = await page.locator('[data-run-now-dd] [data-run-now]').boundingBox();
       expect(box!.x + box!.width).toBeLessThanOrEqual(390);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'poller-page-390.png'), fullPage: true });
-      await page.goto(`${w.url}/#connections/reads/pollers`);
+      await page.goto(`${w.url}/#connections/pollers`);
       await page.waitForSelector('[data-pollers] [data-poller="scan:flow"] [data-run-now]');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'pollers-390.png'), fullPage: true });
       expect(errors).toEqual([]);

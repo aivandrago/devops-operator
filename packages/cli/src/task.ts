@@ -1,16 +1,17 @@
 /**
  * `dop task …`: work tickets by hand against the local state store (IMPL M2).
- * Core and node:sqlite are loaded lazily, so the other commands keep working on any Node.
+ * Core and the store are loaded lazily, so the other commands start fast.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Io } from './commands.js';
+import { askCore, type InCore } from './core-door.js';
 import { secretIsSet } from './secret.js';
 import { storeKey, storeKeyPath } from './store-key.js';
 
 interface Flags { pos: string[]; f: Record<string, string> }
 
-const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online', 'no-auth', 'scan', 'queue', 'stdin', 'rotate', 'revoke', 'receiver', 'no-pollers', 'include-key', 'force', 'help']);
+const BOOL = new Set(['json', 'errors', 'shared', 'dry-run', 'online', 'no-auth', 'scan', 'queue', 'stdin', 'rotate', 'revoke', 'receiver', 'knowledge', 'no-pollers', 'all-groups', 'include-key', 'force', 'help']);
 export function parse(args: string[]): Flags {
   const pos: string[] = [];
   const f: Record<string, string> = {};
@@ -56,7 +57,7 @@ usage:
 
 common flags:
   --agents <dir>   resource folder (default ./agents)
-  --data <dir>     state folder (default ./data); the store is <data>/<workspace>/state.db
+  --data <dir>     state folder (default ./data); the store is <data>/<workspace>/kurwa
   --ws <name>      workspace (default: the only one, or the first)
   --store-key <f>  key of the credential store (connection help)
   --model claude   the model (default claude, through the Claude Agent SDK)`;
@@ -115,7 +116,7 @@ export function modelRoute(cat: import('@devops-operator/resources').Catalogue, 
 
 /**
  * Every profile name: the Workspaces of the resource folder, then the profiles made in Settings → Profiles (the
- * registry file in the data root) whose config.db exists. A name in both is the folder's.
+ * registry file in the data root) whose data exists. A name in both is the folder's.
  */
 export async function profilesKnown(agents: string, data: string, o: { archived?: boolean } = {}): Promise<{ folder: string[]; made: string[]; archived: string[]; aliases: Record<string, string> }> {
   const { loadCatalogue } = await import('@devops-operator/resources');
@@ -163,20 +164,19 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
       } catch (e) { io.err(`profile ${ws}: ${(e as Error).message}`); return undefined; }
     }
   }
-  // once imported, config.db is the source of truth and a broken folder file changes nothing
-  // in the record mode (DOP_STORE=kurwa | kurwa-embedded) the config is in the store: its files stand for config.db
+  // once imported, the store is the source of truth and a broken folder file changes nothing
   const known = (await import('@devops-operator/state')).profileDataExists(`${flags.f.data ?? 'data'}/${ws}`);
   if (!cat.ok && !known) { io.err(`the resources in ${agents} have errors; run: dop admin validate ${agents}`); return undefined; }
   const core = await import('@devops-operator/core');
   const { openProfileState, openProfileConfig, connectionStoreFor, peopleStoreFor } = await import('@devops-operator/state');
   const store = openProfileState(flags.f.data ?? 'data', ws, opts.serve ? {} : { waitLeaseMs: 0 });
   for (const r of renamed) store.audit({ actor: 'core', kind: 'profile.renamed', data: { workspace: ws, from: r.from, to: r.to, state: r.state, config: r.config, backups: r.backups.map((b) => b.split('/').pop()) } });
-  // the catalogue in force: the folder with config.db's versions over it (Settings → Operators, SPEC §5.10.6)
+  // the catalogue in force: the folder with the store's versions over it (Settings → Operators, SPEC §5.10.6)
   const config = openProfileConfig(flags.f.data ?? 'data', ws);
   let op: import('@devops-operator/core').Operator | undefined;
   const masterKey = storeKey(storeKeyPath(flags.f['store-key']), flags.f.data ?? 'data');
   const stored = connectionStoreFor(config, ws, masterKey);
-  // the people who sign in with a code: in config.db, their seeds under the same key (the older api-users.json read in once)
+  // the people who sign in with a code: in the store, their seeds under the same key (the older api-users.json read in once)
   const people = new core.People({ store: peopleStoreFor(config, ws, masterKey), legacyPath: join(flags.f.data ?? 'data', ws, 'api-users.json'), label: `devops-operator ${ws}` });
   const settings = new core.Settings({
     config, store, workspace: ws,
@@ -249,20 +249,18 @@ export async function open(flags: Flags, io: Io, exec?: import('./execution.js')
     : core.runArgv(argv, opts));
   const kube = core.inCluster();
   // databases (sql_query): psql and mysql run in a db-runner container or pod per call (never in core), the stored
-  // login on its stdin; a sqlite file is read in the task's worker
-  const workers = x?.workers;
+  // login on its stdin
   const dbExec = opts.db?.exec ?? x?.dbRunner?.exec;
   const db = new core.DbService({
     store, workspace: ws, catalogue: () => settings.catalogue, login: (c, f) => connections.database(c, f), ...(dbExec ? { exec: dbExec } : {}), ...(opts.db?.resolve ? { resolve: opts.db.resolve } : {}),
-    ...(workers ? { worker: (task: string) => (workers.has(task) ? core.workerDbExec(workers, task) : undefined) } : {}),
   });
   // the team's own monitoring (SPEC §5.10.15): read-only, nothing until a monitoring connection is stored
   const monitoring = new core.MonitoringService({ source: connections.monitoring(), store, workspace: ws, catalogue: () => settings.catalogue, redact: connRedact });
-  // the knowledge of this profile (SPEC §5.6): in its own state.db
+  // the knowledge of this profile (SPEC §5.6): in its own store
   const knowledge = store.knowledge(ws);
   // other clusters through the DOP Cluster Agent (SPEC §5.10.16); DOP_CLUSTER_AGENTS=off: none
   const clusters = process.env.DOP_CLUSTER_AGENTS === 'off' ? undefined : new core.ClusterHub({
-    path: `${flags.f.data ?? 'data'}/${ws}/clusters.json`, workspace: ws, know: () => knowledge,
+    store, path: `${flags.f.data ?? 'data'}/${ws}/clusters.json`, workspace: ws, know: () => knowledge,
     audit: (actor, kind, data) => store.audit({ actor, kind, data }), ...(process.env.DOP_CLUSTER_AGENT_IMAGE ? { image: process.env.DOP_CLUSTER_AGENT_IMAGE } : {}),
     log: (s) => io.err(`${ws}: ${s}`),
   });
@@ -329,7 +327,7 @@ export function renderErrors(key: string, e: import('@devops-operator/core').Tas
   return out.join('\n');
 }
 
-export async function task(args: string[], io: Io): Promise<number> {
+export async function task(args: string[], io: Io, o: { core?: InCore } = {}): Promise<number> {
   const [sub, ...rest] = args;
   if (!sub || sub === 'help' || sub === '--help') { io.out(TASK_HELP); return 0; }
   const fl = parse(rest);
@@ -348,7 +346,11 @@ export async function task(args: string[], io: Io): Promise<number> {
     if (sub === 'reject' && !fl.f.comment) { io.err('reject needs --comment <why>'); return 2; }
   }
 
-  const w = await open(fl, io);
+  // a new task beside a running core: core takes it in and its loop works on it; the other commands work on a task
+  // themselves, which only one process can
+  if (o.core && sub !== 'new') { io.err(`core does not run "task ${sub}"`); return 2; }
+  if (!o.core && sub === 'new') { const code = await askCore(fl.f.data ?? 'data', 'task', args, io); if (code !== undefined) return code; }
+  const w = o.core?.w ?? await open(fl, io);
   if (!w) return 2;
   const { store, op, watcher, events } = w;
   try {
@@ -358,7 +360,7 @@ export async function task(args: string[], io: Io): Promise<number> {
       case 'new': {
         const t = op.intake({ key, title: fl.pos.slice(1).join(' '), ...(fl.f.body ? { body: fl.f.body } : {}), ...(fl.f.requester ? { requester: fl.f.requester } : {}) }, 'cli');
         if (!t) { io.err(`${key} was taken before; use: dop task run ${key}`); return 1; }
-        if (fl.f.queue !== undefined || w.hostless) { io.out(`${key}: queued; serve picks it up on its next tick`); return 0; }
+        if (o.core || fl.f.queue !== undefined || w.hostless) { io.out(`${key}: queued; serve picks it up on its next tick`); return 0; }
         io.out(outcome(key, await op.run(key) as never));
         return 0;
       }
@@ -451,6 +453,6 @@ export async function task(args: string[], io: Io): Promise<number> {
     }
     return 2;
   } finally {
-    store.close();
+    if (!o.core) store.close();
   }
 }

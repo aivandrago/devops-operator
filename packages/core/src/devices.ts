@@ -71,6 +71,11 @@ export interface DeviceSession {
 
 export interface DeviceView { id: string; name: string; device: string; created: number; lastUsed: number; lastFrom: string; expires: number }
 
+/** GET /api/device/pending: what the person sees before confirming a terminal (the dashboard's #device page). */
+export interface DevicePending { code: string; device: string; from: string; at: number; until: number }
+/** POST /api/device/approve, /api/device/deny: the request, decided. */
+export interface DeviceDecision { code: string; device: string; status: 'approved' | 'denied' }
+
 export type Poll =
   | { status: 'pending'; interval: number }
   | { status: 'slow_down'; interval: number }
@@ -156,13 +161,13 @@ export class DeviceLogins {
   }
 
   /** What the person sees before confirming: which device, from where, when. */
-  look(code: unknown): { code: string; device: string; from: string; at: number; until: number } {
+  look(code: unknown): DevicePending {
     const p = this.waiting(code);
     return { code: p.userCode, device: p.device, from: p.from, at: p.at, until: p.until };
   }
 
   /** The person signed in with a code confirms (or denies) the request: the session will be theirs. */
-  decide(code: unknown, by: string, approve: boolean): { code: string; device: string; status: 'approved' | 'denied' } {
+  decide(code: unknown, by: string, approve: boolean): DeviceDecision {
     const p = this.waiting(code);
     p.state = approve ? 'approved' : 'denied';
     p.decidedBy = by;

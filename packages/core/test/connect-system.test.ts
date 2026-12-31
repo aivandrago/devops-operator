@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, loadTemplates, type Agent, type Credential, type Intake, type Source, type ToolServer } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
+import { memConfig, memState } from '../../state/test/stores.js';
 import { Settings, connectAsk, connectHref, connectionCards, planBundle, removalPlan, signInHow, systemGroups, systemsView, type BundleContext } from '../src/index.js';
 
 // a profile of its own (no example resources): a GitHub App with a CLI server a reviewer reads with, a Gitea token
@@ -77,8 +77,8 @@ spec:
 function world() {
   const dir = mkdtempSync(join(tmpdir(), 'dop-connect-'));
   writeFileSync(join(dir, 'all.yaml'), PROFILE);
-  const store = new SqliteStateStore(':memory:');
-  const config = new ConfigStore(':memory:');
+  const store = memState();
+  const config = memConfig();
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: () => undefined });
   const templates = loadTemplates();
   const ctx = (): BundleContext => {

@@ -81,29 +81,26 @@ describe.runIf(!!PW)('Connections: states', () => {
       v = await get('/api/connect/systems');
       expect(v.systems.find((g) => g.id === 'alertmanager')).toMatchObject({ state: 'ok', noSignIn: true });
 
-      // the card: connected, no sign-in needed; a pointer to Models and the unused sign-in
+      // the row: connected, no sign-in needed; a pointer to Models and the unused sign-in
       await page.goto(`${w.url}/#connections`);
-      await page.waitForSelector('[data-cn-systems] [data-cn-card="alertmanager"]');
-      expect(await page.textContent('[data-cn-card="alertmanager"] [data-cn-state]')).toBe('connected, no sign-in needed');
-      expect(await page.textContent('[data-cn-card="alertmanager"] [data-cn-line]')).toContain('no sign-in needed');
-      expect(await page.textContent('[data-cn-card="prometheus"] [data-cn-state]')).toBe('connected, no sign-in needed');
-      expect(await page.locator('[data-cn-card="claude"], [data-cn-card="linear"]').count()).toBe(0);
+      await page.waitForSelector('[data-cn-systems] [data-cn-row="alertmanager"]');
+      expect(await page.textContent('[data-cn-row="alertmanager"] [data-cn-state]')).toBe('connected, no sign-in needed');
+      expect(await page.textContent('[data-cn-row="alertmanager"] [data-cn-line]')).toContain('no sign-in needed');
+      expect(await page.textContent('[data-cn-row="prometheus"] [data-cn-state]')).toBe('connected, no sign-in needed');
+      expect(await page.locator('[data-cn-row="claude"], [data-cn-row="linear"]').count()).toBe(0);
       expect(await page.getAttribute('[data-cn-models-link]', 'href')).toBe('#settings/ai/models');
-      expect(await page.getAttribute('[data-cn-unused-link]', 'href')).toBe('#connections/sign-ins/unused');
+      expect(await page.getAttribute('[data-cn-unused-link]', 'href')).toBe('#connections/audit/unused');
       await shot('conn-states-systems-1440-haze');
 
-      // its page opens on Reads: the receiver, the webhook to set, the last alert
-      await page.click('[data-cn-card="alertmanager"]');
-      await page.waitForSelector('[data-cn-panel="reads"] [data-cn-read="Source/infra-alerts"]');
-      expect(await page.getAttribute('[data-cn-tab="reads"]', 'aria-selected')).toBe('true');
-      expect(await page.textContent('[data-cn-system="alertmanager"] [data-cn-state]')).toBe('connected, no sign-in needed');
+      // the row opened in place: What dop takes from it has the receiver, the webhook to set, the last alert
+      await page.click('[data-cn-head-row="alertmanager"]');
+      await page.waitForSelector('[data-cn-body="alertmanager"] [data-cn-part="reads"] [data-cn-read="Source/infra-alerts"]');
       expect(await page.textContent('[data-cn-receiver="infra-alerts"] [data-cn-hook]')).toBe(`${w.url}/api/sources/infra-alerts/alertmanager`);
       expect(await page.getAttribute('[data-cn-read="Source/infra-alerts"] [data-cn-push]', 'data-cn-push')).toBe('ok');
       expect(await page.textContent('[data-cn-read="Source/infra-alerts"] [data-cn-push]')).toMatch(/^last alert received /);
       await shot('conn-states-alertmanager-reads-1440-haze');
-      // Sign-in says why there is none
-      await page.click('[data-cn-tab="sign-in"]');
-      await page.waitForSelector('[data-cn-nosignin="needed"]');
+      // Sign-ins says why there is none
+      await page.waitForSelector('[data-cn-body="alertmanager"] [data-cn-nosignin="needed"]');
       expect(await page.textContent('[data-cn-nosignin="needed"]')).toContain('No sign-in needed.');
 
       // the models' sign-in: #connections/claude lands on Models
@@ -117,12 +114,12 @@ describe.runIf(!!PW)('Connections: states', () => {
       await expect.poll(() => new URL(page.url()).hash).toBe('#settings/ai/models');
 
       // All sign-ins: used by models, and Unused with Remove
-      await page.goto(`${w.url}/#connections/sign-ins/models`);
+      await page.goto(`${w.url}/#connections/audit/models`);
       await page.waitForSelector('[data-sign-group="models"]:not([hidden]) [data-model-signin="claude"] [data-used-by-models]');
       expect(await page.textContent('[data-sign-group="models"] [data-model-signin="claude"]')).toContain('opus-plan');
-      await page.goto(`${w.url}/#connections/sign-ins/unused`);
+      await page.goto(`${w.url}/#connections/audit/unused`);
       await page.waitForSelector('[data-sign-group="unused"]:not([hidden]) [data-unused-signin="linear-old"]');
-      expect(await page.getAttribute('[data-unused-use="linear-old"]', 'href')).toBe('#connect/linear');
+      expect(await page.getAttribute('[data-unused-use="linear-old"]', 'href')).toBe('#connections/add/linear');
       await shot('conn-states-unused-1440-haze');
       page.once('dialog', (d) => void d.accept());
       await page.click('[data-unused-remove="linear-old"]');

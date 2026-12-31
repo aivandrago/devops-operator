@@ -87,13 +87,13 @@ describe.runIf(!!PW)('back links', () => {
         await page.waitForTimeout(800);
         tabs.push(...await page.$$eval('main [role=tablist] a[href^="#"], main .tabs a[href^="#"], main [data-itab][href^="#"]', (xs) => xs.map((x) => x.getAttribute('href')!)));
       }
-      const deep = ['#inbox/jobs/PLAT-7', '#task/PLAT-7', '#config/Credential/gh-app', '#config/Agent/ci-fixer/shared/edit', '#config/new', '#config/new/pack', '#connect/other', '#connect/other/jenkins', '#knowledge/tree',
+      const deep = ['#inbox/tasks/PLAT-7', '#task/PLAT-7', '#config/Credential/gh-app', '#config/Agent/ci-fixer/shared/edit', '#config/new', '#config/new/pack', '#connections/add/other', '#connections/add/other/jenkins', '#knowledge/tree',
         '#settings/workspace/deleted', '#settings/access/credentials/cloud', '#settings/access/tokens/mcp', '#settings/ai/agents/ci-fixer'];
       const all = [...new Set([...top, ...tabs, ...settings, ...deep])];
       expect(all.length).toBeGreaterThan(30);
       for (const at of all) {
         // arrived from another screen by a click: the case that used to add "← Back to …"
-        await page.goto(`${w.url}/${at.startsWith('#inbox') ? '#settings/infrastructure/servers' : '#inbox/jobs'}`);
+        await page.goto(`${w.url}/${at.startsWith('#inbox') ? '#settings/infrastructure/servers' : '#inbox/tasks'}`);
         await page.waitForTimeout(400);
         await follow(page, at);
         await page.waitForTimeout(900);
@@ -105,19 +105,19 @@ describe.runIf(!!PW)('back links', () => {
       // deep pages say where they sit, and their steps up are links
       await page.goto(`${w.url}/#task/PLAT-7`);
       await page.waitForSelector('[data-crumbs]');
-      expect(await page.textContent('[data-crumbs]')).toBe('Inbox›Jobs›PLAT-7');
+      expect(await page.textContent('[data-crumbs]')).toBe('Inbox›Tasks›PLAT-7');
       await page.goto(`${w.url}/#config/Credential/gh-app`);
       await page.waitForSelector('[data-crumbs] [data-kind-home]');
-      expect(await page.textContent('[data-crumbs]')).toBe('Connections›All sign-ins›gh-app');
-      expect(await page.getAttribute('[data-kind-home]', 'href')).toBe('#connections/sign-ins');
+      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Every sign-in›gh-app');
+      expect(await page.getAttribute('[data-kind-home]', 'href')).toBe('#connections/audit');
       await shot(page, 'resource-page-1440-dusk');
       // the old "Connect a service" address lands on Connect a system; the forms of its cards say where they sit
       await page.goto(`${w.url}/#connection/new`);
-      await page.waitForFunction(() => location.hash === '#connect');
+      await page.waitForFunction(() => location.hash === '#connections/add');
       await page.goto(`${w.url}/#connection/new/jenkins`);
       await page.waitForSelector('[data-conn-back]');
-      expect(page.url()).toMatch(/#connect\/other\/jenkins$/);
-      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Connect a system›Jenkins');
+      expect(page.url()).toMatch(/#connections\/add\/other\/jenkins$/);
+      expect(await page.textContent('[data-crumbs]')).toBe('Connections›Add›Jenkins');
       // the browser's Back is the way back
       await page.goto(`${w.url}/#settings/access/tokens`);
       await page.waitForSelector('[data-settings-side]');

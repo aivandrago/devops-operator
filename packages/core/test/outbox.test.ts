@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type OutboxKind } from '@devops-operator/state';
+import { type OutboxKind } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, Daemon, DEFAULT_STYLE, Operator, Outbox, ScriptedModel, detectLang, jargonIn, outboxPolicy, templateText, writerFacts,
   type OutboxPolicy, type SlackThreads, type StructuredRequest, type Tracker,
@@ -34,7 +35,7 @@ function slack() {
 
 /** A task of the Jira intake (its `ticket` row tells the loop where it came from), with a plan whose step has a plain description, and every kind of row the outbox takes. */
 function world(o: { title?: string; body?: string } = {}) {
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   store.upsertTask({ key: 'PLAT-3', workspace: 'acme', title: o.title ?? 'Resize the staging node group', state: 'AwaitingApproval' });
   store.audit({ task: 'PLAT-3', actor: 'jira:platform-jira', kind: 'ticket', data: { key: 'PLAT-3', title: o.title ?? 'Resize the staging node group', body: o.body ?? 'Please make the nodes bigger, builds are slow.' } });
   store.addPlan('PLAT-3', [{ id: 'apply-tf', do: 'Apply the Terraform change to the node group', tier: 'W1' }]);

@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { KnowledgeSources, LEARN_DEFAULTS, ScriptedModel, clearDocCache, type DocGet, type DocsHost } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -30,7 +31,7 @@ function world() {
   ].join('\n---\n'));
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.kind}/${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme');
   const w = { page: PAGE1, file: 'Deploy window: Tuesdays and Thursdays 10:00-12:00 UTC.', now: Date.now(), gets: 0, facts: [] as { text: string; quote: string }[] };
   const get: DocGet = async () => { w.gets++; return { status: 200, type: 'text/markdown', body: Buffer.from(w.page) }; };
@@ -129,7 +130,7 @@ describe('knowledge sources', () => {
     expect(know.listFacts({ nodes: ['org:acme-co'] })[0]!.status).toBe('proposed');
     const missing = await (await s.add('dana', { node: 'service:billing', kind: 'repo', repo: 'acme/billing', path: 'docs/sub/none.md' })).read;
     expect(missing.lastRead).toMatchObject({ ok: false, why: 'docs/sub/none.md is not in acme/billing at c0ffee00' });
-    const { store } = (s as unknown as { o: { store: SqliteStateStore } }).o;
+    const { store } = (s as unknown as { o: { store: RecordStateStore } }).o;
     const off = new KnowledgeSources({ store, know, catalogue: (s as unknown as { o: { catalogue: () => never } }).o.catalogue, workspace: 'acme', learner: { blocked: () => 'learning is off (spec.context.learning.enabled)', settings: () => LEARN_DEFAULTS }, now: () => w.now });
     const r = await (await off.add('dana', { node: 'service:billing', kind: 'upload', name: 'more.txt', text: 'Billing logs go to Loki.' })).read;
     expect(r.lastRead).toMatchObject({ ok: false, why: 'learning is off (spec.context.learning.enabled)' });

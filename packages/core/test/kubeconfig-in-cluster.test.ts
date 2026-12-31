@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Broker, Operator, ScriptedModel, canMintToken, kubeconfig, makeRedactor, parseCluster, parseServiceAccount, tokenRequestManifest, tokenSeconds, type KubeEndpoint } from '../src/index.js';
 
 const T0 = Date.UTC(2026, 11, 18, 9);
@@ -52,7 +52,7 @@ function setup(spec: string, endpoint: () => KubeEndpoint | undefined = () => ep
   writeFileSync(join(dir, 'tfstate.yaml'), `apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Credential\nmetadata: { name: tfstate, workspace: acme }\nspec:\n  type: kubeconfig\n  cluster: in-cluster\n${spec}`);
   const cat = loadCatalogue(dir);
   expect(cat.invalid.map((e) => `${e.name}: ${e.errors.join('; ')}`)).toEqual([]);
-  const store = new SqliteStateStore(':memory:', { now: () => T0 });
+  const store = memState({ now: () => T0 });
   const redact = makeRedactor();
   const broker = new Broker({ store, catalogue: cat, workspace: 'acme', minters: [kubeconfig(async () => ({ code: 1, stdout: '', stderr: 'no exec' }), { inCluster: endpoint })], redact, now: () => T0 });
   store.upsertTask({ key: 'PLAT-1', workspace: 'acme', title: 't', state: 'Executing', playbook: 'p6-terraform-change' });
@@ -135,7 +135,7 @@ describe('kubeconfig, cluster in-cluster', () => {
 
 describe('the API server is in the egress grant only while the credential is held', () => {
   it('mintGrant adds a credential\'s egress hosts to the step grant; a grant without it has none', async () => {
-    const op = new Operator({ store: new SqliteStateStore(':memory:'), catalogue: loadCatalogue(join(import.meta.dirname, '../../../examples/agents')), model: new ScriptedModel({}), workspace: 'acme' }) as unknown as { o: { broker: unknown }; mintGrant(t: string, s: string, n: string[], tools: string[]): Promise<{ egress?: string[] }> };
+    const op = new Operator({ store: memState(), catalogue: loadCatalogue(join(import.meta.dirname, '../../../examples/agents')), model: new ScriptedModel({}), workspace: 'acme' }) as unknown as { o: { broker: unknown }; mintGrant(t: string, s: string, n: string[], tools: string[]): Promise<{ egress?: string[] }> };
     op.o.broker = { mint: async (_t: string, name: string) => (name === 'tfstate' ? { env: {}, files: {}, secrets: [], egress: ['Kubernetes.Default.svc'], expiresAt: 0 } : { env: {}, files: {}, secrets: [], expiresAt: 0 }) };
     expect((await op.mintGrant('T', 'plan', ['tfstate'], [])).egress).toEqual(['kubernetes.default.svc']);
     expect((await op.mintGrant('T', 'plan', ['gh-app'], [])).egress).toEqual([]);

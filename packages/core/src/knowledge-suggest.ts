@@ -93,7 +93,7 @@ export interface SuggestLimits {
   /** Fill-all runs one person may start in ten minutes. */
   runsPer10Min: number;
 }
-export const SUGGEST_LIMITS: SuggestLimits = { perFactUsd: 0.05, perRunUsd: 0.5, factsPer10Min: 60, runsPer10Min: 6 };
+export const SUGGEST_LIMITS: SuggestLimits = { perFactUsd: 0.1, perRunUsd: 1, factsPer10Min: 60, runsPer10Min: 6 };
 
 const TEN_MIN = 600_000;
 const REPO_TTL = 600_000;

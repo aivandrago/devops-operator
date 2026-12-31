@@ -20,7 +20,7 @@ const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 
 const noSecret = (what: string, t: string) => { for (const s of SECRET_VALUES) expect(t.includes(s), `${what}: a secret leaked (${s.slice(0, 8)}…)`).toBe(false); };
 function filesUnder(dir: string): string[] {
-  return readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? filesUnder(p) : [p]; });
+  return readdirSync(dir).flatMap((f) => { const p = join(dir, f); const s = statSync(p); return s.isDirectory() ? filesUnder(p) : s.isFile() ? [p] : []; });
 }
 
 async function world() {
@@ -127,9 +127,43 @@ describe('Sources → Discover, the API', () => {
       noSecret('serve log', w.logs.join('\n'));
       for (const f of filesUnder(join(w.dir, 'data'))) noSecret(f, readFileSync(f).toString('latin1'));
       const audit: string[] = [];
-      await run(['audit', 'export', join(w.dir, 'data', 'acme', 'state.db')], { out: (s) => audit.push(s), err: () => undefined });
+      await run(['audit', 'export', join(w.dir, 'data', 'acme')], { out: (s) => audit.push(s), err: () => undefined });
       noSecret('audit', audit.join('\n'));
       expect(audit.join('\n')).toContain('discover.proposed');
+    } finally { await w.stop(); }
+  }, 60_000);
+
+  it('Propose all: what each draft becomes (safe, admin-looking, secret by reference, skipped with why), one batch, nothing twice', async () => {
+    const w = await world();
+    try {
+      const drafts = async () => (await w.call('GET', '/api/discover')).j.groups.flatMap((g: any) => g.findings.flatMap((f: any) => f.drafts));
+      let ds = await drafts();
+      const bulk = (k: string) => ds.find((d: any) => d.key === k)?.bulk;
+      expect(bulk('Credential/aws-prod-read')).toEqual({ as: 'safe' });
+      expect(bulk('Credential/aws-prod-admin')).toEqual({ as: 'admin' });
+      expect(bulk('Credential/kube-prod-admin')).toEqual({ as: 'admin' });
+      expect(bulk('Credential/mcp-jira-secret')).toEqual({ as: 'secret' });
+      expect(bulk('Credential/gh-github-acme-example-anna')).toMatchObject({ skip: expect.stringMatching(/keychain/), action: { href: '#connect' } });
+      expect(bulk('ToolServer/mcp-atlassian')).toMatchObject({ skip: expect.stringMatching(/OAuth/) });
+      expect(bulk('ToolServer/mcp-github')).toMatchObject({ skip: expect.stringMatching(/Docker image/) });
+      expect(bulk('CloudAccount/aws-ops-account')).toMatchObject({ skip: expect.stringMatching(/federation/) });
+      // one already in force (saved as it is): nothing to propose for it
+      const gh = ds.find((d: any) => d.key === 'Credential/gh-anna-dev');
+      expect((await w.call('POST', '/api/config/save', { doc: gh.doc, why: 'connected before' })).status).toBe(200);
+      ds = await drafts();
+      expect(ds.find((d: any) => d.key === 'Credential/gh-anna-dev')).toMatchObject({ plan: 'same' });
+      expect(bulk('Credential/gh-anna-dev')).toBeUndefined();
+      const picks = [...new Set(ds.filter((d: any) => d.bulk && 'as' in d.bulk).map((d: any) => d.key as string))];
+      expect(picks.length).toBeGreaterThan(5);
+      const p = (await w.call('POST', '/api/discover/propose', { picks })).j;
+      expect(p.failed).toEqual([]);
+      expect(p.proposals.map((x: any) => `${x.kind}/${x.name}`).sort()).toEqual([...picks].sort());
+      // nothing approved, and a second Propose all finds nothing left
+      ds = await drafts();
+      expect(ds.filter((d: any) => d.bulk && 'as' in d.bulk)).toEqual([]);
+      for (const k of picks) expect(ds.find((d: any) => d.key === k)?.plan, k).toBe('waiting');
+      const props = (await w.call('GET', '/api/config/proposals')).j as any[];
+      expect(props.filter((x) => picks.includes(`${x.kind}/${x.name}`)).length).toBe(picks.length);
     } finally { await w.stop(); }
   }, 60_000);
 

@@ -121,7 +121,7 @@ export function credentialHistory(store: StateStore, workspace: string, credenti
   return out.sort((a, b) => b.at - a.at).slice(0, limit);
 }
 
-/** Root secrets stored as connections in the workspace's config.db (connections.ts). */
+/** Root secrets stored as connections in the workspace's store (connections.ts). */
 export interface ConnectionSecrets { secret(name: string, type: Credential['spec']['type'], usedFor: string): string }
 
 export class BrokerError extends Error {

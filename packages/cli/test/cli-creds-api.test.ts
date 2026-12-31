@@ -24,7 +24,7 @@ afterAll(() => { guard.restore(); expect(guard.hits).toEqual([]); });
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 const ALL = [...CLI_SECRET_VALUES, ...SECRET_VALUES];
 const noSecret = (what: string, t: string) => { for (const s of ALL) expect(t.includes(s), `${what}: a secret leaked (${s.slice(0, 8)}…)`).toBe(false); };
-const filesUnder = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? filesUnder(p) : [p]; });
+const filesUnder = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); const s = statSync(p); return s.isDirectory() ? filesUnder(p) : s.isFile() ? [p] : []; });
 
 /** GitHub and Bitbucket as the reach calls see them: GET only, anything else is a failure of the test. */
 const reachFetch = (seen: string[]): ReachFetch => async (url, init) => {

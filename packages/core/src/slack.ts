@@ -127,35 +127,129 @@ export class SocketMode {
 
 // ---------------------------------------------------------------- threads and posts
 
-const EVENT = 'devops_operator';
+/** The metadata type of every message dop posts (with the bot, or with a person's own token from dop). */
+export const EVENT = 'devops_operator';
 interface Meta { event_type: string; event_payload: { task: string; once: string } }
 interface Msg { ts: string; thread_ts?: string; metadata?: Meta }
 
 export interface TaskCard { key: string; title: string; state: string; url?: string; summary?: string }
 
+/** Where a task's Slack thread is: the channel and the thread's root message. */
+export interface ThreadBinding { channel: string; ts: string; intake?: string }
+
+/** The audit rows the bindings are kept in: no table of their own. */
+export interface ThreadAudit {
+  audit(e: { task?: string; actor: string; kind: string; data: unknown }): unknown;
+  auditOf(kinds: string[], o?: { sinceMs?: number; task?: string }): { task?: string | null; data: unknown }[];
+}
+
+/**
+ * Which Slack thread belongs to which task, kept as `slack.thread` audit rows (one per task, written once) and read
+ * back on the first look after a start: a reply in the thread reaches its task after a restart too. The first thread
+ * a task gets is its thread for good.
+ */
+export class ThreadBook {
+  private byTask?: Map<string, ThreadBinding>;
+  private byTs = new Map<string, string>();
+  constructor(private readonly store: ThreadAudit) {}
+
+  private load(): Map<string, ThreadBinding> {
+    if (this.byTask) return this.byTask;
+    const m = new Map<string, ThreadBinding>();
+    for (const r of this.store.auditOf(['slack.thread'])) {
+      const d = r.data as Partial<ThreadBinding>;
+      if (!r.task || m.has(r.task) || typeof d.channel !== 'string' || typeof d.ts !== 'string') continue;
+      m.set(r.task, { channel: d.channel, ts: d.ts, ...(typeof d.intake === 'string' ? { intake: d.intake } : {}) });
+    }
+    this.byTask = m;
+    for (const [k, b] of m) this.byTs.set(`${b.channel}:${b.ts}`, k).set(b.ts, this.byTs.get(b.ts) ?? k);
+    return m;
+  }
+
+  of(task: string): ThreadBinding | undefined { return this.load().get(task); }
+
+  /** The task of a thread; with the channel when it is known (a ts is unique within one channel). */
+  taskOf(ts: string, channel?: string): string | undefined {
+    this.load();
+    return channel ? this.byTs.get(`${channel}:${ts}`) : this.byTs.get(ts);
+  }
+
+  /** Binds the thread to the task unless the task has one: true when this call bound it. */
+  bind(task: string, b: ThreadBinding, by: string, how: 'card' | 'key'): boolean {
+    const m = this.load();
+    if (m.has(task) || this.byTs.has(`${b.channel}:${b.ts}`)) return false;
+    m.set(task, b);
+    this.byTs.set(`${b.channel}:${b.ts}`, task).set(b.ts, this.byTs.get(b.ts) ?? task);
+    this.store.audit({ task, actor: by, kind: 'slack.thread', data: { channel: b.channel, ts: b.ts, how, ...(b.intake ? { intake: b.intake } : {}) } });
+    return true;
+  }
+}
+
 export class SlackThreads {
-  private readonly threads = new Map<string, string>();
-  constructor(private readonly web: SlackWeb, private readonly channel: string, private readonly once: OncePort) {}
+  private readonly threads = new Map<string, { channel: string; ts: string }>();
+  /**
+   * `channel`: where a task without a thread gets its card (Intake spec.taskThreads); without one, only tasks whose
+   * thread is in the book (named in Slack, or carded before) have a thread.
+   */
+  constructor(private readonly web: SlackWeb, private readonly channel: string | undefined, private readonly once: OncePort, private readonly book?: ThreadBook, private readonly intake?: string) {}
+
+  /** Does this task have a Slack thread, or get one on its first message? */
+  covers(task: string): boolean {
+    return this.threads.has(task) || !!this.book?.of(task) || !!this.channel;
+  }
+
+  /** The thread a task has already (in memory or in the book), without asking Slack. */
+  known(task: string): { channel: string; ts: string } | undefined {
+    const m = this.threads.get(task);
+    if (m) return m;
+    const b = this.book?.of(task);
+    return b ? { channel: b.channel, ts: b.ts } : undefined;
+  }
 
   /** The thread of a task: the card posted once, found again by its metadata after a restart. */
   async thread(card: TaskCard): Promise<string> {
-    const known = this.threads.get(card.key);
-    if (known) return known;
+    return (await this.where(card)).ts;
+  }
+
+  private async where(card: TaskCard): Promise<{ channel: string; ts: string }> {
+    const known = this.known(card.key);
+    if (known) { this.threads.set(card.key, known); return known; }
+    const channel = this.channel;
+    if (!channel) throw new Error(`${card.key} has no Slack thread: it gets one when someone names it in Slack, or set taskThreads on the Slack intake`);
     const onceKey = `${card.key}:card`;
-    const found = await this.find(onceKey);
-    const ts = found ?? (await this.post(onceKey, card.key, cardText(card), cardBlocks(card)));
+    const found = await this.find(channel, onceKey);
+    const ts = found ?? (await this.post(channel, onceKey, card.key, cardText(card), cardBlocks(card)));
     this.once.markPosted(`slack:${onceKey}`);
-    this.threads.set(card.key, ts);
-    return ts;
+    const at = { channel, ts };
+    this.threads.set(card.key, at);
+    this.book?.bind(card.key, { ...at, ...(this.intake ? { intake: this.intake } : {}) }, 'core', 'card');
+    return at;
   }
 
   /** A reply in the task's thread, once per key. */
   async reply(card: TaskCard, onceKey: string, text: string, blocks?: unknown[]): Promise<'posted' | 'already'> {
-    const thread = await this.thread(card);
-    if (await this.find(onceKey, thread)) { this.once.markPosted(`slack:${onceKey}`); return 'already'; }
-    await this.post(onceKey, card.key, text, blocks, thread);
+    const at = await this.where(card);
+    if (await this.find(at.channel, onceKey, at.ts)) { this.once.markPosted(`slack:${onceKey}`); return 'already'; }
+    await this.post(at.channel, onceKey, card.key, text, blocks, at.ts);
     this.once.markPosted(`slack:${onceKey}`);
     return 'posted';
+  }
+
+  /**
+   * A reply under a person's own name (their Slack user token, My sign-ins), once per key. The thread and the look for
+   * a reply posted before are the bot's (it reads the channel; the person's token only writes). `posting` is told the
+   * place right before the post, so the message pushed back by Slack is known as dop's own and not heard as new input.
+   */
+  async replyAs(card: TaskCard, onceKey: string, text: string, as: SlackWeb, posting?: (channel: string, thread: string) => void): Promise<{ status: 'posted' | 'already'; ts?: string; channel: string }> {
+    const at = await this.where(card);
+    const known = await this.find(at.channel, onceKey, at.ts);
+    if (known) { this.once.markPosted(`slack:${onceKey}`); return { status: 'already', ts: known, channel: at.channel }; }
+    posting?.(at.channel, at.ts);
+    const r = await as.call<{ ts: string }>('chat.postMessage', {
+      channel: at.channel, text, thread_ts: at.ts, unfurl_links: false, metadata: { event_type: EVENT, event_payload: { task: card.key, once: onceKey } },
+    });
+    this.once.markPosted(`slack:${onceKey}`);
+    return { status: 'posted', ts: r.ts, channel: at.channel };
   }
 
   /** The approval request: who may approve, and the buttons. */
@@ -173,25 +267,25 @@ export class SlackThreads {
     ]);
   }
 
-  /** The task a thread belongs to (for `stop` typed in a thread). */
-  taskOfThread(ts: string): string | undefined {
-    for (const [k, v] of this.threads) if (v === ts) return k;
-    return undefined;
+  /** The task a thread belongs to (for `stop` typed in a thread, and replies without the key). */
+  taskOfThread(ts: string, channel?: string): string | undefined {
+    for (const [k, v] of this.threads) if (v.ts === ts && (!channel || v.channel === channel)) return k;
+    return this.book?.taskOf(ts, channel);
   }
 
-  private async post(onceKey: string, task: string, text: string, blocks?: unknown[], thread?: string): Promise<string> {
+  private async post(channel: string, onceKey: string, task: string, text: string, blocks?: unknown[], thread?: string): Promise<string> {
     const r = await this.web.call<{ ts: string }>('chat.postMessage', {
-      channel: this.channel, text, ...(blocks ? { blocks } : {}), ...(thread ? { thread_ts: thread } : {}),
+      channel, text, ...(blocks ? { blocks } : {}), ...(thread ? { thread_ts: thread } : {}),
       unfurl_links: false, metadata: { event_type: EVENT, event_payload: { task, once: onceKey } },
     });
     return r.ts;
   }
 
-  private async find(onceKey: string, thread?: string): Promise<string | undefined> {
+  private async find(channel: string, onceKey: string, thread?: string): Promise<string | undefined> {
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
       const r = await this.web.call<{ messages: Msg[]; response_metadata?: { next_cursor?: string } }>(thread ? 'conversations.replies' : 'conversations.history', {
-        channel: this.channel, ...(thread ? { ts: thread } : {}), include_all_metadata: true, limit: 200, ...(cursor ? { cursor } : {}),
+        channel, ...(thread ? { ts: thread } : {}), include_all_metadata: true, limit: 200, ...(cursor ? { cursor } : {}),
       });
       const m = r.messages.find((x) => x.metadata?.event_type === EVENT && x.metadata.event_payload?.once === onceKey);
       if (m) return m.ts;

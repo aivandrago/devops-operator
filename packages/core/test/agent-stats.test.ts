@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { entryKey, loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { agentStats, toolMatches } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -11,7 +11,7 @@ const PIN = entryKey('Agent', 'ci-fixer');
 /** Eight runs of the CI recipe: four on the first version of the agent (all done), four on the next (mostly failed). */
 function world() {
   let now = 1_000 * DAY;
-  const store = new SqliteStateStore(':memory:', { now: () => now });
+  const store = memState({ now: () => now });
   const cat = loadCatalogue(EXAMPLES);
   for (let i = 0; i < 8; i++) {
     now += 60_000;

@@ -20,6 +20,7 @@
  */
 import type { Finding, FindingLink, FindingMute, StateStore } from '@devops-operator/state';
 import { findingSeverity } from './autofile.js';
+import { scopedMuteOf } from './finding-quick.js';
 import { findingTicketDraft } from './flowscan.js';
 import { serviceOf, type KnowledgeTree } from './knowledge.js';
 import type { TicketDraft, Tracker } from './tracker.js';
@@ -47,13 +48,14 @@ export class FindingMutes {
   constructor(private readonly o: { store: StateStore; workspace: string; now: () => number }) {}
 
   /** The finding's mute while it holds; one whose time is up or whose finding changed ends here (audited as core). */
-  active(f: Pick<Finding, 'kind' | 'key' | 'figure' | 'hours' | 'data' | 'id'>): FindingMute | undefined {
-    const m = this.get(f.key);
+  active(f: Pick<Finding, 'kind' | 'key' | 'figure' | 'hours' | 'data' | 'id'> & { title?: string }): FindingMute | undefined {
+    // its own mute, else a "Not needed" mute of its rule on its target or everywhere (SPEC §5.11.6)
+    const m = this.get(f.key) ?? scopedMuteOf((k) => this.get(k), f);
     if (!m) return undefined;
     const ended = m.until !== null && this.o.now() >= m.until ? 'time' : m.mode === 'changed' && m.fp !== undefined && m.fp !== findingFingerprint(f) ? 'changed' : undefined;
     if (!ended) return m;
-    this.o.store.unmuteFinding(this.o.workspace, f.key);
-    this.scope?.delete(f.key);
+    this.o.store.unmuteFinding(this.o.workspace, m.key);
+    this.scope?.delete(m.key);
     this.o.store.audit({ actor: 'core', kind: 'finding.unmuted', data: { workspace: this.o.workspace, id: f.id, key: f.key, why: ended === 'time' ? 'its time is up' : 'the finding changed', mutedBy: m.by, reason: m.reason } });
     return undefined;
   }
@@ -68,7 +70,8 @@ export class FindingMutes {
     this.scope = new Map(this.o.store.listMutes(this.o.workspace).map((m) => [m.key, m]));
     try { return fn(); } finally { this.scope = undefined; }
   }
-  private get(key: string): FindingMute | undefined { return this.scope ? this.scope.get(key) : this.o.store.getMute(this.o.workspace, key); }
+  /** A mute by its key (a finding's, or a rule's `scope:…`). */
+  get(key: string): FindingMute | undefined { return this.scope ? this.scope.get(key) : this.o.store.getMute(this.o.workspace, key); }
 
   mute(f: Pick<Finding, 'kind' | 'key' | 'figure' | 'hours' | 'data' | 'id'>, reason: string, mode: MuteFor, by: string): FindingMute {
     const ms = MUTE_FOR[mode];

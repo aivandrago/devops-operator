@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, SqliteStateStore } from '@devops-operator/state';
-import { ApiServer, ApiTokens, Operator, ScriptedModel, Settings, Templates, isDutyAsk } from '../src/index.js';
+import { memConfig, memState } from '../../state/test/stores.js';
+import { ApiServer, ApiTokens, ApiUsers, Operator, ScriptedModel, Settings, Templates, isDutyAsk } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
 // Wednesday 13 January 2027, 23:00 in Amsterdam
@@ -19,18 +19,20 @@ const SCHEDULE = {
 const servers: ApiServer[] = [];
 afterEach(async () => { for (const s of servers.splice(0)) await s.close(); });
 
-async function world() {
+async function world(o: { people?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dop-oncall-'));
   cpSync(EXAMPLES, dir, { recursive: true });
   const t = NIGHT;
-  const store = new SqliteStateStore(':memory:', { now: () => t });
-  const config = new ConfigStore(':memory:');
+  const store = memState({ now: () => t });
+  const config = memConfig();
   let op: Operator | undefined;
   const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: (c) => op?.reload(c) });
   op = new Operator({ store, catalogue: settings.catalogue, model: new ScriptedModel({ structured: {}, agent: () => ({ calls: [], text: '' }) } as never), workspace: 'acme' });
   const tokens = new ApiTokens(join(dir, 't.json'));
-  const anna = tokens.add('anna');
-  const api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, now: () => t });
+  const anna = tokens.add('anna', o.people ? ['platform-lead'] : []);
+  let users: ApiUsers | undefined;
+  if (o.people) { users = new ApiUsers(join(dir, 'u.json')); users.add('anna', ['platform-lead']); users.add('bob', ['dev']); }
+  const api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, ...(users ? { users } : {}), now: () => t });
   servers.push(api);
   const { port } = await api.listen(0, '127.0.0.1');
   // a person signed in to the dashboard (a session cookie): acknowledging and proposing are a person's
@@ -40,10 +42,31 @@ async function world() {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { cookie, 'x-dop': '1', 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() as Record<string, any> };
   };
-  return { api, store, settings, config, call, templates: new Templates({ settings: () => settings }) };
+  /** Signs in with a new token of that name and roles, or calls with it as a bearer token. */
+  const as = async (name: string, roles: string[], bearer = false) => {
+    const tok = tokens.add(name, roles);
+    let h: Record<string, string> = { authorization: `Bearer ${tok}` };
+    if (!bearer) {
+      const r = await fetch(`http://127.0.0.1:${port}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: tok }) });
+      h = { cookie: r.headers.get('set-cookie')!.split(';')[0]!, 'x-dop': '1' };
+    }
+    return async (path: string) => (await (await fetch(`http://127.0.0.1:${port}${path}`, { headers: h })).json()) as Record<string, any>;
+  };
+  return { api, store, settings, config, call, as, templates: new Templates({ settings: () => settings }) };
 }
 
 describe('on call through the API', () => {
+  it('GET /api/oncall: the people the escalation editor suggests, names only, as the People page shows them', async () => {
+    const { call, as } = await world({ people: true });
+    // anna approves W1 (platform-lead): she sees everyone, and only their names
+    expect((await call('GET', '/api/oncall')).body.people).toEqual([{ name: 'anna' }, { name: 'bob' }]);
+    // bob does not approve: himself only, like GET /api/people
+    expect((await (await as('bob', ['dev']))('/api/oncall')).people).toEqual([{ name: 'bob' }]);
+    // an API token of someone who is not a person of the profile: nobody
+    expect((await (await as('ci', ['platform-lead'], true))('/api/oncall')).people).toEqual([]);
+    // without People (sign-in by token only): an empty list, never undefined
+    expect((await (await world()).call('GET', '/api/oncall')).body.people).toEqual([]);
+  });
   it('the SRE on call template: in the gallery, found by its words, installs as a proposal with its schedule', async () => {
     const { call, config } = await world();
     const list = (await call('GET', '/api/templates')).body as { templates: { id: string; title: string; tags: string[]; keywords: string[]; kind: string; exists: boolean }[] };

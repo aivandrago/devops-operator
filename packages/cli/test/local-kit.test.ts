@@ -70,6 +70,73 @@ describe('dop local up, the release way (no checkout)', () => {
     expect(await local(['up', '--solo-owner', 'no spaces'], w.c)).toBe(2);
   });
 
+  /** The volumes the engine has. */
+  const volumes = (w: ReturnType<typeof world>, names: string[], code = 0) => { const capture = w.c.capture!; w.c.capture = (argv, e) => (argv[1] === 'volume' ? { code, out: names.join('\n'), err: '' } : capture(argv, e)); };
+  const yaml = (w: ReturnType<typeof world>) => readFileSync(join(w.dir, 'compose.yaml'), 'utf8');
+
+  it('a new dop: the embedded store and a volume of daily backups; kept once there is data', async () => {
+    const w = world();
+    const have = ['other_data'];
+    volumes(w, have);   // read at each call
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(parseOne(yaml(w)).error).toBeUndefined();
+    expect(yaml(w)).toMatch(/DOP_STORE: kurwa-embedded/);
+    expect(yaml(w)).toContain('DOP_BACKUP_DIR: /op/backups');
+    expect(yaml(w)).toContain('- backups:/op/backups');
+    expect(yaml(w)).toMatch(/^  backups:\n    name: dop_backups\n    external: true$/m);
+    have.push('dop_data', 'dop_backups');
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(yaml(w)).toMatch(/DOP_STORE: kurwa-embedded/);
+    expect(await local(['up', '--store', 'sqlite'], w.c)).toBe(2);
+    expect(w.err.at(-1)).toContain('--store is gone');
+    // its settings lost: the volume of its backups says which store it is
+    writeFileSync(join(w.dir, 'settings.json'), '{}');
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(yaml(w)).toMatch(/DOP_STORE: kurwa-embedded/);
+  });
+
+  it('an install with data in SQLite starts empty in the embedded store, told once', async () => {
+    const w = world();
+    const have = ['dop_data', 'dop_key'];
+    volumes(w, have);
+    mkdirSync(w.dir, { recursive: true });
+    writeFileSync(join(w.dir, 'settings.json'), '{"engine":"docker"}');
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(yaml(w)).toMatch(/DOP_STORE: kurwa-embedded/);
+    expect(w.err.join('\n')).toMatch(/STARTS EMPTY[^]*stays untouched in SQLite/);
+    have.push('dop_backups');
+    w.err.length = 0;
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(w.err.join('\n')).not.toContain('STARTS EMPTY');
+    expect(yaml(w)).toMatch(/DOP_STORE: kurwa-embedded/);
+  });
+
+  it('a failed look at the volumes changes nothing', async () => {
+    const v = world();
+    volumes(v, [], 1);
+    expect(await local(['up'], v.c)).toBe(1);
+    expect(v.err.at(-1)).toContain('cannot tell whether there is data already');
+    expect(existsSync(join(v.dir, 'compose.yaml'))).toBe(false);
+  });
+
+  it('the backups are a volume of their own: made when it is not there, and nothing starts without it', async () => {
+    const w = world();
+    const asked: string[] = [];
+    let create = 0;
+    w.c.capture = ((of) => (argv, e) => {
+      if (argv[1] !== 'volume') return of(argv, e);
+      asked.push(argv.slice(2).join(' '));
+      return { code: argv[2] === 'ls' ? 0 : argv[2] === 'create' ? create : 1, out: '', err: '' };
+    })(w.c.capture!);
+    expect(await local(['up'], w.c)).toBe(0);
+    expect(asked).toEqual(['ls --format {{.Name}}', 'inspect dop_backups', 'create dop_backups']);
+    create = 1;
+    const calls = w.calls.length;
+    expect(await local(['up'], w.c)).toBe(1);
+    expect(w.err.at(-1)).toContain('volume create dop_backups');
+    expect(w.calls).toHaveLength(calls);
+  });
+
   it('--discover: the host helper of this version, pulled, your files read-only, nothing of the home folder itself', async () => {
     const w = world();
     mkdirSync(join(w.home, '.aws'));
@@ -239,6 +306,8 @@ describe('dop local with Podman', () => {
       'podman machine inspect --format {{.State}}|{{.ConnectionInfo.PodmanSocket.Path}}|{{.Rootful}}': `running|${SOCK}|false`,
       'podman info --format {{.Version.Version}}': '6.2.1',
       'docker-compose version': 'Docker Compose version v5.8.1',
+      'podman volume ls --format {{.Name}}': '',
+      'podman volume create dop_backups': 'dop_backups',
     };
     const capture: Capture = (argv) => {
       w.probes.push(argv);

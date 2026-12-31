@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, Daemon, DEFAULT_THEMES, GiteaIssues, JiraClient, LinearClient, Operator, ScriptedModel,
   flowScan, giteaTracker, jiraTracker, jqlProject, linearTracker, sortTags, themesOf, ticketTracker, triageSchema,
@@ -39,7 +40,7 @@ describe('theme tags at triage', () => {
     const schema = triageSchema(['p1'], ['dev'], ['vpn issues', 'other']) as { properties: { tags: { items: { enum: string[] }; maxItems: number } } };
     expect(schema.properties.tags).toMatchObject({ items: { enum: ['vpn issues', 'other'] }, maxItems: 3 });
 
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     let seen: { enum?: string[]; prompt?: string } = {};
     const script: Script = {
       structured: {
@@ -64,7 +65,7 @@ describe('theme tags at triage', () => {
 
 describe('flow scan as a daily watch', () => {
   /** n tickets tagged `tag`, one a day from `from`, each run by `playbook`. */
-  function tickets(store: SqliteStateStore, at: (t: number) => void, from: number, n: number, tag: string, prefix: string, playbook?: string) {
+  function tickets(store: RecordStateStore, at: (t: number) => void, from: number, n: number, tag: string, prefix: string, playbook?: string) {
     for (let i = 0; i < n; i++) {
       at(from + i * DAY);
       store.upsertTask({ key: `${prefix}-${i + 1}`, workspace: 'acme', title: `${tag} ${i}`, state: 'Done', ...(playbook ? { playbook } : {}) });
@@ -74,7 +75,7 @@ describe('flow scan as a daily watch', () => {
 
   it('recurring themes with a fixed clock: N tickets in 30 days, hours from manualMinutes, closed when gone', () => {
     let now = T0;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const at = (t: number) => { now = t; };
     // before the window: 5 "access request" tickets, so it is not rising; in the window 6 again: recurring
     tickets(store, at, T0, 5, 'access request', 'OLD', 'p1-access');
@@ -109,7 +110,7 @@ describe('flow scan as a daily watch', () => {
 
   it('the daemon scans once a day, also across a restart, with no model', async () => {
     let now = T0;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const model = new ScriptedModel({ structured: {}, agent: () => { throw new Error('no model in a scan'); } });
     const op = new Operator({ store, catalogue: catalogue(), model, workspace: 'acme', runner, owner: 't' });
     const daemon = () => new Daemon({ operator: op, store, flowScan: { workspace: 'acme' }, now: () => now, log: () => undefined });
@@ -196,7 +197,7 @@ describe('Create ticket through the API', () => {
 
   async function world(o: { trackers: Tracker[]; writes: boolean; w0?: string[] }) {
     const dir = mkdtempSync(join(tmpdir(), 'dop-rec-'));
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     let cat = catalogue();
     if (o.w0) {
       const pol = cat.find('Policy', 'default', 'acme')!.resource! as unknown as { spec: { approvers: Record<string, string[]> } };

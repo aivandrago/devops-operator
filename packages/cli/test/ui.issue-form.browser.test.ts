@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, ChatIssues, ChatService, GiteaIssues, Operator, Outbox, ScriptedModel, type GiteaHttp } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 /** Who Gitea lists as assignable per repository (sample people; e-mails are never passed on). */
@@ -33,7 +33,7 @@ async function world() {
   writeFileSync(join(dir, 'agents', 'gitea.yaml'), 'apiVersion: dop.hypersurgery.dev/v1alpha1\nkind: Credential\nmetadata: { name: gitea-write, workspace: acme }\nspec: { type: gitea-token, source: { store: gitea-write }, repositories: ["acme/infra", "acme/web", "tools/*"] }\n');
   const cat = loadCatalogue(join(dir, 'agents'));
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const model = new ScriptedModel({
     agent: () => ({ calls: [], text: 'web-1 runs out of memory: the limit is `256Mi`, OOMKilled 7 times today.' }),
     structured: { chat: () => ({ title: 'Raise the memory limit of web', body: '## What\n\nRaise the memory limit of web to 512Mi.\n\n## Acceptance\n\n- [ ] no OOMKilled for a day' }) },

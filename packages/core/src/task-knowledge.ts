@@ -17,6 +17,7 @@ import type { AuditRow, Fact, KnowledgeStore, StateStore } from '@devops-operato
 import type { AgentTool } from './model.js';
 import { KnowledgeTree, serviceNode, taskNode, type Scopes } from './knowledge.js';
 import { isSeat } from './seats.js';
+import { auditKinds } from './audit-scan.js';
 
 export type NeedOn = 'service' | 'team' | 'company' | 'task';
 export interface Need { name: string; label: string; question: string; search: string; on: NeedOn; input?: string; env?: boolean }
@@ -127,7 +128,9 @@ export const ASK_KINDS = ['ask.asked', 'ask.answered', 'ask.cancelled', 'ask.fac
 
 /** Every ask of the profile (or of one task), oldest first, with its answer and undos applied. */
 export function listAsks(store: StateStore, o: { task?: string } = {}): Ask[] {
-  return asksOfRows(store.auditOf(ASK_KINDS, o.task ? { task: o.task } : {}));
+  // from the kind cache of the audit (the rows written since the last call): the Inbox and every task list ask for them
+  const rows = auditKinds(store).of(ASK_KINDS);
+  return asksOfRows(o.task ? rows.filter((r) => r.task === o.task) : rows);
 }
 
 /** The asks in these audit rows (of ASK_KINDS, oldest first): what listAsks answers, from rows read already. */

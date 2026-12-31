@@ -1,5 +1,5 @@
 /**
- * Connections → Found on this machine (Sources → Discover before) in the browser (docs/discover.md): a real serve with the host helper in-process over a FAKE home
+ * Connections → Add → Suggested from this machine (Found on this machine until 2026-12-30, Sources → Discover before) in the browser (docs/discover.md): a real serve with the host helper in-process over a FAKE home
  * folder (sample data, never a real config). The grouped findings with their warnings, ticking and proposing (the
  * proposals wait: nothing is approved here), the diff of a re-run, the memory preview with skipped secrets and the
  * import to To review. No secret value of the fixture is ever on the page.
@@ -66,12 +66,13 @@ describe.runIf(!!PW)('Sources → Discover, in the browser', () => {
         // dusk (the default theme)
         expect(await page.evaluate(() => document.documentElement.dataset.theme ?? 'dark')).not.toBe('light');
 
-        // Found on this machine is a view of Connections (owner 2026-12-28); the old address lands there
+        // Found on this machine is Suggested from this machine, the top of Connections → Add (owner 2026-12-30); the old addresses land there
         await page.goto(`${w.url}/#connections`);
-        await page.waitForSelector('[data-cn-view=found]');
-        expect(await page.getAttribute('[data-cn-view=found]', 'href')).toBe('#connections/found');
+        await page.waitForSelector('[data-cn-tab=add]');
+        expect(await page.getAttribute('[data-cn-tab=add]', 'href')).toBe('#connections/add');
         await page.goto(`${w.url}/#sources/discover`);
-        await page.waitForFunction(() => location.hash === '#connections/found');
+        await page.waitForFunction(() => location.hash === '#connections/add');
+        await page.waitForSelector('[data-cn-suggested] [data-disc-group]', { state: 'attached' });
         await page.waitForSelector('[data-disc-finding="aws:profile:prod-admin"]', { state: 'attached' });
         expect(await page.locator('[data-disc-group]').count()).toBe(10);
         expect(await page.textContent('[data-disc-finding="aws:profile:prod-admin"] [data-disc-warn=admin]')).toContain('use the profile prod-read (read-only) instead');
@@ -93,8 +94,8 @@ describe.runIf(!!PW)('Sources → Discover, in the browser', () => {
           await page.click('[data-disc-open="aws:profile:prod-admin"]');
           expect(await page.isVisible('[data-disc-finding="aws:profile:prod-admin"] [data-disc-warn=admin]')).toBe(true);
           await page.click('[data-disc-open="aws:profile:prod-admin"]');
-          // the whole sample in about one and a half screens
-          expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThan(1000 * 2.2);
+          // the whole sample in about one and a half screens (Suggested from this machine; the catalogue of Add follows it)
+          expect(await page.evaluate(() => { const c = document.querySelector('[data-cn-catalogue]') as HTMLElement; return c.getBoundingClientRect().top + window.scrollY; })).toBeLessThan(1000 * 2.2);
           // a warning chip filters: only the admin-looking ones
           await page.click('[data-disc-filter=admin]');
           await page.waitForSelector('[data-disc-filter=admin][aria-pressed=true]');
@@ -152,5 +153,91 @@ describe.runIf(!!PW)('Sources → Discover, in the browser', () => {
       }
       expect(errors).toEqual([]);
     } finally { await b.close(); await w.stop(); }
+  }, 240_000);
+
+  // owner 2026-12-30: one button for everything that can be proposed; a confirm with the counts and what is skipped
+  it('Propose all: the count, Select all / none, the confirm with the skipped list, one batch, nothing twice', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    const worlds: { stop: () => Promise<void> }[] = [];
+    const shots = process.env.DOP_SHOTS ? join(process.env.DOP_SHOTS, 'dop-found-all') : undefined;
+    if (shots) mkdirSync(shots, { recursive: true });
+    try {
+      for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
+        const w = await world();
+        worlds.push(w);
+        const page = await b.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
+        page.on('pageerror', (e) => errors.push(e.message));
+        await signIn(page, w);
+        await page.evaluate(() => { localStorage.setItem('dop-theme', 'haze'); document.documentElement.dataset.theme = 'haze'; });
+        if (shots) await page.addStyleTag({ content: '#toast{display:none!important}' });
+        const call = (method: string, path: string, body?: unknown) => page.evaluate(async ([m, u, bd]) => {
+          const r = await fetch(u as string, { method: m as string, headers: { 'X-DOP': '1', 'Content-Type': 'application/json' }, ...(bd !== undefined ? { body: JSON.stringify(bd) } : {}) });
+          return { status: r.status, j: await r.json() };
+        }, [method, path, body] as const);
+        const drafts = async () => ((await call('GET', '/api/discover')).j.groups as any[]).flatMap((g) => g.findings.flatMap((f: any) => f.drafts));
+        // one is connected already (in force as it is): Propose all leaves it out
+        const gh = (await drafts()).find((d) => d.key === 'Credential/gh-anna-dev');
+        expect((await call('POST', '/api/config/save', { doc: gh.doc, why: 'connected before' })).status).toBe(200);
+        const ds = await drafts();
+        const want = [...new Set(ds.filter((d) => d.bulk && d.bulk.as).map((d) => d.key as string))];
+        const admins = new Set(ds.filter((d) => d.bulk && d.bulk.as === 'admin').map((d) => d.key)).size;
+        expect(admins).toBeGreaterThanOrEqual(2);
+        expect(want).not.toContain('Credential/gh-anna-dev');
+        expect(want).toEqual(expect.arrayContaining(['Credential/aws-prod-admin', 'Credential/kube-prod-admin', 'Credential/mcp-jira-secret', 'Credential/aws-prod-read']));
+
+        await page.goto(`${w.url}/#connections/found`);
+        await page.waitForSelector('[data-disc-all-bar]');
+        expect(await page.textContent('[data-disc-all]')).toBe(`Propose all (${want.length})`);
+        // Select all / none, for the whole list and per group
+        await page.click('[data-disc-sel-none]');
+        expect(await page.textContent('[data-disc-propose]')).toBe('Propose');
+        await page.click('[data-disc-sel-all]');
+        expect(await page.textContent('[data-disc-propose]')).toBe(`Propose ${want.length} selected`);
+        expect(await page.isChecked('[data-disc-draft="Credential/aws-prod-admin"] input')).toBe(true);
+        if (await page.getAttribute('[data-disc-group=kubernetes]', 'data-open') !== 'true') await page.click('[data-dg-toggle=kubernetes]');
+        await page.click('[data-dg-sel-none=kubernetes]');
+        expect(await page.textContent('[data-disc-group=kubernetes] [data-dg-sel]')).toBe('0 selected');
+        await page.click('[data-dg-sel-all=kubernetes]');
+        expect(await page.textContent('[data-disc-group=kubernetes] [data-dg-sel]')).not.toBe('0 selected');
+        await page.click('[data-disc-sel-none]');
+        if (shots) await page.screenshot({ path: join(shots, `found-all-button-${width}.png`), fullPage: false });
+
+        // the confirm: the counts and what is skipped, each with its one action
+        await page.click('[data-disc-all]');
+        await page.waitForSelector('[data-disc-all-dialog]');
+        const sum = await page.textContent('[data-disc-all-sum]');
+        expect(sum).toMatch(new RegExp(`^${want.length} will be proposed: \\d+ safe.*, ${admins} admin-looking \\(each use waits for a person\\), \\d+ skipped\\.$`));
+        for (const k of ['Credential/gh-github-acme-example-anna', 'ToolServer/mcp-atlassian', 'ToolServer/mcp-github', 'CloudAccount/aws-ops-account']) expect(await page.locator(`[data-disc-all-skipped="${k}"]`).count(), k).toBe(1);
+        expect(await page.getAttribute('[data-disc-all-skip-act="Credential/gh-github-acme-example-anna"]', 'href')).toBe('#connect');
+        await noSecretOn(page);
+        if (shots) await page.screenshot({ path: join(shots, `found-all-confirm-${width}.png`), fullPage: false });
+        // ONE request of the propose path with exactly those picks
+        const posts: string[] = [];
+        page.on('request', (r) => { if (r.url().endsWith('/api/discover/propose')) posts.push(r.postData() ?? ''); });
+        await page.click('[data-disc-all-confirm]');
+        await page.waitForSelector('[data-disc-all-done]');
+        expect(posts).toHaveLength(1);
+        expect((JSON.parse(posts[0]!).picks as string[]).sort()).toEqual([...want].sort());
+        expect(await page.getAttribute('[data-disc-all-done]', 'data-disc-all-done')).toBe(String(want.length));
+        expect(await page.getAttribute('[data-disc-all-inbox]', 'href')).toBe('#inbox/needs');
+        expect(await page.textContent('[data-disc-all]')).toBe('Propose all (0)');
+        expect(await page.textContent('[data-disc-propose]')).toBe('Propose');
+        // nothing approved: every one waits; marked as seen
+        const after = await drafts();
+        for (const k of want) expect(after.find((d) => d.key === k)?.plan, k).toBe('waiting');
+        expect((await call('GET', '/api/discover')).j.seen).not.toBeNull();
+        if (shots) await page.screenshot({ path: join(shots, `found-all-after-${width}.png`), fullPage: false });
+        // a second click has nothing to send, also after a reload
+        expect(await page.isDisabled('[data-disc-all]')).toBe(true);
+        await page.reload();
+        await page.waitForSelector('[data-disc-all-bar]');
+        expect(await page.textContent('[data-disc-all]')).toBe('Propose all (0)');
+        expect(await page.isDisabled('[data-disc-all]')).toBe(true);
+        await page.close();
+      }
+      expect(errors).toEqual([]);
+    } finally { await b.close(); for (const x of worlds) await x.stop(); }
   }, 240_000);
 });

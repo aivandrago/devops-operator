@@ -1,11 +1,12 @@
 import { createPrivateKey, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { ConfigStore, KnowledgeStore, SqliteStateStore } from '@devops-operator/state';
-import { AGENT_RESOURCES, ApiServer, ApiTokens, ClusterHub, Operator, ScriptedModel, Settings, agentRules, checkAgentPath, clusterCanonical, kubeTools, type Script } from '../src/index.js';
+import { KnowledgeStore, type RecordStateStore } from '@devops-operator/state';
+import { memConfig, memState, stateIn } from '../../state/test/stores.js';
+import { AGENT_RESOURCES, ApiServer, ApiTokens, CLUSTER_PICTURE_MS, CLUSTER_REFUSED, ClusterHub, Operator, type ClusterError, type ClusterStore, ScriptedModel, Settings, agentRules, checkAgentPath, clusterCanonical, kubeTools, type Script } from '../src/index.js';
 import { readTools } from '../src/read-tools.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -38,11 +39,23 @@ const inventory = { at: 1, hash: 'h1', kubernetes: 'v1.31.0', nodes: [{ name: 'n
   services: [{ namespace: 'shop', name: 'web', type: 'ClusterIP', ports: ['80/TCP'] }], ingresses: [{ namespace: 'shop', name: 'web', hosts: ['shop.example.com'] }], pods: { shop: 2, 'kube-system': 1 },
   notReady: [{ namespace: 'shop', name: 'worker-1', phase: 'Pending', reason: 'ImagePullBackOff', restarts: 0 }] };
 
-function hub(o: { now?: () => number; know?: KnowledgeStore } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'dop-clusters-'));
-  const audit: { actor: string; kind: string; data: Record<string, unknown> }[] = [];
-  const h = new ClusterHub({ path: join(dir, 'clusters.json'), workspace: 'acme', audit: (actor, kind, data) => audit.push({ actor, kind, data }), image: 'registry.example/dop-cluster-agent@sha256:abc', ...(o.know ? { know: () => o.know } : {}), ...(o.now ? { now: o.now } : {}) });
-  return { h, audit, dir };
+type Audit = { actor: string; kind: string; data: Record<string, unknown> };
+/** The store as the hub sees it, the audit rows of its writes also in `audit` (in order with the others). */
+function recorded(store: ClusterStore, audit: Audit[]): ClusterStore {
+  return {
+    listClusters: (w) => store.listClusters(w),
+    putCluster: (w, c, a) => { store.putCluster(w, c, a); if (a) audit.push(a as Audit); },
+    getClusterPicture: (w, n) => store.getClusterPicture(w, n),
+    putClusterPicture: (w, n, p) => store.putClusterPicture(w, n, p),
+    importClusters: (w, c, p, a) => { const r = store.importClusters(w, c, p, a); if (r === 'imported') audit.push(a as Audit); return r; },
+  };
+}
+function hub(o: { now?: () => number; know?: KnowledgeStore; store?: RecordStateStore; dir?: string } = {}) {
+  const dir = o.dir ?? mkdtempSync(join(tmpdir(), 'dop-clusters-'));
+  const audit: Audit[] = [];
+  const store = o.store ?? memState(o.now ? { now: o.now } : {});
+  const h = new ClusterHub({ store: recorded(store, audit), path: join(dir, 'clusters.json'), workspace: 'acme', audit: (actor, kind, data) => { audit.push({ actor, kind, data }); store.audit({ actor, kind, data }); }, image: 'registry.example/dop-cluster-agent@sha256:abc', ...(o.know ? { know: () => o.know } : {}), ...(o.now ? { now: o.now } : {}) });
+  return { h, audit, dir, store };
 }
 
 /** add → install → hello: a connected agent. */
@@ -62,13 +75,15 @@ describe('DOP Cluster Agent: dop side', () => {
   });
 
   it('a code works once and makes a manifest with no write verb, no Secret read, and an identity only the agent has', () => {
-    const { h, audit, dir } = hub();
+    const { h, audit, dir, store } = hub();
     const { code } = h.add('prod', 'anna');
     expect(code).toMatch(/^DCA-[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/);
     const m = h.install(code.toLowerCase(), 'x', 'https://dop.example.com/w/acme');
     expect(() => h.install(code, 'x', 'https://dop.example.com/w/acme')).toThrow('unknown or was used already');
     const d = docs(m);
-    expect(d.map((x) => x.kind)).toEqual(['Namespace', 'ServiceAccount', 'ClusterRole', 'ClusterRoleBinding', 'Secret', 'Deployment']);
+    expect(d.map((x) => x.kind)).toEqual(['Namespace', 'ServiceAccount', 'ClusterRole', 'ClusterRoleBinding', 'NetworkPolicy', 'Secret', 'Deployment']);
+    // nothing connects to the agent: a NetworkPolicy with no ingress rule (SPEC §5.22.7)
+    expect(d.find((x) => x.kind === 'NetworkPolicy')!.spec).toEqual({ podSelector: {}, policyTypes: ['Ingress'] });
     const roles = d.filter((x) => x.kind === 'ClusterRole' || x.kind === 'Role');
     for (const r of roles) for (const rule of r.rules as { resources: string[]; verbs: string[]; apiGroups: string[] }[]) {
       for (const v of rule.verbs) expect(['get', 'list', 'watch']).toContain(v);
@@ -80,12 +95,13 @@ describe('DOP Cluster Agent: dop side', () => {
     expect(ctr.image).toBe('registry.example/dop-cluster-agent@sha256:abc');
     expect(ctr.resources).toEqual({ requests: { cpu: '20m', memory: '64Mi' }, limits: { cpu: '200m', memory: '256Mi' } });
     expect(ctr.securityContext).toMatchObject({ allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } });
-    // only the public half is kept here, in a 600 file
+    // only the public half is kept, in the store (no file beside the profile)
     const seed = (d.find((x) => x.kind === 'Secret') as any).stringData.identity as string;
-    const file = readFileSync(join(dir, 'clusters.json'), 'utf8');
-    expect(file).not.toContain(seed);
-    expect(file).not.toContain(code);
-    expect(statSync(join(dir, 'clusters.json')).mode & 0o777).toBe(0o600);
+    const kept = JSON.stringify(store.profile.rows.t('clusters').all());
+    expect(kept).toContain('"prod"');
+    expect(kept).not.toContain(seed);
+    expect(kept).not.toContain(code);
+    expect(existsSync(join(dir, 'clusters.json'))).toBe(false);
     expect(audit.map((x) => x.kind)).toEqual(['cluster.code', 'cluster.installed', 'cluster.refused']);
   });
 
@@ -128,6 +144,24 @@ describe('DOP Cluster Agent: dop side', () => {
     try { h.verify('poll', a.headers('poll', body, 'session'), Buffer.from(body)); expect.unreachable(); } catch (e) { expect((e as { status: number }).status).toBe(410); }
   });
 
+  it('a refused identity is 403 refused (the agent ends); a clock off, a nonce twice or a bad session signature stay 401 (it retries)', () => {
+    const { h } = hub();
+    const { a } = joined(h);
+    const body = '{}';
+    const status = (f: () => unknown) => { try { f(); return undefined; } catch (e) { const x = e as ClusterError; return `${x.status}${x.code ? ` ${x.code}` : ''}`; } };
+    expect(status(() => h.verify('hello', { ...a.headers('hello', body, 'identity'), 'x-dca-cluster': 'c_ffffffffffffffff' }, Buffer.from(body)))).toBe('403 refused');
+    expect(status(() => h.verify('poll', { ...a.headers('poll', body, 'session'), 'x-dca-cluster': 'c_ffffffffffffffff' }, Buffer.from(body)))).toBe('403 refused');
+    const other = new FakeAgent(h.install(h.add('other', 'anna').code, 'x', 'u'));
+    other.newSession();
+    expect(status(() => h.verify('hello', { ...other.headers('hello', body, 'identity'), 'x-dca-cluster': a.cluster }, Buffer.from(body)))).toBe('403 refused');
+    expect(status(() => h.verify('hello', a.headers('hello', body, 'identity', Date.now() - 10 * 60_000), Buffer.from(body)))).toBe('401');
+    const once = a.headers('poll', body, 'session');
+    h.verify('poll', once, Buffer.from(body));
+    expect(status(() => h.verify('poll', once, Buffer.from(body)))).toBe('401');
+    expect(status(() => h.verify('poll', a.headers('poll', body, 'session'), Buffer.from('{"x":1}')))).toBe('401');
+    expect(CLUSTER_REFUSED).toBe('refused');
+  });
+
   it('a query goes to the agent at its poll, comes back with the report, and is audited; refused paths never leave core', async () => {
     const { h, audit } = hub();
     const { a } = joined(h, 'prod');
@@ -166,7 +200,7 @@ describe('DOP Cluster Agent: dop side', () => {
   });
 
   it('the inventory makes the Fleet cluster and feeds the knowledge graph: nodes accepted, workloads to review', () => {
-    const store = new SqliteStateStore(':memory:');
+    const store = memState();
     const know = store.knowledge('acme');
     const { h } = hub({ know });
     const { a } = joined(h, 'prod');
@@ -223,15 +257,15 @@ describe('DOP Cluster Agent: the API', () => {
   it('a person makes the code; the install URL answers the manifest once; hello, poll, report and Fleet', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dop-clapi-'));
     cpSync(EXAMPLES, dir, { recursive: true });
-    const store = new SqliteStateStore(':memory:');
-    const config = new ConfigStore(':memory:');
+    const store = memState();
+    const config = memConfig();
     let op: Operator | undefined;
     const settings = new Settings({ config, store, workspace: 'acme', load: (overrides) => loadCatalogue(dir, { overrides }), apply: (c) => op?.reload(c),
       operator: { resumeSource: (n, by) => op!.resumeSource(n, by), waitingOnSources: () => op!.waitingOnSources() } });
     op = new Operator({ store, catalogue: settings.catalogue, model: new ScriptedModel(script), workspace: 'acme', owner: 'test' });
     const tokens = new ApiTokens(join(dir, 'api-tokens.json'));
     const token = tokens.add('anna', []);
-    const clusters = new ClusterHub({ path: join(dir, 'clusters.json'), workspace: 'acme', audit: (actor, kind, data) => store.audit({ actor, kind, data }) });
+    const clusters = new ClusterHub({ store, path: join(dir, 'clusters.json'), workspace: 'acme', audit: (actor, kind, data) => store.audit({ actor, kind, data }) });
     api = new ApiServer({ store, operator: op, catalogue: settings.catalogue, settings, workspace: 'acme', tokens, clusters, pollMs: 20 });
     const { port } = await api.listen(0);
     const base = `http://127.0.0.1:${port}`;
@@ -255,6 +289,10 @@ describe('DOP Cluster Agent: the API', () => {
     const fl = await (await fetch(`${base}/api/fleet/clusters`, { headers: { Authorization: `Bearer ${token}` } })).json() as { clusters: { name: string; agent?: { state: string } }[] };
     expect(fl.clusters.find((x) => x.name === 'prod')!.agent!.state).toBe('connected');
     expect((await call('poll', '{}', 'identity')).status).toBe(401);
+    // the agent's own words: 403 with code refused for an id this dop does not know (the agent ends on it)
+    const unknown = await fetch(`${base}/w/acme/api/cluster-agent/v1/hello`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...a.headers('hello', hb, 'identity'), 'x-dca-cluster': 'c_ffffffffffffffff' }, body: hb });
+    expect(unknown.status).toBe(403);
+    expect(await unknown.json()).toMatchObject({ code: 'refused', error: expect.stringContaining('unknown cluster') });
     const del = await fetch(`${base}/api/clusters/prod`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
     expect(del.status).toBe(200);
     expect((await call('poll', '{}', 'session')).status).toBe(410);
@@ -274,5 +312,176 @@ describe('DOP Cluster Agent: an agent URL of its own', () => {
     const two = docs(h.install(h.add('pub', 'anna').code, 'x', 'https://dop.example.com/w/acme'));
     expect((two.find((x) => x.kind === 'Secret') as any).stringData.url).toBe('https://dop.example.com/w/acme');
     expect(JSON.stringify(two)).not.toContain('DCA_ALLOW_HTTP');
+  });
+});
+
+describe('DOP Cluster Agent: the clusters in the store (schema 29)', () => {
+  const tmp = () => mkdtempSync(join(tmpdir(), 'dop-clstore-'));
+  const kinds = (s: RecordStateStore) => s.auditRows(1, 1000).map((r) => r.kind).filter((k) => k.startsWith('cluster.'));
+  /** The files a build before this one left beside the profile: clusters.json and clusters/<name>.json, from a joined hub. */
+  function oldFiles(dir: string): { a: FakeAgent; record: Record<string, unknown> } {
+    const { h, store } = hub();
+    const { a } = joined(h, 'prod', ['shop']);
+    h.add('later', 'anna');
+    const records = store.listClusters('acme').map((r) => JSON.parse(r.record) as Record<string, unknown>);
+    writeFileSync(join(dir, 'clusters.json'), JSON.stringify(records, null, 1), { mode: 0o600 });
+    mkdirSync(join(dir, 'clusters'));
+    writeFileSync(join(dir, 'clusters', 'prod.json'), JSON.stringify({ inventory, events: [] }), { mode: 0o600 });
+    writeFileSync(join(dir, 'clusters', 'broken.json'), '{', { mode: 0o600 });
+    return { a, record: records.find((r) => r.name === 'prod')! };
+  }
+  const hello = (h: ClusterHub, a: FakeAgent) => {
+    const body = JSON.stringify({ agent: '0.1.1', namespaces: ['shop'], sessionKey: a.newSession() });
+    return h.hello(h.verify('hello', a.headers('hello', body, 'identity'), Buffer.from(body)), JSON.parse(body));
+  };
+
+  it('register, install, hello, rotate and revoke are store writes with their audit rows; a restart reads them back', () => {
+    const root = tmp();
+    const s = stateIn(root);
+    const { h, dir } = hub({ store: s });
+    const { a } = joined(h, 'prod');
+    const row = () => s.listClusters('acme').find((r) => r.name === 'prod')!;
+    expect(JSON.parse(row().record)).toMatchObject({ name: 'prod', identity: expect.any(String), session: { key: expect.any(String) }, firstHello: expect.any(Number) });
+    expect(kinds(s)).toEqual(['cluster.code', 'cluster.installed', 'cluster.key', 'cluster.connected']);
+    h.rotateSession('prod', 'anna');
+    hello(h, a);
+    expect(kinds(s).slice(-2)).toEqual(['cluster.key', 'cluster.key']);
+    // a new code for the cluster (a new identity): the record and its audit row in one write
+    h.add('prod', 'anna', ['shop']);
+    expect(JSON.parse(row().record)).toMatchObject({ namespaces: ['shop'], code: { hash: expect.any(String) } });
+    h.remove('prod', 'anna');
+    expect(JSON.parse(row().record)).toMatchObject({ removed: expect.any(Number), removedBy: 'anna' });
+    expect(kinds(s).slice(-2)).toEqual(['cluster.code', 'cluster.removed']);
+    expect(readdirSync(dir)).toEqual([]);
+    s.close();
+    // the next start: the same clusters, from the store
+    const s2 = stateIn(root);
+    const { h: h2 } = hub({ store: s2, dir });
+    expect(h2.names()).toEqual([]);
+    expect(() => h2.verify('poll', a.headers('poll', '{}', 'session'), Buffer.from('{}'))).toThrow('removed in dop');
+    s2.close();
+  });
+
+  it('a write the store refuses (a lost lease) is not kept in memory either', () => {
+    const { h, store } = hub();
+    h.add('prod', 'anna');
+    const kv = store.profile.kv as { txn: (...a: unknown[]) => unknown };
+    const txn = kv.txn;
+    kv.txn = () => { throw Object.assign(new Error('KURWA_NOT_WRITER: another process holds the writer lease of this namespace'), { code: 'KURWA_NOT_WRITER' }); };
+    expect(() => h.add('second', 'anna')).toThrow();
+    expect(() => h.remove('prod', 'anna')).toThrow();
+    kv.txn = txn;
+    expect(h.names()).toEqual(['prod']);
+    expect(store.listClusters('acme').map((r) => r.name)).toEqual(['prod']);
+    expect(kinds(store)).toEqual(['cluster.code']);
+  });
+
+  it('the picture is written at most once a minute and at close', () => {
+    let now = Date.now();
+    const { h, store } = hub({ now: () => now });
+    const { a } = joined(h, 'prod');
+    const c = h.verify('report', a.headers('report', '{}', 'session', now), Buffer.from('{}'));
+    h.report(c, { inventory });
+    const pic = () => JSON.parse(store.getClusterPicture('acme', 'prod')!) as { inventory: { hash: string } };
+    expect(pic().inventory.hash).toBe('h1');
+    now += 10_000;
+    h.report(c, { inventory: { ...inventory, hash: 'h2' } });
+    expect(pic().inventory.hash).toBe('h1');
+    expect(h.detail('prod')!.inventory!.hash).toBe('h2');
+    now += CLUSTER_PICTURE_MS;
+    h.report(c, { inventory: { ...inventory, hash: 'h3' } });
+    expect(pic().inventory.hash).toBe('h3');
+    now += 1000;
+    h.report(c, { inventory: { ...inventory, hash: 'h4' } });
+    h.close();
+    expect(pic().inventory.hash).toBe('h4');
+  });
+
+  it('the files from before: taken in once in one transaction, kept read only as *.imported-<date>; the agent goes on with no new image', () => {
+    const root = tmp(), dir = tmp();
+    const { a, record } = oldFiles(dir);
+    const s = stateIn(root);
+    const { h } = hub({ store: s, dir });
+    expect(h.names().sort()).toEqual(['later', 'prod']);
+    expect(JSON.parse(s.listClusters('acme').find((r) => r.name === 'prod')!.record)).toEqual(record);
+    expect(h.detail('prod')!.inventory!.hash).toBe('h1');
+    expect(s.getClusterPicture('acme', 'broken')).toBeUndefined();
+    const day = new Date().toISOString().slice(0, 10);
+    expect(readdirSync(dir).sort()).toEqual([`clusters.imported-${day}`, `clusters.json.imported-${day}`]);
+    expect(statSync(join(dir, `clusters.json.imported-${day}`)).mode & 0o777).toBe(0o400);
+    expect(readdirSync(join(dir, `clusters.imported-${day}`)).sort()).toEqual(['broken.json', 'prod.json']);
+    expect(s.auditRows(1, 100).filter((r) => r.kind === 'cluster.imported').map((r) => r.data)).toEqual([{ from: 'clusters.json', clusters: 2, live: 2, pictures: 1 }]);
+    // the installed agent: its identity from the files still says hello, polls and reports
+    expect(hello(h, a)).toMatchObject({ name: 'prod' });
+    expect(h.report(h.verify('report', a.headers('report', '{}', 'session'), Buffer.from('{}')), {})).toEqual({ ok: true });
+    s.close();
+    // a restart: nothing to take in, nothing done twice
+    const s2 = stateIn(root);
+    const { h: h2 } = hub({ store: s2, dir });
+    expect(h2.names().sort()).toEqual(['later', 'prod']);
+    expect(s2.auditRows(1, 100).filter((r) => r.kind === 'cluster.imported')).toHaveLength(1);
+    expect(readdirSync(dir)).toHaveLength(2);
+    s2.close();
+  });
+
+  it('idempotent: the store has the clusters already (stopped after the commit, before the rename): its copy stands, the file is kept', () => {
+    const root = tmp(), dir = tmp();
+    oldFiles(dir);
+    const s = stateIn(root);
+    hub({ store: s, dir });
+    const day = new Date().toISOString().slice(0, 10);
+    // the file back as it was, with another name in it
+    const text = readFileSync(join(dir, `clusters.json.imported-${day}`), 'utf8');
+    chmodSync(join(dir, `clusters.json.imported-${day}`), 0o600);
+    writeFileSync(join(dir, 'clusters.json'), text.replace('"later"', '"changed"'));
+    const { h } = hub({ store: s, dir });
+    expect(h.names().sort()).toEqual(['later', 'prod']);
+    expect(s.auditRows(1, 100).filter((r) => r.kind === 'cluster.imported')).toHaveLength(1);
+    expect(existsSync(join(dir, 'clusters.json'))).toBe(false);
+    expect(readdirSync(dir).filter((n) => n.startsWith(`clusters.json.imported-${day}`))).toHaveLength(2);
+    s.close();
+  });
+
+  it('a reader, or a writer without its lease, takes nothing in: it reads the file and leaves it', () => {
+    const dir = tmp();
+    oldFiles(dir);
+    const s = memState();
+    Object.defineProperty(s.profile, 'readOnly', { value: 'a reader (test)', configurable: true });
+    const { h } = hub({ store: s, dir });
+    expect(h.names().sort()).toEqual(['later', 'prod']);
+    expect(s.listClusters('acme')).toEqual([]);
+    expect(existsSync(join(dir, 'clusters.json'))).toBe(true);
+    const w = memState();
+    const p = w.profile as { leaseHeld(): boolean };
+    p.leaseHeld = () => false;
+    hub({ store: w, dir });
+    expect(w.listClusters('acme')).toEqual([]);
+    expect(existsSync(join(dir, 'clusters.json'))).toBe(true);
+    expect(kinds(w)).toEqual([]);
+  });
+
+  it('the lease lost in the middle of the import: nothing in the store, the files stay, the next start takes them in', () => {
+    const root = tmp(), dir = tmp();
+    oldFiles(dir);
+    const s = stateIn(root);
+    const kv = s.profile.kv as { txn: (...a: unknown[]) => unknown };
+    const txn = kv.txn;
+    kv.txn = () => { throw Object.assign(new Error('KURWA_NOT_WRITER: another process holds the writer lease of this namespace'), { code: 'KURWA_NOT_WRITER' }); };
+    const log: string[] = [];
+    const h = new ClusterHub({ store: s, path: join(dir, 'clusters.json'), workspace: 'acme', audit: () => undefined, log: (x) => log.push(x) });
+    kv.txn = txn;
+    expect(log.join('\n')).toMatch(/was not taken into the store .*the files stay/);
+    expect(h.names().sort()).toEqual(['later', 'prod']);
+    expect(s.listClusters('acme')).toEqual([]);
+    expect(s.getClusterPicture('acme', 'prod')).toBeUndefined();
+    expect(kinds(s)).toEqual([]);
+    expect(readdirSync(dir).sort()).toEqual(['clusters', 'clusters.json']);
+    s.close();
+    const s2 = stateIn(root);
+    const { h: h2 } = hub({ store: s2, dir });
+    expect(h2.names().sort()).toEqual(['later', 'prod']);
+    expect(kinds(s2)).toEqual(['cluster.imported']);
+    expect(existsSync(join(dir, 'clusters.json'))).toBe(false);
+    s2.close();
   });
 });

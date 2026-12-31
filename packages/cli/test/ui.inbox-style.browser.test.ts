@@ -89,7 +89,7 @@ async function sample(page: Page, jobs = 9) {
     j.wip = 4;
     await route.fulfill({ response: res, json: j });
   }));
-  await page.route('**/api/tasks', safeRoute(async (route) => {
+  await page.route(/\/api\/tasks(\?view=list)?$/, safeRoute(async (route) => {
     const res = await route.fetch();
     const j = await res.json();
     await route.fulfill({ response: res, json: [...j, ...sampleJobs(jobs)] });
@@ -100,7 +100,7 @@ async function sample(page: Page, jobs = 9) {
       const res = await route.fetch();
       const j = await res.json();
       j.knowledgeQuick = 3;
-      // the list (knowledge-desk): three without a task, one dashed row in Needs you
+      // the list (knowledge-desk): three without a task, the line under Needs you, never counted (owner 2026-12-30)
       j.knowledgeDesk = { total: 3, recommended: 0, tasks: [], other: { n: 3, rec: 0, parts: { proposed: 3 } } };
       await route.fulfill({ response: res, json: j });
     } catch (e) { if (!/disposed|closed/i.test(String(e))) throw e; }
@@ -277,7 +277,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect(await page.textContent('[data-kpi=sources] .vtip.on')).toBe('1 failing');
     expect(await page.textContent('[data-kpi=sources] .kc')).toContain('1 failing · platform-jira');
     await fail.click();
-    await page.waitForFunction(() => location.hash === '#connections/reads');
+    await page.waitForFunction(() => location.hash === '#connections?f=reads');
     await page.waitForSelector('#systems');
     expect(await page.locator('[data-feed-summary]').count()).toBe(0);
     expect(await page.$$eval('[data-feed]:not([hidden])', (xs) => xs.map((x) => x.getAttribute('data-feed-state')))).toContain('failing');
@@ -287,13 +287,13 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.goto(`${w.url}/#inbox`);
     await page.waitForSelector('[data-jobs-bar] [data-job-seg=failing]');
     await page.click('[data-jobs-bar] [data-job-seg=failing]');
-    await page.waitForFunction(() => location.hash === '#inbox/jobs');
+    await page.waitForFunction(() => location.hash === '#inbox/tasks');
     await page.waitForSelector('[data-jobs-f=you][aria-pressed=true]');
     expect(new Set(await page.$$eval('[data-jobs-list] [data-job-row]', (xs) => xs.map((x) => x.getAttribute('data-jg'))))).toEqual(new Set(['you']));
-    // "N need you →" is the whole first tile (the approval and the knowledge questions, one row)
+    // "N need you →" is the whole first tile (the approval; knowledge is not counted)
     await page.goto(`${w.url}/#inbox`);
     await page.waitForSelector('[data-need-first]', { state: 'attached' });
-    expect(await page.textContent('[data-need-first]')).toBe('2 need you→');
+    expect(await page.textContent('[data-need-first]')).toBe('1 needs you→');
     expect(errors).toEqual([]);
     await page.close();
   }, 90_000);
@@ -302,9 +302,9 @@ describe.skipIf(!PW)('calm control panel', () => {
     for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       const page = await b.newPage({ viewport: { width, height } });
       await sample(page, 30);
-      // the list beside the session (#inbox/jobs opens the expanded list until the person folds it)
+      // the list beside the session (#inbox/tasks opens the expanded list until the person folds it)
       await page.addInitScript(() => { localStorage.setItem('dop-jobs-fold', '1'); localStorage.setItem('dop-jobs-p', '14d'); });
-      await signIn(page, w.url, w.token, '#inbox/jobs');
+      await signIn(page, w.url, w.token, '#inbox/tasks');
       await page.waitForSelector('[data-jobs-list] [data-job-row]', { timeout: 20_000 });
       await page.click('[data-jobs-f=all]');
       await page.waitForSelector('[data-jobs-f=all][aria-pressed=true]');
@@ -334,7 +334,7 @@ describe.skipIf(!PW)('calm control panel', () => {
   it('a chart on Sources, All tasks and Knowledge; the pools of Workers; their tips; the theme choice; no sky by default; no Canvas (#canvas opens the Inbox)', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     await sample(page);
-    await signIn(page, w.url, w.token, '#connections/reads');
+    await signIn(page, w.url, w.token, '#connections?f=reads');
     await page.waitForSelector('[data-sources-chart] [data-chart=sources-24h] .hit', { timeout: 20_000 });
     await page.focus('[data-chart=sources-24h] .hit[data-bucket="23"]');
     expect(await page.isVisible('[data-chart=sources-24h] .ctip.on')).toBe(true);
@@ -372,7 +372,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await sample(page);
-    await signIn(page, w.url, w.token, '#connections/reads');
+    await signIn(page, w.url, w.token, '#connections?f=reads');
     await page.waitForSelector('[data-sources-chart] [data-kpi=src-read] [data-spk]', { timeout: 20_000 });
     const tiles = await page.$$eval('.srcctl > .kpi', (xs) => xs.map((x) => x.getAttribute('data-kpi')));
     expect(tiles).toEqual(['src-read', 'src-checks', 'src-settled', 'src-signal', 'src-health', 'src-errors']);
@@ -404,7 +404,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     const box = await page.evaluate(() => {
       const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
       const tiles = [...document.querySelectorAll('.srcctl > .kpi')].map((x) => x.getBoundingClientRect());
-      return { panel: r('.srcpanel'), chart: r('.srcpanel > .chart-card'), grid: r('.srcctl'), feeds: r('[data-blk=feeds], section.blk'), tops: [...new Set(tiles.map((t) => Math.round(t.top)))].length, hs: [...new Set(tiles.map((t) => Math.round(t.height)))] };
+      return { panel: r('.srcpanel'), chart: r('.srcpanel > .chart-card'), grid: r('.srcctl'), feeds: r('[data-blk=feeds], section.blk, [data-cn-systems]'), tops: [...new Set(tiles.map((t) => Math.round(t.top)))].length, hs: [...new Set(tiles.map((t) => Math.round(t.height)))] };
     });
     expect(box.tops).toBe(2);
     expect(box.hs.length).toBe(1);
@@ -417,7 +417,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.waitForSelector('[data-kpi=src-read][data-flipped=true] [data-fb-list=src-read]');
     const rows = await page.$$eval('[data-kpi=src-read] [data-fb-list=src-read] li a', (xs) => xs.map((a) => [a.textContent, a.getAttribute('href')]));
     expect(rows.length).toBe(3);
-    expect(rows[0]![1]).toMatch(/^#connections\/reads\/pollers\//);
+    expect(rows[0]![1]).toMatch(/^#connections\/pollers\//);
     expect(await page.$$eval('[data-kpi=src-read] [data-fb-days]', (xs) => xs.map((x) => x.textContent))).toEqual(['7 d', '14 d']);
     // the back fits the front's size (it scrolls inside, the row stays even)
     const hs = await page.$$eval('.srcctl > .kpi', (xs) => [...new Set(xs.map((x) => Math.round(x.getBoundingClientRect().height)))]);
@@ -437,8 +437,8 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.close();
   }, 90_000);
 
-  const PHONE_PAGES = [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#connections/reads', '#systems'], ['infra', '#settings/infrastructure/servers', '[data-infra-table=places]'],
-    ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['patterns', '#inbox/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const;
+  const PHONE_PAGES = [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#connections?f=reads', '#systems'], ['infra', '#settings/infrastructure/servers', '[data-infra-table=places]'],
+    ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['patterns', '#inbox/findings', '[data-fd-views]'], ['settings', '#settings', '[data-settings-tab]']] as const;
 
   it('the phone header: two rows that never lie over the title, the menu one line that scrolls, Stop one tap away, 320 to 430 px on every page', async () => {
     const page = await b.newPage({ viewport: { width: 390, height: 844 } });
@@ -500,7 +500,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     expect(await page.evaluate(() => { const n = document.querySelector('.top nav')!; return [n.classList.contains('fl'), n.classList.contains('fr')]; })).toEqual([true, false]);
     // a desktop keeps its one row of 60 px
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${w.url}/#connections/reads`);
+    await page.goto(`${w.url}/#connections?f=reads`);
     await page.waitForSelector('#systems');
     expect(await page.evaluate(() => Math.round(document.querySelector('.top')!.getBoundingClientRect().height))).toBe(60);
     expect(errors).toEqual([]);
@@ -510,7 +510,7 @@ describe.skipIf(!PW)('calm control panel', () => {
   it('the Items read chart: axis and legend text 12 px on the screen at 1024, 1440 and 1920', async () => {
     const page = await b.newPage({ viewport: { width: 1024, height: 900 } });
     await sample(page);
-    await signIn(page, w.url, w.token, '#connections/reads');
+    await signIn(page, w.url, w.token, '#connections?f=reads');
     await page.waitForSelector('[data-chart=sources-24h] svg text', { timeout: 20_000 });
     const sizes: number[] = [];
     for (const width of [1024, 1440, 1920, 390]) {
@@ -551,7 +551,7 @@ describe.skipIf(!PW)('calm control panel', () => {
       }
     }
     await page.setViewportSize({ width: 1920, height: 1080 });
-    await page.goto(`${w.url}/#connections/reads`);
+    await page.goto(`${w.url}/#connections?f=reads`);
     await page.reload();
     await page.waitForSelector('[data-kpi=src-read] [data-spk]', { timeout: 15_000 });
     await page.waitForTimeout(900);
@@ -563,14 +563,14 @@ describe.skipIf(!PW)('calm control panel', () => {
   it.runIf(!!SHOTS)('previews of the Sources panel: 1440 and 390, dusk and day, a back turned (sample data)', async () => {
     const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
     await sample(page);
-    await signIn(page, w.url, w.token, '#connections/reads');
+    await signIn(page, w.url, w.token, '#connections?f=reads');
     await page.waitForSelector('[data-kpi=src-read]', { timeout: 20_000 });
     for (const theme of ['dark', 'light']) {
       const t = theme === 'dark' ? 'dusk' : 'day';
       for (const [width, height] of [[1440, 900], [390, 844]] as const) {
         await page.setViewportSize({ width, height });
         await page.evaluate((x) => { localStorage.setItem('dop-theme', x); localStorage.removeItem('dop-flip'); localStorage.setItem('dop-feed-filter', 'all'); }, theme);
-        await page.goto(`${w.url}/#connections/reads`);
+        await page.goto(`${w.url}/#connections?f=reads`);
         await page.reload();
         await page.waitForSelector('[data-kpi=src-read] [data-spk]', { timeout: 15_000 });
         await page.waitForTimeout(900);
@@ -596,8 +596,8 @@ describe.skipIf(!PW)('calm control panel', () => {
       await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
       for (const theme of ['haze', 'light', 'dark', 'slate', 'night', 'neon', 'forest', 'plum', 'paper']) {
         await page.evaluate((t) => { localStorage.setItem('dop-theme', t); (window as any).applyTheme(t); }, theme);
-        for (const [hash, ready] of [['#inbox/needs', '[data-needs-top]'], ['#connections/reads', '#systems'], ['#settings/infrastructure/servers', '[data-infra-table=places]'], ['#settings/infrastructure/workers', '[data-infra-pools]'], ['#inbox/jobs', '[data-jobs-list] [data-job-row]'], ['#inbox/jobs?view=timeline', '[data-jobs-timeline] [data-blk=today]'],
-          ['#knowledge', '[data-knowledge-tab]'], ['#inbox/findings', '[data-pattern-tiles]'], ['#settings', '[data-settings-tab]'], ['#settings/appearance', '[data-theme-choice]']] as const) {
+        for (const [hash, ready] of [['#inbox/needs', '[data-needs-top]'], ['#connections?f=reads', '#systems'], ['#settings/infrastructure/servers', '[data-infra-table=places]'], ['#settings/infrastructure/workers', '[data-infra-pools]'], ['#inbox/tasks', '[data-jobs-list] [data-job-row]'], ['#inbox/tasks?view=timeline', '[data-jobs-timeline] [data-blk=today]'],
+          ['#knowledge', '[data-knowledge-tab]'], ['#inbox/findings', '[data-fd-views]'], ['#settings', '[data-settings-tab]'], ['#settings/appearance', '[data-theme-choice]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.waitForSelector(ready, { timeout: 15_000 });
           await page.waitForTimeout(150);
@@ -719,7 +719,7 @@ describe.skipIf(!PW)('calm control panel', () => {
       for (const [width, height] of [[1440, 900], [390, 844]] as const) {
         await page.setViewportSize({ width, height });
         await page.evaluate((t) => localStorage.setItem('dop-theme', t), theme);
-        for (const [name, hash, ready] of [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#connections/reads', '[data-sources-chart]'], ['servers', '#settings/infrastructure/servers', '[data-infra-table=places]'], ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['knowledge-patterns', '#inbox/findings', '[data-pattern-tiles]'], ['settings', '#settings', '[data-settings-tab]']] as const) {
+        for (const [name, hash, ready] of [['inbox', '#inbox/needs', '[data-needs-top]'], ['sources', '#connections?f=reads', '[data-sources-chart]'], ['servers', '#settings/infrastructure/servers', '[data-infra-table=places]'], ['knowledge', '#knowledge', '[data-knowledge-tab]'], ['knowledge-patterns', '#inbox/findings', '[data-fd-views]'], ['settings', '#settings', '[data-settings-tab]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.reload();
           await page.waitForSelector(ready, { timeout: 15_000 });
@@ -841,7 +841,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     // the Needs you back: "N need you →" goes to the first item
     await page.click('[data-kpi=needs] [data-flip-btn=front]');
     await page.waitForSelector('[data-kpi=needs][data-flipped=true] [data-need-first]');
-    expect(await page.textContent('[data-need-first]')).toBe('2 need you→');
+    expect(await page.textContent('[data-need-first]')).toBe('1 needs you→');
     expect(errors).toEqual([]);
     await page.evaluate(() => localStorage.removeItem('dop-flip'));
     await page.close();
@@ -869,7 +869,7 @@ describe.skipIf(!PW)('calm control panel', () => {
     await page.waitForSelector('[data-kpi=spend]', { timeout: 20_000 });
     for (const theme of ['light', 'dark']) {
       await page.evaluate((t) => { localStorage.setItem('dop-theme', t); document.documentElement.dataset.theme = t; }, theme);
-      for (const [hash, ready] of [['#inbox', '[data-kpi=spend]'], ['#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['#connections/reads', '[data-kpi=src-read]']] as const) {
+      for (const [hash, ready] of [['#inbox', '[data-kpi=spend]'], ['#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['#connections?f=reads', '[data-kpi=src-read]']] as const) {
         await page.goto(`${w.url}/${hash}`);
         await page.waitForSelector(ready, { timeout: 15_000 });
         await page.evaluate(() => document.querySelectorAll('.flip').forEach((e) => (e as HTMLElement & { flip(v: boolean): void }).flip(true)));
@@ -908,7 +908,7 @@ describe.skipIf(!PW)('calm control panel', () => {
         await page.waitForTimeout(700);
         await page.screenshot({ path: join(SHOTS!, `inbox-back-${width}-${t}.png`), fullPage: width === 390 });
         await page.evaluate(() => localStorage.removeItem('dop-flip'));
-        for (const [name, hash, ready] of [['servers', '#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['sources', '#connections/reads', '[data-sources-chart]']] as const) {
+        for (const [name, hash, ready] of [['servers', '#settings/infrastructure/servers', '[data-infra-table=places] [data-place]'], ['sources', '#connections?f=reads', '[data-sources-chart]']] as const) {
           await page.goto(`${w.url}/${hash}`);
           await page.reload();
           await page.waitForSelector(ready, { timeout: 15_000 });

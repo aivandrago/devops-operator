@@ -47,8 +47,10 @@ export interface KbSource {
   name: string;
   /** The store's key of its files, and of its internal files. */
   key: string; internalKey: string;
-  /** `gitea:owner/name` */
+  /** `gitea:owner/name`, `github:owner/name` */
   repo: string;
+  /** The code host: a gitea Intake's repository, or a github Intake's (read with a github-token or github-app). */
+  host: 'gitea' | 'github';
   repository: string;
   spec: RepoSpec;
   kb: KbSettings;
@@ -57,6 +59,8 @@ export interface KbSource {
   intake: string;
   /** The credential may write there (a read-only one is enough). */
   writable?: string;
+  /** The stored connection whose secret signs the push webhook (knowledge.webhookSecret): an unsigned one is refused. */
+  webhookSecret?: string;
 }
 
 // ---------------------------------------------------------------- config
@@ -71,7 +75,7 @@ export function kbEvery(cat: Catalogue, ws: string): number {
   return m ? Math.max(60_000, Number(m[1]) * DUR[m[2] as 'm' | 'h']) : KB_DEFAULTS.everyMs;
 }
 
-/** The knowledge-base repositories of this profile's gitea intakes. */
+/** The knowledge-base repositories of this profile's gitea and github intakes. */
 export function kbSources(cat: Catalogue, ws: string, tree: KnowledgeTree): KbSource[] {
   const out: KbSource[] = [];
   const creds = cat.entries.filter((e) => e.kind === 'Credential' && e.resource && (e.workspace === ws || !e.workspace));
@@ -84,16 +88,18 @@ export function kbSources(cat: Catalogue, ws: string, tree: KnowledgeTree): KbSo
       if (!credential || out.some((x) => x.name === r.name)) continue;
       const k = r.knowledge ?? {};
       const o = repoOwner(tree, r.repository, r.owner);
-      const cred = creds.find((c) => c.name === credential)?.resource as Credential | undefined;
+      const cred = (creds.find((c) => c.name === credential && c.workspace === ws) ?? creds.find((c) => c.name === credential))?.resource as Credential | undefined;
+      const host = i.spec.type === 'github' ? 'github' as const : 'gitea' as const;
       out.push({
-        name: r.name, key: `${KB_KEY}${r.name}`, internalKey: `${KB_KEY}${r.name}${INTERNAL_KEY}`, repo: repoKey('gitea', r.repository), repository: r.repository,
-        spec: { host: 'gitea', credential, repo: r.repository, docsPath: '', ...(k.ref ? { ref: k.ref } : {}) },
+        name: r.name, key: `${KB_KEY}${r.name}`, internalKey: `${KB_KEY}${r.name}${INTERNAL_KEY}`, repo: repoKey(host, r.repository), host, repository: r.repository,
+        spec: { host, credential, repo: r.repository, docsPath: '', ...(k.ref ? { ref: k.ref } : {}) },
         kb: {
           repository: r.repository, include: k.include ?? KB_DEFAULTS.include, exclude: k.exclude ?? [], ...(k.node ? { node: k.node } : {}), folders: k.folders ?? [],
           label: k.label ?? 'team', internal: k.internal ?? [], maxFiles: k.maxFiles ?? KB_DEFAULTS.maxFiles, maxFileKb: k.maxFileKb ?? KB_DEFAULTS.maxFileKb, ...(k.ref ? { ref: k.ref } : {}),
         },
         ...(o.node ? { owner: o.node } : {}), ownerLabel: o.label, intake: e.name,
         ...(cred && inRepoList(cred.spec.writeRepositories, r.repository) ? { writable: credential } : {}),
+        ...(k.webhookSecret ? { webhookSecret: k.webhookSecret } : {}),
       });
     }
   }
@@ -346,12 +352,14 @@ export interface KbReadResult extends RepoSync { read: number; renamed: { from: 
 export interface KbUnplaced { source: string; path: string; title: string; node: string; internal: boolean; suggest?: { node: string; label: string; why: string }; unknown?: string; at: number }
 
 export interface KbCard {
-  name: string; repository: string; repo: string; intake: string; label: 'team' | 'internal'; owner?: string; ownerLabel: string;
+  name: string; repository: string; repo: string; host: 'gitea' | 'github'; intake: string; label: 'team' | 'internal'; owner?: string; ownerLabel: string;
   commit?: string; at?: number; ok?: boolean; errors: string[];
   files: number; chunks: number; skipped: { path: string; why: string }[]; flagged: { path: string; why: string }[];
   internal: number; internalHidden: boolean; mapped: number; needsPlace: number;
   links: { resolved: number; open: number; relations: { from: string; to: string; n: number }[] };
   writable?: string; everyMs: number; next?: number; hook?: { at: number; ok: boolean; why?: string };
+  /** The push webhook must be signed (knowledge.webhookSecret). */
+  signed: boolean;
 }
 
 /**
@@ -392,7 +400,7 @@ export class KbSync {
   sources(): KbSource[] { return kbSources(this.o.catalogue(), this.o.workspace, this.tree()); }
   private source(name: string): KbSource {
     const s = this.sources().find((x) => x.name === name);
-    if (!s) throw new KbError(404, `no knowledge base ${name}: a repository of a gitea Intake with the role knowledge-base`);
+    if (!s) throw new KbError(404, `no knowledge base ${name}: a repository of a gitea or github Intake with the role knowledge-base`);
     return s;
   }
   /**
@@ -440,6 +448,9 @@ export class KbSync {
     }
     return [...by.values()].filter((x): x is KbUnplaced => !!x).sort((a, b) => a.source.localeCompare(b.source) || a.path.localeCompare(b.path));
   }
+
+  /** A push webhook dop refused (its signature did not match the source's webhook secret): the card shows it. */
+  hookRefused(name: string, why: string): void { this.lastHook.set(name, { at: this.now, ok: false, why }); }
 
   /** A push webhook or Read now: the source is read at the next tick (at most once in KB_NUDGE_MS for a webhook). */
   nudge(name: string, o: { hook?: boolean; commit?: string; ref?: string } = {}): { queued: boolean; why?: string } {
@@ -557,7 +568,8 @@ export class KbSync {
     const gone = [...have.entries()].filter(([p]) => !kept.has(p));
     const fresh = keep.filter((f) => !have.has(f.path));
     for (const [p, x] of gone) {
-      const to = fresh.find((f) => f.sha && f.sha === x.sha && !base.renamed.some((r) => r.to === f.path));
+      // the same blob under a new path, or a rename the host itself reported (GitHub's compare API, also with an edit)
+      const to = fresh.find((f) => ((f.sha && f.sha === x.sha) || f.from === p) && !base.renamed.some((r) => r.to === f.path));
       if (to) base.renamed.push({ from: p, to: to.path });
     }
     for (const r of base.renamed) this.audit('dop', 'knowledge.kb.renamed', { source: s.name, from: r.from, to: r.to, commit });
@@ -658,7 +670,7 @@ export class KbSync {
   private cardMemo = new Map<string, { at: string; cards: KbCard[] }>();
   cards(o: { internal: boolean }): KbCard[] {
     // read again only when a source was read, a file was placed or the settings changed
-    const stamp = JSON.stringify([this.o.know.repos().filter((r) => r.service.startsWith(KB_KEY)).map((r) => [r.service, r.at, r.commit]), this.o.store.auditOf(['knowledge.kb.placed', 'knowledge.kb.unplaced'], { sinceMs: 0 }).length, this.sources().map((x) => x.name + kbFingerprint(x, this.tree())), [...this.lastHook.values()].map((h) => h.at)]);
+    const stamp = JSON.stringify([this.o.know.repos().filter((r) => r.service.startsWith(KB_KEY)).map((r) => [r.service, r.at, r.commit]), this.o.store.auditOf(['knowledge.kb.placed', 'knowledge.kb.unplaced'], { sinceMs: 0 }).length, this.sources().map((x) => `${x.name} ${x.host} ${x.webhookSecret ?? ''} ${kbFingerprint(x, this.tree())}`), [...this.lastHook.values()].map((h) => h.ok), [...this.lastHook.values()].map((h) => h.at)]);
     const memo = this.cardMemo.get(String(o.internal));
     if (memo?.at === stamp) return memo.cards;
     const cards = this.cardsNow(o);
@@ -690,7 +702,7 @@ export class KbSync {
       const total = o.internal ? pub.size + int.size : pub.size;
       const needs = mine.filter((u) => o.internal || !u.internal).length;
       return {
-        name: s.name, repository: s.repository, repo: s.repo, intake: s.intake, label: s.kb.label, ...(s.owner ? { owner: s.owner } : {}), ownerLabel: s.ownerLabel,
+        name: s.name, repository: s.repository, repo: s.repo, host: s.host, intake: s.intake, label: s.kb.label, signed: !!s.webhookSecret, ...(s.owner ? { owner: s.owner } : {}), ownerLabel: s.ownerLabel,
         ...(row?.commit ? { commit: row.commit } : {}), ...(row ? { at: row.at, ok: row.ok } : {}), errors: row?.errors ?? [],
         files: total, chunks: [...pub.values(), ...(o.internal ? int.values() : [])].reduce((n, x) => n + x.chunks, 0),
         skipped: shownSkipped.filter((x) => !(x as { flag?: string[] }).flag), flagged: shownSkipped.filter((x) => (x as { flag?: string[] }).flag),

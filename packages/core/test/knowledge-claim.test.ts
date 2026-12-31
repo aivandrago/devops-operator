@@ -1,5 +1,5 @@
 /**
- * Claims (SPEC §5.6.22): who said it, what it rests on, when it was true. The same answers from SQLite and from the
+ * Claims (SPEC §5.6.22): who said it, what it rests on, when it was true. In the
  * embedded store; quotes checked by code; doubt when the words go, and its end when they are back; the past by the day.
  */
 import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, claimOf, dayOf, isDay, settle, type Fact, type KnowledgeStore } from '@devops-operator/state';
+import { claimOf, dayOf, isDay, settle, type Fact, type KnowledgeStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Claims, KnowledgeTree, KnowledgeView, answerClaim, assembleKnowledge, knowledgeTools, scopesOf } from '../src/index.js';
 
 const DAY = 86_400_000;
@@ -21,7 +22,7 @@ function world() {
   writeFileSync(join(dir, 'knowledge.yaml'), [`${H('OrgUnit', 'acme-co')}spec: { level: company, title: Acme }`, `${H('Service', 'billing')}spec: { title: Billing API, team: acme-co }`].join('\n---\n'));
   const cat = loadCatalogue(dir);
   const clock = { t: T0 };
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const know = store.knowledge('acme') as KnowledgeStore;
   (know as unknown as { now: () => number }).now = () => clock.t;
   const view = new KnowledgeView({ store, know, catalogue: () => cat, workspace: 'acme', now: () => clock.t });

@@ -1,15 +1,14 @@
 /**
- * Database clients (ToolServer `type: postgres | mysql | sqlite`, SPEC §5.10.13): the commands core builds and runs
+ * Database clients (ToolServer `type: postgres | mysql`, SPEC §5.10.13): the commands core builds and runs
  * for `sql_query`, never the model. The agent gives SQL; core classifies it (policy sql.ts), then runs it with the
- * client of the database (psql, mysql, sqlite3) as a process without a shell, never in core itself: psql and mysql in a
- * short-lived container or pod of the db-runner image (db-runner.ts), sqlite3 in the task's worker (the file is in the
- * checkout):
+ * client of the database (psql, mysql) as a process without a shell, never in core itself: in a short-lived container
+ * or pod of the db-runner image (db-runner.ts):
  *
  * - a read (R) inside a read-only transaction (PostgreSQL `BEGIN READ ONLY` and default_transaction_read_only, MySQL
- *   `START TRANSACTION READ ONLY`, sqlite3 `-readonly`), with a statement timeout and a row and byte cap, as the
- *   read-only user when the login has one;
+ *   `START TRANSACTION READ ONLY`), with a statement timeout and a row and byte cap, as the read-only user when the
+ *   login has one;
  * - an approved write (W1) once, as the writing user, in a transaction that is rolled back when it changes more rows
- *   than were approved (PostgreSQL: a DO block that counts with GET DIAGNOSTICS and raises; MySQL and sqlite: a
+ *   than were approved (PostgreSQL: a DO block that counts with GET DIAGNOSTICS and raises; MySQL: a
  *   temporary table whose primary key refuses a second row when the count is over, so the client stops before COMMIT);
  * - an estimate before a write: the plan's rows (EXPLAIN) and, for INSERT, UPDATE, DELETE and MERGE, the rows a dry run
  *   changes in a transaction that is always rolled back.
@@ -22,8 +21,6 @@
 import { randomBytes } from 'node:crypto';
 import type { SqlStatement } from '@devops-operator/policy';
 import type { ToolServer } from '@devops-operator/resources';
-import { makeRedactor, type Redactor } from './redact.js';
-import type { RunResult } from './run.js';
 
 export interface DbLogin { user: string; password?: string; readUser?: string; readPassword?: string; ca?: string; clientCert?: string; clientKey?: string }
 
@@ -37,12 +34,12 @@ export interface ClientRun {
 }
 export interface ClientResult { code: number | null; stdout: string; stderr: string; truncated: boolean; timedOut: boolean }
 /**
- * Runs a client: in a db-runner container or pod (postgres, mysql), or in the task's worker (sqlite, where the checkout
- * is). `dest` is where it connects: the runner's egress is opened to that address and port only.
+ * Runs a client in a db-runner container or pod. `dest` is where it connects: the runner's egress is opened to that
+ * address and port only.
  */
 export type DbExec = (run: ClientRun, o: { timeoutMs: number; maxBytes: number; signal?: AbortSignal; dest?: { host: string; ip: string; port: number } }) => Promise<ClientResult>;
 
-export type DbType = 'postgres' | 'mysql' | 'sqlite';
+export type DbType = 'postgres' | 'mysql';
 export const SYSTEM_CA = '/etc/ssl/certs/ca-certificates.crt';
 export const DEFAULT_MAX_ROWS = 200;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -55,7 +52,6 @@ export interface DbTarget {
   hostaddr?: string;
   port?: number;
   database?: string;
-  file?: string;
   tls: 'verify-full' | 'verify-ca' | 'require' | 'disable';
   timeoutMs: number;
 }
@@ -65,7 +61,7 @@ export function targetOf(spec: ToolServer['spec']): DbTarget {
   const m = /^(\d+)(s|m|h|d)$/.exec(d.timeout ?? '');
   const timeoutMs = m ? Math.min(Number(m[1]) * { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] as 's']!, 30 * 60_000) : 30_000;
   return {
-    type: spec.type as DbType, ...(d.host ? { host: d.host } : {}), ...(d.port ? { port: d.port } : {}), ...(d.database ? { database: d.database } : {}), ...(d.file ? { file: d.file } : {}),
+    type: spec.type as DbType, ...(d.host ? { host: d.host } : {}), ...(d.port ? { port: d.port } : {}), ...(d.database ? { database: d.database } : {}),
     tls: d.tls ?? 'verify-full', timeoutMs,
   };
 }
@@ -112,8 +108,6 @@ function mysqlArgs(t: DbTarget, user: string, login: DbLogin): { argv: string[];
   };
 }
 
-const SQLITE = ['sqlite3', '-safe', '-bail', '-batch', '-csv', '-header', '-cmd', '.timeout 5000'];
-
 /** The user a read runs as, and the one a write runs as. */
 export function usersOf(login: DbLogin): { read: { user: string; password?: string }; write: { user: string; password?: string } } {
   const write = { user: login.user, ...(login.password ? { password: login.password } : {}) };
@@ -121,31 +115,27 @@ export function usersOf(login: DbLogin): { read: { user: string; password?: stri
 }
 
 /** Reads: one client run, a marker between the results of the statements. */
-export function readCommand(t: DbTarget, login: DbLogin | undefined, statements: string[], marker: string, sqliteFile?: string): ClientRun {
+export function readCommand(t: DbTarget, login: DbLogin, statements: string[], marker: string): ClientRun {
   if (t.type === 'postgres') {
-    const u = usersOf(login!).read;
-    const { env, files } = pgEnv(t, u.user, u.password, login!, true, t.timeoutMs);
+    const u = usersOf(login).read;
+    const { env, files } = pgEnv(t, u.user, u.password, login, true, t.timeoutMs);
     const argv = ['psql', '-X', '-q', '--csv', '-v', 'ON_ERROR_STOP=1', '-v', 'FETCH_COUNT=500', '-c', 'BEGIN TRANSACTION READ ONLY'];
     statements.forEach((s, i) => { if (i) argv.push('-c', `\\echo ${marker}`); argv.push('-c', s); });
     argv.push('-c', 'ROLLBACK');
     return { argv, env, files };
   }
-  if (t.type === 'mysql') {
-    const u = usersOf(login!).read;
-    const { argv, files } = mysqlArgs(t, u.user, login!);
-    const stdin = ['START TRANSACTION READ ONLY;', ...statements.flatMap((s, i) => [...(i ? [`SELECT '${marker}' AS dop_marker;`] : []), `${s}\n;`]), 'ROLLBACK;', ''].join('\n');
-    return { argv, env: u.password ? { MYSQL_PWD: u.password } : {}, files, stdin };
-  }
-  const script = statements.map((s, i) => `${i ? `SELECT '${marker}' AS dop_marker;\n` : ''}${s}\n;`).join('\n');
-  return { argv: [...SQLITE, '-readonly', sqliteFile!, script], env: {} };
+  const u = usersOf(login).read;
+  const { argv, files } = mysqlArgs(t, u.user, login);
+  const stdin = ['START TRANSACTION READ ONLY;', ...statements.flatMap((s, i) => [...(i ? [`SELECT '${marker}' AS dop_marker;`] : []), `${s}\n;`]), 'ROLLBACK;', ''].join('\n');
+  return { argv, env: u.password ? { MYSQL_PWD: u.password } : {}, files, stdin };
 }
 
 /** An approved write, at most `bound` rows (null: no bound, it is not a statement that changes rows). */
-export function writeCommand(t: DbTarget, login: DbLogin | undefined, s: Pick<SqlStatement, 'text' | 'dml' | 'transactional'>, bound: number | null, sqliteFile?: string, dryRun = false): ClientRun {
+export function writeCommand(t: DbTarget, login: DbLogin, s: Pick<SqlStatement, 'text' | 'dml' | 'transactional'>, bound: number | null, dryRun = false): ClientRun {
   const sql = s.text;
   if (t.type === 'postgres') {
-    const u = usersOf(login!).write;
-    const { env, files } = pgEnv(t, u.user, u.password, login!, false, t.timeoutMs);
+    const u = usersOf(login).write;
+    const { env, files } = pgEnv(t, u.user, u.password, login, false, t.timeoutMs);
     const base = ['psql', '-X', '-q', '--csv', '-v', 'ON_ERROR_STOP=1'];
     if (!s.transactional) return { argv: [...base, '-c', sql], env, files };
     const inner = dollarTag(sql);
@@ -155,47 +145,36 @@ export function writeCommand(t: DbTarget, login: DbLogin | undefined, s: Pick<Sq
     const block = `DO ${outer} DECLARE n bigint; BEGIN EXECUTE ${inner}${sql}${inner}; GET DIAGNOSTICS n = ROW_COUNT; ${check}${end}END ${outer}`;
     return { argv: [...base, '-c', block], env, files };
   }
+  const u = usersOf(login).write;
+  const { argv, files } = mysqlArgs(t, u.user, login);
+  const env: Record<string, string> = u.password ? { MYSQL_PWD: u.password } : {};
+  // MySQL commits DDL by itself: no transaction, no bound
+  if (!s.dml) return { argv, env, files, stdin: `${sql}\n;\nSELECT ROW_COUNT() AS dop_rows;\n` };
   const table = `dop_bound_${nonce()}`;
-  if (t.type === 'mysql') {
-    const u = usersOf(login!).write;
-    const { argv, files } = mysqlArgs(t, u.user, login!);
-    const env: Record<string, string> = u.password ? { MYSQL_PWD: u.password } : {};
-    // MySQL commits DDL by itself: no transaction, no bound
-    if (!s.dml) return { argv, env, files, stdin: `${sql}\n;\nSELECT ROW_COUNT() AS dop_rows;\n` };
-    const lines = dryRun
-      ? ['START TRANSACTION;', `${sql}\n;`, 'SELECT ROW_COUNT() AS dop_rows;', 'ROLLBACK;']
-      : [`CREATE TEMPORARY TABLE ${table} (k INT PRIMARY KEY);`, 'START TRANSACTION;', `${sql}\n;`, 'SET @dop_n = ROW_COUNT();', 'SELECT @dop_n AS dop_rows;',
-        ...(bound !== null ? [`INSERT INTO ${table} VALUES (0), (IF(@dop_n <= ${bound}, 1, 0));`] : []), 'COMMIT;'];
-    return { argv, env, files, stdin: `${lines.join('\n')}\n` };
-  }
-  // sqlite: changes() counts the last INSERT, UPDATE or DELETE
   const lines = dryRun
-    ? ['BEGIN;', `${sql}\n;`, 'SELECT changes() AS dop_rows;', 'ROLLBACK;']
-    : [`CREATE TEMP TABLE ${table} (k INTEGER PRIMARY KEY);`, ...(s.transactional ? ['BEGIN;'] : []), `${sql}\n;`, 'SELECT changes() AS dop_rows;',
-      ...(bound !== null && s.dml ? [`INSERT INTO ${table} VALUES (0), (CASE WHEN changes() <= ${bound} THEN 1 ELSE 0 END);`] : []), ...(s.transactional ? ['COMMIT;'] : [])];
-  return { argv: [...SQLITE, sqliteFile!, lines.join('\n')], env: {} };
+    ? ['START TRANSACTION;', `${sql}\n;`, 'SELECT ROW_COUNT() AS dop_rows;', 'ROLLBACK;']
+    : [`CREATE TEMPORARY TABLE ${table} (k INT PRIMARY KEY);`, 'START TRANSACTION;', `${sql}\n;`, 'SET @dop_n = ROW_COUNT();', 'SELECT @dop_n AS dop_rows;',
+      ...(bound !== null ? [`INSERT INTO ${table} VALUES (0), (IF(@dop_n <= ${bound}, 1, 0));`] : []), 'COMMIT;'];
+  return { argv, env, files, stdin: `${lines.join('\n')}\n` };
 }
 
-/** The plan of a write, for its estimate (PostgreSQL and MySQL): run like a read, as the writing user. */
-export function explainCommand(t: DbTarget, login: DbLogin, sql: string): ClientRun | undefined {
+/** The plan of a write, for its estimate: run like a read, as the writing user. */
+export function explainCommand(t: DbTarget, login: DbLogin, sql: string): ClientRun {
   if (t.type === 'postgres') {
     const u = usersOf(login).write;
     const { env, files } = pgEnv(t, u.user, u.password, login, true, Math.min(t.timeoutMs, 15_000));
     return { argv: ['psql', '-X', '-q', '--csv', '-v', 'ON_ERROR_STOP=1', '-c', 'BEGIN TRANSACTION READ ONLY', '-c', `EXPLAIN (FORMAT JSON) ${sql}`, '-c', 'ROLLBACK'], env, files };
   }
-  if (t.type === 'mysql') {
-    const u = usersOf(login).write;
-    const { argv, files } = mysqlArgs(t, u.user, login);
-    return { argv, env: u.password ? { MYSQL_PWD: u.password } : {}, files, stdin: `EXPLAIN ${sql}\n;\n` };
-  }
-  return undefined;
+  const u = usersOf(login).write;
+  const { argv, files } = mysqlArgs(t, u.user, login);
+  return { argv, env: u.password ? { MYSQL_PWD: u.password } : {}, files, stdin: `EXPLAIN ${sql}\n;\n` };
 }
 
 // ---------------------------------------------------------------- output
 
 export interface Table { columns: string[]; rows: (string | null)[][] }
 
-/** CSV as psql --csv and sqlite3 -csv write it; an unquoted empty field is NULL. */
+/** CSV as psql --csv writes it; an unquoted empty field is NULL. */
 export function parseCsv(text: string): (string | null)[][] {
   const rows: (string | null)[][] = [];
   let row: (string | null)[] = [];
@@ -314,13 +293,4 @@ export function tableText(t: Table, maxRows: number, more = false): string {
   if (!t.columns.length) return '(no result set)';
   return [t.columns.join(' | '), ...shown.map((r) => r.map(cell).join(' | ')),
     `(${shown.length} ${shown.length === 1 ? 'row' : 'rows'}${cut ? `; more rows were cut: at most ${maxRows}, narrow the query (WHERE, LIMIT, fewer columns)` : ''})`].join('\n');
-}
-
-/** sqlite3 in the task's worker (the checkout is there): argv only, no files, no stdin. */
-export function workerDbExec(pool: { run(task: string, argv: string[], opts: { redact: Redactor; timeoutSec?: number; signal?: AbortSignal; grant?: { env?: Record<string, string> } }): Promise<RunResult> }, task: string): DbExec {
-  return async (run, o) => {
-    if (Object.keys(run.files ?? {}).length || run.stdin) throw new Error('only argv runs in a worker here');
-    const r = await pool.run(task, run.argv, { redact: makeRedactor(), timeoutSec: Math.max(5, Math.ceil(o.timeoutMs / 1000)), ...(o.signal ? { signal: o.signal } : {}), ...(Object.keys(run.env).length ? { grant: { env: run.env } } : {}) });
-    return { code: r.code, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated, timedOut: r.timedOut };
-  };
 }

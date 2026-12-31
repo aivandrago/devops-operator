@@ -1,25 +1,22 @@
 /**
- * config.db's stores in the record mode (ADR docs/adr/0001-store-record.md §2.3): the resource versions and settings
+ * The config's stores (ADR docs/adr/0001-store-record.md §2.3): the resource versions and settings
  * (ConfigStore), the people who sign in with a code (PeopleStore) and the credentials (ConnectionStore), on the same
- * tables as config.db's, kept in the store (record-db.ts, part config). No config.db is opened.
+ * tables kept in the store (record-db.ts, part config).
  *
- * Encrypted values stay encrypted exactly as in config.db: the same keys derived from the install's master key, the
+ * Encrypted values stay encrypted under keys derived from the install's master key, the
  * same nonces, authenticated data and ciphertext; the store keeps the bytes as they are and never sees a key.
  */
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
-import { CONFIG_SCHEMA, ConfigStore, type ConfigInput, type ConfigStatus, type ConfigVersion } from './config.js';
+import type { ConfigStoreApi, ConfigInput, ConfigStatus, ConfigVersion } from './config.js';
 import { ConnectionError, ConnectionStore, type Connection, type OpenedConnection } from './connections.js';
 import { canonicalJson, sha256 } from './hash.js';
 import { PeopleError, PeopleStore, type Person } from './people.js';
 import { cmp, type RecTable, type RecordDb, type Row } from './record-db.js';
 import { RecordProfile, recordMode } from './record-profile.js';
+import { CONFIG_SCHEMA } from './record-schema.js';
 import { StateError } from './store.js';
-
-/** What the rest of dop uses of a config store: config.db's (ConfigStore) or the record's (RecordConfigStore). */
-export type ConfigStoreApi = Pick<ConfigStore, 'meta' | 'setMeta' | 'isEmpty' | 'close' | 'batch' | 'current' | 'running' | 'pending' | 'get' | 'rewriteApiVersion' | 'history' | 'save' | 'propose' | 'decide'>;
 
 function toVersion(r: Row): ConfigVersion {
   return {
@@ -53,7 +50,7 @@ export class RecordConfigStore implements ConfigStoreApi {
     if (schema < CONFIG_SCHEMA && !this.db.readOnly) this.setMeta('schema', String(CONFIG_SCHEMA));
   }
 
-  /** The record of the profile in `dir` (state.db's and config.db's directory). */
+  /** The record of the profile in `dir` (its data folder). */
   static open(dir: string, env: NodeJS.ProcessEnv = process.env, opts: { now?: () => number } = {}): RecordConfigStore {
     // the profile keeps its own clock: this one is the versions' (as ConfigStore's)
     const p = RecordProfile.open(dir, env);
@@ -96,8 +93,7 @@ export class RecordConfigStore implements ConfigStoreApi {
     return r ? toVersion(r) : undefined;
   }
 
-  /** As ConfigStore's; the copy before is `dop admin store export-sqlite` here (the record has no file to copy). */
-  rewriteApiVersion(from: readonly string[], to: string, o: { dryRun?: boolean; backup?: string } = {}): { versions: number; rewritten: number; backup?: string } {
+  rewriteApiVersion(from: readonly string[], to: string, o: { dryRun?: boolean } = {}): { versions: number; rewritten: number } {
     const rows = [...this.versions.all()].sort(byId);
     const hits: { row: Row; doc: Record<string, unknown> }[] = [];
     for (const r of rows) {
@@ -105,7 +101,6 @@ export class RecordConfigStore implements ConfigStoreApi {
       if (typeof doc.apiVersion === 'string' && from.includes(doc.apiVersion)) hits.push({ row: r, doc: { ...doc, apiVersion: to } });
     }
     if (o.dryRun || !hits.length) return { versions: rows.length, rewritten: hits.length };
-    if (o.backup) throw new StateError('the record mode keeps no config file to copy: export it first (dop admin store export-sqlite), then rewrite without a backup file', 'invalid');
     this.db.tx((w) => { for (const h of hits) w.update(this.versions, h.row, { doc: JSON.stringify(h.doc), hash: sha256(canonicalJson(h.doc)) }); });
     return { versions: rows.length, rewritten: hits.length };
   }
@@ -155,8 +150,6 @@ export class RecordConfigStore implements ConfigStoreApi {
   }
 }
 
-/** The SQL of the base classes is never run by the record's stores: their constructors are given this. */
-const NO_DB = { exec() { /* the record mode has no file */ } } as unknown as DatabaseSync;
 const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
 
 /** The people of a profile in the record (people.ts: the same seeds, keys and invites). */
@@ -167,7 +160,7 @@ export class RecordPeopleStore extends PeopleStore {
   private readonly rdb: RecordDb;
 
   constructor(profile: RecordProfile, private readonly ws: string, private readonly master: (create: boolean) => Buffer | undefined, opts: { now?: () => number } = {}) {
-    super(NO_DB, ws, master, opts);
+    super();
     this.clock = opts.now ?? Date.now;
     this.rdb = profile.config;
     this.people = this.rdb.t('people');
@@ -287,7 +280,7 @@ export class RecordConnectionStore extends ConnectionStore {
   private readonly rdb: RecordDb;
 
   constructor(profile: RecordProfile, private readonly ws: string, private readonly master: (create: boolean) => Buffer | undefined, opts: { now?: () => number } = {}) {
-    super(NO_DB, ws, master, opts);
+    super();
     this.clock = opts.now ?? Date.now;
     this.rdb = profile.config;
     this.conns = this.rdb.t('connections');
@@ -364,36 +357,27 @@ export class RecordConnectionStore extends ConnectionStore {
   }
 }
 
-// ---------------------------------------------------------------- composition: config.db, or the record
-/**
- * The config store of a profile: the record's in the record mode (DOP_STORE=kurwa | kurwa-embedded; no config.db is
- * opened), else `<dataDir>/<workspace>/config.db` as openConfigStore opens it.
- */
-export function openProfileConfig(dataDir: string, workspace: string, opts: { now?: () => number; env?: NodeJS.ProcessEnv } = {}): ConfigStoreApi {
+// ---------------------------------------------------------------- composition
+/** The config store of a profile: the config part of its record. */
+export function openProfileConfig(dataDir: string, workspace: string, opts: { now?: () => number; env?: NodeJS.ProcessEnv } = {}): RecordConfigStore {
   if (!/^[a-z0-9-]+$/.test(workspace)) throw new StateError(`bad workspace name "${workspace}"`, 'invalid');
-  const env = opts.env ?? process.env;
-  if (recordMode(env)) return RecordConfigStore.open(join(dataDir, workspace), env, opts.now ? { now: opts.now } : {});
-  return new ConfigStore(`${dataDir}/${workspace}/config.db`, opts.now ? { now: opts.now } : {});
+  return RecordConfigStore.open(join(dataDir, workspace), opts.env ?? process.env, opts.now ? { now: opts.now } : {});
 }
 
-/**
- * Does the profile in `dir` have its data: config.db, or in the record mode the store's files (embedded) or the
- * profile's folder (the cluster keeps the records, the folder its local files).
- */
+/** Does the profile in `dir` have its data: the store's files (embedded), or its folder (the cluster keeps the records). */
 export function profileDataExists(dir: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (existsSync(join(dir, 'config.db'))) return true;
-  const m = recordMode(env);
-  return m === 'kurwa-embedded' ? existsSync(join(dir, 'kurwa')) : m === 'kurwa' ? existsSync(dir) : false;
+  return existsSync(recordMode(env) === 'kurwa' ? dir : join(dir, 'kurwa'));
 }
 
-/** The people store beside a config store (the same file, or the same record). */
+const recordOf = (config: ConfigStoreApi): RecordProfile => {
+  if (config instanceof RecordConfigStore) return config.profile;
+  throw new StateError('this config store is not a profile\'s record', 'invalid');
+};
+/** The people store beside a config store (the same record). */
 export function peopleStoreFor(config: ConfigStoreApi, workspace: string, masterKey: (create: boolean) => Buffer | undefined, opts: { now?: () => number } = {}): PeopleStore {
-  if (config instanceof RecordConfigStore) return new RecordPeopleStore(config.profile, workspace, masterKey, opts);
-  return new PeopleStore((config as ConfigStore).db, workspace, masterKey, opts);
+  return new RecordPeopleStore(recordOf(config), workspace, masterKey, opts);
 }
-
-/** The credential store beside a config store (the same file, or the same record). */
+/** The credential store beside a config store (the same record). */
 export function connectionStoreFor(config: ConfigStoreApi, workspace: string, masterKey: (create: boolean) => Buffer | undefined, opts: { now?: () => number } = {}): ConnectionStore {
-  if (config instanceof RecordConfigStore) return new RecordConnectionStore(config.profile, workspace, masterKey, opts);
-  return new ConnectionStore((config as ConfigStore).db, workspace, masterKey, opts);
+  return new RecordConnectionStore(recordOf(config), workspace, masterKey, opts);
 }

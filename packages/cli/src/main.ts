@@ -2,7 +2,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HELP, audit, get, migrateStore, schema, storeAdmin, validate, type Io } from './commands.js';
+import { HELP, audit, get, schema, storeAdmin, validate, type Io } from './commands.js';
 import { task } from './task.js';
 import { secret } from './secret.js';
 import { dockerProxy } from './docker-proxy.js';
@@ -14,7 +14,7 @@ import { config } from './config.js';
 import { doctor } from './doctor.js';
 import { findings } from './findings.js';
 import { connection } from './connection.js';
-import { poller, receiver } from './pollers.js';
+import { knowledgeWorker, poller, receiver } from './pollers.js';
 import { toolbox } from './toolbox.js';
 import { backup, restore } from './backup.js';
 import { licence } from './licence.js';
@@ -47,10 +47,10 @@ type Cmd = (rest: string[], io: Io) => number | Promise<number>;
  * (on its data folder), `dop local …` runs dop on this machine; the client and resource commands are at the top.
  */
 export const SERVER: Record<string, Cmd> = {
-  serve, poller, receiver, toolbox, 'docker-proxy': dockerProxy, 'egress-relay': egressRelay, 'host-helper': hostHelperCmd,
+  serve, poller, receiver, 'knowledge-worker': knowledgeWorker, toolbox, 'docker-proxy': dockerProxy, 'egress-relay': egressRelay, 'host-helper': hostHelperCmd,
 };
 export const ADMIN: Record<string, Cmd> = {
-  doctor, backup, restore, 'migrate-store': migrateStore, store: storeAdmin, 'migrate-resources': migrateResources, audit, secret, validate, schema, config, licence, mcp, api,
+  doctor, backup, restore, store: storeAdmin, 'migrate-resources': migrateResources, audit, secret, validate, schema, config, licence, mcp, api,
 };
 /**
  * The full dop as `dop local up --native` starts it (native-kit.ts): this node and this main.js, the install folder

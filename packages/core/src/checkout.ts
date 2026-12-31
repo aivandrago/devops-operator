@@ -38,17 +38,40 @@ async function bytesOf(r: Response, max: number, what: string): Promise<Buffer> 
   return Buffer.concat(parts);
 }
 
-export interface Download { commit: string; ref: string; gz: Buffer; /** The ref asked for that does not exist; `ref` is the default branch then (`orDefault`). */ missing?: string }
-
-/** Branch names a ticket gives for "the main branch" without knowing the repository's own: `orDefault` is safe for them. */
-export const DEFAULT_BRANCH_NAMES = ['main', 'master'];
+export interface Download {
+  commit: string;
+  ref: string;
+  gz: Buffer;
+  /**
+   * The ref asked for that core did not take (`orDefault`): `ref` is the default branch then. Either it does not exist,
+   * or it is "main" or "master" while the repository's default branch is another one (an old branch of that name).
+   */
+  missing?: string;
+  /** The repository's default branch as the host reports it, when core read it (no ref, or "main"/"master"). */
+  defaultBranch?: string;
+}
 
 /**
- * Download a repository archive at a ref. The ref is first pinned to its commit, so what is audited is exactly what
- * the worker gets. A redirect of the archive (to storage, as GitHub's codeload) is followed once without the token;
- * a redirect of an API call is refused (a renamed repository would slip past the credential's list).
+ * Branch names a ticket gives for "the main branch" without knowing the repository's own: with `orDefault` they always
+ * mean the repository's default branch as the host reports it, also when an old branch of that name still exists.
  */
-export async function downloadArchive(o: { host: 'gitea' | 'github'; url?: string; token: string; repo: string; ref?: string; fetch?: CheckoutFetch; signal?: AbortSignal; maxBytes?: number; /** A ref that does not exist: take the default branch (and say so in `missing`). */ orDefault?: boolean }): Promise<Download> {
+export const DEFAULT_BRANCH_NAMES = ['main', 'master'];
+export const isDefaultBranchName = (ref: string | undefined): boolean => !!ref && DEFAULT_BRANCH_NAMES.includes(ref);
+
+interface HostApi {
+  host: string;
+  get(url: string, headers: Record<string, string>): Promise<Response>;
+  failed(r: Response, what: string): Promise<never>;
+  auth: Record<string, string>;
+  base: string;
+  at: string;
+  defaultBranch(): Promise<string>;
+  commitOf(ref: string): Promise<string>;
+}
+
+type HostOpts = { host: 'gitea' | 'github'; url?: string; token: string; repo: string; fetch?: CheckoutFetch; signal?: AbortSignal };
+
+function hostApi(o: HostOpts): HostApi {
   const f = o.fetch ?? ((u, i) => fetch(u, i));
   const host = o.host === 'gitea' ? 'Gitea' : 'GitHub';
   const base = o.host === 'gitea' ? `${(o.url ?? '').replace(/\/+$/, '')}/api/v1` : (o.url ?? 'https://api.github.com').replace(/\/+$/, '');
@@ -71,33 +94,68 @@ export async function downloadArchive(o: { host: 'gitea' | 'github'; url?: strin
     try { return JSON.parse((await bytesOf(r, 4 * 1024 * 1024, 'the answer')).toString('utf8')); } catch { throw new Error(`the answer of ${host} is not JSON`); }
   };
   const at = `/repos/${o.repo}`;
-  const defaultBranch = async () => {
-    const d = String((await json(at, o.repo)).default_branch ?? '');
-    if (!d) throw new Error(`${o.repo} has no default branch (an empty repository?)`);
-    return d;
+  return {
+    host, get, failed, auth, base, at,
+    async defaultBranch() {
+      const d = String((await json(at, o.repo)).default_branch ?? '');
+      if (!d) throw new Error(`${o.repo} has no default branch (an empty repository?)`);
+      return d;
+    },
+    async commitOf(ref: string): Promise<string> {
+      let c: string;
+      if (o.host === 'gitea') {
+        const q = new URLSearchParams({ sha: ref, limit: '1', stat: 'false', files: 'false', verification: 'false' });
+        const list = (await json(`${at}/commits?${q.toString()}`, `${ref} of ${o.repo}`)) as { sha?: string }[];
+        c = String(list?.[0]?.sha ?? '');
+      } else {
+        c = String((await json(`${at}/commits/${encodeURIComponent(ref)}`, `${ref} of ${o.repo}`)).sha ?? '');
+      }
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c)) throw new Error(`${ref} of ${o.repo} has no commit`);
+      return c;
+    },
   };
-  const commitOf = async (ref: string): Promise<string> => {
-    let c: string;
-    if (o.host === 'gitea') {
-      const q = new URLSearchParams({ sha: ref, limit: '1', stat: 'false', files: 'false', verification: 'false' });
-      const list = (await json(`${at}/commits?${q.toString()}`, `${ref} of ${o.repo}`)) as { sha?: string }[];
-      c = String(list?.[0]?.sha ?? '');
-    } else {
-      c = String((await json(`${at}/commits/${encodeURIComponent(ref)}`, `${ref} of ${o.repo}`)).sha ?? '');
+}
+
+const notFound = (e: unknown) => !!(e as { notFound?: boolean } | undefined)?.notFound;
+
+export interface ResolvedRef { ref: string; commit: string; missing?: string; defaultBranch?: string }
+
+/**
+ * The ref a checkout or a plan takes, pinned to its commit, as the host has it now. No ref: the default branch the
+ * host reports (never a name core assumes). With `orDefault`, "main" or "master" is the default branch too. A ref
+ * that is not found is read once more (a branch pushed a moment ago, a default branch renamed since the first read),
+ * then fails with an error that names the default branch: `notFound` is set on it.
+ */
+export async function resolveRef(o: HostOpts & { ref?: string; orDefault?: boolean }, api: HostApi = hostApi(o)): Promise<ResolvedRef> {
+  const asked = o.ref ? checkRef(o.ref) : undefined;
+  const pick = async (): Promise<{ ref: string; missing?: string; defaultBranch?: string }> => {
+    if (!asked) { const d = await api.defaultBranch(); return { ref: d, defaultBranch: d }; }
+    if (o.orDefault && isDefaultBranchName(asked)) {
+      const d = await api.defaultBranch();
+      return d === asked ? { ref: d, defaultBranch: d } : { ref: d, missing: asked, defaultBranch: d };
     }
-    if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c)) throw new Error(`${ref} of ${o.repo} has no commit`);
-    return c;
+    return { ref: asked };
   };
-  let ref = o.ref ? checkRef(o.ref) : await defaultBranch();
-  let missing: string | undefined;
-  let commit: string;
-  try { commit = await commitOf(ref); } catch (e) {
-    if (!o.ref || !o.orDefault || !(e as { notFound?: boolean }).notFound) throw e;
-    missing = ref;
-    ref = await defaultBranch();
-    if (ref === missing) throw e;
-    commit = await commitOf(ref);
+  let p = await pick();
+  try { return { ...p, commit: await api.commitOf(p.ref) }; } catch (e) { if (!notFound(e)) throw e; }
+  p = await pick();
+  try { return { ...p, commit: await api.commitOf(p.ref) }; } catch (e) {
+    if (!notFound(e) || !asked) throw e;
+    const d = await api.defaultBranch().catch(() => '');
+    throw Object.assign(new Error(`${asked} is not a branch, tag or commit of ${o.repo} (read twice)${d && d !== asked ? `; its default branch is ${d}` : ''}: name an existing branch, or leave the ref out for the default branch`), { notFound: true });
   }
+}
+
+/**
+ * Download a repository archive at a ref. The ref is first pinned to its commit, so what is audited is exactly what
+ * the worker gets. A redirect of the archive (to storage, as GitHub's codeload) is followed once without the token;
+ * a redirect of an API call is refused (a renamed repository would slip past the credential's list).
+ */
+export async function downloadArchive(o: HostOpts & { ref?: string; maxBytes?: number; /** "main" or "master": the default branch the host reports (and say so in `missing` when it is another). */ orDefault?: boolean }): Promise<Download> {
+  const api = hostApi(o);
+  const { get, failed, auth, base, at, host } = api;
+  const r0 = await resolveRef(o, api);
+  const { commit, ref } = r0;
   const archive = o.host === 'gitea' ? `${base}${at}/archive/${commit}.tar.gz` : `${base}${at}/tarball/${commit}`;
   let r = await get(archive, auth);
   if (r.status >= 300 && r.status < 400) {
@@ -109,7 +167,7 @@ export async function downloadArchive(o: { host: 'gitea' | 'github'; url?: strin
   }
   if (!r.ok) return failed(r, `the archive of ${o.repo} at ${ref}`);
   const gz = await bytesOf(r, o.maxBytes ?? CHECKOUT_MAX_BYTES, `the archive of ${o.repo}`);
-  return { commit, ref, gz, ...(missing ? { missing } : {}) };
+  return { commit, ref, gz, ...(r0.missing ? { missing: r0.missing } : {}), ...(r0.defaultBranch ? { defaultBranch: r0.defaultBranch } : {}) };
 }
 
 // ---------------------------------------------------------------- tar

@@ -1,12 +1,8 @@
 /**
- * The store cluster as the mirror of the double write (DOP_STORE=kurwa-cluster-dual; off by default).
+ * The store cluster as the record of a profile (DOP_STORE=kurwa): three (or five) store servers replicating one log,
+ * reached over the network instead of a directory in the profile's folder.
  *
- * The same double write as DOP_STORE=kurwa-dual (store-mirror.ts): SQLite stays the record, the same parts are copied,
- * followed through the outbox, compared side by side and, once eligible, asked for reads. Only the mirror is another
- * one: three (or five) store servers replicating one log (the store's cluster mode), reached over the network instead
- * of a directory beside state.db. Moving from the embedded store to the cluster is a change of configuration.
- *
- * The mirror calls its store synchronously (as the embedded module answers), the cluster client answers with promises.
+ * The record calls its store synchronously (as the embedded module answers), the cluster client answers with promises.
  * This module bridges the two: the client runs in a worker thread, and a call waits for its answer on a shared word
  * (Atomics.wait), at most DOP_STORE_CLUSTER_TIMEOUT_MS (default 15 s). What that costs the process is bounded:
  *   - a call that has no answer in time marks the cluster unavailable; every call after it fails at once (no wait)
@@ -15,14 +11,13 @@
  *     every few seconds, and only while the worker sees a replica), so a process that only reads comes back too;
  *   - one attempt of a call may take the whole budget: a slow answer (a bulk read while a replica packs a snapshot) is
  *     waited for, not sent again every two seconds on top of the first one;
- *   - the mirror takes such a failure as a pause, not as a broken store (store-mirror.ts): SQLite answers, the parts'
- *     reads fall back to SQLite (counted), and every 30 s it tries again and applies what the outbox holds since.
+ *   - the record takes such a failure as "away": reads from memory go on, a write is refused with `io`.
  *
- * One writer per namespace: the mirror writes only under a lease of the cluster (`<ns>mirror.writer`, renewed by the
+ * One writer per namespace: dop writes only under a lease of the cluster (`<ns>mirror.writer`, renewed by the
  * worker in the background) and every write it makes is fenced by it, so a second process on the same state file (a
  * CLI command next to `serve`) or a core that lost its lease (a pause longer than the lease) cannot write: the cluster
  * refuses the write, not dop's goodwill. A counter add after an unknown outcome is not added twice: the client's id and
- * sequence make a retry the same command, and after a pause the mirror reads its watermark again.
+ * sequence make a retry the same command, and after a pause the record is read again.
  *
  * Namespaces: one cluster holds the parts of several profiles. Every name (collection, cache key, counter, chain, key
  * set, sequence) is prefixed with the profile's directory name and a dot (DOP_STORE_CLUSTER_NS=profile, the default);
@@ -33,21 +28,17 @@
  * (DOP_STORE_CLUSTER_TLS_DIR: ca.crt, tls.crt, tls.key) or three files, and a client token from a file. The files are
  * given to the client as paths, read again for every new connection (a renewed certificate needs no restart); the
  * token file is read again whenever the cluster refused it, so a corrected Secret is picked up by the next try. A
- * refused token (KURWA_DENIED) pauses the mirror like an unreachable cluster, with the reason in Health: never a loop
+ * refused token (KURWA_DENIED) counts like an unreachable cluster, with the reason in Health: never a loop
  * of restarts, never plain text when TLS was asked for.
  */
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import * as nodeCrypto from 'node:crypto';
 import { createHash, randomBytes } from 'node:crypto';
 import { MessageChannel, Worker, receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
 import { StateError } from './store.js';
 import { loadKurwa, type KurwaChainRow, type KurwaCheckpoint, type KurwaStore, type KurwaTxnCond, type KurwaTxnOp } from './kurwa.js';
-
-/** DOP_STORE=kurwa-cluster-dual: the double write with the cluster as the mirror. */
-export const clusterDual = (env: NodeJS.ProcessEnv = process.env): boolean => env.DOP_STORE === 'kurwa-cluster-dual';
 
 export interface ClusterConfig {
   /** Client addresses of the replicas (host:7700), or one Service address. */
@@ -79,7 +70,7 @@ const ADDR = /^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+):\d{1,5}$/;
 /** The cluster's settings from the environment; throws with what is wrong. Secrets are read from their files here. */
 export function clusterConfig(env: NodeJS.ProcessEnv = process.env): ClusterConfig {
   const addrs = (env.DOP_STORE_CLUSTER ?? '').split(',').map((x) => x.trim()).filter(Boolean);
-  if (!addrs.length) throw new Error('DOP_STORE=kurwa-cluster-dual needs DOP_STORE_CLUSTER: the client addresses of the replicas, host:7700,host:7700,host:7700');
+  if (!addrs.length) throw new Error('DOP_STORE=kurwa needs DOP_STORE_CLUSTER: the client addresses of the replicas, host:7700,host:7700,host:7700');
   const bad = addrs.filter((a) => !ADDR.test(a));
   if (bad.length) throw new Error(`DOP_STORE_CLUSTER: not host:port: ${bad.join(', ')}`);
   const num = (name: string, d: number, lo: number, hi: number) => {
@@ -129,7 +120,7 @@ export function clusterClientPath(env: NodeJS.ProcessEnv = process.env): string 
   try {
     return dir ? req.resolve(join(dir, 'cluster.js')) : req.resolve('@kurwa/core/cluster.js');
   } catch {
-    throw new Error(`DOP_STORE=kurwa-cluster-dual: the store module ${dir ? `in ${dir} ` : ''}has no cluster client (cluster.js): it is older than the cluster mode; use a newer one or set DOP_STORE=kurwa-dual`);
+    throw new Error(`DOP_STORE=kurwa: the store module ${dir ? `in ${dir} ` : ''}has no cluster client (cluster.js): it is older than the cluster mode; use a newer one`);
   }
 }
 
@@ -173,32 +164,6 @@ export interface ClusterView {
   client?: { tls: boolean; token: boolean; checkpointKeyId?: string; features: string[]; denied?: number };
 }
 
-/** A key set's entries as one order-free digest: the count and two 64-bit sums of each entry's SHA-256 (setScan's shape). */
-export function setDigest(entries: Iterable<{ hash: string; at: number; exp: number; val?: string }>): { count: number; digest: string } {
-  const d = new SetDigest();
-  for (const e of entries) d.add(e.hash, e.at, e.exp, e.val);
-  return d.done();
-}
-/** SHA-256 in hex, one call (crypto.hash where Node has it: no hash object a row). */
-const sha256hex = (x: string): string => {
-  const one = (nodeCrypto as unknown as { hash?: (alg: string, data: string, enc: string) => string }).hash;
-  return one ? one('sha256', x, 'hex') : createHash('sha256').update(x).digest('hex');
-};
-/** The same, an entry at a time; `key` given: its hash is made here (SHA-256's first 32 hex digits, as the store's). */
-export class SetDigest {
-  private n = 0;
-  private a = 0n;
-  private b = 0n;
-  add(hash: string, at: number, exp: number, val?: string): void {
-    const h = sha256hex(`${hash} ${at} ${exp} ${val ?? ''}`);
-    this.a = (this.a + BigInt(`0x${h.slice(0, 16)}`)) & 0xffffffffffffffffn;
-    this.b = (this.b + BigInt(`0x${h.slice(16, 32)}`)) & 0xffffffffffffffffn;
-    this.n++;
-  }
-  addKey(key: string, at: number, exp: number, val?: string): void { this.add(sha256hex(key).slice(0, 32), at, exp, val); }
-  done(): { count: number; digest: string } { return { count: this.n, digest: `${this.a.toString(16).padStart(16, '0')}${this.b.toString(16).padStart(16, '0')}` }; }
-}
-
 /** The worker: the cluster client, the writer lease and the look at every replica. Plain CommonJS (eval: true). */
 const WORKER = String.raw`
 const { workerData } = require('node:worker_threads');
@@ -233,15 +198,6 @@ function onDenied() {
   per.clear();
 }
 // a key set as one digest, made here: the entries never reach core's heap
-function digestOf(entries) {
-  let a = 0n, b = 0n, n = 0;
-  const M = 0xffffffffffffffffn;
-  for (const e of entries) {
-    const h = createHash('sha256').update(e.hash + ' ' + e.at + ' ' + e.exp + ' ' + (e.val == null ? '' : e.val)).digest('hex');
-    a = (a + BigInt('0x' + h.slice(0, 16))) & M; b = (b + BigInt('0x' + h.slice(16, 32))) & M; n++;
-  }
-  return { count: n, digest: a.toString(16).padStart(16, '0') + b.toString(16).padStart(16, '0') };
-}
 const ClusterStore = mod.ClusterStore;
 const reply = (r) => { port.postMessage(r); Atomics.store(F, 0, r.id); Atomics.notify(F, 0); };
 const norm = {
@@ -289,7 +245,6 @@ async function handle(msg) {
         v = await s.fenced({ key: lease.key, owner: lease.owner, fence: lease.fence }, m, ...(norm[m] ? norm[m](...a) : a));
       } else v = await s[m](...a);
     } else if (op === 'raw') v = await (await open()).call(m, a || [], msg.mode);
-    else if (op === 'setDigest') v = digestOf(await (await open()).setScan(a[0]));
     else if (op === 'acquire') v = await acquire(a[0], a[1]);
     else if (op === 'release') {
       v = false;
@@ -331,18 +286,6 @@ type Reply = { id: number; ok?: unknown; err?: { code: string; message: string }
 /** How often a read while the cluster is away asks again by itself (ClusterKv.call). */
 const READ_PROBE_MS = 3000;
 
-/** What the mirror needs of a cluster besides the store's calls (ClusterKv; a fake in tests). */
-export interface MirrorCluster extends KurwaStore {
-  probe(): boolean;
-  downSince(): { since: number; why: string } | undefined;
-  acquire(): { ok: boolean; owner: string; exp: number; fence?: number };
-  status(): ClusterView;
-  /** The key id of the replicas' checkpoint keys that signs checkpoints (DOP_STORE_CLUSTER_CKPT_KEY_ID). */
-  readonly checkpointKeyId?: string;
-  /** A key set as one digest made beside the client (setScan over the network; a client without it: none). */
-  setDigest?(set: string): { count: number; digest: string };
-}
-
 /** What a cluster client older than these lacks: dop asks for them only when the client says it has them. */
 export const CLUSTER_FEATURES = ['tls', 'token', 'setScan', 'setDrop', 'chainCheckpoint'] as const;
 
@@ -350,7 +293,7 @@ export const CLUSTER_FEATURES = ['tls', 'token', 'setScan', 'setDrop', 'chainChe
  * The cluster behind the embedded store's synchronous interface (the part dop's mirror uses). Names are prefixed with
  * the namespace; writes are fenced by the writer lease (acquire() first); a call holds the process at most timeoutMs.
  */
-export class ClusterKv implements MirrorCluster {
+export class ClusterKv implements KurwaStore {
   private readonly worker: Worker;
   private readonly port: MessagePort;
   private readonly statusPort: MessagePort;
@@ -372,7 +315,6 @@ export class ClusterKv implements MirrorCluster {
   // the calls of a newer client, there only when it has them (the mirror looks for them as on the embedded store)
   setScan?: (set: string) => { hash: string; at: number; exp: number; val?: string }[];
   setDrop?: (set: string) => void;
-  setDigest?: (set: string) => { count: number; digest: string };
   chainCheckpoint?: (stream: string, upto: number, o?: { keyId?: string; key?: Buffer; archive?: boolean }) => KurwaCheckpoint;
   chainCheckpoints?: (stream: string) => KurwaCheckpoint[];
 
@@ -389,7 +331,6 @@ export class ClusterKv implements MirrorCluster {
     if (cfg.ckptKeyId) this.checkpointKeyId = cfg.ckptKeyId;
     if (this.features.has('setScan')) {
       this.setScan = (set) => this.call('setScan', this.n(set));
-      this.setDigest = (set) => { if (this.down) throw this.away(); return this.send('setDigest', 'setScan', [this.n(set)], Math.max(this.cfg.timeoutMs, 15_000)) as { count: number; digest: string }; };
     }
     // command version 2: KURWA_VERSION until every voter runs a release that has them (the caller falls back)
     if (this.features.has('setDrop')) this.setDrop = (set) => { this.write('setDrop', this.n(set)); };
@@ -638,40 +579,11 @@ export class ClusterKv implements MirrorCluster {
   }
 }
 
-/** The namespace of a state file: its profile directory's name (the real one: a renamed profile's link resolves). */
-export function namespaceOf(statePath: string, cfg: Pick<ClusterConfig, 'ns'>): string {
+/** The namespace of a profile: its folder's name (the real one: a renamed profile's link resolves). */
+export function namespaceOf(dir: string, cfg: Pick<ClusterConfig, 'ns'>): string {
   if (cfg.ns === 'none') return '';
-  let d = dirname(statePath);
+  let d = dir;
   try { d = realpathSync(d); } catch { /* not there yet */ }
   const n = basename(d).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
   return /^[A-Za-z0-9]/.test(n) ? n : `p${n}`;
-}
-
-/** Opens the cluster for a state file (DOP_STORE=kurwa-cluster-dual): the client in its worker, the embedder when asked. */
-export function openClusterFor(statePath: string, env: NodeJS.ProcessEnv = process.env, o: { fenced?: boolean } = {}): { kv: ClusterKv; vectors: boolean } {
-  const cfg = clusterConfig(env);
-  const kv = new ClusterKv(cfg, { namespace: namespaceOf(statePath, cfg), clientJs: clusterClientPath(env), ...(o.fenced === false ? { fenced: false } : {}), ...(env.DOP_EMBED_MODEL ? { embedModel: env.DOP_EMBED_MODEL } : {}), env });
-  return { kv, vectors: !!env.DOP_EMBED_MODEL };
-}
-
-/**
- * A digest of the parts in a store, the same on both sides when they hold the same: per collection its count and the
- * SHA-256 of its records (id and body, by id), per chain its head, per key set its count, the counters named, and the
- * marks the mirror keeps (outbox marks, the copy records). The seed check compares an embedded store with the cluster
- * made from it (`kurwa-server cluster init --from`).
- */
-export function storeDigest(kv: KurwaStore, spec: { colls: string[]; chains: string[]; sets: string[]; counters: string[]; cache: string[] }): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const c of spec.colls) {
-    const ids = kv.ids(c).sort((a, b) => a - b);
-    const h = createHash('sha256');
-    const bodies = kv.getBodies(c, ids);
-    ids.forEach((id, i) => h.update(`${id} ${bodies[i] ?? ''}\n`));
-    out[`collection ${c}`] = `${ids.length} records ${h.digest('hex').slice(0, 16)}`;
-  }
-  for (const c of spec.chains) { const l = kv.chainLast(c); out[`chain ${c}`] = `${l.seq} rows ${l.seq ? l.hash.slice(0, 16) : '-'}`; }
-  for (const c of spec.sets) out[`set ${c}`] = `${kv.setCount ? kv.setCount(c) : '?'} keys`;
-  for (const c of spec.counters) out[`counter ${c}`] = String(kv.counterGet(c));
-  for (const c of spec.cache) out[`mark ${c}`] = (() => { const v = kv.cacheGet(c); if (v === undefined) return '-'; try { const j = JSON.parse(v) as { token?: string }; return j && typeof j === 'object' && j.token ? `copy ${j.token}` : v; } catch { return v; } })();
-  return out;
 }

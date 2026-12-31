@@ -128,7 +128,7 @@ describe('serve + api tokens', () => {
     const again = await signIn({ name: 'anna', code });
     expect(again.status).toBe(401);
     expect(((await again.json()) as { error: string }).error).toContain('used already');
-    const audit = (await cli('audit', 'export', join(dir, 'data', 'acme', 'state.db'))).out;
+    const audit = (await cli('audit', 'export', join(dir, 'data', 'acme'))).out;
     expect(audit).toContain('api.signin');
     expect(audit).not.toContain(secret);
     expect(audit).not.toContain(code);
@@ -256,7 +256,7 @@ describe('source tokens (pushed Alertmanager)', () => {
     const token = rotated.out.split('\n')[0]!;
     expect(token).not.toBe(first);
     expect((await cli('source', 'tokens', ...common)).out).toContain('infra-alerts');
-    expect((await cli('source', 'token', 'skt-staging', ...common)).err).toContain('no alertmanager source "skt-staging" with receive: true');
+    expect((await cli('source', 'token', 'skt-staging', ...common)).err).toContain('no alertmanager or datadog source "skt-staging" with receive: true');
 
     const ac = new AbortController();
     let port = 0;
@@ -338,6 +338,15 @@ describe('pollers in their own processes (DOP_POLLERS=external)', () => {
     const b = await cli('api', 'token', 'add-poller', 'pods', '--groups', 'sources', '--agents', EXAMPLES, '--data', data);
     expect(b.out).toContain('(pollers, group:sources)');
     expect((await cli('api', 'token', 'add-poller', 'x', '--groups', 'probes', '--agents', EXAMPLES, '--data', data)).code).toBe(2);
+    // one token per part by default (SPEC §5.22.7): a token for every group is asked for by name
+    const none = await cli('api', 'token', 'add-poller', 'x', '--agents', EXAMPLES, '--data', data);
+    expect(none.code).toBe(2);
+    expect(none.err).toMatch(/name the group this token runs: --groups intakes\|sources\|checks/);
+    expect((await cli('api', 'token', 'add-poller', 'x', '--all-groups', '--groups', 'sources', '--agents', EXAMPLES, '--data', data)).code).toBe(2);
+    const lap = await cli('api', 'token', 'add-poller', 'lap', '--all-groups', '--agents', EXAMPLES, '--data', data);
+    expect(lap.code).toBe(0);
+    expect(lap.out).toContain('(pollers)');
+    expect(lap.out).toContain('It opens every group');
     const ls = await cli('api', 'token', 'ls', '--agents', EXAMPLES, '--data', data);
     expect(ls.out).toContain('poller tokens:');
     expect(ls.out).toContain('edge (receiver)');

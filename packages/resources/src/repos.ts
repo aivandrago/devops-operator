@@ -5,7 +5,7 @@ import type { Intake } from './kinds.js';
 import type { Entry } from './loader.js';
 import { canonicalJson, sha256 } from './hash.js';
 
-/** One repository of a gitea Intake, with what it takes from the Intake filled in (SPEC §5.20.1). */
+/** One repository of a gitea (or github) Intake, with what it takes from the Intake filled in (SPEC §5.20.1). */
 export interface IntakeRepository {
   repository: string;
   /** The name of the run-time intake it is read as. */
@@ -20,10 +20,14 @@ export interface IntakeRepository {
   enabled: boolean;
 }
 
-/** The repositories of a gitea Intake: its list, or its one `repository` (named as the Intake). Empty for other types. */
+/**
+ * The repositories of a gitea Intake: its list, or its one `repository` (named as the Intake); of a github Intake its
+ * list (knowledge bases only). Empty for other types.
+ */
 export function intakeRepositories(intake: Pick<Intake, 'metadata' | 'spec'>): IntakeRepository[] {
   const s = intake.spec;
-  if (s.type !== 'gitea') return [];
+  if (s.type !== 'gitea' && s.type !== 'github') return [];
+  if (s.type === 'github' && !s.repositories) return [];
   const on = s.enabled !== false;
   if (!s.repositories) {
     return s.repository ? [{ repository: s.repository, name: intake.metadata.name, index: -1, roles: ['tickets'], ...(s.credential ? { credential: s.credential } : {}), labels: s.labels ?? [], enabled: on }] : [];

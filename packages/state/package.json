@@ -1,10 +1,10 @@
 {
   "name": "@devops-operator/state",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "State store of devops-operator: dedup, exactly-once step claims, approvals, hash-chained audit (SQLite via node:sqlite).",
+  "description": "State store of devops-operator: dedup, exactly-once step claims, approvals, hash-chained audit, knowledge, config (embedded store or its cluster).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },

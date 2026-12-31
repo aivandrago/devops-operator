@@ -179,13 +179,13 @@ export function operatorSummary(sources: SummaryInput[], agents: AgentPicture[],
     const why = health === 'off' ? 'switched off: dop does not read it' : health === 'unknown' ? 'not read yet' : health === 'bad' ? bad.join('; ') : health === 'warn' ? warn.join('; ')
       : `read ${s.state!.objects} object${s.state!.objects === 1 ? '' : 's'}, ${s.state!.findings} finding${s.state!.findings === 1 ? '' : 's'}`;
     return {
-      source: s.source, type: s.type, title: op?.title ?? (s.type === 'alertmanager' ? 'Alertmanager' : s.type), enabled: s.enabled, health, why,
+      source: s.source, type: s.type, title: op?.title ?? (s.type === 'alertmanager' ? 'Alertmanager' : s.type === 'datadog' ? 'Datadog' : s.type), enabled: s.enabled, health, why,
       version, latest, update: newer(latest, version),
       clusters, crs: { total, byKind, list: crs },
       controller: { seen: workloads.length > 0, workloads, pods, restarts },
       resources: { cpu: null, memory: null, why: RESOURCE_WHY },
       lastAt, perHour, events24h, warnings24h, events: events.slice(0, MAX_EVENTS),
-      alerts: { firing: s.type === 'alertmanager' ? s.state?.firing ?? 0 : null, open: findings.filter((f) => f.data.source === s.source && f.status === 'open').length },
+      alerts: { firing: s.type === 'alertmanager' || s.type === 'datadog' ? s.state?.firing ?? 0 : null, open: findings.filter((f) => f.data.source === s.source && f.status === 'open').length },
       page: op || s.type === 'alertmanager' ? `#op/${s.type}/${encodeURIComponent(s.source)}` : null,
       docs: op?.docs ?? null,
     };

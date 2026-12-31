@@ -5,9 +5,10 @@
 import { createInterface } from 'node:readline/promises';
 import type { Io } from './commands.js';
 import { readHidden } from './secret.js';
+import { askCore, type InCore } from './core-door.js';
 import { open, parse } from './task.js';
 
-export const CONNECTION_HELP = `dop connection: credentials of a work profile, stored encrypted in its config.db
+export const CONNECTION_HELP = `dop connection: credentials of a work profile, stored encrypted in its store
 
 usage:
   connection providers                          the services and their fields
@@ -28,7 +29,7 @@ async function readAll(stdin: NodeJS.ReadableStream): Promise<string> {
   return s;
 }
 
-export async function connection(args: string[], io: Io, deps: { stdin?: NodeJS.ReadStream } = {}): Promise<number> {
+export async function connection(args: string[], io: Io, o: { stdin?: NodeJS.ReadStream; core?: InCore } = {}): Promise<number> {
   const fields: Record<string, string> = {};
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -48,26 +49,15 @@ export async function connection(args: string[], io: Io, deps: { stdin?: NodeJS.
   const name = fl.pos[0];
   if (!['ls', 'set', 'test', 'rm'].includes(sub) || (sub !== 'ls' && !name)) { io.err(CONNECTION_HELP); return 2; }
   if (sub !== 'ls' && !fl.f.by) { io.err('--by <you>: who does this is kept in the audit'); return 2; }
-  const w = await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
-  if (!w) return 2;
-  const stdin = deps.stdin ?? process.stdin;
-  try {
-    const roles = fl.f.roles ? fl.f.roles.split(',') : [];
-    if (sub === 'ls') {
-      const l = w.connections.list();
-      io.out(l.length ? l.map((c) => `${c.name}  ${c.title}  ${Object.entries(c.public).map(([k, v]) => `${k}=${v}`).join(' ')}  ${c.test ? (c.test.ok ? `ok: ${c.test.note}` : `FAILED: ${c.test.note}`) : 'not tested'}  ${c.usedBy.length ? `used by ${c.usedBy.join(', ')}` : 'not used yet'}`).join('\n') : 'no connections');
-      return 0;
-    }
-    if (sub === 'rm') { w.connections.remove(name!, fl.f.by!, roles); io.out(`${name} deleted`); return 0; }
-    if (sub === 'test') {
-      const r = await w.connections.test(name!, fl.f.by!, roles);
-      io.out(`${name}: ${r.ok ? 'ok' : 'FAILED'}: ${r.note}`);
-      return r.ok ? 0 : 1;
-    }
+  const stdin = o.stdin ?? process.stdin;
+  let input: Record<string, unknown> = {};
+  // the fields are asked for here, at this terminal, also when core stores them
+  if (sub === 'set' && o.core) input = JSON.parse(o.core.input ?? '{}') as Record<string, unknown>;
+  else if (sub === 'set') try {
     const p = core.provider(fl.f.provider ?? '');
     if (!p) { io.err(`--provider is one of ${core.PROVIDERS.map((x) => x.id).join(', ')}`); return 2; }
     for (const k of Object.keys(fields)) if (p.fields.find((f) => f.name === k)?.secret) { io.err(`${k} is a secret: not on the command line, where other programs see it; type it at the prompt or use --stdin`); return 2; }
-    let input: Record<string, unknown> = fields;
+    input = fields;
     if (fl.f.stdin !== undefined) {
       let j: unknown;
       // the parser's own message would quote the text, secrets included
@@ -85,14 +75,30 @@ export async function connection(args: string[], io: Io, deps: { stdin?: NodeJS.
         rl.close();
       }
     }
-    const c = w.connections.save({ name: name!, provider: p.id, fields: input }, fl.f.by!, roles);
+  } catch (e) { io.err((e as Error).message); return 1; }
+  if (!o.core) { const code = await askCore(fl.f.data ?? 'data', 'connection', args, io, process.env, sub === 'set' ? JSON.stringify(input) : undefined); if (code !== undefined) return code; }
+  const w = o.core?.w ?? await open({ ...fl, f: { ...fl.f, model: 'none' } }, io);
+  if (!w) return 2;
+  try {
+    const roles = fl.f.roles ? fl.f.roles.split(',') : [];
+    if (sub === 'ls') {
+      const l = w.connections.list();
+      io.out(l.length ? l.map((c) => `${c.name}  ${c.title}  ${Object.entries(c.public).map(([k, v]) => `${k}=${v}`).join(' ')}  ${c.test ? (c.test.ok ? `ok: ${c.test.note}` : `FAILED: ${c.test.note}`) : 'not tested'}  ${c.usedBy.length ? `used by ${c.usedBy.join(', ')}` : 'not used yet'}`).join('\n') : 'no connections');
+      return 0;
+    }
+    if (sub === 'rm') { w.connections.remove(name!, fl.f.by!, roles); io.out(`${name} deleted`); return 0; }
+    if (sub === 'test') {
+      const r = await w.connections.test(name!, fl.f.by!, roles);
+      io.out(`${name}: ${r.ok ? 'ok' : 'FAILED'}: ${r.note}`);
+      return r.ok ? 0 : 1;
+    }
+    const c = w.connections.save({ name: name!, provider: fl.f.provider!, fields: input }, fl.f.by!, roles);
     io.out(`${c.name} stored, encrypted (v${c.version}); check it: dop connection test ${c.name} --by ${fl.f.by}`);
     return 0;
   } catch (e) {
     io.err((e as Error).message);
     return 1;
   } finally {
-    w.store.close();
-    w.config.close();
+    if (!o.core) { w.store.close(); w.config.close(); }
   }
 }

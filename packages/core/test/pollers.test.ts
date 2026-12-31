@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ApiServer, ApiTokens, Daemon, Operator, Pollers, RunRefused, ScriptedModel, TOKEN_ESTIMATES, Watcher, recentOf, savedTokens,
   type PollerDef, type Probe, type Runner, type Script, type Tracker,
@@ -24,7 +24,7 @@ const runner: Runner = async () => ({ code: 0, signal: null, stdout: '', stderr:
 
 function world() {
   const clock = { t: T0 };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const pollers = new Pollers({ store, now: () => clock.t });
   return { clock, store, pollers };
 }

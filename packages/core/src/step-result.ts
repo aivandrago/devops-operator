@@ -13,7 +13,12 @@ import type { Redactor } from './redact.js';
 export type StepOutcome = 'done' | 'blocked' | 'failed';
 export const STEP_OUTCOMES: readonly StepOutcome[] = ['done', 'blocked', 'failed'];
 
-export interface StepReport { outcome?: StepOutcome; reason?: string }
+/**
+ * noChange (owner 2026-12-30, after MCP-5-r1 ended Blocked for a right "nothing to change"): the agent concluded, with
+ * outcome done, that nothing needs to change. A structured flag, never read from the words: the later steps that would
+ * write (a change, a pull request, an apply) are skipped and the task ends Done with "no change needed".
+ */
+export interface StepReport { outcome?: StepOutcome; reason?: string; noChange?: boolean }
 
 /** One tool call of the step as core saw it: the tool, whether it worked, and the links in its output. */
 export interface StepCall { tool: string; ok: boolean; command?: string; urls: string[]; error?: string }
@@ -28,6 +33,7 @@ export const STEP_RESULT_NOTE = [
   '- blocked: you could not do it (no access, credentials could not be prepared, something is missing that a person must give or fix);',
   '- failed: you tried and it went wrong.',
   'Never report done when you could not do the step: core stops the task on blocked or failed and a person retries it after the fix.',
+  'If you found for certain that nothing needs to change (the code or config already does what the ticket asks), report done with noChange "yes" and say why: the steps that would change something or open a pull request are then skipped, and the task ends done with "no change needed". Never set it on a step you could not do.',
 ].join('\n');
 
 const URL = /https?:\/\/[^\s"'<>)\]]+/g;
@@ -44,6 +50,7 @@ export function stepResultTool(): { tool: AgentTool; report: StepReport; calls: 
       properties: {
         outcome: { type: 'string', description: 'done, blocked or failed' },
         reason: { type: 'string', description: 'what was done, or why it could not be done (for a person to act on)' },
+        noChange: { type: 'string', description: '"yes" with outcome done only, when you concluded that nothing needs to change: the later steps that would write a change or open a pull request are skipped. Leave it out otherwise' },
       },
       required: ['outcome', 'reason'],
       additionalProperties: false,
@@ -53,7 +60,9 @@ export function stepResultTool(): { tool: AgentTool; report: StepReport; calls: 
       if (!STEP_OUTCOMES.includes(o as StepOutcome)) return { text: `outcome must be one of ${STEP_OUTCOMES.join(', ')}`, isError: true };
       report.outcome = o as StepOutcome;
       report.reason = String(i.reason ?? '').slice(0, 1000);
-      return { text: `recorded: ${o}` };
+      const nc = String(i.noChange ?? '').trim().toLowerCase();
+      if (o === 'done' && ['yes', 'true'].includes(nc)) report.noChange = true; else delete report.noChange;
+      return { text: `recorded: ${o}${report.noChange ? ', no change needed' : ''}` };
     },
   };
   return { tool, report, calls: [] };
@@ -101,7 +110,8 @@ export function judgeStep(step: PlanStep, report: StepReport, calls: StepCall[],
     const creds = credFailed ? `; credentials could not be minted ${credFailed} time(s)` : '';
     return { outcome: 'blocked', reason: `every tool call of this step was refused or failed (${used.length + refused.length})${creds}${last ? `; last: ${redact(last).replace(/\s+/g, ' ').slice(0, 300)}` : ''}${said ? `. The agent said: ${said}` : ''}`, by: 'core' };
   }
-  const missing = missingOutput(step, used);
+  // "nothing needs to change" (noChange): a step that had to open a pull request or comment has nothing to show
+  const missing = report.outcome === 'done' && report.noChange ? undefined : missingOutput(step, used);
   if (missing) return { outcome: 'blocked', reason: `${missing}${said ? `. The agent said: ${said}` : ''}`, by: 'core' };
   if (!report.outcome) return { outcome: 'blocked', reason: `the agent ended the step without reporting its outcome (${STEP_RESULT})`, by: 'core' };
   return { outcome: 'done', reason: said, by: 'agent' };

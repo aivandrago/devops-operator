@@ -2,6 +2,8 @@
  * `dop admin doctor`: is this install ready to work (SPEC §12)? One line per check: ok, warn or fail, and the
  * command that fixes it. Exit 1 when anything fails; warnings do not stop a dry-run.
  */
+import { recordMode } from '@devops-operator/state';
+import { askCore } from './core-door.js';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
@@ -13,7 +15,7 @@ export const DOCTOR_HELP = `dop admin doctor: check the install before the first
 usage:
   doctor [--online] [--model claude]
 
-checks: Node, resources, config.db, state.db and config.db writable, the audit chain, sign-in (users, tokens,
+checks: Node, resources, config, the store writable, the audit chain, sign-in (users, tokens,
 DOP_TOKEN, solo owner mode), the model route and its credentials, secrets, intakes, pollers (inline, or poller pods), operators, workers (Docker through the
 docker-proxy, or pods), the egress proxy, the keyring bridge (it must answer), autonomy.
 
@@ -30,6 +32,33 @@ const count = async (path: string): Promise<number> => {
   const { profileFile } = await import('@devops-operator/state');
   try { return (JSON.parse(profileFile(path).read() ?? '[]') as unknown[]).length; } catch { return 0; }
 };
+
+/** The entries of a profile's poller tokens (name and roles only, never a hash). */
+const pollerTokenRoles = async (path: string): Promise<{ name: string; roles: string[] }[]> => {
+  const { profileFile } = await import('@devops-operator/state');
+  try { return (JSON.parse(profileFile(path).read() ?? '[]') as { name: string; roles?: string[] }[]).map((e) => ({ name: e.name, roles: e.roles ?? [] })); } catch { return []; }
+};
+
+/** The poller groups, as tokens name them (role group:<g>). */
+const GROUPS = ['intakes', 'sources', 'checks'] as const;
+
+/**
+ * SPEC §5.22.7: a token of its own for each part. A shared poller token (core's DOP_POLLER_TOKEN_FILE, or a token of
+ * poller-tokens.json with the role pollers and no group) still works, for compose on a laptop; doctor warns about it
+ * and prints the commands that move to one token per part.
+ */
+export function pollerTokenChecks(env: NodeJS.ProcessEnv, tokens: { name: string; roles: string[] }[]): [Level, string, string][] {
+  const out: [Level, string, string][] = [];
+  if (env.DOP_POLLER_TOKEN_FILE) {
+    out.push(['warn', 'pollers', `DOP_POLLER_TOKEN_FILE: one token opens every group and the receiver. Move to one token per part: set DOP_POLLER_TOKENS_DIR=<dir> on core (it makes the files ${GROUPS.join(', ')} and receiver there, 0600), start each poller with --token-file <dir>/<group> and the receiver with --token-file <dir>/receiver, then remove DOP_POLLER_TOKEN_FILE and restart core (compose.pollers.yaml and kubernetes/pollers/ do it this way)${env.DOP_POLLER_TOKENS_DIR ? '; DOP_POLLER_TOKENS_DIR is set already: only remove DOP_POLLER_TOKEN_FILE once no part reads it' : ''}`]);
+  }
+  for (const t of tokens.filter((x) => x.roles.includes('pollers') && !x.roles.some((r) => r.startsWith('group:')))) {
+    const cmds = GROUPS.map((g) => `dop admin api token add-poller ${t.name}-${g} --groups ${g}`);
+    if (t.roles.includes('receiver')) cmds.push(`dop admin api token add-poller ${t.name}-receiver --receiver --no-pollers`);
+    out.push(['warn', 'pollers', `poller token ${t.name} opens every group${t.roles.includes('receiver') ? ' and the receiver' : ''}. Make one per part: ${cmds.join('; ')}; give each pod its own; then dop admin api token rm-poller ${t.name}`]);
+  }
+  return out;
+}
 
 /** GET /_ping on the Docker API: a unix socket path or tcp://host:port. */
 function dockerPing(host: string): Promise<boolean> {
@@ -114,7 +143,7 @@ export async function profileChecks(agents: string, data: string, say: (l: Level
   const both = made.filter((n) => k.folder.includes(n));
   const lost = made.filter((n) => !k.folder.includes(n) && !k.made.includes(n));
   if (both.length) say('warn', 'profiles', `${both.join(', ')} ${both.length === 1 ? 'is' : 'are'} in the resource folder and in ${file}: the folder's Workspace is used; remove ${both.length === 1 ? 'it' : 'them'} from one of the two`);
-  if (lost.length) say('warn', 'profiles', `${lost.join(', ')} in ${file} without a config.db in ${data}: not served`);
+  if (lost.length) say('warn', 'profiles', `${lost.join(', ')} in ${file} without data in ${data}: not served`);
   const mode = statSync(file).mode & 0o777;
   if (mode & 0o077) say('warn', 'profiles', `${file} is readable by others (${mode.toString(8)}): chmod 600 ${file}`);
   if (!both.length && !lost.length) say('ok', 'profiles', `${k.folder.length} in the folder, ${k.made.length} made in Settings → Workspace → Profiles${k.archived.length ? `, ${k.archived.length} archived` : ''}`);
@@ -151,13 +180,14 @@ async function reach(url: string): Promise<string | undefined> {
   } catch (e) { return (e as Error).message; }
 }
 
-export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = process.env, o: { inCore?: boolean } = {}): Promise<number> {
   const fl = parse(args);
   if (fl.pos[0] === 'help' || fl.f.help !== undefined) { io.out(DOCTOR_HELP); return 0; }
+  // a running core that keeps its record in the embedded store is the only one that can open it: it looks itself
+  if (!o.inCore) { const code = await askCore(fl.f.data ?? 'data', 'doctor', args, io, env); if (code !== undefined) return code; }
   const lines: [Level, string, string][] = [];
   const say = (l: Level, what: string, detail: string) => { lines.push([l, what, detail]); io.out(`${l.padEnd(5)}${what.padEnd(12)}${detail}`); };
 
-  // Node with the built-in SQLite
   const [maj, min] = process.versions.node.split('.').map(Number) as [number, number];
   if (maj > 22 || (maj === 22 && min >= 13)) say('ok', 'node', `${process.versions.node}`);
   else say('fail', 'node', `${process.versions.node}; devops-operator needs Node 22.13 or newer`);
@@ -175,17 +205,17 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     const bad = rows.filter((r) => r.status !== 'Ready');
     say(bad.length ? 'fail' : 'ok', 'resources', `${rows.length - bad.length} ready${bad.length ? `, invalid: ${bad.map((r) => `${r.kind}/${r.name}`).join(', ')}` : ''} in workspace ${w.ws}`);
     const d = w.settings.drift();
-    if (!w.settings.storeMode) say('warn', 'config', 'the folder is still the base layer; make config.db the source of truth: dop admin config import');
+    if (!w.settings.storeMode) say('warn', 'config', 'the folder is still the base layer; make the store the source of truth: dop admin config import');
     else if (d.differs.length || d.newInFolder.length) say('warn', 'config', `the folder differs from what is in force: ${[...d.differs, ...d.newInFolder].join(', ')} (config apply -f <folder> --dry-run)`);
-    else say('ok', 'config', 'config.db is the source of truth, the folder matches');
+    else say('ok', 'config', 'the store is the source of truth, the folder matches');
     await profileChecks(fl.f.agents ?? 'agents', data, say);
 
     // state and audit chain
     const v = w.store.verifyAudit();
     say(v.ok ? 'ok' : 'fail', 'state', v.ok ? `${join(data, w.ws)}: audit chain ok (${v.rows} rows)` : `audit chain BROKEN at row ${v.brokenAt}: ${v.reason}`);
-    // SQLite writes its -wal and -shm files next to the database: the folder must be writable as well as the files
-    const ro = writable([join(data, w.ws), join(data, w.ws, 'state.db'), join(data, w.ws, 'config.db')]);
-    say(ro.length ? 'fail' : 'ok', 'storage', ro.length ? `not writable: ${ro.join(', ')} (core runs as uid ${process.getuid?.() ?? '?'}; give it the data folder)` : 'state.db and config.db are writable');
+    // on the cluster the folder has only the local files
+    const ro = writable([join(data, w.ws), ...(recordMode(env) === 'kurwa' ? [] : [join(data, w.ws, 'kurwa')])]);
+    say(ro.length ? 'fail' : 'ok', 'storage', ro.length ? `not writable: ${ro.join(', ')} (core runs as uid ${process.getuid?.() ?? '?'}; give it the data folder)` : recordMode(env) === 'kurwa' ? 'the data folder is writable' : 'the embedded store is writable');
 
     // who can sign in
     const users = await count(join(data, w.ws, 'api-users.json'));
@@ -262,8 +292,11 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
     else {
       const last = new Map<string, { kind: string; data: Record<string, unknown>; at: number }>();
       for (const r of w.store.auditOf(['pollers.external', 'pollers.fallback'])) last.set(String((r.data as { group?: string }).group), { kind: r.kind, data: r.data as Record<string, unknown>, at: r.at });
-      const hasToken = !!env.DOP_POLLER_TOKEN_FILE || !!env.DOP_POLLER_TOKENS_DIR || (await count(join(data, w.ws, 'poller-tokens.json'))) > 0;
-      if (!hasToken) say('fail', 'pollers', 'external, but no poller token: set DOP_POLLER_TOKENS_DIR or DOP_POLLER_TOKEN_FILE, or make one: dop admin api token add-poller <name>');
+      const kept = await pollerTokenRoles(join(data, w.ws, 'poller-tokens.json'));
+      const hasToken = !!env.DOP_POLLER_TOKEN_FILE || !!env.DOP_POLLER_TOKENS_DIR || kept.length > 0;
+      if (!hasToken) say('fail', 'pollers', 'external, but no poller token: set DOP_POLLER_TOKENS_DIR (one token per part), or make one: dop admin api token add-poller <name> --groups <group>');
+      // SPEC §5.22.7: a token of its own for each part; the shared one is for a laptop
+      for (const [l, what, d] of pollerTokenChecks(env, kept)) say(l, what, d);
       for (const g of ['intakes', 'sources', 'checks']) {
         const r = last.get(g);
         const when = r ? new Date(r.at).toISOString().slice(0, 16).replace('T', ' ') : '';
@@ -271,6 +304,16 @@ export async function doctor(args: string[], io: Io, env: NodeJS.ProcessEnv = pr
         else if (r.kind === 'pollers.fallback') say('warn', 'pollers', `${g}: core runs them itself since ${when} UTC: ${String(r.data.why ?? 'no poller pod')}`);
         else say('ok', 'pollers', `${g}: poller pod ${String(r.data.pod)} since ${when} UTC`);
       }
+    }
+    // the knowledge worker (SPEC §5.22.8): inline, its own process, or off; a silent process leaves the items waiting
+    const kmode = env.DOP_KNOWLEDGE_WORKER || 'inline';
+    if (!['inline', 'external', 'off'].includes(kmode)) say('fail', 'knowledge worker', `DOP_KNOWLEDGE_WORKER is "${kmode}": inline, external or off`);
+    else if (kmode === 'inline') say('ok', 'knowledge worker', 'inline: core scores new knowledge items itself (read-only looks, no model)');
+    else if (kmode === 'off') say('warn', 'knowledge worker', 'off: nothing is scored; new knowledge items wait under To review');
+    else {
+      const hello = w.store.auditOf(['knowledge.worker.hello']).filter((r) => (r.data as { workspace?: string }).workspace === w.ws).at(-1);
+      if (!env.DOP_KNOWLEDGE_TOKEN_FILE && !env.DOP_POLLER_TOKENS_DIR) say('fail', 'knowledge worker', 'external, but no token: set DOP_KNOWLEDGE_TOKEN_FILE, or make one: dop admin api token add-poller <name> --knowledge');
+      say(hello ? 'ok' : 'warn', 'knowledge worker', hello ? `external: process ${String((hello.data as { pod?: string }).pod)} said hello at ${new Date(hello.at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'external, no worker process has said hello yet: the items wait, nothing is added without a score');
     }
     if (pmode === 'external') {
       const pe = env.DOP_POLLER_EGRESS || 'direct';

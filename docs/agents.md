@@ -22,7 +22,7 @@ problem whose Playbook names it.
   finished runs also says how long it usually takes and how often its estimate held ("usually ~12 min · on time 80%"). **Describe the problem** filters the shelf by the recipes' titles, match hints and
   labels: "certificate expires" finds the agent whose recipe matches it.
 - **An agent's page** (`#settings/ai/agents/<name>`) has:
-  - One page for the role (owner 2026-12-29): its **Model**, its **Connections** and its **Jobs** are seen and
+  - One page for the role (owner 2026-12-29): its **Model**, its **Connections** and its **Tasks** are seen and
     changed together, and what you change is a draft until **Save**. The Save bar at the bottom says how many changes
     wait, what they need (a dry run: "In force at once", or "One proposal: more access waits for Approve"), and has
     **Save** and **Discard**. One Save is ONE change set over the resources underneath (the Agent, its Playbooks, the
@@ -51,16 +51,16 @@ problem whose Playbook names it.
       here** (when you may) and **Withdraw**; a server without write commands says why, and where they are.
     - The rows are at `GET /api/agents/<name>/tools`; `POST` it `{server, level: off|read|write, repositories?}` to
       switch one at once (Connections → <system> → Tools does that, with Undo on the row).
-  - **Jobs** ("What it does and where the tickets come from"): its playbooks (`spec.agent` is this agent) as rows with the title, the highest tier and the steps in
-    one line ("read R → fix W0 → pr W0"). Opened, a job shows when it is picked and its steps, and its title, the words
+  - **Tasks** ("What it does and where the tickets come from"): its playbooks (`spec.agent` is this agent) as rows with the title, the highest tier and the steps in
+    one line ("read R → fix W0 → pr W0"). Opened, a task shows when it is picked and its steps, and its title, the words
     that pick it, its ticket labels and each step's tier are fields of the same draft. Its steps, checks and undo are
-    **edit (form or YAML)**. **+ New job** starts one from a playbook template with this agent filled in, or **Blank**.
-    Where its work comes from is part of each job, not a block of its own: **Gets tickets from** names the intakes
-    and the auto-filing rule whose ticket labels are in the job's labels (triage also reads the job's words), each
-    with **Unroute** (takes those labels out of the job's labels). Under the jobs, **Unrouted sources** lists the
-    intakes and auto-filing that reach none of its jobs, each with **Route to job…** (adds its labels to the job
-    picked). Routing is a change of the job's labels in the same draft, saved with the page's one **Save**. With no
-    intake or auto-filing rule yet the line links **What dop reads** (`#connections/reads`).
+    **edit (form or YAML)**. **+ New task** starts one from a playbook template with this agent filled in, or **Blank**.
+    Where its work comes from is part of each task, not a block of its own: **Gets tickets from** names the intakes
+    and the auto-filing rule whose ticket labels are in the task's labels (triage also reads the task's words), each
+    with **Unroute** (takes those labels out of the task's labels). Under the tasks, **Unrouted sources** lists the
+    intakes and auto-filing that reach none of its tasks, each with **Route to task…** (adds its labels to the task
+    picked). Routing is a change of the task's labels in the same draft, saved with the page's one **Save**. With no
+    intake or auto-filing rule yet the line links **Tickets & alerts** (Connections → Connected, `#connections?f=reads`).
   - **Advanced** (folded): the resources underneath as raw editors (the Agent, each Playbook, ToolServer and
     Credential it uses), the fine-grained form (single tools of a server, a credential: a row whose tools were picked
     that way says **Custom**; a grant narrowed to some repositories, `spec.tools[].repositories`, is in the Agent's
@@ -89,7 +89,7 @@ problem whose Playbook names it.
   paging by severity with **Acknowledge**, a night report in the morning brief, and no fix at night without a person
   unless the Policy pre-approved that exact step. See docs/settings.md (Agent schedules) and SPEC §5.21.
 - **Settings → AI → Models** lists the models the agents run on, and your own model servers.
-- A job's page says who works it and how: `Agent: Cert Sentinel · recipe: Renew certificate`.
+- A task's page says who works it and how: `Agent: Cert Sentinel · recipe: Renew certificate`.
 
 Every change on these pages goes through the normal config save, the same one the resource editor uses. Taking access
 away takes effect at once. Giving an agent more tools, credentials or higher limits becomes a proposal, and it does

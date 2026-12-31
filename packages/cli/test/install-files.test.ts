@@ -258,3 +258,43 @@ describe('pollers in their own containers and pods', () => {
     expect(docs('compose.workers.yaml')[0]!.services.core.environment.DOP_EGRESS).toBe('0.0.0.0:3128');
   });
 });
+
+describe('the knowledge worker in its own container and pod (SPEC §5.22.8)', () => {
+  it('compose: core\'s image, its own token file read only, no data volume, no port; core runs it external', () => {
+    const base = docs('compose.yaml')[0]!;
+    const p = docs('compose.knowledge-worker.yaml')[0]!;
+    expect(p.services.core.environment).toMatchObject({ DOP_KNOWLEDGE_WORKER: 'external', DOP_INTERNAL_LISTEN: '0.0.0.0:8771', DOP_KNOWLEDGE_TOKEN_FILE: '/op/knowledge/token' });
+    expect(p.services.core.ports).toBeUndefined();
+    const s = p.services['knowledge-worker'];
+    expect(s.image).toBe(base.services.core.image);
+    expect(s.command).toEqual(['server', 'knowledge-worker', '--core', 'http://core:8771', '--pod', 'knowledge-worker', '--token-file', '/op/knowledge/token']);
+    expect(s).toMatchObject({ read_only: true, cap_drop: ['ALL'] });
+    expect(s.ports).toBeUndefined();
+    expect(s.volumes).toEqual(['knowledge-worker:/op/knowledge:ro']);
+    expect(s.network_mode).toBeUndefined();
+  });
+
+  it('Kubernetes: one Deployment with its own token Secret, service account (no API token) and NetworkPolicy; core takes its token', () => {
+    const k = docs('kubernetes/knowledge-worker/kustomization.yaml')[0]!;
+    expect(k.resources).toEqual(['../base', 'knowledge-worker.yaml']);
+    const d = docs('kubernetes/knowledge-worker/knowledge-worker.yaml');
+    const find = (kind: string, name: string) => d.find((x) => x.kind === kind && x.metadata.name === name);
+    const dep = find('Deployment', 'dop-knowledge-worker')!;
+    expect(dep.spec.replicas).toBe(1);
+    const spec = dep.spec.template.spec;
+    const c = spec.containers[0];
+    expect(c.args.slice(0, 2)).toEqual(['server', 'knowledge-worker']);
+    expect(c.securityContext).toEqual({ allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } });
+    expect(c.resources.limits).toEqual({ cpu: '250m', memory: '192Mi' });
+    expect(spec.volumes.find((v: Doc) => v.name === 'token').secret.secretName).toBe('dop-knowledge-worker');
+    expect(spec.serviceAccountName).toBe('dop-knowledge-worker');
+    expect(find('ServiceAccount', 'dop-knowledge-worker')!.automountServiceAccountToken).toBe(false);
+    const np = find('NetworkPolicy', 'dop-knowledge-worker')!;
+    expect(np.spec.policyTypes).toEqual(['Ingress', 'Egress']);
+    expect(np.spec.egress[0]).toEqual({ to: [{ podSelector: { matchLabels: { app: 'dop-core' } } }], ports: [{ protocol: 'TCP', port: 8771 }] });
+    const patch = docs('kubernetes/knowledge-worker/core-knowledge.yaml')[0]!;
+    const env = Object.fromEntries((patch.spec.template.spec.containers[0].env as { name: string; value: string }[]).map((e) => [e.name, e.value]));
+    expect(env).toEqual({ DOP_KNOWLEDGE_WORKER: 'external', DOP_INTERNAL_LISTEN: '0.0.0.0:8771', DOP_KNOWLEDGE_TOKEN_FILE: '/op/knowledge/token' });
+    expect(d.find((x) => x.kind === 'Secret')).toBeUndefined();
+  });
+});

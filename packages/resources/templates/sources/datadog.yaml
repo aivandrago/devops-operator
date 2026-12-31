@@ -1,0 +1,9 @@
+# Datadog monitors in Alert, Warn or No Data become items in the Inbox; read every minute, read-only.
+apiVersion: dop.hypersurgery.dev/v1alpha1
+kind: Source
+metadata: { name: "${{ name }}" }
+spec:
+  type: datadog
+  credential: "${{ credential }}"
+  datadog:
+    pollEvery: 60s

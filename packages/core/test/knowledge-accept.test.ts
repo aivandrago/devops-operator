@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { type RecordStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import {
   ARBITER_SYSTEM, Arbiter, AUTO_DEFAULTS, ApiServer, ApiTokens, AutoApply, CORRECT_MIN, KnowledgeView, Learner, Operator, QUICK_SYSTEM, QuickReview, Reviewer, SECOND_RUN_USD, SECOND_SYSTEM, ScriptedModel, SecondOpinion,
   NEEDS_ROWS, RECOMMENDED_MIN, eligible, parseOpinions, parsePolicy, planOf, recommendedWhy, usageView, type RecEntry, type StructuredRequest,
@@ -31,7 +32,7 @@ function world(o: { second?: Script; arbiter?: Script; costUsd?: number } = {}) 
   writeFileSync(join(dir, 'knowledge.yaml'), YAML);
   const cat = loadCatalogue(dir);
   const clock = { t: Date.UTC(2026, 11, 20, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const know = store.knowledge('acme');
   const requests: StructuredRequest[] = [];
   const model = new ScriptedModel({
@@ -50,7 +51,7 @@ function world(o: { second?: Script; arbiter?: Script; costUsd?: number } = {}) 
     know.addFact({ node: 'service:billing', text, status, source: { kind, by: kind === 'person' ? 'anna' : 'core', ...(confidence !== undefined ? { confidence } : {}) } as never });
   return { cat, store, know, learner, reviewer, quick, auto, second, arbiter, requests, clock, learned, fact };
 }
-const audits = (w: { store: SqliteStateStore }, kind: string) => w.store.auditRows(0, 10_000).filter((r) => r.kind === kind);
+const audits = (w: { store: RecordStateStore }, kind: string) => w.store.auditRows(0, 10_000).filter((r) => r.kind === kind);
 const items = (es: RecEntry[]) => es.map((e) => ({ id: e.id, stamp: e.stamp }));
 
 /** A sample: a conflict, a duplicate with a person's fact, sure learned facts of one task, an unsure one. */
@@ -406,13 +407,13 @@ describe('the second opinion', () => {
   });
 
   it('stays in its budget: a run cap, the day\'s cap, the kill switch; Spend has the stage', async () => {
-    const w = world({ costUsd: 0.04, second: () => ({ opinions: [] }) });
+    const w = world({ costUsd: 0.08, second: () => ({ opinions: [] }) });
     for (let i = 0; i < 30; i++) w.fact(`Billing fact ${i} is lasting.`, 'proposed', 'agent', 0.9);
     w.auto.setPolicy('anna', { second: true, secondUsdPerDay: 1 });
     w.auto.acceptAll('anna', { items: items(w.auto.plan()) });
     w.second.start('anna'); await w.second.settle();
     const calls = w.requests.filter((r) => r.system === SECOND_SYSTEM).length;
-    expect(calls * 0.04).toBeLessThanOrEqual(SECOND_RUN_USD + 0.04);
+    expect(calls * 0.08).toBeLessThanOrEqual(SECOND_RUN_USD + 0.08);
     expect(audits(w, 'knowledge.second.run').at(-1)!.data).toMatchObject({ stopped: expect.stringMatching(/budget/) });
     expect(usageView(w.store, { days: 1 }).stages.find((x) => x.stage === 'second-opinion')!.calls).toBe(calls);
     w.auto.setPolicy('anna', { secondUsdPerDay: 0.05 });

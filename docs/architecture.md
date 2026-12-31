@@ -15,7 +15,7 @@ together, first as one picture and then in four smaller diagrams. The full text 
 | Part | What it is | More |
 |---|---|---|
 | **dop core** | One process: the dashboard, the API and the MCP server; the coordinator (lead agent) and one Claude task agent per ticket (Claude Agent SDK); the policy engine; approvals and the outbox; the credential broker and the encrypted connection store; the knowledge tree; watches and scans; the egress proxy. It is the only writer of its state. | [SPEC §5](SPEC.md#5-architecture) |
-| **State** | `state.db` (tasks, plans, approvals, the hash-chained audit, the knowledge) and `config.db` (every version of every resource), one pair per profile, SQLite files on core's data volume (a volume claim in Kubernetes). | [backups](backup.md) |
+| **State** | One store per profile: tasks, plans, approvals, the hash-chained audit, the knowledge and every version of every resource. Embedded in core, on its data volume (a volume claim in Kubernetes), or a cluster of three replicas. | [backups](backup.md) |
 | **Workers** | One short-lived container or pod per ticket, from the toolbox image. No root, a read-only root filesystem, no capabilities. Credentials for one step only. It reaches the network only through core's egress proxy. | [install](install.md) |
 | **docker-proxy** | The only service that holds the Docker socket. It creates hardened workers and refuses everything else. In Kubernetes, core uses the exec API in a namespace of its own instead. | [install](install.md#3-kubernetes) |
 | **Pollers and receiver** | Plain code that reads trackers, alert sources and the services a waiting task watches, and pushes what it read to core. It needs no model and no database. It runs inline in core, or in pods of its own, in Node or as a small Go binary. | [pollers in Go](pollers-go.md) |
@@ -101,7 +101,7 @@ flowchart LR
             BR["Credential broker<br/>in memory, per step"]
         end
         CORE["DOP core<br/>policy, approvals, outbox,<br/>redactor"]
-        ST["state.db, config.db<br/>audit, knowledge"]
+        ST["The profile's store<br/>tasks, audit, knowledge"]
         EG["Egress proxy<br/>per-task allow-list"]
         WK["Worker<br/>credentials for one step,<br/>removed at the end"]
     end

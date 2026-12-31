@@ -1,16 +1,42 @@
 # Backup and restore
 
-What makes up an install:
+With the store cluster (`DOP_STORE=kurwa`) the cluster makes its own backups. What makes up any other install:
 
 | Part | Where | In `dop admin backup` |
 |---|---|---|
-| Tasks, audit, knowledge, chats (one `state.db` per profile) | data folder: `data/<profile>/state.db` | yes (`VACUUM INTO`, consistent while core runs) |
-| Resources and their history, stored connections (encrypted) | `data/<profile>/config.db` | yes |
-| People and tokens who sign in, the profile registry, poller files | other files of the data folder | yes |
+| Everything of a profile: tasks, audit, knowledge, chats, resources and their history, people and tokens who sign in, stored connections (encrypted) | its store, `data/<profile>/kurwa/` | yes (one checked copy, consistent while core runs) |
+| The profile registry, poller files | other files of the data folder | yes |
 | The key of the credential store | outside the data folder (`DOP_STORE_KEY_FILE`; compose volume `key`, Kubernetes Secret `dop-store-key`) | **no**, unless `--include-key` |
 
 Keep the key apart from the backups: a backup without the key opens no credential, and the key without the data is
 32 random bytes. Lose the key and the stored connections must be entered again; everything else is still there.
+
+## The embedded store: a backup every day
+
+Core backs the embedded store up by itself when `DOP_BACKUP_DIR` is set, as `dop local up`, `compose.yaml` and the
+Kubernetes manifests do: the first
+backup a few seconds after the start, then one a day, `dop-auto-<time>.tar.gz`, the newest seven (`DOP_BACKUP_KEEP`).
+They are in `backups/` of `dop local dir` with `--native`, in the volume `dop_backups` with containers
+(`backups` of the checkout's compose), and in the volume claim `dop-backups` in Kubernetes. Settings →
+Health shows the last good one; the bell rings when it is late.
+
+- They are on the same machine: they save you from a mistake, a bad update or a damaged store, **not from a lost disk**.
+  Copy one elsewhere now and then.
+- `dop local down -v` deletes the data and keeps the backups; `docker volume rm dop_backups` deletes them.
+- **The key is in none of them.** Save `connections.key` once in a password manager: without it the connections stored
+  in a backup cannot be opened and must be entered again.
+- Restore as below, with core stopped. The store is opened and compared with the backup's manifest before anything is
+  replaced.
+
+```sh
+# with --native
+dop local down
+dop local admin restore "$(dop local dir)/backups/dop-auto-<time>.tar.gz"
+dop local up
+
+# with containers: the backups out of their volume
+docker cp dop-core-1:/op/backups/. ./dop-backups/
+```
 
 ## Docker compose
 
@@ -67,11 +93,12 @@ A daily backup from a machine with `kubectl` access is one cron line:
 
 ## What restore checks
 
-- It refuses while core seems to run on the folder (a `-wal` file is in use); `--force` only when you are sure.
+- It refuses while core seems to run on the folder (it has a store in it open); `--force` only when you are sure.
 - It refuses a backup made by a newer version: restore it with that version or a newer one.
+- It refuses a backup whose data is only in SQLite, from a version before the embedded store: restore it with that version.
 - It never deletes: the current content of the data folder moves to `data/.before-restore-<time>/`. Delete that
   folder once the restored install works.
 - A backup made with `--include-key` writes the key file only where none exists; a different key already in place is
   left as it is, with a warning.
 
-`dop admin audit verify data/<profile>/state.db` checks the audit's hash chain of a restored profile.
+`dop admin audit verify data/<profile>` checks the audit's hash chain of a restored profile.

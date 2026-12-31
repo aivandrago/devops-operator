@@ -1,10 +1,8 @@
 /**
- * The record mode (DOP_STORE=kurwa: the store cluster is the record, SQLite is not opened) outside Health: the store's
- * card on Settings → Operators and its page say the record and its state (Healthy / Degraded / Down, replicas, leader,
- * the newest backup), never "Off"; Health's pollers line counts never-run and stale pollers apart from the ones that
- * read fine; Help → Where data lives names both layouts. The answers are sample data (the test core runs on SQLite).
- * Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> writes store-record-card.png,
- * store-record-page.png, store-record-page-stale.png, store-record-health.png.
+ * The store outside Health: its card on Settings → Operators and its page #op/kurwadb/<profile>, on a store cluster
+ * (healthy, degraded when the backup is too old) and embedded, light, dark and on a phone; Health's pollers line counts
+ * never-run and stale ones apart; Help → Where data lives. The answers are sample data. Runs only with
+ * DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> writes the pictures.
  */
 import { mkdtempSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -74,8 +72,8 @@ function pollers() {
   };
 }
 
-describe.runIf(!!PW)('the record mode: the store card and page, the pollers line, Help', () => {
-  it('the card and the page say the record (not Off), degraded when the backup is too old; pollers counted apart; Help names both layouts', async () => {
+describe.runIf(!!PW)('the store card and page, the pollers line, Help', () => {
+  it('the card and the page say how the store is, degraded when the backup is too old; pollers counted apart; Help says where data lives', async () => {
     const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
     const w = await world();
     const b = await chromium.launch();
@@ -91,7 +89,7 @@ describe.runIf(!!PW)('the record mode: the store card and page, the pollers line
       await page.click('button:has-text("Sign in")');
       await page.waitForSelector('[data-profile-switcher] .psw-btn');
 
-      // Settings → Operators: the card is there in the record mode, healthy, with replicas, leader and the backup
+      // Settings → Operators: the card is there, healthy, with replicas, leader and the backup
       await page.goto(`${w.url}/#settings/infrastructure/operators`);
       await page.waitForSelector('[data-op-tile=kurwadb] [data-kw-fact=replicas]');
       expect(await page.getAttribute('[data-op-tile=kurwadb]', 'data-health')).toBe('ok');
@@ -99,22 +97,20 @@ describe.runIf(!!PW)('the record mode: the store card and page, the pollers line
       expect(await page.textContent('[data-op-tile=kurwadb] [data-kw-fact=leader]')).toBe('leader 1');
       expect(await page.textContent('[data-op-tile=kurwadb] [data-kw-fact=backup]')).toBe('daily backup 12m ago');
       expect(await page.getAttribute('[data-op-tile=kurwadb] [data-kw-fact=backup]', 'title')).toBe('next expected in 24h');
-      expect(await page.textContent('[data-op-tile=kurwadb]')).toContain('store cluster (the record)');
+      expect(await page.textContent('[data-op-tile=kurwadb]')).toContain('store cluster');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-card.png'), fullPage: true });
 
-      // its page: the record, not "off"; the cluster whole, the lease, the backup, the tables
+      // its page: the cluster whole, the lease, the backup, the tables
       await page.goto(`${w.url}/#op/kurwadb/acme`);
       await page.waitForSelector('[data-kw-card=record]');
       expect(await page.locator('[data-kw-off]').count()).toBe(0);
-      expect(await page.getAttribute('[data-kw-backend]', 'data-kw-mode')).toBe('record');
       expect(await page.getAttribute('[data-kw-backend]', 'data-kw-backend')).toBe('cluster');
-      expect(await page.textContent('[data-kw-backend]')).toContain('store cluster of 3 replicas, the record of dop core (SQLite is not opened)');
+      expect(await page.textContent('[data-kw-backend]')).toContain('store cluster of 3 replicas: the data of dop core');
       expect(await page.getAttribute('[data-kw-status]', 'data-status')).toBe('healthy');
       expect(await page.textContent('[data-kw-status]')).toBe('Healthy');
-      expect(await page.textContent('[data-kw-card=cluster] .od-sub')).toContain('The record of this profile is the store cluster');
+      expect(await page.textContent('[data-kw-card=cluster] .od-sub')).toContain('The data of this profile is in the store cluster');
       expect(await page.textContent('[data-kw-leader]')).toContain('replica 1 · term 7');
       expect(await page.textContent('[data-kw-placement]')).toContain('3 of 3 replicas ready, on 1 node');
-      expect(await page.locator('[data-kw-pauses]').count()).toBe(0);
       expect(await page.getAttribute('[data-kw-rec-lease]', 'data-kw-rec-lease')).toBe('held');
       expect(await page.getAttribute('[data-kw-rec-backup]', 'data-kw-rec-backup')).toBe('ok');
       expect(await page.textContent('[data-kw-rec-backup]')).toContain('fresh daily backup · last good 12m ago · kurwa-cluster/20261227T120701Z · next expected in 24h');
@@ -122,7 +118,7 @@ describe.runIf(!!PW)('the record mode: the store card and page, the pollers line
       expect(await page.locator('[data-kw-table]').count()).toBe(3);
       const tiles = await page.$$eval('[data-op-dash=kurwadb] [data-tile]', (xs) => xs.map((x) => x.getAttribute('data-tile')));
       expect(tiles).toEqual(['Replicas', 'Last backup', 'Writes', 'Conflicts / failed', 'Tables']);
-      expect(await page.textContent('[data-op-dash=kurwadb]')).not.toMatch(/beside SQLite|the mirror of/);
+      expect(await page.textContent('[data-op-dash=kurwadb]')).not.toMatch(/SQLite/);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-page.png'), fullPage: true });
 
       // one daily backup missed (30 h): late, degraded, amber; the reason on the page and on the card
@@ -152,13 +148,57 @@ describe.runIf(!!PW)('the record mode: the store card and page, the pollers line
       expect(line).not.toContain('all read fine');
       if (SHOTS) await page.screenshot({ path: join(SHOTS, 'store-record-health.png'), fullPage: true });
 
-      // Help → Where data lives: both layouts
+      // Help → Where data lives
       await page.goto(`${w.url}/#help/data`);
       await page.waitForSelector('[data-help-section=data]');
       const help = await page.textContent('[data-help-section=data]');
-      expect(help).toContain('With SQLite (the default) it holds state.db');
-      expect(help).toContain('In the record mode (DOP_STORE=kurwa, or kurwa-embedded) neither file is opened');
-      expect(help).toContain('dop admin store export-sqlite');
+      expect(help).toContain('is in one store: an embedded store in that folder, or a cluster of replicas');
+      expect(help).not.toMatch(/SQLite|state\.db/);
+      expect(errors).toEqual([]);
+    } finally {
+      await b.close();
+      await w.stop();
+    }
+  }, 120_000);
+
+  it('embedded: the card beside dop core with its buttons; the page; its link on Health; light, dark, 390 px', async () => {
+    const { chromium } = createRequire(import.meta.url)(PW!) as typeof import('playwright-core');
+    const w = await world();
+    const b = await chromium.launch();
+    const errors: string[] = [];
+    try {
+      const page = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(`${w.url}/`);
+      await page.fill('input[aria-label="API token"]', w.anna);
+      await page.click('button:has-text("Sign in")');
+      await page.waitForSelector('[data-profile-switcher] .psw-btn');
+      // the test core's own store: embedded, no backup folder
+      for (const theme of ['light', 'dark']) {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.evaluate((x) => localStorage.setItem('dop-theme', x), theme);
+        await page.goto(`${w.url}/#settings/infrastructure/operators`);
+        await page.reload();
+        await page.waitForSelector('[data-op-tile=kurwadb] .ob svg');
+        expect((await page.$$eval('[data-op-tile]', (xs) => xs.map((x) => x.getAttribute('data-op-tile')))).slice(0, 2), theme).toEqual(['devops', 'kurwadb']);
+        expect(await page.textContent('[data-op-tile=kurwadb]')).toContain('embedded store');
+        expect(await page.textContent('[data-op-tile=kurwadb] [data-kw-fact=backup]')).toBe('no backup');
+        expect(await page.getAttribute('[data-op-tile=kurwadb] [data-op-setbtn]', 'href')).toBe('#settings/infrastructure/health/store');
+        await page.click('[data-op-tile=kurwadb] [data-op-dashctl]');
+        await page.waitForSelector('[data-kw-card=record]');
+        expect(page.url()).toContain('#op/kurwadb/acme');
+        expect(await page.getAttribute('[data-kw-backend]', 'data-kw-backend')).toBe('embedded');
+        expect(await page.locator('[data-kw-table]').count()).toBeGreaterThan(20);
+        expect(await page.locator('[data-kw-card=cluster]').count()).toBe(0);
+        await page.setViewportSize({ width: 390, height: 844 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth), `${theme} 390 px`).toBeLessThanOrEqual(390);
+        expect(await page.$$eval('[data-op-dash=kurwadb] [data-kw-card]', (xs) => xs.every((x) => x.getBoundingClientRect().right <= 391))).toBe(true);
+        if (SHOTS) await page.screenshot({ path: join(SHOTS, `store-embedded-390-${theme}.png`), fullPage: true });
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${w.url}/#settings/infrastructure/health/store`);
+      await page.waitForSelector('[data-health-store=record]');
+      expect(await page.getAttribute('[data-health-store=record] [data-kw-page]', 'href')).toBe('#op/kurwadb/acme');
       expect(errors).toEqual([]);
     } finally {
       await b.close();

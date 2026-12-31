@@ -1,5 +1,5 @@
 /**
- * Dashboard skins (SPEC §11.0a): every skin block in ui/index.html (`:root[data-skin=<id>]`) over its base theme
+ * Dashboard skins (SPEC §11.0a): every skin block in ui/app.css (`:root[data-skin=<id>]`) over its base theme
  * (`:root`, then `:root[data-theme=<base>]` unless the base is Day) keeps the body and status text readable: --ink,
  * --mute and every status colour at 4.5:1 or more (WCAG AA) on --bg, --panel and --sel, and --prit on --pri. The skin
  * list is the page's own SKINS table, so a new skin is checked as soon as it is added. No browser needed.
@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PREF_KEYS } from '@devops-operator/core';
 
-const HTML = readFileSync(join(import.meta.dirname, '../ui/index.html'), 'utf8');
-const CSS = HTML.slice(HTML.indexOf('<style>'), HTML.indexOf('</style>'));
+// the page's script (SKINS, the Appearance choices) and its style sheet
+const HTML = readFileSync(join(import.meta.dirname, '../ui/shell.js'), 'utf8');
+const CSS = readFileSync(join(import.meta.dirname, '../ui/app.css'), 'utf8');
 const SKINS = JSON.parse(/const SKINS = (\{[^}]*\});/.exec(HTML)![1]!.replace(/(\w+):/g, '"$1":').replace(/'/g, '"')) as Record<string, string>;
 
 /** The custom properties a rule sets (first rule with exactly this selector), comments left out. */

@@ -36,7 +36,7 @@ approve your own changes.
 ## 4. Sign in
 
 Open http://127.0.0.1:8770 and sign in with your name and the 6 digits from the authenticator. **Connections →
-Found on this machine** offers the sign-ins dop found; approve them in **Inbox → Needs you**.
+Add → Suggested from this machine** offers the sign-ins dop found; approve them in **Inbox → Needs you**.
 
 ## 5. A first ticket
 
@@ -51,6 +51,6 @@ changes nothing outside. A W1 step waits for your approval. [first-ticket.md](fi
 
 - Leave dry-run when the plans look right: `autonomy` in the Policy; that change is W1.
 - Stop it: `dop local down` (`-v` also removes its data).
-- Connect your tracker and chat: Connections → All sign-ins ([settings.md](settings.md)).
+- Connect your tracker and chat: Connections → Every sign-in ([settings.md](settings.md)).
 - Backups: [backup.md](backup.md). Upgrades: [upgrade.md](upgrade.md). What leaves the machine:
   [data-flow.md](data-flow.md). Removing it: [uninstall.md](uninstall.md).

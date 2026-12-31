@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { DAY_RANGES, UiPrefs, dayRange, dayView } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -33,7 +33,7 @@ describe('day timeline ranges: 24 h, 7 days, 30 days', () => {
   it('bars per hour, 6 hours, day; history that begins inside the window says when', () => {
     const now0 = Date.UTC(2026, 11, 22, 12, 0);
     let now = now0 - 10 * 24 * H;
-    const store = new SqliteStateStore(':memory:', { now: () => now });
+    const store = memState({ now: () => now });
     const cat = loadCatalogue(EXAMPLES);
     store.upsertTask({ key: 'OPS-1', workspace: 'acme', title: 'Rotate', state: 'New' });
     const ev = (t: number, to: string) => { now = t; store.audit({ task: 'OPS-1', actor: 'core', kind: 'task.state', data: { to } }); };

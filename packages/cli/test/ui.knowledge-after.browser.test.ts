@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import type { Page } from 'playwright-core';
 import { AfterTask, ApiServer, ApiTokens, KnowledgeView, LEARN_DEFAULTS, Operator, Recheck, ScriptedModel } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { ageFacts, memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -34,14 +34,14 @@ async function world() {
   writeFileSync(pol, readFileSync(pol, 'utf8').replace('spec:\n', 'spec:\n  autonomy: auto\n'));
   const cat = loadCatalogue(join(dir, 'agents'));
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const k = store.knowledge('acme');
   const add = (text: string) => k.addFact({ node: 'service:billing', text, status: 'confirmed', source: { kind: 'person', by: 'anna' } });
   const argo = add('Billing is deployed by Argo CD from acme/billing-deploy.');
   const reps = add('Billing runs 2 replicas in prod.');
   const image = add('Billing runs the image billing:2.3.');
   const old = add('Billing logs go to Loki.');
-  store.db.prepare('UPDATE knowledge_facts SET updated = ?, created = ? WHERE id IN (?, ?)').run(Date.now() - 120 * DAY, Date.now() - 130 * DAY, argo.id, old.id);
+  ageFacts(store, [argo.id, old.id], { updated: Date.now() - 120 * DAY, created: Date.now() - 130 * DAY });
   store.upsertTask({ key: KEY, workspace: 'acme', title: 'Scale billing to 3 replicas', state: 'New' });
   store.audit({ task: KEY, actor: 'core', kind: 'task.service', data: { service: 'billing', by: 'core', why: 'the ticket names billing' } });
   store.addPlan(KEY, [{ id: 'look', do: 'look at the billing deployment', tier: 'R' }, { id: 'scale', do: 'scale billing to 3 replicas', tier: 'W1' }]);

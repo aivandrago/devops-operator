@@ -7,9 +7,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { stepAt, totp } from '@devops-operator/core';
-import { RecordProfile, recordMode } from '@devops-operator/state';
+import { RecordProfile } from '@devops-operator/state';
 import { run } from '../src/main.js';
 import { serve } from '../src/serve.js';
 
@@ -68,20 +67,15 @@ export async function world(o: { people?: string[]; owner?: string; roles?: Reco
     base, dir, people,
     code: (name) => {
       // a person types a new code each time; in a test the steps come faster than 30 s, so the record of the last
-      // step used is set back (People keeps it in the profile's config.db)
+      // step used is set back (People keeps it in the profile's store)
       const now = stepAt(Date.now());
-      if (recordMode(process.env)) {
-        // the record mode: the same row in the profile's record (shared with the serve of this process)
-        const p = RecordProfile.open(join(dir, 'data', 'acme'), process.env);
-        try {
-          const t = p.config.t('people');
-          const r = t.where((x) => x.name === name)[0];
-          if (r) p.config.tx((w) => w.update(t, r, { last_step: now - 2, fails: '[]' }));
-        } finally { p.release(); }
-      } else {
-        const db = new DatabaseSync(join(dir, 'data', 'acme', 'config.db'));
-        try { db.prepare("UPDATE people SET last_step = ?, fails = '[]' WHERE name = ?").run(now - 2, name); } finally { db.close(); }
-      }
+      // the profile's record is shared with the serve of this process
+      const p = RecordProfile.open(join(dir, 'data', 'acme'), process.env);
+      try {
+        const t = p.config.t('people');
+        const r = t.where((x) => x.name === name)[0];
+        if (r) p.config.tx((w) => w.update(t, r, { last_step: now - 2, fails: '[]' }));
+      } finally { p.release(); }
       return totp(people.get(name)!, now);
     },
     signIn: async (name) => {

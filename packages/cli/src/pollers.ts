@@ -8,6 +8,9 @@ import { hostname } from 'node:os';
 import type { Io } from './commands.js';
 import { parse } from './task.js';
 
+/** The version a Node poller or receiver sends in its heartbeat: `node-<dop version>`, beside the Go pollers' `go-<version>`. */
+export const nodeVersion = (v: string): string => `node-${v}`;
+
 export const POLLER_HELP = `dop server poller: run core's pollers in a process of their own (DOP_POLLERS=external on core)
 
 usage:
@@ -34,12 +37,14 @@ export const RECEIVER_HELP = `dop server receiver: the Alertmanager webhook on a
 
 usage:
   receiver --core <url> --token-file <file> [--listen 0.0.0.0:8772] [--rate <n/s>] [--burst <n>]
-           [--rate-all <n/s>] [--burst-all <n>] [--max-body <bytes>]
+           [--rate-all <n/s>] [--burst-all <n>] [--max-body <bytes>] [--pod <name>]
 
   --rate, --burst          webhooks a second for one source, and at once (default 1 and 60)
   --rate-all, --burst-all  for all sources together (default 20 and 200)
   --max-body               the largest body taken (default and at most 1048576)
+  --pod                    the name core shows on Health (default: HOSTNAME, the pod's name)
   Over a limit: 429 with Retry-After. It keeps nothing: run two replicas behind one Service if you like.
+  A heartbeat every 15 s tells core it is there (Health). Core refusing its token ends the receiver (exit 1).
 
 Takes only POST /api/sources/<name>/alertmanager (the source's own token, as on core) and forwards it to core's
 internal API with a poller token that has the receiver role (api token add-poller <name> --receiver, or core's
@@ -102,7 +107,7 @@ export async function poller(args: string[], io: Io, opts: { signal?: AbortSigna
   const kube = c.inCluster();
   // through core's egress proxy (DOP_POLLER_EGRESS=proxy) the Kubernetes API is tunnelled too
   const cl = await pollerCluster(io, fl.f.ws);
-  const runner = new c.PollerRunner({ core, token, pod, groups: groups as never, only, log: (s) => io.err(s), ...(kube ? { kube, kubeFor: (agent) => c.inCluster(process.env, undefined, agent) } : {}), ...(cl ? { cluster: cl.client, clusterNs: cl.ns } : {}) });
+  const runner = new c.PollerRunner({ core, token, pod, groups: groups as never, only, version: nodeVersion(c.buildInfo().version), log: (s) => io.err(s), ...(kube ? { kube, kubeFor: (agent) => c.inCluster(process.env, undefined, agent) } : {}), ...(cl ? { cluster: cl.client, clusterNs: cl.ns } : {}) });
   const ac = new AbortController();
   const stop = () => ac.abort();
   opts.signal?.addEventListener('abort', stop, { once: true });
@@ -135,10 +140,16 @@ export async function receiver(args: string[], io: Io, opts: { signal?: AbortSig
   const num = (k: string): number | undefined => (fl.f[k] === undefined ? undefined : Number(fl.f[k]));
   const bad = ['rate', 'burst', 'rate-all', 'burst-all', 'max-body'].filter((k) => fl.f[k] !== undefined && !(Number(fl.f[k]) > 0));
   if (bad.length) { io.err(`--${bad.join(', --')}: a number above 0`); return 2; }
+  const pod = fl.f.pod || process.env.HOSTNAME || hostname();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(pod)) { io.err('--pod: letters, digits, . _ - (at most 63)'); return 2; }
   const c = await import('@devops-operator/core');
   const d = c.RECEIVER_DEFAULTS;
+  // a refused token of its own ends the receiver (SPEC §5.22.7): a restart does not fix it, and a pod that keeps
+  // answering 502 while it looks ready hides the gap
+  let refused: string | undefined;
+  let endNow: (() => void) | undefined;
   const r = new c.WebhookReceiver({
-    core, token, log: (s) => io.err(s),
+    core, token, pod, version: nodeVersion(c.buildInfo().version), log: (s) => io.err(s), onRefused: (why) => { refused = why; endNow?.(); },
     limits: {
       perSource: { perSec: num('rate') ?? d.perSource.perSec, burst: num('burst') ?? d.perSource.burst },
       global: { perSec: num('rate-all') ?? d.global.perSec, burst: num('burst-all') ?? d.global.burst },
@@ -150,10 +161,56 @@ export async function receiver(args: string[], io: Io, opts: { signal?: AbortSig
   opts.onListen?.(a.port);
   await new Promise<void>((resolve) => {
     const stop = () => resolve();
+    endNow = stop;
+    if (refused) return stop();
     opts.signal?.addEventListener('abort', stop, { once: true });
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   });
   await r.close();
-  return 0;
+  return refused ? 1 : 0;
+}
+
+export const KNOWLEDGE_WORKER_HELP = `dop server knowledge-worker: score knowledge items in a process of its own (DOP_KNOWLEDGE_WORKER=external on core)
+
+usage:
+  knowledge-worker --core <url> --token-file <file> [--pod <name>] [--ws <profile>]
+
+  --core        core's internal API, e.g. http://core:8771 (serve --internal-listen)
+  --token-file  the knowledge worker's token: core's DOP_KNOWLEDGE_TOKEN_FILE, or "api token add-poller <name> --knowledge"
+  --pod         the name shown in Health (default: HOSTNAME)
+  --ws          the profile, when core serves several on one address
+
+A heartbeat every 15 s gives it the new or changed knowledge items, what to look at for each (a pull request, a
+commit, a tag, a file) and the read-only sign-in of exactly those repositories. It looks with GET requests only and
+pushes what it found; core adds the rest (who said it, independent sources, conflicts, its own settings) and writes the
+score. It opens no database, calls no model and writes nowhere. Silent for 3 heartbeats: the items wait in core.`;
+
+export async function knowledgeWorker(args: string[], io: Io, opts: { signal?: AbortSignal } = {}): Promise<number> {
+  const fl = parse(args);
+  if (fl.pos[0] === 'help' || fl.f.help !== undefined) { io.out(KNOWLEDGE_WORKER_HELP); return 0; }
+  const core = coreUrl(fl.f.core, fl.f.ws, io);
+  if (!core) return 2;
+  const pod = fl.f.pod || process.env.HOSTNAME || hostname();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(pod)) { io.err('--pod: letters, digits, . _ - (at most 63)'); return 2; }
+  const token = readToken(fl.f['token-file'] || process.env.DOP_KNOWLEDGE_TOKEN_FILE, io);
+  if (!token) return 2;
+  const c = await import('@devops-operator/core');
+  const runner = new c.KnowledgeRunner({ core, token, pod, log: (s) => io.err(s), version: c.buildInfo().version });
+  const ac = new AbortController();
+  const stop = () => ac.abort();
+  opts.signal?.addEventListener('abort', stop, { once: true });
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  io.out(`dop server knowledge-worker ${pod} for ${core.replace(/\/\/[^@/]*@/, '//')}`);
+  try {
+    await runner.serve(ac.signal);
+    return 0;
+  } catch (e) {
+    io.err((e as Error).message);
+    return 1;
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+  }
 }

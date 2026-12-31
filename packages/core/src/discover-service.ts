@@ -63,7 +63,30 @@ export interface DiscoverServiceOptions {
 }
 
 export type DraftPlan = 'new' | 'changed' | 'same' | 'invalid' | 'waiting';
-export interface DraftView extends Omit<Draft, 'doc'> { key: string; doc: Doc; plan: DraftPlan; tier: 'now' | 'W1'; errors: string[]; pending?: number; hostOnly?: boolean }
+export interface DraftView extends Omit<Draft, 'doc'> { key: string; doc: Doc; plan: DraftPlan; tier: 'now' | 'W1'; errors: string[]; pending?: number; hostOnly?: boolean; bulk?: DraftBulk }
+/**
+ * What **Propose all** does with a draft (docs/discover.md §3): propose it as safe, as admin-looking (its Credential
+ * has mintTier W1: every use needs an approved step), as a secret in a file (by reference to the file and key, the
+ * default), or skip it with why and the one thing to do instead. None for a draft that is in force or waits already.
+ */
+export type DraftBulk = { as: 'safe' | 'admin' | 'secret' } | { skip: string; action?: { label: string; href: string } };
+/** Propose all for one draft of a finding; undefined when there is nothing to propose (in force, or waits already). */
+export function draftBulk(f: Pick<Finding, 'warnings'>, v: DraftView): DraftBulk | undefined {
+  if (v.plan === 'same' || v.plan === 'waiting') return undefined;
+  if (v.plan === 'invalid') return { skip: `needs a fix: ${v.errors[0] ?? 'invalid'}` };
+  const w = (code: string) => f.warnings.find((x) => x.code === code);
+  const spec = (v.doc.spec ?? {}) as Doc;
+  if (v.hostOnly) return { skip: 'it asks the CLI on your machine at use time: that needs dop running there (dop local up --discover)', action: { label: 'Add a connection instead', href: '#connect' } };
+  if (v.kind === 'CloudAccount') return { skip: 'federation: the role must trust dop first, then tick it', action: { label: 'Cloud account templates', href: '#connections/sign-ins/cloud' } };
+  if (v.kind === 'ToolServer' && typeof spec.image === 'string') return { skip: 'it runs a Docker image: check its command, then tick it' };
+  const kc = w('keychain-only');
+  if (kc && v.kind === 'Credential') return { skip: 'the token is in the system keychain, which dop cannot reach', ...(kc.action ? { action: kc.action } : {}) };
+  const oa = w('oauth');
+  if (oa && v.kind === 'ToolServer') return { skip: 'its OAuth sign-in stays in Claude Code', ...(oa.action ? { action: oa.action } : {}) };
+  if (spec.mintTier === 'W1' || (w('admin') && v.kind === 'Credential')) return { as: 'admin' };
+  if (w('secret-in-file') && v.kind === 'Credential') return { as: 'secret' };
+  return { as: 'safe' };
+}
 /** Where the findings came from: the host helper on this machine, or a scan the person sent from theirs. */
 export type ScanSource = 'helper' | 'upload';
 /** How long a sent scan is kept: it is a picture of a machine at one time. */
@@ -195,7 +218,7 @@ export class DiscoverService {
     const hc = DiscoverService.hostCreds(d);
     const findings: FindingView[] = d.findings.map((x) => ({
       ...x, change: !last ? 'new' : !(x.id in last.fingerprints) ? 'new' : last.fingerprints[x.id] !== x.fingerprint ? 'changed' : 'same',
-      drafts: x.drafts.map((y) => this.draftView(y, docs, source, hc)),
+      drafts: x.drafts.map((y) => { const dv = this.draftView(y, docs, source, hc); const bulk = draftBulk(x, dv); return bulk ? { ...dv, bulk } : dv; }),
     }));
     const removed = last ? Object.keys(last.fingerprints).filter((id) => !d.findings.some((x) => x.id === id)).map((id) => ({ id, title: last.titles[id] ?? id })) : [];
     const groups = (Object.keys(GROUP_TITLES) as DiscoverGroup[]).map((g) => ({ id: g, title: GROUP_TITLES[g], findings: findings.filter((x) => x.group === g) })).filter((g) => g.findings.length);

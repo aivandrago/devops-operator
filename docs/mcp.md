@@ -62,7 +62,7 @@ What you can say:
 - "Tell task 33: use the eu-west bucket." (answers dop's question, also the one a waiting step asks) · "Remember: backups of billing run at 02:00."
 - "Confirm fact 12." · "Mute finding 5 for a week, it's the known disk alert." · "File a ticket for finding 7."
 - "Run the check on web-1." · "Make an issue from my last dop chat." · "Make an issue of it, and you take it." (`take`)
-- "Why did task 14 fail?" (the cause, the evidence and the fix); "What's waiting?" and the daily brief name the open failures and the fixes to approve (Inbox → Needs you; the list: Jobs → Why tasks fail), and on Mondays last week's failures, what dop fixed and the top cause
+- "Why did task 14 fail?" (the cause, the evidence and the fix); "What's waiting?" and the daily brief name the open failures and the fixes to approve (Inbox → Needs you; the list: Tasks → Why tasks fail), and on Mondays last week's failures, what dop fixed and the top cause
 - "Kill switch on, something is wrong." (at once, no confirmation)
 
 | Tool | What it does by voice | What it never does |
@@ -216,7 +216,7 @@ answers the item made the first time. Only the token that started an item change
 
 ### The log of a work item
 
-`work_log` ships what happens as lines; the job of the item in Inbox → Jobs shows them live in its Terminal (folded by
+`work_log` ships what happens as lines; the task of the item in Inbox → Tasks shows them live in its Terminal (folded by
 `step` lines, searchable, timestamps in the viewer's local time). A line is `{ "at": <ms or ISO>, "stream": "cmd" |
 "out" | "note" | "step", "text": "…" }` or a plain string (a note).
 

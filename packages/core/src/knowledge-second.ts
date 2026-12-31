@@ -28,7 +28,7 @@ import { makeRedactor } from './redact.js';
 import { recordUsage } from './usage.js';
 
 /** At most this much for one run. */
-export const SECOND_RUN_USD = 0.1;
+export const SECOND_RUN_USD = 0.3;
 /** It corrects an auto-applied decision by itself only when it disagrees at least this surely. */
 export const CORRECT_MIN = 0.8;
 /** Decisions looked at in one model call. */

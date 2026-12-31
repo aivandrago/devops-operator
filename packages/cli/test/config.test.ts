@@ -20,15 +20,15 @@ describe('dop admin config', () => {
     writeFileSync(join(dir, 'allow'), 'acme/aws-source\n');
 
     let r = await cli('config', 'ls', ...common);
-    expect(r.out).toContain('# config.db is the source of truth');
-    expect(r.out).toContain('ok      Playbook/p6-terraform-change (shared)  config.db (v1)');
-    expect(r.out).toContain('Credential/aws-nonprod  config.db (v1)  secret aws-source: set');
-    expect(r.out).toContain('Credential/gh-app  config.db (v1)  secret');
+    expect(r.out).toContain('# the store is the source of truth');
+    expect(r.out).toContain('ok      Playbook/p6-terraform-change (shared)  store (v1)');
+    expect(r.out).toContain('Credential/aws-nonprod  store (v1)  secret aws-source: set');
+    expect(r.out).toContain('Credential/gh-app  store (v1)  secret');
     expect(r.out).not.toContain('globex');
     expect(r.out).toContain('missing (dop admin secret set acme');
 
     r = await cli('config', 'show', 'Playbook/p6-terraform-change', '--shared', ...common);
-    expect(r.out).toContain('# Playbook/p6-terraform-change from config.db (v1)');
+    expect(r.out).toContain('# Playbook/p6-terraform-change from store (v1)');
     const yaml = r.out.split('\n').filter((l) => !l.startsWith('#')).join('\n');
 
     const pb = join(dir, 'pb.yaml');
@@ -78,7 +78,7 @@ describe('dop admin config', () => {
     const agents = join(dir, 'agents');
     cpSync(EXAMPLES, agents, { recursive: true });
     const common = ['--agents', agents, '--data', join(dir, 'data'), '--ws', 'acme'];
-    expect((await cli('config', 'ls', ...common)).out).toContain('# config.db is the source of truth');
+    expect((await cli('config', 'ls', ...common)).out).toContain('# the store is the source of truth');
     // a folder edit does not change what is in force
     const f = join(agents, 'playbooks', 'p6-terraform-change.yaml');
     writeFileSync(f, readFileSync(f, 'utf8').replace('title: Terraform change (bump, variable, resize)', 'title: from the folder'));

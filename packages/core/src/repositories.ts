@@ -58,6 +58,8 @@ export interface RepoRow {
 export interface RepoConnection {
   /** The Intake document. */
   name: string;
+  /** gitea, or github (knowledge bases only). */
+  host: 'gitea' | 'github';
   shared: boolean;
   credential?: string;
   /** Repositories it reads. */
@@ -68,11 +70,15 @@ export interface RepoConnection {
 
 const lc = (s: string) => s.toLowerCase();
 
-/** The gitea Intake documents this workspace takes: its own, and the shared ones it lists (by name or a repository's). */
+/**
+ * The gitea (and github) Intake documents this workspace takes: its own, and the shared ones it lists (by name or a
+ * repository's). A github Intake lists knowledge bases only.
+ */
 export function intakeDocuments(cat: Catalogue, workspace: string): Entry[] {
   const listed = (cat.find('Workspace', workspace)?.resource as Workspace | undefined)?.spec.intake ?? [];
   return cat.entries.filter((e) => {
-    if (e.kind !== 'Intake' || !e.resource || (e.resource as Intake).spec.type !== 'gitea') return false;
+    const t = e.kind === 'Intake' && e.resource ? (e.resource as Intake).spec.type : undefined;
+    if (t !== 'gitea' && t !== 'github') return false;
     if (e.workspace === workspace) return true;
     if (e.workspace) return false;
     return listed.includes(e.name) || intakeRepositories(e.resource as Intake).some((r) => listed.includes(r.name));
@@ -127,23 +133,24 @@ export function repositoriesView(o: {
   for (const e of docs) {
     const i = e.resource as Intake;
     const list = intakeRepositories(i);
-    connections.push({ name: e.name, shared: !e.workspace, ...(i.spec.credential ? { credential: i.spec.credential } : {}), repos: list.length, single: !i.spec.repositories });
+    const host = i.spec.type === 'github' ? 'github' as const : 'gitea' as const;
+    connections.push({ name: e.name, host, shared: !e.workspace, ...(i.spec.credential ? { credential: i.spec.credential } : {}), repos: list.length, single: !i.spec.repositories });
     const href = `#config/Intake/${encodeURIComponent(e.name)}${e.workspace ? '' : '/shared'}`;
     for (const r of list) {
-      const key = `gitea:${lc(r.repository)}`;
+      const key = `${host}:${lc(r.repository)}`;
       const have = rows.get(key);
       if (have) {
         // a second Intake that lists it too: its roles count (its tickets are read too), changed in that Intake
         for (const role of r.roles) addFrom(have, role, { kind: 'intake', name: e.name, text: `from Intake ${e.name}`, href });
         continue;
       }
-      const w = writes(r.repository);
-      const tickets = r.roles.includes('tickets');
+      const w = host === 'gitea' ? writes(r.repository) : undefined;
+      const tickets = host === 'gitea' && r.roles.includes('tickets');
       const poll = o.polls?.find((p) => p.id === `intake:gitea:${r.name}`)?.last;
       rows.set(key, {
-        repo: r.repository, host: 'gitea', roles: [...r.roles], owner: repoOwner(tree, r.repository, r.owner),
+        repo: r.repository, host, roles: [...r.roles], owner: repoOwner(tree, r.repository, r.owner),
         access: tickets || w ? 'read/write' : 'read',
-        accessWhy: tickets ? `the intake's token writes its issues (comments, closing)${w ? `; Credential ${w.name} also writes there` : ''}` : w ? `Credential ${w.name} lists it in writeRepositories` : 'read only',
+        accessWhy: tickets ? `the intake's token writes its issues (comments, closing)${w ? `; Credential ${w.name} also writes there` : ''}` : w ? `Credential ${w.name} lists it in writeRepositories` : host === 'github' ? 'read only (contents: read)' : 'read only',
         intake: { doc: e.name, as: r.name, shared: !e.workspace, listed: !e.workspace ? listed.includes(e.name) || listed.includes(r.name) : true, index: r.index, enabled: r.enabled, labels: r.labels },
         services: [],
         ...(i.spec.credential ? { credential: i.spec.credential } : {}),

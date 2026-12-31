@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { ApiServer, ApiTokens, Broker, BrokerError, KeyringError, Operator, ScriptedModel, SocketKeyring, makeRedactor, type KeyringPort, type Minter } from '../src/index.js';
 
 const T0 = Date.UTC(2026, 11, 4, 9);
@@ -22,7 +22,7 @@ function catalogue() {
 
 function world(opts: { locked?: boolean } = {}) {
   const clock = { t: T0 };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const gets: string[] = [];
   const keyring: KeyringPort = {
     async get(ws, item, task) {

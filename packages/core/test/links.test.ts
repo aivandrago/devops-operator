@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadCatalogue, type Catalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type Finding } from '@devops-operator/state';
+import { type Finding } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { Daemon, Operator, ScriptedModel, autoTicketDraft, dashboardUrl, findingLink, taskLink, type Tracker, autoOutbox } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -52,7 +53,7 @@ describe('dashboard links', () => {
   it('a comment core writes on the task\'s ticket ends with the link to the task', async () => {
     for (const url of ['https://ops.example.com', undefined]) {
       const cat = catalogue(url);
-      const store = new SqliteStateStore(':memory:');
+      const store = memState();
       const op = new Operator({ store, catalogue: cat, model: new ScriptedModel({}), workspace: 'acme', owner: 't' });
       op.intake({ key: 'PLAT-1', title: 'x', requester: 'dana' }, 'jira');
       store.audit({ task: 'PLAT-1', actor: 'core', kind: 'ticket.note', data: { text: 'Root cause: the disk is full.' } });

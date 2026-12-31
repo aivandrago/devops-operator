@@ -2,31 +2,28 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { RecordProfile, exportFiles, openProfileState, profileFile } from '../src/index.js';
+import { RecordProfile, openProfileState, profileFile } from '../src/index.js';
 
-// A profile's JSON files (ADR 0001 §2.3 Files): files beside state.db with SQLite, whole-file records in the record mode.
+// A profile's JSON files (ADR 0001 §2.3 Files): whole-file records of the profile's store; any other name is a file.
 const ADDON = process.env.DOP_KURWA_ADDON;
 const tmp = () => mkdtempSync(join(tmpdir(), 'dop-files-'));
 const embedded = { DOP_STORE: 'kurwa-embedded', DOP_STORE_RECORD_NO_BACKUP: 'accept', DOP_KURWA_ADDON: ADDON ?? '' };
 
-describe('profile files with SQLite as the record', () => {
+describe('files that are not a profile\'s', () => {
   it('are files: written whole, 0600, read back, removed', () => {
     const d = tmp();
-    const f = profileFile(join(d, 'api-tokens.json'), {});
+    const f = profileFile(join(d, 'profiles.json'), {});
     expect(f.where).toBe('disk');
     expect(f.exists()).toBe(false);
     expect(f.read()).toBeUndefined();
     expect(f.mtime()).toBe(-1);
     f.write('[1]');
-    expect(readFileSync(join(d, 'api-tokens.json'), 'utf8')).toBe('[1]');
-    expect(statSync(join(d, 'api-tokens.json')).mode & 0o777).toBe(0o600);
-    expect(existsSync(join(d, 'api-tokens.json.tmp'))).toBe(false);
-    expect(f.mtime()).toBe(statSync(join(d, 'api-tokens.json')).mtimeMs);
+    expect(readFileSync(join(d, 'profiles.json'), 'utf8')).toBe('[1]');
+    expect(statSync(join(d, 'profiles.json')).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(d, 'profiles.json.tmp'))).toBe(false);
+    expect(f.mtime()).toBe(statSync(join(d, 'profiles.json')).mtimeMs);
     f.remove();
     expect(f.exists()).toBe(false);
-  });
-  it('a name the record mode does not keep stays a file in the record mode too', () => {
-    expect(profileFile(join(tmp(), 'profiles.json'), embedded).where).toBe('disk');
   });
 });
 
@@ -84,11 +81,6 @@ describe.skipIf(!ADDON)('profile files in the record mode (embedded store)', () 
     expect(() => ro.putFile('machine-tokens.json', '[]')).toThrow(/read only/);
     expect(profileFile(path, embedded).read()).toBe('["m"]');
     expect(() => profileFile(path, embedded).write('[]')).toThrow(/read only/);
-    // the way back: the record's files as files
-    const out = tmp();
-    expect(exportFiles(ro.kv, out)).toEqual(['machine-tokens.json']);
-    expect(readFileSync(join(out, 'machine-tokens.json'), 'utf8')).toBe('["m"]');
-    expect(statSync(join(out, 'machine-tokens.json')).mode & 0o777).toBe(0o600);
     ro.release();
   });
 });

@@ -1,6 +1,6 @@
 /**
  * One chat width everywhere (owner 2026-12-27: the chat of a job's own page #task/<key> is the width to keep): the chat
- * beside a job's page and the chat beside Inbox → Jobs → that job (#inbox/jobs/<key>) are equally wide at 1280, 1440 and
+ * beside a job's page and the chat beside Inbox → Jobs → that job (#inbox/tasks/<key>) are equally wide at 1280, 1440 and
  * 1920; the Knowledge chat drawer is as wide too; on a phone (390) both are the full width. Sample data only; the scripted
  * model never leaves the machine. Runs only with DOP_PLAYWRIGHT=<path to playwright-core>; DOP_SHOTS=<dir> also writes
  * the previews (haze).
@@ -71,7 +71,7 @@ describe.skipIf(!PW)('one chat width', () => {
 
       const views = [
         { name: 'task', hash: '#task/PAY-3', panel: '.taskdesk [data-chatpanel=side]', ready: '.taskdesk' },
-        { name: 'inbox-jobs', hash: '#inbox/jobs/PAY-3', panel: '.desk [data-chatpanel=side]', ready: '[data-job-detail="PAY-3"]' },
+        { name: 'inbox-jobs', hash: '#inbox/tasks/PAY-3', panel: '.desk [data-chatpanel=side]', ready: '[data-job-detail="PAY-3"]' },
       ];
       for (const vp of [{ width: 1280, height: 800 }, { width: 1440, height: 900 }, { width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
         await page.setViewportSize(vp);

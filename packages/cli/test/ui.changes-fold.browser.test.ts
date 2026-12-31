@@ -135,6 +135,10 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       await page.goto(`${w.url}/#settings/access/rules`);
       await page.waitForSelector('[data-waits-link] a[href="#inbox/config"]');
       expect(await page.textContent('[data-waits-link]')).toContain('1 waiting for approval.');
+      // the two-person rule is a chip in the head, not a sentence (owner 2026-12-30); it opens where it is set
+      expect(await page.getAttribute('[data-set-meta] [data-two-person-chip]', 'href')).toBe('#settings/access/rules/may-do');
+      expect(await page.textContent('[data-two-person-chip]')).toMatch(/^Two-person rule: (on|off)$/);
+      expect(await page.textContent('.sg-main')).not.toContain('Every change is kept with who, when and why');
       await page.click('[data-waits-link] a');
       await page.waitForSelector('[data-needs-top] [data-sec=config]');
       expect(await page.textContent('[data-needs-top] [data-sec=config]')).toContain('terraform-specialist');
@@ -159,7 +163,7 @@ describe.runIf(!!PW)('Settings → Changes folded', () => {
       await page.waitForSelector('[data-set-card="workspace/deleted"]');
       await page.click('[data-set-card="workspace/deleted"]');
       await page.waitForSelector('[data-deleted-list] [data-deleted="Source/subnet-aws-org"]');
-      expect(await page.getAttribute('[data-deleted-count]', 'data-deleted-count')).toBe('1');
+      expect(await page.getAttribute('[data-set-n]', 'data-set-n')).toBe('1');
       expect(await page.textContent('[data-set-title]')).toBe('Recently deleted');
       expect(await page.textContent('[data-deleted="Source/subnet-aws-org"]')).toContain('not watched any more');
       await page.click('[data-deleted="Source/subnet-aws-org"] [data-deleted-page]');

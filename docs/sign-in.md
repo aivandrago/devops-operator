@@ -29,7 +29,7 @@ dop admin api user add anna --roles platform-lead
 - A code counts once; five wrong codes in ten minutes lock the name for ten minutes.
 - `api user add` for an existing name makes a new seed (a lost phone); `api user rm anna` removes her;
   `api user ls` lists names and roles, never seeds.
-- The people and their seeds are in the profile's `config.db`, with the seeds encrypted under the key of the credential
+- The people and their seeds are in the profile's store, with the seeds encrypted under the key of the credential
   store. `api user add` writes `data/<workspace>/api-users.json` (readable by its owner only), and core takes it in
   when it changes. An admin can also add people in Settings → Access → People, with a one-time invite link (see settings.md).
 

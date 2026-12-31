@@ -212,7 +212,7 @@ export function findingTicketDraft(f: Finding): { summary: string; description: 
   return {
     summary: `[devops-operator] ${f.title}`.slice(0, 250),
     description: [
-      `${f.kind === 'alert' ? `An alert of the Alertmanager connected as ${String(f.data.source)}${f.data.state === 'resolved' ? `, resolved ${String(f.data.resolvedAt ?? '')}` : ', firing'}` : f.kind === 'source' ? `Reported by the operator connected as ${String(f.data.source)}` : 'Found by the flow scan'} (seen in ${f.seen} scan(s) since ${new Date(f.first).toISOString().slice(0, 10)}).`,
+      `${f.kind === 'alert' ? `An alert of the ${f.data.provider === 'datadog' ? 'Datadog' : 'Alertmanager'} connected as ${String(f.data.source)}${f.data.state === 'resolved' ? `, resolved ${String(f.data.resolvedAt ?? '')}` : ', firing'}` : f.kind === 'source' ? `Reported by the operator connected as ${String(f.data.source)}` : 'Found by the flow scan'} (seen in ${f.seen} scan(s) since ${new Date(f.first).toISOString().slice(0, 10)}).`,
       '',
       'Figures:',
       ...figures,

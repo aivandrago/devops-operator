@@ -88,12 +88,12 @@ async function contrastIssues(page: Page, root = 'body'): Promise<string[]> {
 /** Every older address of a Settings page, and where it lands now. */
 const OLD: [string, RegExp][] = [
   ['#settings/profiles', /#settings\/workspace\/profiles$/], ['#settings/components', /#settings\/ai\/agents$/], ['#settings/knowledge', /#settings\/ai\/knowledge$/],
-  ['#settings/cloud', /#connections\/sign-ins\/cloud$/], ['#settings/pollers', /#connections\/reads\/pollers$/], ['#settings/infrastructure/pollers', /#connections\/reads\/pollers$/], ['#settings/deleted', /#settings\/workspace\/deleted$/], ['#settings/tokens', /#settings\/finance\/spend$/],
+  ['#settings/cloud', /#connections\/audit\/cloud$/], ['#settings/pollers', /#connections\/pollers$/], ['#settings/infrastructure/pollers', /#connections\/pollers$/], ['#settings/deleted', /#settings\/workspace\/deleted$/], ['#settings/tokens', /#settings\/finance\/spend$/],
   ['#settings/devices', /#settings\/access\/people\?devices$/], ['#settings/access/devices', /#settings\/access\/people\?devices$/], ['#settings/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/access/permissions', /#settings\/access\/rules\/permissions$/], ['#settings/health', /#settings\/infrastructure\/health$/],
   ['#settings/appearance', /#settings\/workspace\/appearance$/], ['#settings/services', /#connections$/],
-  [`#settings/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/reads\/pollers\/intake%3Ajira%3Aplatform-jira$/],
-  [`#settings/infrastructure/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/reads\/pollers\/intake%3Ajira%3Aplatform-jira$/],
-  ['#usage', /#settings\/finance\/spend$/], ['#health', /#settings\/infrastructure\/health$/], ['#pollers', /#connections\/reads\/pollers$/],
+  [`#settings/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/pollers\/intake%3Ajira%3Aplatform-jira$/],
+  [`#settings/infrastructure/pollers/${encodeURIComponent('intake:jira:platform-jira')}`, /#connections\/pollers\/intake%3Ajira%3Aplatform-jira$/],
+  ['#usage', /#settings\/finance\/spend$/], ['#health', /#settings\/infrastructure\/health$/], ['#pollers', /#connections\/pollers$/],
   ['#mcp', /#settings\/access\/tokens\/mcp$/], ['#hyperhands', /#settings\/infrastructure\/hyperhands$/], ['#settings/finance', /#settings\/finance\/spend$/],
   ['#settings/security/rules', /#settings\/access\/rules$/], ['#settings/security', /#settings\/access\/rules$/],
   ['#settings/nothing-here', /#settings$/], ['#settings/access/nothing', /#settings\/access$/],
@@ -172,7 +172,7 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       // the person's menu: name and mode, the theme as four, Appearance…, Devices, Help, Sign out; no theme button in the bar
       expect(await page.locator('.top button[title=theme]').count()).toBe(0);
       await page.click('[data-user-menu] .um-btn');
-      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'Devices & sessions', 'Help', 'Sign out']);
+      expect(await page.$$eval('[data-user-panel] [role^=menuitem]', (xs) => xs.map((x) => x.textContent))).toEqual(['Haze', 'Dusk', 'Day', 'System', 'Appearance…', 'My sign-ins', 'Devices & sessions', 'Help', 'Sign out']);
       expect(await page.getAttribute('[data-um-theme=haze]', 'aria-checked')).toBe('true');
       await shot(page, 'user-menu-1440-haze');
       // Day: at once, kept on the server for the person, still after a reload
@@ -199,7 +199,7 @@ describe.runIf(!!PW)('Settings in groups and the person\'s menu', () => {
       await page.click('[data-user-appearance]');
       await page.waitForSelector('dialog[data-appearance-sheet][open]');
       expect(await page.isVisible('[data-user-panel]')).toBe(false);
-      expect(await page.$$eval('[data-ap-row]', (xs) => xs.map((x) => x.getAttribute('data-ap-row')))).toEqual(['theme', 'bg', 'chat', 'updates']);
+      expect(await page.$$eval('[data-ap-row]', (xs) => xs.map((x) => x.getAttribute('data-ap-row')))).toEqual(['theme', 'bg', 'anim', 'chat', 'updates']);
       expect(await page.isChecked('[data-theme-choice=dark]')).toBe(true);
       expect(await page.getAttribute('[data-prefs-where]', 'data-prefs-where')).toBe('server');
       await shot(page, 'appearance-sheet-1440-dusk');

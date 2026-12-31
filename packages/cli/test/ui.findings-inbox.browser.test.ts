@@ -83,6 +83,9 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
         await r.fulfill({ json: findingsBody(new URL(r.request().url())) });
       }));
       await page.route((u) => u.pathname === '/api/findings/groups', (r) => r.fulfill({ json: groupsOf(new URL(r.request().url())) }));
+      // the counts of the sub-tabs, as core counts the lists above
+      const n = (status: string) => (findingsBody(new URL(`http://x/api/findings?status=${status}`)) as { findings: unknown[] }).findings.length;
+      await page.route((u) => u.pathname === '/api/findings/counts', (r) => r.fulfill({ json: { open: n('open'), ticketed: n('ticketed'), resolved: n('resolved') } }));
       await page.goto(`${w.url}/`);
       await page.fill('input[aria-label="API token"]', w.anna);
       await page.click('button:has-text("Sign in")');
@@ -94,7 +97,7 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
       // ---- the tabs of the Inbox: Needs you · Findings (N) · Jobs (owner 2026-12-29: Findings before Jobs); N as By problem counts
       await page.goto(`${w.url}/#inbox/needs`);
       await page.waitForSelector('[data-itab=findings] [data-fd-count]');
-      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'jobs']);
+      expect(await page.$$eval('[data-itab]', (xs) => xs.map((x) => x.getAttribute('data-itab')))).toEqual(['needs', 'findings', 'tasks']);
       const total = await page.getAttribute('[data-itab=findings] [data-fd-count]', 'data-fd-count');
       expect(Number(total)).toBeGreaterThan(0);
       // the Fleet findings block is on the Findings tab now (owner 2026-12-29): nothing of it in Needs you
@@ -106,7 +109,7 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
       await page.waitForSelector('[data-blk=by-problem] .fd-row');
       expect(await hash(page)).toBe('#inbox/findings');
       expect(await page.getAttribute('[data-itab=findings]', 'aria-selected')).toBe('true');
-      expect(await views(page)).toEqual([['proposals', 'true', '4'], ['filed', 'false', '1'], ['resolved', 'false', '1'], ['recipes', 'false', expect.any(String)]]);
+      expect(await views(page)).toEqual([['proposals', 'true', '4'], ['filed', 'false', '1'], ['resolved', 'false', '1'], ['muted', 'false', expect.any(String)], ['recipes', 'false', expect.any(String)]]);
       expect(await page.locator('[data-findings] [data-finding]').count()).toBe(OPEN.length);
       // its numbers head By problem: the same count as the tab
       expect(await page.getAttribute('[data-fd-sum] [data-fd-open]', 'data-fd-open')).toBe(total);
@@ -170,8 +173,8 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
 
       // ---- old addresses land on the tab with the same filter and sub-tab
       const lands = async (from: string, to: string, ready: string) => {
-        await page.goto(`${w.url}/#inbox/jobs`);
-        await page.waitForSelector('[data-itab=jobs][aria-selected=true]');
+        await page.goto(`${w.url}/#inbox/tasks`);
+        await page.waitForSelector('[data-itab=tasks][aria-selected=true]');
         await page.goto(`${w.url}/${from}`);
         await page.waitForFunction((x) => decodeURIComponent(location.hash) === decodeURIComponent(x), to);
         await page.waitForSelector(ready);
@@ -208,7 +211,7 @@ describe.runIf(!!PW)('Inbox → Findings', () => {
 
       // ---- a phone: nothing wider than the screen, the sub-tabs one row that scrolls
       await page.setViewportSize({ width: 390, height: 844 });
-      for (const v of ['', '?view=filed', '?view=resolved', '?view=recipes']) {
+      for (const v of ['', '?view=filed', '?view=resolved', '?view=muted', '?view=recipes']) {
         await page.goto(`${w.url}/#inbox/findings${v}`);
         await page.reload();
         await page.waitForSelector('[data-fd-views]');

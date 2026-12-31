@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiServer, ApiTokens, KnowledgeView, LEARN_DEFAULTS, Operator, Recheck, ScriptedModel } from '@devops-operator/core';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore } from '@devops-operator/state';
+import { ageFacts, memState } from '../../state/test/stores.js';
 import { uiFile } from '../src/serve.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -28,11 +28,11 @@ function world() {
   ].join('\n---\n'));
   const cat = loadCatalogue(join(dir, 'agents'));
   expect(cat.invalid).toEqual([]);
-  const store = new SqliteStateStore(':memory:');
+  const store = memState();
   const k = store.knowledge('acme');
   const argo = k.addFact({ node: 'service:billing', text: 'Billing is deployed with Argo CD.', status: 'proposed', source: { kind: 'learned', by: 'learn', confidence: 0.6 } });
   const reps = k.addFact({ node: 'service:billing', text: 'Billing runs 2 replicas in prod.', status: 'confirmed', source: { kind: 'person', by: 'anna' } });
-  store.db.prepare('UPDATE knowledge_facts SET updated = ?, created = ? WHERE id = ?').run(Date.now() - 100 * 86_400_000, Date.now() - 120 * 86_400_000, reps.id);
+  ageFacts(store, [reps.id], { updated: Date.now() - 100 * 86_400_000, created: Date.now() - 120 * 86_400_000 });
   const model = new ScriptedModel({ structured: { report: () => ({ checks: [
     { fact: `F${argo.id}`, verdict: 'same', evidence: ['E1'], quote: 'Billing deploys go through Argo CD.' },
     { fact: `F${reps.id}`, verdict: 'different', evidence: ['E1'], quote: 'Billing runs 3 replicas in prod.', correction: 'Billing runs 3 replicas in prod.' },

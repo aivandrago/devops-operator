@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCatalogue } from '@devops-operator/resources';
-import { SqliteStateStore, type Task } from '@devops-operator/state';
+import { type Task } from '@devops-operator/state';
+import { memState } from '../../state/test/stores.js';
 import { AUTOFIX_DEFAULTS, ApiServer, ApiTokens, AutoFixer, ChatService, FailureAnalyzer, Operator, ScriptedModel, failureNeeds, fixLine, refsIn, type AutofixConfig, type AutofixOps, type FailureItem, type FixPlan, type Script, type StructuredRequest } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples/agents');
@@ -32,7 +33,7 @@ spec:
 
 function world(o: { autonomy?: string | null; autofix?: string; model?: (r: StructuredRequest) => unknown } = {}) {
   const clock = { t: Date.UTC(2026, 11, 28, 12) };
-  const store = new SqliteStateStore(':memory:', { now: () => clock.t });
+  const store = memState({ now: () => clock.t });
   const dir = mkdtempSync(join(tmpdir(), 'dop-autofix-'));
   cpSync(EXAMPLES, dir, { recursive: true });
   writeFileSync(join(dir, 'playbooks', 'code-change.yaml'), CODE_CHANGE);
@@ -121,11 +122,11 @@ describe('each kind of fix', () => {
     w.block('MCP-2', { reason: 'Wrong branch checked out: the code is not there.', body: 'See https://git.example/acme/app/pulls/12 (hotfix-12) for where it starts.', checkedOut: 'main' });
     await w.turn();
     expect(w.requests).toHaveLength(1);
-    expect(w.requests[0]).toMatchObject({ role: 'report', use: 'autofix', model: 'claude-haiku-5-5', maxBudgetUsd: 0.05 });
+    expect(w.requests[0]).toMatchObject({ role: 'report', use: 'autofix', model: 'claude-opus-5-6', maxBudgetUsd: 0.15 });
     expect(w.requests[0]!.prompt).toContain('LINKS: https://git.example/acme/app/pulls/12');
     expect(w.af.fixOf('MCP-2')).toMatchObject({ by: 'model', inputs: { ref: 'hotfix-12' }, status: 'applied' });
     expect(w.af.spentToday()).toBe(0.02);
-    expect(AUTOFIX_DEFAULTS).toMatchObject({ usdPerDay: 3, usdPerFix: 0.05 });
+    expect(AUTOFIX_DEFAULTS).toMatchObject({ usdPerDay: 3, usdPerFix: 0.15 });
     // a made-up ref never counts
     const v = world({ model: () => ({ ref: 'feature/invented', why: 'guess' }) });
     await v.start();
@@ -252,26 +253,46 @@ describe('the failures from before (backfill)', () => {
     expect(out).toMatchObject({ status: 'applied', actor: 'lee', rerun: 'MCP-8-r1' });
     expect(w.calls).toEqual(['rerun MCP-8 lee', 'run MCP-8-r1']);
     const list = w.af.list(30);
-    expect(list.items.find((x) => x.task === 'MCP-8')).toMatchObject({ rerunState: 'New', open: true });
+    // lee stopped MCP-8 before: the stop resolved it already (owner 2026-12-30), its re-run is listed with it
+    expect(list.items.find((x) => x.task === 'MCP-8')).toMatchObject({ rerunState: 'New', open: false, resolved: true, stoppedBy: 'lee' });
     w.store.setTaskState('MCP-8-r1', 'Done');
     expect(w.af.list(30).items.find((x) => x.task === 'MCP-8')).toMatchObject({ resolved: true, open: false });
   });
   it('the list: open ones by cause, the old ones (a week) and the resolved apart; dismiss', async () => {
     const w = world();
     await w.start();
-    w.block('MCP-20', { step: 'change', reason: 'no such file or directory: /work/repo', stopIt: true });
+    w.block('MCP-20', { step: 'change', reason: 'no such file or directory: /work/repo' });
+    w.store.audit({ task: 'MCP-20', actor: 'core', kind: 'task.state', data: { from: 'Blocked', to: 'Failed', reason: 'gave up' } });
+    w.store.setTaskState('MCP-20', 'Failed');
     w.clock.t += 8 * 86_400_000;
-    w.block('MCP-21', { step: 'change', reason: 'Something odd happened.', stopIt: true });
+    // a missing tool: proposed, never run again alone, so it stays open
+    w.block('MCP-21', { playbook: 'p6-terraform-change', step: 'change', reason: 'I could not merge: the tool is not granted.', denied: [{ tool: 'merge_pull_request', reason: 'tool server "github-mcp" is not granted to this agent' }] });
     await w.turn();
     let l = w.af.list(30);
     expect(l.items.map((x) => [x.task, x.open, x.old])).toEqual([['MCP-21', true, false], ['MCP-20', false, true]]);
     expect(l.open).toBe(1);
-    expect(l.groups).toEqual([{ category: 'plan', label: 'wrong plan or model mistake', n: 1, open: 1 }]);
-    expect(l.auto).toMatchObject({ on: true, usdPerDay: 3, usdPerFix: 0.05 });
+    expect(l.groups).toEqual([{ category: 'tool', label: 'missing tool', n: 1, open: 1 }]);
+    expect(l.auto).toMatchObject({ on: true, usdPerDay: 3, usdPerFix: 0.15 });
     w.af.dismiss('MCP-21', 'lee', 'not worth it');
     l = w.af.list(30);
     expect(l.open).toBe(0);
     expect(l.items.find((x) => x.task === 'MCP-21')).toMatchObject({ resolved: true, fix: { status: 'dismissed', reason: 'not worth it' } });
+  });
+  it('a person who stopped a task resolves it, also when it blocked on something else first (the stop is in also)', async () => {
+    const w = world();
+    await w.start();
+    w.block('MCP-30', { step: 'change', reason: 'the tool gitea_comment is not granted to this agent', denied: [{ tool: 'gitea_comment', reason: 'tool not granted' }], stopIt: true });
+    w.block('MCP-31', { playbook: 'p6-terraform-change', step: 'change', reason: 'I could not merge: the tool is not granted.', denied: [{ tool: 'merge_pull_request', reason: 'tool server "github-mcp" is not granted to this agent' }] });
+    await w.turn();
+    const l = w.af.list(30);
+    const it30 = l.items.find((x) => x.task === 'MCP-30')!;
+    expect(it30.failure!.category).not.toBe('human');
+    expect(it30.failure!.also).toContainEqual({ category: 'human', code: 'stopped' });
+    expect(it30).toMatchObject({ state: 'Failed', open: false, resolved: true, stoppedBy: 'lee' });
+    expect(l.items.find((x) => x.task === 'MCP-31')).toMatchObject({ state: 'Blocked', open: true, resolved: false });
+    expect(l.items.find((x) => x.task === 'MCP-31')!.stoppedBy).toBeUndefined();
+    expect(l.open).toBe(1);
+    expect(failureNeeds(l.items).needs.map((x) => x.task)).not.toContain('MCP-30');
   });
 });
 
@@ -312,7 +333,10 @@ describe('the API, the voice and the chat', () => {
   it('GET /api/failures/inbox; the task view carries the fix; POST …/fix: a token may not; the chat\'s fix_failure', async () => {
     const w = world();
     await w.start();
-    w.block('MCP-14', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main', stopIt: true });
+    w.block('MCP-14', { step: 'change', reason: 'I couldn\'t make the change because /work/repo isn\'t in my work folder.', checkedOut: 'main' });
+    // it ended Failed without a person's stop (a stop resolves it): it waits for a person's Re-run with fix
+    w.store.audit({ task: 'MCP-14', actor: 'core', kind: 'task.state', data: { from: 'Blocked', to: 'Failed', reason: 'gave up' } });
+    w.store.setTaskState('MCP-14', 'Failed');
     await w.fa.tick();
     await w.af.tick();
     const dir = mkdtempSync(join(tmpdir(), 'dop-autofix-api-'));
